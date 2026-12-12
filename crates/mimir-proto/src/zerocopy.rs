@@ -609,7 +609,7 @@ pub struct WriteRequestScratch {
     rw2_symbols_utf8: Vec<bool>,
     rw2_label_refs: Vec<u32>,
     rw2_exemplar_label_refs: Vec<u32>,
-    rw2_deferred_meta: Vec<(i32, u32, u32)>,
+    rw2_deferred_meta: Vec<DeferredMeta>,
     rw2_lossy_cache: HashMap<u32, SliceRef>,
     rw2_common_lossy_cache: HashMap<u32, SliceRef>,
     dedup_hashes: HashMap<u64, Vec<usize>>,
@@ -2093,6 +2093,31 @@ fn validate_packed_varints_before_err(
     later_err
 }
 
+#[derive(Debug)]
+struct DeferredMeta {
+    fields: (i32, u32, u32),
+    preceding_pairs: usize,
+    metric_name: Option<u32>,
+}
+
+fn assign_metadata_names(meta: &mut [DeferredMeta], cursor: &mut usize, pairs: usize, name: Option<u32>) {
+    while let Some(entry) = meta.get_mut(*cursor) {
+        if entry.preceding_pairs > pairs {
+            break;
+        }
+        entry.metric_name = name;
+        *cursor += 1;
+    }
+}
+
+fn count_label_pairs(packed: &[u8]) -> Result<usize, DecodeError> {
+    let count = packed.iter().filter(|&&b| b < 128).count();
+    if !count.is_multiple_of(2) {
+        return Err(DecodeError::OddNumberOfLabelRefs);
+    }
+    Ok(count / 2)
+}
+
 struct LabelNameSchemaCache<'a> {
     len: usize,
     idxs: [u32; 16],
@@ -2131,6 +2156,8 @@ fn decode_timeseries_rw2_stream<'v, 'a>(
     let mut created_timestamp = 0i64;
     let mut min_sample_ts = i64::MAX;
     let mut metric_name_sym_idx: Option<u32> = None;
+    let mut preceding_pairs = 0;
+    let mut metadata_cursor = 0;
     let mut prev_name: Option<&'a [u8]> = None;
     let mut labels_sorted_unique = true;
     let mut bad_utf8 = false;
@@ -2152,6 +2179,7 @@ fn decode_timeseries_rw2_stream<'v, 'a>(
                         return Err(DecodeError::OddNumberOfLabelRefs);
                     } else if wire_type == 2 {
                         let packed = read_length_delimited_range_bounded(input, &mut pos, end)?;
+                        preceding_pairs += count_label_pairs(&input[packed.clone()])?;
                         if !multi_label_fields && single_packed_labels.is_none() {
                             single_packed_labels = Some(packed);
                         } else {
@@ -2229,7 +2257,7 @@ fn decode_timeseries_rw2_stream<'v, 'a>(
                     let sub = read_length_delimited_range_bounded(input, &mut pos, end)?;
                     let meta_fields = parse_metadata_rw2_fields(input, sub)?;
                     if meta_fields.0 != 0 || meta_fields.1 != 0 || meta_fields.2 != 0 {
-                        scratch.rw2_deferred_meta.push(meta_fields);
+                        scratch.rw2_deferred_meta.push(DeferredMeta { fields: meta_fields, preceding_pairs, metric_name: None });
                     }
                 }
                 6 => {
@@ -2423,11 +2451,8 @@ fn decode_timeseries_rw2_stream<'v, 'a>(
                         },
                     ));
                 };
-                if let Some(ni) = single_name_sym_idx {
-                    if name_idx == ni {
-                        metric_name_sym_idx = Some(val_idx);
-                    }
-                } else if multiple_name_syms && k_bytes == b"__name__" {
+                if single_name_sym_idx == Some(name_idx) || (multiple_name_syms && k_bytes == b"__name__") {
+                    assign_metadata_names(&mut scratch.rw2_deferred_meta, &mut metadata_cursor, pair_idx - 1, metric_name_sym_idx);
                     metric_name_sym_idx = Some(val_idx);
                 }
                 let vlen = v_bytes.len();
@@ -2528,7 +2553,7 @@ fn decode_timeseries_rw2_stream<'v, 'a>(
                 .saturating_mul(16)
                 .clamp(64, 65536),
         );
-        for &pair in scratch.rw2_label_refs.as_chunks::<2>().0 {
+        for (pair_idx, &pair) in scratch.rw2_label_refs.as_chunks::<2>().0.iter().enumerate() {
             let name_idx = pair[0];
             let val_idx = pair[1];
             let (k_bytes, k_utf8) = lookup_resolved(resolved, name_idx).ok_or(
@@ -2544,6 +2569,7 @@ fn decode_timeseries_rw2_stream<'v, 'a>(
                 },
             )?;
             if k_bytes == b"__name__" {
+                assign_metadata_names(&mut scratch.rw2_deferred_meta, &mut metadata_cursor, pair_idx, metric_name_sym_idx);
                 metric_name_sym_idx = Some(val_idx);
             }
             if !k_utf8 || !v_utf8 {
@@ -2570,6 +2596,7 @@ fn decode_timeseries_rw2_stream<'v, 'a>(
     }
 
     if !scratch.rw2_deferred_meta.is_empty() {
+        assign_metadata_names(&mut scratch.rw2_deferred_meta, &mut metadata_cursor, preceding_pairs, metric_name_sym_idx);
         resolve_deferred_metadata_stream(
             input,
             common_symbols,
@@ -2578,7 +2605,6 @@ fn decode_timeseries_rw2_stream<'v, 'a>(
             lossy_utf8_arena,
             lossy_map,
             pending_meta,
-            metric_name_sym_idx,
             opts,
             scratch,
             budget,
@@ -2879,13 +2905,13 @@ fn resolve_deferred_metadata_stream(
     lossy_utf8_arena: &mut Vec<u8>,
     lossy_map: &mut HashMap<u32, (u32, u32)>,
     pending_meta: &mut Vec<PendingStreamMeta>,
-    metric_name_sym_idx: Option<u32>,
     opts: &DecodeOptions<'_>,
     scratch: &mut WriteRequestScratch,
     budget: &mut ExpansionBudget,
 ) -> Result<(), DecodeError> {
     // Validate all symbol references before mutating `dedup_hashes` / `pending_meta`.
-    for &(_, help_ref, unit_ref) in &scratch.rw2_deferred_meta {
+    for entry in &scratch.rw2_deferred_meta {
+        let (_, help_ref, unit_ref) = entry.fields;
         if lookup_resolved(resolved, help_ref).is_none() {
             return Err(DecodeError::InvalidHelpRef {
                 index: help_ref,
@@ -2900,27 +2926,26 @@ fn resolve_deferred_metadata_stream(
         }
     }
 
-    let metric_name_ref = if let Some(mn_idx) = metric_name_sym_idx {
-        if let Some((bytes, ok)) = lookup_resolved(resolved, mn_idx) {
-            resolve_meta_sym_stream(
-                mn_idx,
-                bytes,
-                ok,
-                symbol_offset,
-                input,
-                lossy_utf8_arena,
-                lossy_map,
-                budget,
-            )?
+    for i in 0..scratch.rw2_deferred_meta.len() {
+        let (metric_type, help_ref, unit_ref) = scratch.rw2_deferred_meta[i].fields;
+        let metric_name_ref = if let Some(mn_idx) = scratch.rw2_deferred_meta[i].metric_name {
+            if let Some((bytes, ok)) = lookup_resolved(resolved, mn_idx) {
+                resolve_meta_sym_stream(
+                    mn_idx,
+                    bytes,
+                    ok,
+                    symbol_offset,
+                    input,
+                    lossy_utf8_arena,
+                    lossy_map,
+                    budget,
+                )?
+            } else {
+                MetaStrRef::Empty
+            }
         } else {
             MetaStrRef::Empty
-        }
-    } else {
-        MetaStrRef::Empty
-    };
-
-    for i in 0..scratch.rw2_deferred_meta.len() {
-        let (metric_type, help_ref, unit_ref) = scratch.rw2_deferred_meta[i];
+        };
         let (help_bytes, help_utf8) = lookup_resolved(resolved, help_ref).ok_or(
             DecodeError::InvalidHelpRef {
                 index: help_ref,
@@ -3108,6 +3133,8 @@ fn decode_timeseries_rw2(
     let histograms_start = scratch.histograms.len();
     let mut created_timestamp = 0i64;
     let mut metric_name_sym_idx: Option<u32> = None;
+    let mut preceding_pairs = 0;
+    let mut metadata_cursor = 0;
 
     scratch.rw2_label_refs.clear();
     scratch.rw2_deferred_meta.clear();
@@ -3122,6 +3149,7 @@ fn decode_timeseries_rw2(
                     return Err(DecodeError::OddNumberOfLabelRefs);
                 } else if wire_type == 2 {
                     let packed = read_length_delimited_range_bounded(input, &mut pos, end)?;
+                    preceding_pairs += count_label_pairs(&input[packed.clone()])?;
                     let mut p = packed.start;
                     while p < packed.end {
                         let r = read_varint_bounded(input, &mut p, packed.end)? as u32;
@@ -3186,7 +3214,7 @@ fn decode_timeseries_rw2(
                 let sub = read_length_delimited_range_bounded(input, &mut pos, end)?;
                 let meta_fields = parse_metadata_rw2_fields(input, sub)?;
                 if meta_fields.0 != 0 || meta_fields.1 != 0 || meta_fields.2 != 0 {
-                    scratch.rw2_deferred_meta.push(meta_fields);
+                    scratch.rw2_deferred_meta.push(DeferredMeta { fields: meta_fields, preceding_pairs, metric_name: None });
                 }
             }
             6 => {
@@ -3243,17 +3271,18 @@ fn decode_timeseries_rw2(
                 .saturating_add(std::mem::size_of::<LabelRefPair>()),
         )?;
         if k_bytes == b"__name__" {
+            assign_metadata_names(&mut scratch.rw2_deferred_meta, &mut metadata_cursor, i / 2, metric_name_sym_idx);
             metric_name_sym_idx = Some(val_idx);
         }
         scratch.labels.push(LabelRefPair { name, value });
     }
 
     if !scratch.rw2_deferred_meta.is_empty() {
+        assign_metadata_names(&mut scratch.rw2_deferred_meta, &mut metadata_cursor, preceding_pairs, metric_name_sym_idx);
         resolve_deferred_metadata_nonstream(
             input,
             symbol_offset,
             common_symbols,
-            metric_name_sym_idx,
             opts,
             scratch,
             budget,
@@ -3932,13 +3961,13 @@ fn resolve_deferred_metadata_nonstream(
     input: &[u8],
     symbol_offset: u32,
     common_symbols: &[&str],
-    metric_name_sym_idx: Option<u32>,
     opts: &DecodeOptions<'_>,
     scratch: &mut WriteRequestScratch,
     budget: &mut ExpansionBudget,
 ) -> Result<(), DecodeError> {
     // Validate all symbol references before mutating `dedup_hashes` / `metadata`.
-    for &(_, help_ref, unit_ref) in &scratch.rw2_deferred_meta {
+    for entry in &scratch.rw2_deferred_meta {
+        let (_, help_ref, unit_ref) = entry.fields;
         if resolve_symbol_ref(help_ref, symbol_offset, common_symbols, &scratch.rw2_symbols)
             .is_none()
         {
@@ -3957,28 +3986,27 @@ fn resolve_deferred_metadata_nonstream(
         }
     }
 
-    let utf8_metric_name_ref = if let Some(mn_idx) = metric_name_sym_idx {
-        if let Some(mn_ref) =
-            resolve_symbol_ref(mn_idx, symbol_offset, common_symbols, &scratch.rw2_symbols)
-        {
-            resolve_meta_sym_nonstream(
-                mn_idx,
-                mn_ref,
-                symbol_offset,
-                common_symbols,
-                input,
-                scratch,
-                budget,
-            )?
+    for i in 0..scratch.rw2_deferred_meta.len() {
+        let (metric_type, help_ref, unit_ref) = scratch.rw2_deferred_meta[i].fields;
+        let utf8_metric_name_ref = if let Some(mn_idx) = scratch.rw2_deferred_meta[i].metric_name {
+            if let Some(mn_ref) =
+                resolve_symbol_ref(mn_idx, symbol_offset, common_symbols, &scratch.rw2_symbols)
+            {
+                resolve_meta_sym_nonstream(
+                    mn_idx,
+                    mn_ref,
+                    symbol_offset,
+                    common_symbols,
+                    input,
+                    scratch,
+                    budget,
+                )?
+            } else {
+                SliceRef::Empty
+            }
         } else {
             SliceRef::Empty
-        }
-    } else {
-        SliceRef::Empty
-    };
-
-    for i in 0..scratch.rw2_deferred_meta.len() {
-        let (metric_type, help_ref, unit_ref) = scratch.rw2_deferred_meta[i];
+        };
         let help_sym = resolve_symbol_ref(
             help_ref,
             symbol_offset,
@@ -5475,6 +5503,48 @@ mod tests {
                 |_| {},
             )
             .unwrap();
+        }
+    }
+
+    #[test]
+    fn rw2_labels_and_metadata_follow_field_order() {
+        let labels = [0x0a, 2, 1, 2];
+        let metadata = [0x2a, 2, 0x08, 2];
+        let odd_groups = [0x0a, 1, 1, 0x0a, 1, 2];
+        for (parts, expected) in [
+            ([labels.as_slice(), metadata.as_slice()], Some(1)),
+            ([metadata.as_slice(), labels.as_slice()], Some(0)),
+            ([odd_groups.as_slice(), metadata.as_slice()], None),
+        ] {
+            let mut wire = vec![0x22, 0, 0x22, 8];
+            wire.extend_from_slice(b"__name__");
+            wire.extend_from_slice(&[0x22, 1, b'm', 0x2a, (parts[0].len() + parts[1].len() + 2) as u8]);
+            wire.extend_from_slice(parts[0]);
+            wire.extend_from_slice(parts[1]);
+            wire.extend_from_slice(&[0x12, 0]); // one sample
+            let mut scratch = WriteRequestScratch::new();
+            let decoded = decode_write_request(&wire, DecodeOptions::rw2(), &mut scratch);
+            if let Some(n) = expected {
+                let req = decoded.unwrap().to_owned_write_request();
+                assert_eq!(req.timeseries[0].samples.len(), 1);
+                assert_eq!(req.metadata.len(), n);
+                if n == 1 { assert_eq!(req.metadata[0].metric_family_name, "m"); }
+            } else {
+                assert_eq!(decoded.err(), Some(DecodeError::OddNumberOfLabelRefs));
+            }
+            let mut resolved = Rw2ResolvedScratch::new();
+            let mut samples = Vec::new();
+            let mut output = Vec::new();
+            let result = decode_rw2_stream(&wire, DecodeOptions::rw2(), &mut scratch, &mut resolved,
+                &mut Vec::new(), &mut samples, &mut output, |_| {});
+            if let Some(n) = expected {
+                result.unwrap();
+                assert_eq!(samples.len(), 1);
+                assert_eq!(output.len(), n);
+                if n == 1 { assert_eq!(output[0].metric_family_name, "m"); }
+            } else {
+                assert_eq!(result.err(), Some(DecodeError::OddNumberOfLabelRefs));
+            }
         }
     }
 
