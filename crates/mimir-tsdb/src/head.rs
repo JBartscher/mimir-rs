@@ -5405,9 +5405,10 @@ impl Head {
     ) {
         // Earlier batches of the same mmap pass may have published refs into snap.seq. Holding
         // chunk_reader.write() from dropping the later segments through truncation and remap keeps
-        // reads out while rollback_snapshot truncates it. Refs published into an active snap.seq
-        // lie below snap.offset, so the handle pinned before truncation can still serve them
-        // through pread if the shortened segment cannot be remapped.
+        // reads out while rollback_snapshot truncates it. A failed refresh leaves the reader as it
+        // was, so an active snap.seq keeps serving its refs (all below snap.offset) through the
+        // positioned-read handle it already holds, without opening a new descriptor. Only a mapped
+        // snap.seq is pinned, in case its shortened file cannot be remapped.
         let mut guard = self.chunk_reader.write();
         let pin = match *guard {
             Some(ref mut reader) => {
@@ -10908,7 +10909,7 @@ impl Head {
             // calling `h.chunkDiskMapper.Truncate`.
             return Ok(());
         };
-        let active_seq = wr.has_active_file().then(|| wr.current_seq());
+        let active_seq = wr.active_file_seq();
         if wr.cur_file_has_chunks() {
             wr.cut_file_on_next_chunk();
         }
@@ -20719,18 +20720,17 @@ mod tests {
                 }
             })));
         }
+        // The rollback cannot reopen segment 1 for writing, so B's first record stays on disk.
+        crate::head_chunks::DENY_WRITABLE_REOPEN_FOR_TEST.with(|c| c.set(true));
         assert!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).is_err());
         assert_eq!(headers.load(Ordering::SeqCst), 2, "the segment 2 header must be the failed write");
         assert_eq!(sealed_chunks(&head, a), 0, "batch A must stay mmapped");
         assert_eq!(sealed_chunks(&head, b), b_lens.len(), "batch B must stay in memory");
         let seg1 = dir.path().join("chunks_head").join("000001");
+        let b_tail = segment - head_chunk_record_len(b_lens[0])..segment;
+        let tail_is_zero = || std::fs::read(&seg1).unwrap()[b_tail.clone()].iter().all(|&x| x == 0);
         assert!(!dir.path().join("chunks_head").join("000002").exists());
-        assert!(
-            std::fs::read(&seg1).unwrap()[segment - head_chunk_record_len(b_lens[0])..]
-                .iter()
-                .all(|&x| x == 0),
-            "B's first record must be truncated from segment 1"
-        );
+        assert!(!tail_is_zero(), "B's first record must still be on disk");
         assert_eq!(float_samples(&head, a), before[0]);
         assert_eq!(float_samples(&head, b), before[1]);
 
@@ -20738,6 +20738,20 @@ mod tests {
             let mut cw = head.chunk_writer.lock();
             cw.as_mut().unwrap().set_write_fault_hook(None);
         }
+        // While segment 1 still holds B's record, the retry must be refused.
+        assert!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).is_err());
+        assert!(!tail_is_zero(), "B's first record must still be on disk");
+        assert!(!dir.path().join("chunks_head").join("000002").exists());
+        assert_eq!(sealed_chunks(&head, b), b_lens.len(), "batch B must stay in memory");
+        assert_eq!(float_samples(&head, a), before[0]);
+        assert_eq!(float_samples(&head, b), before[1]);
+
+        crate::head_chunks::DENY_WRITABLE_REOPEN_FOR_TEST.with(|c| c.set(false));
+        {
+            let mut cw = head.chunk_writer.lock();
+            cw.as_mut().unwrap().flush().unwrap();
+        }
+        assert!(tail_is_zero(), "B's first record must be truncated from segment 1");
         assert_eq!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).unwrap(), b_lens.len());
         assert_eq!(float_samples(&head, a), before[0]);
         assert_eq!(float_samples(&head, b), before[1]);
@@ -20809,11 +20823,20 @@ mod tests {
         let before = [float_samples(&head, a), float_samples(&head, b)];
 
         // After batch B, refresh maps segment 1 with the last mmap slot and fails on segment 2.
-        // Rollback shortens segment 1 to batch A's end, and remapping it fails too.
+        // Rollback shortens segment 1 to batch A's end; from then on no descriptor can be opened,
+        // so neither remapping segment 1 nor pinning a new handle on it can succeed.
         crate::head_chunks::MMAP_CALLS_LEFT_FOR_TEST.with(|c| c.set(Some(1)));
+        MMAP_ROLLBACK_TEST_HOOK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(|| {
+                crate::head_chunks::DENY_READ_OPENS_FOR_TEST.with(|c| c.set(true));
+            }))
+        });
         let res = head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES);
+        MMAP_ROLLBACK_TEST_HOOK.with(|h| *h.borrow_mut() = None);
+        let denied = crate::head_chunks::DENY_READ_OPENS_FOR_TEST.with(|c| c.get());
         let left = crate::head_chunks::MMAP_CALLS_LEFT_FOR_TEST.with(|c| c.get());
         assert!(res.is_err());
+        assert!(denied, "the rollback must have run");
         assert_eq!(left, Some(0), "segment 1 must take the last mmap slot");
         assert_eq!(sealed_chunks(&head, a), 0, "batch A must stay mmapped");
         assert_eq!(sealed_chunks(&head, b), b_lens.len(), "batch B must stay in memory");
@@ -20824,11 +20847,14 @@ mod tests {
             let guard = head.chunk_reader.read();
             let r = guard.as_ref().unwrap();
             assert!(r.has_file(1), "segment 1 must stay readable without a successful refresh");
+            assert_eq!(r.positioned_read_seq(), Some(1), "A must be served by its retained pread handle");
+            assert!(!r.is_mapped(1), "segment 1 must not be served by an overlong mapping");
             assert_eq!(r.file_count(), 1);
         }
         assert_eq!(try_float_samples(&head, a).unwrap(), before[0]);
         assert_eq!(float_samples(&head, b), before[1]);
 
+        crate::head_chunks::DENY_READ_OPENS_FOR_TEST.with(|c| c.set(false));
         crate::head_chunks::MMAP_CALLS_LEFT_FOR_TEST.with(|c| c.set(None));
         assert_eq!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).unwrap(), b_lens.len());
         assert_eq!(float_samples(&head, a), before[0]);
