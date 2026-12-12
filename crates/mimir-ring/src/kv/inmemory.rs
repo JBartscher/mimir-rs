@@ -6,13 +6,15 @@
 
 use std::any::Any;
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use std::time::Instant;
 
 use mimir_common::services::ServiceContext;
 use parking_lot::Mutex;
+use prometheus::HistogramVec;
 use tokio::sync::watch;
 
-use super::{BoxFuture, CasFn, CasOutcome, Codec, KvClient, KvError};
+use super::{BoxFuture, CasFn, CasOutcome, Codec, KvClient, KvError, Registerer};
 
 #[derive(Clone)]
 struct KvEntry {
@@ -23,6 +25,7 @@ struct KvEntry {
 pub struct InMemoryStore {
     inner: Mutex<InMemoryState>,
     notify: watch::Sender<u64>,
+    request_duration: Option<HistogramVec>,
 }
 
 struct InMemoryState {
@@ -45,6 +48,7 @@ impl InMemoryStore {
                 current: 1,
             }),
             notify: watch::channel(0u64).0,
+            request_duration: None,
         }
     }
 
@@ -77,10 +81,7 @@ impl InMemoryStore {
     }
 }
 
-fn shared_store() -> Arc<InMemoryStore> {
-    static SHARED: OnceLock<Arc<InMemoryStore>> = OnceLock::new();
-    SHARED.get_or_init(|| Arc::new(InMemoryStore::new())).clone()
-}
+static SHARED: Mutex<Option<Arc<InMemoryStore>>> = Mutex::new(None);
 
 /// In-memory [`KvClient`] implementation matching `dskit/kv/consul.NewInMemoryClient`.
 pub struct InMemoryKv {
@@ -107,11 +108,25 @@ impl InMemoryKv {
     }
 
     pub fn shared_with_codec(codec: Arc<dyn Codec>) -> Self {
-        Self {
-            store: shared_store(),
-            codec,
-            max_cas_retries: 10,
-        }
+        let mut shared = SHARED.lock();
+        let store = shared.get_or_insert_with(|| Arc::new(InMemoryStore::new()));
+        Self::with_store(Arc::clone(store), codec)
+    }
+
+    pub(super) fn shared_with_registerer(codec: Arc<dyn Codec>, reg: Option<&Registerer>) -> Result<Self, KvError> {
+        let Some(reg) = reg else { return Ok(Self::shared_with_codec(codec)); };
+        let mut shared = SHARED.lock();
+        let store = match shared.as_ref() {
+            Some(store) => Arc::clone(store),
+            None => {
+                let histogram = super::consul::new_request_histogram()?;
+                reg.register(Box::new(histogram.clone())).map_err(|e| KvError::Other(e.to_string()))?;
+                let store = Arc::new(InMemoryStore { request_duration: Some(histogram), ..InMemoryStore::new() });
+                *shared = Some(Arc::clone(&store));
+                store
+            }
+        };
+        Ok(Self::with_store(store, codec))
     }
 
     pub fn with_codec(&self, codec: Arc<dyn Codec>) -> Self {
@@ -124,6 +139,75 @@ impl InMemoryKv {
 
     pub fn store(&self) -> &Arc<InMemoryStore> {
         &self.store
+    }
+
+    fn cas_inner(&self, key: &str, mut f: CasFn) -> Result<(), KvError> {
+        for _ in 0..self.max_cas_retries {
+            let (existing_bytes, expected_index) = {
+                let st = self.store.inner.lock();
+                match st.kvps.get(key) {
+                    Some(entry) => (Some(entry.value.clone()), entry.modify_index),
+                    None => (None, 0),
+                }
+            };
+
+            let decoded = match existing_bytes {
+                Some(b) => Some(self.codec.decode(&b)?),
+                None => None,
+            };
+
+            let outcome = match f(decoded.as_deref()) {
+                Ok(o) => o,
+                Err(cb_err) => {
+                    if !cb_err.retry {
+                        return Err(cb_err.err);
+                    }
+                    continue;
+                }
+            };
+
+            let new_val = match outcome {
+                CasOutcome::NoChange => return Ok(()),
+                CasOutcome::Update(v) | CasOutcome::UpdateOnce(v) => v,
+            };
+
+            let encoded = self.codec.encode(new_val.as_ref())?;
+            let swapped = {
+                let mut st = self.store.inner.lock();
+                let cur_idx = st.kvps.get(key).map(|e| e.modify_index).unwrap_or(0);
+                if cur_idx != expected_index {
+                    false
+                } else {
+                    st.current += 1;
+                    let new_idx = st.current;
+                    match st.kvps.get_mut(key) {
+                        Some(entry) => {
+                            entry.value = encoded;
+                            entry.modify_index = new_idx;
+                        }
+                        None => {
+                            st.kvps.insert(
+                                key.to_string(),
+                                KvEntry {
+                                    value: encoded,
+                                    modify_index: new_idx,
+                                },
+                            );
+                        }
+                    }
+                    true
+                }
+            };
+
+            if swapped {
+                self.store.bump_notify();
+                return Ok(());
+            }
+        }
+        Err(KvError::CasFailed {
+            key: key.to_string(),
+            reason: "max retries exceeded".to_string(),
+        })
     }
 
     pub async fn put_any(&self, key: &str, val: &(dyn Any + Send + Sync)) -> Result<(), KvError> {
@@ -180,74 +264,16 @@ impl KvClient for InMemoryKv {
         })
     }
 
-    fn cas<'a>(&'a self, key: &'a str, mut f: CasFn) -> BoxFuture<'a, Result<(), KvError>> {
+    fn cas<'a>(&'a self, key: &'a str, f: CasFn) -> BoxFuture<'a, Result<(), KvError>> {
         Box::pin(async move {
-            for _ in 0..self.max_cas_retries {
-                let (existing_bytes, expected_index) = {
-                    let st = self.store.inner.lock();
-                    match st.kvps.get(key) {
-                        Some(entry) => (Some(entry.value.clone()), entry.modify_index),
-                        None => (None, 0),
-                    }
-                };
-
-                let decoded = match existing_bytes {
-                    Some(b) => Some(self.codec.decode(&b)?),
-                    None => None,
-                };
-
-                let outcome = match f(decoded.as_deref()) {
-                    Ok(o) => o,
-                    Err(cb_err) => {
-                        if !cb_err.retry {
-                            return Err(cb_err.err);
-                        }
-                        continue;
-                    }
-                };
-
-                let new_val = match outcome {
-                    CasOutcome::NoChange => return Ok(()),
-                    CasOutcome::Update(v) | CasOutcome::UpdateOnce(v) => v,
-                };
-
-                let encoded = self.codec.encode(new_val.as_ref())?;
-                let swapped = {
-                    let mut st = self.store.inner.lock();
-                    let cur_idx = st.kvps.get(key).map(|e| e.modify_index).unwrap_or(0);
-                    if cur_idx != expected_index {
-                        false
-                    } else {
-                        st.current += 1;
-                        let new_idx = st.current;
-                        match st.kvps.get_mut(key) {
-                            Some(entry) => {
-                                entry.value = encoded;
-                                entry.modify_index = new_idx;
-                            }
-                            None => {
-                                st.kvps.insert(
-                                    key.to_string(),
-                                    KvEntry {
-                                        value: encoded,
-                                        modify_index: new_idx,
-                                    },
-                                );
-                            }
-                        }
-                        true
-                    }
-                };
-
-                if swapped {
-                    self.store.bump_notify();
-                    return Ok(());
-                }
-            }
-            Err(KvError::CasFailed {
-                key: key.to_string(),
-                reason: "max retries exceeded".to_string(),
-            })
+            let Some(histogram) = &self.store.request_duration else {
+                return self.cas_inner(key, f);
+            };
+            let start = Instant::now();
+            let result = self.cas_inner(key, f);
+            let code = if result.is_ok() { "200" } else { "500" };
+            histogram.with_label_values(&["CAS loop", code]).observe(start.elapsed().as_secs_f64());
+            result
         })
     }
 

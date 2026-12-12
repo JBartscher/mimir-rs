@@ -289,8 +289,6 @@ impl ServerCertVerifier for ConsulTlsVerifier {
     }
 }
 
-
-
 fn build_consul_tls_config(env: &ConsulEnv) -> Result<rustls::ClientConfig, KvError> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
 
@@ -475,6 +473,18 @@ pub struct ConsulKv {
     long_poll_duration: Duration,
 }
 
+pub(super) fn new_request_histogram() -> Result<HistogramVec, KvError> {
+    HistogramVec::new(
+        HistogramOpts::new(
+            "consul_request_duration_seconds",
+            "Time spent on consul requests.",
+        )
+        .buckets(prometheus::DEFAULT_BUCKETS.to_vec()),
+        &["operation", "status_code"],
+    )
+    .map_err(|e| KvError::Other(format!("creating consul_request_duration_seconds: {e}")))
+}
+
 impl ConsulKv {
     pub fn new(
         cfg: ConsulConfig,
@@ -504,7 +514,6 @@ impl ConsulKv {
         env: &ConsulEnv,
     ) -> Result<Self, KvError> {
         let mut scheme = "http".to_string();
-
 
         let raw_addr = if !cfg.host.is_empty() {
             cfg.host.as_str()
@@ -616,15 +625,7 @@ impl ConsulKv {
             .build()
             .map_err(|e| KvError::Http(format!("build consul http client: {e}")))?;
 
-        let request_duration = HistogramVec::new(
-            HistogramOpts::new(
-                "consul_request_duration_seconds",
-                "Time spent on consul requests.",
-            )
-            .buckets(prometheus::DEFAULT_BUCKETS.to_vec()),
-            &["operation", "status_code"],
-        )
-        .map_err(|e| KvError::Other(format!("creating consul_request_duration_seconds: {e}")))?;
+        let request_duration = new_request_histogram()?;
         if let Some(r) = reg {
             let _ = r.register(Box::new(request_duration.clone()));
         }
