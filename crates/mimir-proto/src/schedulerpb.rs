@@ -103,10 +103,7 @@ impl prost::Message for SchedulerToQuerier {
     ) -> Result<(), prost::DecodeError> {
         macro_rules! merge_payload {
             ($variant:path) => {{
-                let mut owned = match self.payload.take() {
-                    Some($variant(value)) => value,
-                    _ => Default::default(),
-                };
+                let mut owned = Default::default();
                 prost::encoding::message::merge(wire_type, &mut owned, buf, ctx)?;
                 self.payload = Some($variant(owned));
             }};
@@ -272,10 +269,7 @@ impl prost::Message for FrontendToScheduler {
     ) -> Result<(), prost::DecodeError> {
         macro_rules! merge_payload {
             ($variant:path) => {{
-                let mut owned = match self.payload.take() {
-                    Some($variant(value)) => value,
-                    _ => Default::default(),
-                };
+                let mut owned = Default::default();
                 prost::encoding::message::merge(wire_type, &mut owned, buf, ctx)?;
                 self.payload = Some($variant(owned));
             }};
@@ -737,19 +731,10 @@ pub mod scheduler_for_querier_server {
                     };
                     Box::pin(fut)
                 }
-                _ => Box::pin(async move {
-                    let mut response = http::Response::new(empty_body());
-                    let headers = response.headers_mut();
-                    headers.insert(
-                        tonic::Status::GRPC_STATUS,
-                        (tonic::Code::Unimplemented as i32).into(),
-                    );
-                    headers.insert(
-                        http::header::CONTENT_TYPE,
-                        tonic::metadata::GRPC_CONTENT_TYPE,
-                    );
-                    Ok(response)
-                }),
+                _ => {
+                    let status = crate::grpcutil::unknown_method::<Self>(req.uri().path());
+                    Box::pin(async move { Ok(status.into_http()) })
+                }
             }
         }
     }
@@ -994,19 +979,10 @@ pub mod scheduler_for_frontend_server {
                     };
                     Box::pin(fut)
                 }
-                _ => Box::pin(async move {
-                    let mut response = http::Response::new(empty_body());
-                    let headers = response.headers_mut();
-                    headers.insert(
-                        tonic::Status::GRPC_STATUS,
-                        (tonic::Code::Unimplemented as i32).into(),
-                    );
-                    headers.insert(
-                        http::header::CONTENT_TYPE,
-                        tonic::metadata::GRPC_CONTENT_TYPE,
-                    );
-                    Ok(response)
-                }),
+                _ => {
+                    let status = crate::grpcutil::unknown_method::<Self>(req.uri().path());
+                    Box::pin(async move { Ok(status.into_http()) })
+                }
             }
         }
     }

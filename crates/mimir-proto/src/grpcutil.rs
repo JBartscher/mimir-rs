@@ -161,6 +161,35 @@ pub fn append_message_size_to_outgoing_context<S: Sizer>(md: &mut MetadataMap, r
 // status.go
 // ---------------------------------------------------------------------------
 
+pub(crate) fn unknown_method<S: tonic::server::NamedService>(path: &str) -> tonic::Status {
+    let method = path.rsplit('/').next().unwrap_or(path);
+    tonic::Status::unimplemented(format!("unknown method {method} for service {}", S::NAME))
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+    use crate::alertmanagerpb::alertmanager_server::AlertmanagerServer;
+    use crate::rulerpb::ruler_server::RulerServer;
+    use crate::schedulerpb::{scheduler_for_frontend_server::SchedulerForFrontendServer, scheduler_for_querier_server::SchedulerForQuerierServer};
+    use crate::storegatewaypb::store_gateway_server::StoreGatewayServer;
+
+    #[test]
+    fn unknown_methods_have_go_diagnostics() {
+        fn check<S: tonic::server::NamedService>(name: &str) {
+            let res = unknown_method::<S>(&format!("/{name}/Example%25")).into_http();
+            let status = tonic::Status::from_header_map(res.headers()).unwrap();
+            assert_eq!(status.code(), tonic::Code::Unimplemented);
+            assert_eq!(status.message(), format!("unknown method Example%25 for service {name}"));
+        }
+        check::<RulerServer<()>>("ruler.Ruler");
+        check::<AlertmanagerServer<()>>("alertmanagerpb.Alertmanager");
+        check::<StoreGatewayServer<()>>("gatewaypb.StoreGateway");
+        check::<SchedulerForQuerierServer<()>>("schedulerpb.SchedulerForQuerier");
+        check::<SchedulerForFrontendServer<()>>("schedulerpb.SchedulerForFrontend");
+    }
+}
+
 /// Error sentinel representing a canceled operation (analogous to `context.Canceled`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextCanceledError;
