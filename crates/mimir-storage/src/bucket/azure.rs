@@ -248,7 +248,10 @@ pub enum TokenSource {
         client_id: Option<String>,
     },
     AzureCli,
+    AzureDeveloperCli,
 }
+
+mod azd;
 
 const CRED_ENV: u8 = 1;
 const CRED_WORKLOAD: u8 = 2;
@@ -397,7 +400,7 @@ pub fn select_token_source(
         return Ok(TokenSource::AzureCli);
     }
     if selected & CRED_AZD != 0 {
-        return Err(unsupported("AzureDeveloperCLICredential"));
+        return Ok(TokenSource::AzureDeveloperCli);
     }
     if selected & CRED_PWSH != 0 {
         return Err(unsupported("AzurePowerShellCredential"));
@@ -744,6 +747,7 @@ async fn fetch_azure_token(
             ];
             post_oauth_form(client, &url, &form).await
         }
+        TokenSource::AzureDeveloperCli => azd::token().await,
         TokenSource::AzureCli => {
             let program = if cfg!(target_os = "windows") { "cmd" } else { "az" };
             let mut args = Vec::new();
@@ -2133,6 +2137,8 @@ mod tests {
             select_token_source("", &env, &no_path),
             Ok(TokenSource::AzureCli)
         );
+        let env = env_of(&[("AZURE_TOKEN_CREDENTIALS", "AzureDeveloperCLICredential")]);
+        assert_eq!(select_token_source("", &env, &no_path), Ok(TokenSource::AzureDeveloperCli));
         let env = env_of(&[("AZURE_TOKEN_CREDENTIALS", "environmentcredential")]);
         let err = select_token_source("", &env, &no_path).unwrap_err();
         assert!(
