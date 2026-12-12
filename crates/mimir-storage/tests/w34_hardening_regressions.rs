@@ -995,7 +995,10 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
                     }
                 }
                 let head = String::from_utf8_lossy(&buf);
-                let resp = if head.contains("restype=container") {
+                let resp = if head.starts_with("PUT ") && head.contains("/cas ") {
+                    assert!(head.to_ascii_lowercase().contains("\r\nif-none-match: \"old\"\r\n"));
+                    "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else if head.contains("restype=container") {
                     "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 } else {
                     cnt.fetch_add(1, Ordering::SeqCst);
@@ -1026,6 +1029,10 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
             .await
             .unwrap()
             .unwrap();
+    az_bkt.upload_with_options("cas", Bytes::from_static(b"new"), ObjectUploadOptions {
+        condition: Some(UploadCondition::IfNotMatch(ObjectVersion::ETag(r#""old""#.into()))),
+        ..Default::default()
+    }).await.unwrap();
     let az_res = az_bkt
         .upload_with_options(
             "k",

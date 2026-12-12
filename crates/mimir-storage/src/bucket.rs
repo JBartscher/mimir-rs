@@ -819,6 +819,9 @@ impl BucketClient {
                                 );
                             }
                             UploadCondition::IfNotMatch(ver) => match ver {
+                                ObjectVersion::ETag(e) if self.provider == "AZURE" => {
+                                    put_opts.tags.push(azure::IF_NONE_MATCH_TAG, &hex::encode(e));
+                                }
                                 ObjectVersion::Generation(g) if self.provider == "GCS" => {
                                     let gen_val = g.parse::<i64>().map_err(|_| {
                                         BucketError::UploadOptionInvalid(format!(

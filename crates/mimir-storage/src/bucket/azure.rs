@@ -1307,6 +1307,9 @@ impl fmt::Display for AzureStore {
     }
 }
 
+// PutMode has no IfNotMatch variant. This private tag is consumed here, not sent as a blob tag.
+pub(crate) const IF_NONE_MATCH_TAG: &str = "__mimir_if_none_match";
+
 fn apply_azure_attributes(
     mut rb: reqwest::RequestBuilder,
     attrs: &object_store::Attributes,
@@ -1537,7 +1540,14 @@ impl ObjectStore for AzureStore {
     ) -> object_store::Result<PutResult> {
         let url = self.inner.path_url(location)?;
         let len = payload.content_length();
-        let idempotent = matches!(opts.mode, PutMode::Overwrite);
+        let if_none_match = opts.tags.encoded().split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(key, _)| *key == IF_NONE_MATCH_TAG)
+            .map(|(_, value)| -> Result<HeaderValue, Box<dyn std::error::Error + Send + Sync>> {
+                Ok(HeaderValue::from_bytes(&hex::decode(value)?)?)
+            })
+            .transpose().map_err(|source| object_store::Error::Generic { store: STORE, source })?;
+        let idempotent = matches!(opts.mode, PutMode::Overwrite) && if_none_match.is_none();
         let resp = self
             .inner
             .send_with_retry(location.as_ref(), idempotent, |c| {
@@ -1547,7 +1557,10 @@ impl ObjectStore for AzureStore {
                     .header(CONTENT_LENGTH, len);
                 rb = apply_azure_attributes(rb, &opts.attributes)?;
                 rb = match &opts.mode {
-                    PutMode::Overwrite => rb,
+                    PutMode::Overwrite => match &if_none_match {
+                        Some(etag) => rb.header(IF_NONE_MATCH, etag),
+                        None => rb,
+                    },
                     PutMode::Create => rb.header(IF_NONE_MATCH, "*"),
                     PutMode::Update(v) => {
                         let etag = v.e_tag.as_ref().ok_or_else(|| object_store::Error::Generic {
