@@ -13,16 +13,18 @@ use mimir_config::{EtcdConfig, GoDuration};
 use mimir_proto::ringpb::Desc;
 use parking_lot::Mutex;
 use prost::Message;
+use mimir_common::backoff::BackoffConfig;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
+use tokio_stream::wrappers::UnboundedReceiverStream;
 use tonic::{
     codec::{DecodeBuf, Decoder, EncodeBuf, Encoder, Streaming},
     server::Grpc,
     transport::Server,
-    Status,
+    Code, Status,
 };
 
-use super::{wire, EtcdKv};
+use super::{rpc::Rpc, wire, Backend, EtcdKv};
 use crate::kv::{CasOutcome, Codec, KvClient, ProtoSnappyCodec, StringCodec};
 
 const RANGE: &str = "/etcdserverpb.KV/Range";
@@ -815,46 +817,340 @@ async fn range_and_compacted_watch_recovery_accept_responses_over_64mib() {
     peer.check();
 }
 
-#[tokio::test]
-async fn range_waits_and_fails_over_on_post_connect_transport_error() {
-    // Simulates a TLS 1.3 post-handshake rejection (e.g. certificate_required) or immediate
-    // peer close after TCP accept: tonic surfaces Code::Unknown ("transport error") with a
-    // local source error, which must stay in WaitForReady / fail over rather than failing startup.
-    let drop_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let drop_addr = drop_listener.local_addr().unwrap();
-    let drop_task = tokio::spawn(async move {
-        while let Ok((stream, _)) = drop_listener.accept().await {
-            drop(stream);
+/// Exponential backoff short enough that retry loops finish within a test.
+const FAST: BackoffConfig = BackoffConfig {
+    min_backoff: Duration::from_millis(10),
+    max_backoff: Duration::from_millis(40),
+    max_retries: 0,
+};
+
+fn native(kv: &mut EtcdKv) -> &mut Rpc {
+    match &mut kv.backend {
+        Backend::Native(rpc) => rpc,
+        Backend::Mock(_) => unreachable!(),
+    }
+}
+
+fn range_request() -> wire::RangeRequest {
+    wire::RangeRequest {
+        key: b"k".to_vec(),
+        ..Default::default()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Abort {
+    /// Close the connection without sending response headers, trailers or GOAWAY.
+    Close,
+    /// Answer with RST_STREAM(CANCEL) before any headers and keep the connection usable.
+    Reset,
+}
+
+/// Completes the HTTP/2 handshake on its first `aborted_connections` connections and aborts
+/// every request it receives there, after recording its path. Later connections are served
+/// by a scripted peer.
+struct Flaky {
+    endpoint: String,
+    connections: Arc<AtomicUsize>,
+    aborted: Arc<Mutex<Vec<String>>>,
+    script: Arc<Mutex<Script>>,
+    tasks: [tokio::task::JoinHandle<()>; 2],
+}
+impl Flaky {
+    async fn new(aborted_connections: usize, abort: Abort, steps: Vec<Exchange>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let script = Arc::new(Mutex::new(Script {
+            steps: steps.into(),
+            ..Default::default()
+        }));
+        let router = Script::router(script.clone());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            Server::builder()
+                .add_routes(router.into())
+                .serve_with_incoming(UnboundedReceiverStream::new(rx).map(Ok::<_, std::io::Error>))
+                .await
+                .unwrap();
+        });
+        let connections = Arc::new(AtomicUsize::new(0));
+        let aborted = Arc::new(Mutex::new(Vec::new()));
+        let (count, seen) = (connections.clone(), aborted.clone());
+        let acceptor = tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                if count.fetch_add(1, Ordering::SeqCst) >= aborted_connections {
+                    let _ = tx.send(sock);
+                    continue;
+                }
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let Ok(mut conn) = h2::server::handshake(sock).await else {
+                        return;
+                    };
+                    while let Some(Ok((req, mut respond))) = conn.accept().await {
+                        seen.lock().push(req.uri().path().to_owned());
+                        match abort {
+                            Abort::Close => return,
+                            Abort::Reset => respond.send_reset(h2::Reason::CANCEL),
+                        }
+                    }
+                });
+            }
+        });
+        Self {
+            endpoint,
+            connections,
+            aborted,
+            script,
+            tasks: [acceptor, server],
         }
-    });
+    }
+    fn aborted(&self) -> Vec<String> {
+        self.aborted.lock().clone()
+    }
+    fn check(&self) {
+        let s = self.script.lock();
+        assert!(s.errors.is_empty(), "{:?}", s.errors);
+        assert!(s.steps.is_empty(), "{} unused requests", s.steps.len());
+    }
+}
+impl Drop for Flaky {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
 
-    // 1. Single failing peer: repeatable Range stays in WaitForReady instead of exiting with error.
-    let single_cfg = EtcdConfig {
-        endpoints: vec![format!("http://{drop_addr}")],
-        dial_timeout: GoDuration::from_millis(200),
+fn cfg(endpoints: &[&str], dial_ms: i64) -> EtcdConfig {
+    EtcdConfig {
+        endpoints: endpoints.iter().map(|e| (*e).to_owned()).collect(),
+        dial_timeout: GoDuration::from_millis(dial_ms),
         ..Default::default()
-    };
-    let single_kv = EtcdKv::new(single_cfg, Arc::new(StringCodec)).unwrap();
-    let res = timeout(Duration::from_millis(350), single_kv.get("k")).await;
-    assert!(
-        res.is_err(),
-        "expected WaitForReady timeout on post-connect transport error, got {:?}",
-        res.map(|r| r.map(|v| v.is_some()))
-    );
+    }
+}
 
-    // 2. Failing peer 0 + healthy peer 1: Range fails over cleanly to peer 1.
-    let good = Peer::tcp(vec![Exchange::unary(RANGE, KEY, EMPTY)]).await;
-    let failover_cfg = EtcdConfig {
-        endpoints: vec![format!("http://{drop_addr}"), good.endpoint.clone()],
-        dial_timeout: GoDuration::from_millis(200),
-        ..Default::default()
-    };
-    let failover_kv = EtcdKv::new(failover_cfg, Arc::new(StringCodec)).unwrap();
-    let val = timeout(LIMIT, failover_kv.get("k"))
+fn auth(cfg: EtcdConfig) -> EtcdConfig {
+    EtcdConfig {
+        username: "root".into(),
+        password: "pw".into(),
+        ..cfg
+    }
+}
+
+#[tokio::test]
+async fn stale_channel_invalidation_keeps_replacement() {
+    let peer = Peer::tcp(vec![]).await;
+    let rpc = Rpc::new(&peer.cfg()).unwrap();
+    let transport = &rpc.peers[0];
+    let (a, _) = transport.channel().await.unwrap();
+    assert_eq!(transport.channel().await.unwrap().0, a, "cached channel");
+    transport.invalidate_channel(a);
+    let (b, _) = transport.channel().await.unwrap();
+    assert_ne!(a, b);
+    // A late failure reported against channel a must not evict channel b.
+    transport.invalidate_channel(a);
+    assert_eq!(transport.channel().await.unwrap().0, b);
+    transport.invalidate_channel(b);
+    assert_ne!(transport.channel().await.unwrap().0, b);
+}
+
+#[tokio::test]
+async fn range_returns_wire_status_without_retry() {
+    for code in [Code::Unavailable, Code::Unknown, Code::Cancelled] {
+        let peer = Peer::tcp(vec![Exchange::error(
+            RANGE,
+            KEY,
+            Status::new(code, "etcdserver: from the wire"),
+        )])
+        .await;
+        let rpc = Rpc::new(&peer.cfg()).unwrap();
+        let err = timeout(
+            Duration::from_secs(2),
+            rpc.raw_unary::<_, wire::RangeResponse>(RANGE, &range_request(), &None),
+        )
         .await
-        .expect("failover range hung")
-        .expect("failover range failed");
-    assert!(val.is_none());
+        .unwrap_or_else(|_| panic!("{code:?} from etcd was retried"))
+        .expect_err("error status accepted");
+        assert_eq!(err.code(), code);
+        assert_eq!(err.message(), "etcdserver: from the wire");
+        // Exactly one Range: a repeat would be recorded as an unexpected RPC.
+        peer.check();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn authentication_fails_over_when_connection_drops_after_dispatch() {
+    let flaky = Flaky::new(usize::MAX, Abort::Close, vec![]).await;
+    let good = Peer::tcp(vec![
+        Exchange::unary(AUTH, CREDS, TOKEN),
+        Exchange::unary(RANGE, KEY, EMPTY).token("one"),
+    ])
+    .await;
+    let kv = timeout(
+        Duration::from_secs(5),
+        EtcdKv::connect(
+            auth(cfg(&[&flaky.endpoint, &good.endpoint], 300)),
+            Arc::new(StringCodec),
+        ),
+    )
+    .await
+    .expect("startup hung")
+    .expect("startup failed instead of failing over");
+    assert!(kv.get("k").await.unwrap().is_none());
+    assert_eq!(flaky.aborted(), [AUTH]);
     good.check();
-    drop_task.abort();
+
+    let only = Flaky::new(usize::MAX, Abort::Close, vec![]).await;
+    let err = timeout(
+        Duration::from_secs(5),
+        EtcdKv::connect(auth(cfg(&[&only.endpoint], 300)), Arc::new(StringCodec)),
+    )
+    .await
+    .expect("startup hung")
+    .err()
+    .expect("authenticated against a dropping peer");
+    assert!(err.to_string().contains("DeadlineExceeded"), "{err}");
+    let aborted = only.aborted();
+    assert!(aborted.len() >= 2, "Authenticate was not retried: {aborted:?}");
+    assert!(aborted.iter().all(|p| p == AUTH), "{aborted:?}");
+}
+
+#[tokio::test]
+async fn dispatched_range_transport_retries_are_bounded() {
+    let flaky = Flaky::new(usize::MAX, Abort::Close, vec![]).await;
+    let mut rpc = Rpc::new(&cfg(&[&flaky.endpoint], 500)).unwrap();
+    rpc.max_dispatched = 3;
+    rpc.reconnect_backoff = FAST;
+    let err = timeout(
+        Duration::from_secs(10),
+        rpc.raw_unary::<_, wire::RangeResponse>(RANGE, &range_request(), &None),
+    )
+    .await
+    .expect("Range retried without bound")
+    .expect_err("dropped Range succeeded");
+    assert!(
+        std::error::Error::source(&*err).is_some(),
+        "expected the last transport error, got {err}"
+    );
+    assert_eq!(flaky.aborted(), [RANGE; 3]);
+    assert_eq!(flaky.connections.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn mutation_lost_after_dispatch_is_not_replayed() {
+    let flaky = Flaky::new(usize::MAX, Abort::Close, vec![]).await;
+    let fallback = Peer::tcp(vec![]).await;
+    let kv = EtcdKv::new(
+        cfg(&[&flaky.endpoint, &fallback.endpoint], 500),
+        Arc::new(StringCodec),
+    )
+    .unwrap();
+    timeout(Duration::from_secs(5), kv.delete("k"))
+        .await
+        .expect("delete hung")
+        .expect_err("lost Delete reported success");
+    timeout(Duration::from_secs(5), kv.compare_put("k", 0, b"v".to_vec()))
+        .await
+        .expect("txn hung")
+        .expect_err("lost Txn reported success");
+    assert_eq!(flaky.aborted(), [DELETE, TXN]);
+    // The fallback peer saw no request at all.
+    fallback.check();
+}
+
+#[tokio::test]
+async fn range_retries_after_connection_drops_with_request_in_flight() {
+    const VALUE: &[u8] = b"\x12\x06\x0a\x01k\x2a\x01v";
+    let flaky = Flaky::new(1, Abort::Close, vec![Exchange::unary(RANGE, KEY, VALUE)]).await;
+    let mut kv = EtcdKv::new(cfg(&[&flaky.endpoint], 500), Arc::new(StringCodec)).unwrap();
+    native(&mut kv).reconnect_backoff = FAST;
+    let value = timeout(LIMIT, kv.get("k"))
+        .await
+        .expect("range hung")
+        .expect("range failed instead of retrying")
+        .expect("missing key");
+    assert_eq!(*value.downcast::<String>().unwrap(), "v");
+    // Attempt 1 reached the aborting connection, attempt 2 a fresh one.
+    assert_eq!(flaky.aborted(), [RANGE]);
+    assert_eq!(flaky.connections.load(Ordering::SeqCst), 2);
+    flaky.check();
+
+    let flaky = Flaky::new(usize::MAX, Abort::Close, vec![]).await;
+    let good = Peer::tcp(vec![Exchange::unary(RANGE, KEY, EMPTY)]).await;
+    let kv = EtcdKv::new(
+        cfg(&[&flaky.endpoint, &good.endpoint], 500),
+        Arc::new(StringCodec),
+    )
+    .unwrap();
+    assert!(timeout(LIMIT, kv.get("k"))
+        .await
+        .expect("failover hung")
+        .expect("failover failed")
+        .is_none());
+    assert_eq!(flaky.aborted(), [RANGE]);
+    good.check();
+}
+
+#[tokio::test]
+async fn watch_reset_before_headers_reconnects_on_fresh_channel() {
+    let flaky = Flaky::new(
+        1,
+        Abort::Reset,
+        vec![Exchange::watch(
+            WATCH_K.to_vec(),
+            vec![watch_response(5, false, vec![event("k", Some(b"ok"), 5)])],
+        )],
+    )
+    .await;
+    let kv = EtcdKv::new(cfg(&[&flaky.endpoint], 500), Arc::new(StringCodec)).unwrap();
+    assert_eq!(read_watch(&kv, "k", 1).await, ["ok"]);
+    // The reset connection stays usable; only discarding the channel reaches connection 2.
+    assert_eq!(flaky.aborted(), [WATCH]);
+    assert!(flaky.connections.load(Ordering::SeqCst) >= 2);
+    flaky.check();
+}
+
+/// Caches a channel whose tower buffer worker is gone, so `ready()` fails on it locally.
+fn poison_cached_channel(rpc: &mut Rpc) {
+    rpc.peers[0].clear_channel();
+    let rpc = &*rpc;
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(rpc.peers[0].channel()).unwrap();
+        })
+        .join()
+        .unwrap();
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn readiness_failure_on_cached_channel_reconnects() {
+    const VALUE: &[u8] = b"\x12\x06\x0a\x01k\x2a\x01v";
+    let peer = Peer::tcp(vec![
+        Exchange::unary(RANGE, KEY, VALUE),
+        Exchange::watch(
+            WATCH_K.to_vec(),
+            vec![watch_response(5, false, vec![event("k", Some(b"ok"), 5)])],
+        ),
+    ])
+    .await;
+    let mut kv = EtcdKv::new(peer.cfg(), Arc::new(StringCodec)).unwrap();
+    native(&mut kv).reconnect_backoff = FAST;
+
+    poison_cached_channel(native(&mut kv));
+    let value = timeout(LIMIT, kv.get("k"))
+        .await
+        .expect("range hung")
+        .expect("readiness failure returned as an etcd response")
+        .expect("missing key");
+    assert_eq!(*value.downcast::<String>().unwrap(), "v");
+
+    poison_cached_channel(native(&mut kv));
+    assert_eq!(read_watch(&kv, "k", 1).await, ["ok"]);
+    peer.check();
 }

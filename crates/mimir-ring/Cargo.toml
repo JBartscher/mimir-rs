@@ -39,6 +39,7 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
+h2 = "0.4"
 regex = { workspace = true }
 xxhash-rust = { workspace = true }
 

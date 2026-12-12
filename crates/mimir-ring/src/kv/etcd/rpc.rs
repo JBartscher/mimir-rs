@@ -35,6 +35,8 @@ fn request<T>(body: T, token: &Token) -> Request<T> {
 /// the snapshot recovered after a watch compaction, must never be capped below what etcd sends.
 const UNARY_MAX_RECV: usize = i32::MAX as usize;
 const WATCH_MAX_RECV: usize = 64 * 1024 * 1024;
+/// client/v3 `defaultUnaryMaxRetries`: attempts of a repeatable unary RPC that was dispatched.
+const UNARY_MAX_DISPATCHED: u32 = 100;
 
 fn grpc(channel: Channel, max_recv: usize) -> Grpc<Channel> {
     Grpc::new(channel)
@@ -58,6 +60,15 @@ pub(super) fn stale_token(s: &Status) -> bool {
             ))
 }
 
+/// Why an attempt on one peer produced no response.
+enum Failure {
+    /// Dial or readiness failed, so nothing was sent; carries the generation of the channel
+    /// to drop when one was acquired.
+    Undispatched(Option<u64>, String),
+    /// The request was handed to the transport; etcd may or may not have received it.
+    Dispatched(u64, Status),
+}
+
 pub(super) struct Rpc {
     pub peers: Vec<Peer>,
     pub current: AtomicUsize,
@@ -65,6 +76,8 @@ pub(super) struct Rpc {
     username: String,
     password: String,
     token: RwLock<Token>,
+    pub max_dispatched: u32,
+    pub reconnect_backoff: BackoffConfig,
 }
 
 impl Rpc {
@@ -76,6 +89,12 @@ impl Rpc {
             username: cfg.username.clone(),
             password: cfg.password.clone(),
             token: RwLock::new(None),
+            max_dispatched: UNARY_MAX_DISPATCHED,
+            reconnect_backoff: BackoffConfig {
+                min_backoff: Duration::from_secs(1),
+                max_backoff: Duration::from_secs(120),
+                max_retries: 0,
+            },
         })
     }
 
@@ -155,15 +174,15 @@ impl Rpc {
                 let idx = (first + offset) % self.peers.len();
                 let peer = &self.peers[idx];
                 let attempt = async {
-                    let chan = peer
+                    let (generation, chan) = peer
                         .channel()
                         .await
-                        .map_err(|e| (false, Status::unavailable(e.to_string())))?;
+                        .map_err(|e| Failure::Undispatched(None, e.to_string()))?;
                     let mut client = grpc(chan, UNARY_MAX_RECV);
                     client
                         .ready()
                         .await
-                        .map_err(|e| (false, Status::unavailable(e.to_string())))?;
+                        .map_err(|e| Failure::Undispatched(Some(generation), e.to_string()))?;
                     client
                         .unary(
                             request(req.clone(), &None),
@@ -172,25 +191,27 @@ impl Rpc {
                         )
                         .await
                         .map(tonic::Response::into_inner)
-                        .map_err(|e| (true, e))
+                        .map_err(|e| Failure::Dispatched(generation, e))
                 };
                 match tokio::time::timeout_at((now + self.dial).min(deadline), attempt).await {
                     Ok(Ok(resp)) => {
                         self.current.store(idx, Ordering::Relaxed);
                         return Ok(resp);
                     }
-                    Ok(Err((false, e))) => {
-                        peer.reset_channel().await;
+                    Ok(Err(Failure::Undispatched(generation, e))) => {
+                        if let Some(generation) = generation {
+                            peer.invalidate_channel(generation);
+                        }
                         tracing::warn!(path = AUTH, err = %e, "etcd connection failed");
                     }
-                    Ok(Err((true, e))) if is_transport_error(&e) => {
-                        peer.reset_channel().await;
+                    Ok(Err(Failure::Dispatched(generation, e))) if is_transport_error(&e) => {
+                        peer.invalidate_channel(generation);
                         tracing::warn!(path = AUTH, err = %e, "etcd transport error");
                     }
-                    Ok(Err((true, e))) if e.code() == Code::Unavailable => {
+                    Ok(Err(Failure::Dispatched(_, e))) if e.code() == Code::Unavailable => {
                         response_error = Some(e);
                     }
-                    Ok(Err((true, e))) => return Err(e.into()),
+                    Ok(Err(Failure::Dispatched(_, e))) => return Err(e.into()),
                     Err(_) => {
                         response_error = Some(*deadline_exceeded());
                     }
@@ -199,7 +220,9 @@ impl Rpc {
             if let Some(e) = response_error {
                 return Err(e.into());
             }
-            // No request was sent: wait for a peer, as WaitForReady does.
+            // Every peer either failed before dispatch (wait for one, as WaitForReady does) or
+            // lost a dispatched Authenticate without a status. Authenticate is repeatable, and the
+            // dial deadline bounds these retries.
             let retry = tokio::time::Instant::now() + Duration::from_millis(25);
             if retry >= deadline {
                 tokio::time::sleep_until(deadline).await;
@@ -228,7 +251,7 @@ impl Rpc {
         result.map_err(|e| KvError::Other(format!("etcd {path}: {e}")))
     }
 
-    async fn raw_unary<Q, A>(
+    pub(super) async fn raw_unary<Q, A>(
         &self,
         path: &'static str,
         body: &Q,
@@ -238,12 +261,9 @@ impl Rpc {
         Q: Message + Default + Clone + 'static,
         A: Message + Default + 'static,
     {
-        let mut backoff = Backoff::new(BackoffConfig {
-            min_backoff: Duration::from_secs(1),
-            max_backoff: Duration::from_secs(120),
-            max_retries: 0,
-        });
+        let mut backoff = Backoff::new(self.reconnect_backoff);
         let repeatable = path == RANGE || path == AUTH;
+        let mut dispatched = 0;
         loop {
             let first = self.current.load(Ordering::Relaxed);
             let mut response_error = None;
@@ -251,7 +271,8 @@ impl Rpc {
                 let idx = (first + offset) % self.peers.len();
                 let peer = &self.peers[idx];
                 let timeout = self.request_timeout();
-                let chan = match tokio::time::timeout(timeout, peer.channel()).await {
+                let (generation, chan) = match tokio::time::timeout(timeout, peer.channel()).await
+                {
                     Ok(Ok(ch)) => ch,
                     Ok(Err(e)) => {
                         tracing::warn!(path, err = %e, "etcd connection failed");
@@ -259,30 +280,39 @@ impl Rpc {
                     }
                     Err(_) => continue,
                 };
+                let deadline = tokio::time::Instant::now() + timeout;
                 let mut client = grpc(chan, UNARY_MAX_RECV);
-                let call = async {
-                    client
-                        .ready()
-                        .await
-                        .map_err(|e| Status::unavailable(e.to_string()))?;
-                    client
-                        .unary(
-                            request(body.clone(), token),
-                            PathAndQuery::from_static(path),
-                            ProstCodec::default(),
-                        )
-                        .await
-                        .map(tonic::Response::into_inner)
-                };
-                match tokio::time::timeout(timeout, call).await {
+                match tokio::time::timeout_at(deadline, client.ready()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        peer.invalidate_channel(generation);
+                        tracing::warn!(path, err = %e, "etcd connection not ready");
+                        continue;
+                    }
+                    Err(_) => {
+                        peer.invalidate_channel(generation);
+                        continue;
+                    }
+                }
+                let call = client.unary(
+                    request(body.clone(), token),
+                    PathAndQuery::from_static(path),
+                    ProstCodec::default(),
+                );
+                match tokio::time::timeout_at(deadline, call).await {
                     Ok(Ok(resp)) => {
                         self.current.store(idx, Ordering::Relaxed);
-                        return Ok(resp);
+                        return Ok(resp.into_inner());
                     }
-                    Ok(Err(e)) if repeatable && is_transport_error(&e) => {
-                        peer.reset_channel().await;
+                    Ok(Err(e)) if is_transport_error(&e) => {
+                        peer.invalidate_channel(generation);
+                        dispatched += 1;
+                        // etcd may have applied a mutation whose response was lost: never replay
+                        // it. Repeatable RPCs retry like client/v3's retry interceptor, bounded.
+                        if !repeatable || dispatched >= self.max_dispatched {
+                            return Err(e.into());
+                        }
                         tracing::warn!(path, err = %e, "etcd transport error");
-                        continue;
                     }
                     Ok(Err(e)) if repeatable && e.code() == Code::Unavailable => {
                         response_error = Some(e)
@@ -300,7 +330,8 @@ impl Rpc {
             if let Some(e) = response_error {
                 return Err(e.into());
             }
-            // No request was sent: match WaitForReady, including for mutating RPCs.
+            // Every peer failed before dispatch, which waits like WaitForReady for any RPC, or
+            // lost a dispatched repeatable RPC without a status, which retries (bounded above).
             backoff.wait().await;
         }
     }
@@ -311,40 +342,44 @@ impl Rpc {
         create: WatchCreateRequest,
         token: &Token,
     ) -> Result<Streaming<WatchResponse>, Box<Status>> {
-        let open = async {
-            let mut client = grpc(
-                self.peers[idx]
-                    .channel()
-                    .await
-                    .map_err(|e| Status::unavailable(e.to_string()))?,
-                WATCH_MAX_RECV,
-            );
-            client
-                .ready()
-                .await
-                .map_err(|e| Status::unavailable(e.to_string()))?;
-            // Keep the send half open for the lifetime of the bidirectional RPC.
-            let outgoing = stream::iter([WatchRequest {
-                create_request: Some(create),
-            }])
-            .chain(stream::pending());
-            client
-                .streaming(
-                    request(outgoing, token),
-                    PathAndQuery::from_static(WATCH),
-                    ProstCodec::default(),
-                )
-                .await
-                .map(tonic::Response::into_inner)
-        };
-        let res = tokio::time::timeout(self.request_timeout(), open)
+        let peer = &self.peers[idx];
+        let timed_out = || Box::new(Status::deadline_exceeded("etcd watch open timed out"));
+        let deadline = tokio::time::Instant::now() + self.request_timeout();
+        let (generation, chan) = tokio::time::timeout_at(deadline, peer.channel())
             .await
-            .map_err(|_| Status::deadline_exceeded("etcd watch open timed out"))?;
-        if let Err(ref e) = res {
-            if is_transport_error(e) {
-                self.peers[idx].reset_channel().await;
+            .map_err(|_| timed_out())?
+            .map_err(|e| Status::unavailable(e.to_string()))?;
+        let mut client = grpc(chan, WATCH_MAX_RECV);
+        match tokio::time::timeout_at(deadline, client.ready()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                peer.invalidate_channel(generation);
+                return Err(Status::unavailable(format!("etcd connection not ready: {e}")).into());
+            }
+            Err(_) => {
+                peer.invalidate_channel(generation);
+                return Err(timed_out());
             }
         }
-        res.map_err(Box::new)
+        // Keep the send half open for the lifetime of the bidirectional RPC.
+        let outgoing = stream::iter([WatchRequest {
+            create_request: Some(create),
+        }])
+        .chain(stream::pending());
+        let open = client.streaming(
+            request(outgoing, token),
+            PathAndQuery::from_static(WATCH),
+            ProstCodec::default(),
+        );
+        match tokio::time::timeout_at(deadline, open).await {
+            Ok(Ok(resp)) => Ok(resp.into_inner()),
+            Ok(Err(e)) => {
+                if is_transport_error(&e) {
+                    peer.invalidate_channel(generation);
+                }
+                Err(e.into())
+            }
+            Err(_) => Err(timed_out()),
+        }
     }
 }

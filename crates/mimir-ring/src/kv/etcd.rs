@@ -23,7 +23,7 @@ use wire::*;
 type Value = Box<dyn Any + Send + Sync>;
 
 enum Backend {
-    Native(Rpc),
+    Native(Box<Rpc>),
     Mock(Arc<MockEtcdKv>),
 }
 
@@ -86,7 +86,7 @@ impl EtcdKv {
             }
         }
         Ok(Self {
-            backend: Backend::Native(rpc),
+            backend: Backend::Native(Box::new(rpc)),
             codec,
             max_retries: cfg.max_retries,
         })
@@ -99,7 +99,7 @@ impl EtcdKv {
             .await
             .map_err(|e| KvError::Other(e.to_string()))?;
         Ok(Self {
-            backend: Backend::Native(rpc),
+            backend: Backend::Native(Box::new(rpc)),
             codec,
             max_retries: cfg.max_retries,
         })

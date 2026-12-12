@@ -3,8 +3,8 @@ use std::{io, path::Path, sync::Arc, time::Duration};
 
 use hyper_util::rt::TokioIo;
 use mimir_config::ingester::EtcdConfig;
+use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::Mutex;
 use tokio_rustls::{rustls, TlsConnector};
 use tonic::transport::{Channel, Endpoint, Uri};
 
@@ -23,7 +23,14 @@ pub(super) struct Peer {
     endpoint: Endpoint,
     target: Target,
     tls: Option<(TlsConnector, rustls::pki_types::ServerName<'static>)>,
-    channel: Mutex<Option<Channel>>,
+    channel: Mutex<ChannelSlot>,
+}
+
+/// The cached channel and the generation it was installed as. Never locked across an await.
+#[derive(Default)]
+struct ChannelSlot {
+    generation: u64,
+    channel: Option<Channel>,
 }
 
 impl Peer {
@@ -139,29 +146,49 @@ impl Peer {
                     endpoint,
                     target,
                     tls,
-                    channel: Mutex::new(None),
+                    channel: Mutex::default(),
                 })
             })
             .collect()
     }
 
     pub fn clear_channel(&mut self) {
-        *self.channel.get_mut() = None;
+        self.channel.get_mut().channel = None;
     }
 
-    pub async fn reset_channel(&self) {
-        *self.channel.lock().await = None;
-    }
-
-    pub async fn channel(&self) -> Result<Channel, tonic::transport::Error> {
-        let mut guard = self.channel.lock().await;
-        if let Some(ch) = guard.as_ref() {
-            return Ok(ch.clone());
+    /// Drops the cached channel only if it is still the one handed out as `generation`, so a
+    /// late failure on an old channel cannot evict its replacement.
+    pub fn invalidate_channel(&self, generation: u64) {
+        let mut slot = self.channel.lock();
+        if slot.generation == generation {
+            slot.channel = None;
         }
+    }
+
+    /// Returns the cached channel with its generation, dialing outside the lock when empty.
+    pub async fn channel(&self) -> Result<(u64, Channel), tonic::transport::Error> {
+        if let Some(cached) = self.cached() {
+            return Ok(cached);
+        }
+        let channel = self.connect().await?;
+        let mut slot = self.channel.lock();
+        if let Some(existing) = &slot.channel {
+            return Ok((slot.generation, existing.clone()));
+        }
+        slot.generation += 1;
+        slot.channel = Some(channel.clone());
+        Ok((slot.generation, channel))
+    }
+
+    fn cached(&self) -> Option<(u64, Channel)> {
+        let slot = self.channel.lock();
+        slot.channel.clone().map(|ch| (slot.generation, ch))
+    }
+
+    async fn connect(&self) -> Result<Channel, tonic::transport::Error> {
         let target = self.target.clone();
         let tls = self.tls.clone();
-        let channel = self
-            .endpoint
+        self.endpoint
             .connect_with_connector(tower::service_fn(move |_: Uri| {
                 let target = target.clone();
                 let tls = tls.clone();
@@ -190,8 +217,6 @@ impl Peer {
                     Ok::<_, io::Error>(TokioIo::new(stream))
                 }
             }))
-            .await?;
-        *guard = Some(channel.clone());
-        Ok(channel)
+            .await
     }
 }
