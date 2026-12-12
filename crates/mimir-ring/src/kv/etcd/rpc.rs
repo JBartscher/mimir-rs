@@ -31,10 +31,15 @@ fn request<T>(body: T, token: &Token) -> Request<T> {
     req
 }
 
-fn grpc(channel: Channel) -> Grpc<Channel> {
+/// client/v3 `defaultMaxCallRecvMsgSize` (`math.MaxInt32`): an unpaged prefix Range, such as
+/// the snapshot recovered after a watch compaction, must never be capped below what etcd sends.
+const UNARY_MAX_RECV: usize = i32::MAX as usize;
+const WATCH_MAX_RECV: usize = 64 * 1024 * 1024;
+
+fn grpc(channel: Channel, max_recv: usize) -> Grpc<Channel> {
     Grpc::new(channel)
         .max_encoding_message_size(2 * 1024 * 1024)
-        .max_decoding_message_size(64 * 1024 * 1024)
+        .max_decoding_message_size(max_recv)
 }
 
 pub(super) fn stale_token(s: &Status) -> bool {
@@ -92,13 +97,11 @@ impl Rpc {
             name: self.username.clone(),
             password: self.password.clone(),
         };
-        let auth = self.raw_unary::<_, AuthenticateResponse>(AUTH, &req, &None);
         let result = if self.dial.is_zero() {
-            auth.await
+            self.raw_unary::<_, AuthenticateResponse>(AUTH, &req, &None)
+                .await
         } else {
-            tokio::time::timeout(self.dial, auth).await.map_err(|_| {
-                Status::deadline_exceeded("etcd authenticate: context deadline exceeded")
-            })?
+            self.authenticate_with_failover(&req).await
         };
         *token = match result {
             Ok(resp) if !resp.token.is_empty() => {
@@ -119,6 +122,79 @@ impl Rpc {
             Err(e) => return Err(e),
         };
         Ok(())
+    }
+
+    /// client/v3 `getToken` runs under a DialTimeout context, but the balancer dials every
+    /// endpoint and picks a ready one. Give each peer its own dial budget, so a peer that stalls
+    /// for the whole timeout cannot starve the healthy peers behind it.
+    async fn authenticate_with_failover(
+        &self,
+        req: &AuthenticateRequest,
+    ) -> Result<AuthenticateResponse, Box<Status>> {
+        let deadline_exceeded =
+            || Box::new(Status::deadline_exceeded("etcd authenticate: context deadline exceeded"));
+        let deadline = tokio::time::Instant::now()
+            + self
+                .dial
+                .saturating_mul(u32::try_from(self.peers.len()).unwrap_or(u32::MAX));
+        loop {
+            let first = self.current.load(Ordering::Relaxed);
+            let mut response_error = None;
+            for offset in 0..self.peers.len() {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    return Err(response_error.map_or_else(deadline_exceeded, Box::new));
+                }
+                let idx = (first + offset) % self.peers.len();
+                let peer = &self.peers[idx];
+                let attempt = async {
+                    let chan = peer
+                        .channel()
+                        .await
+                        .map_err(|e| (false, Status::unavailable(e.to_string())))?;
+                    let mut client = grpc(chan, UNARY_MAX_RECV);
+                    client
+                        .ready()
+                        .await
+                        .map_err(|e| (false, Status::unavailable(e.to_string())))?;
+                    client
+                        .unary(
+                            request(req.clone(), &None),
+                            PathAndQuery::from_static(AUTH),
+                            ProstCodec::default(),
+                        )
+                        .await
+                        .map(tonic::Response::into_inner)
+                        .map_err(|e| (true, e))
+                };
+                match tokio::time::timeout_at((now + self.dial).min(deadline), attempt).await {
+                    Ok(Ok(resp)) => {
+                        self.current.store(idx, Ordering::Relaxed);
+                        return Ok(resp);
+                    }
+                    Ok(Err((false, e))) => {
+                        tracing::warn!(path = AUTH, err = %e, "etcd connection failed");
+                    }
+                    Ok(Err((true, e))) if e.code() == Code::Unavailable => {
+                        response_error = Some(e);
+                    }
+                    Ok(Err((true, e))) => return Err(e.into()),
+                    Err(_) => {
+                        response_error = Some(*deadline_exceeded());
+                    }
+                }
+            }
+            if let Some(e) = response_error {
+                return Err(e.into());
+            }
+            // No request was sent: wait for a peer, as WaitForReady does.
+            let retry = tokio::time::Instant::now() + Duration::from_millis(25);
+            if retry >= deadline {
+                tokio::time::sleep_until(deadline).await;
+                return Err(deadline_exceeded());
+            }
+            tokio::time::sleep_until(retry).await;
+        }
     }
 
     pub async fn unary<Q, A>(&self, path: &'static str, body: &Q) -> Result<A, KvError>
@@ -171,7 +247,7 @@ impl Rpc {
                     }
                     Err(_) => continue,
                 };
-                let mut client = grpc(chan);
+                let mut client = grpc(chan, UNARY_MAX_RECV);
                 let call = async {
                     client
                         .ready()
@@ -224,6 +300,7 @@ impl Rpc {
                     .channel()
                     .await
                     .map_err(|e| Status::unavailable(e.to_string()))?,
+                WATCH_MAX_RECV,
             );
             client
                 .ready()

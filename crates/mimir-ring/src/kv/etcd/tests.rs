@@ -700,3 +700,117 @@ async fn w34_etcd_watch_64mib_cap_and_multi_message_drain() {
     assert_eq!(read_watch(&kv, "k", 2).await, ["v1", "v2"]);
     peer.check();
 }
+
+// Regression: initial authentication shared one dial timeout across serial peer attempts,
+// so a peer 0 that stalled for the whole timeout failed startup before the healthy peer 1
+// was ever tried. client/v3 dials every endpoint through its balancer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn initial_authentication_fails_over_from_stalled_peer() {
+    // Accepts TCP but never speaks HTTP/2.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent_endpoint = format!("http://{}", silent.local_addr().unwrap());
+    let silent_server = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((sock, _)) = silent.accept().await {
+            held.push(sock);
+        }
+    });
+    // Completes the HTTP/2 handshake but never answers Authenticate.
+    let auth_hits = Arc::new(AtomicUsize::new(0));
+    let hits = auth_hits.clone();
+    let stalled_rpc = Peer::with_router(vec![], move |r| {
+        r.route(
+            AUTH,
+            post(move || {
+                hits.fetch_add(1, Ordering::Relaxed);
+                async { std::future::pending::<()>().await }
+            }),
+        )
+    })
+    .await;
+
+    for stalled in [silent_endpoint.clone(), stalled_rpc.endpoint.clone()] {
+        let good = Peer::tcp(vec![
+            Exchange::unary(AUTH, CREDS, TOKEN),
+            Exchange::unary(RANGE, KEY, EMPTY).token("one"),
+            Exchange::unary(RANGE, KEY, EMPTY).token("one"),
+        ])
+        .await;
+        let cfg = EtcdConfig {
+            endpoints: vec![stalled.clone(), good.endpoint.clone()],
+            dial_timeout: GoDuration::from_millis(300),
+            ..good.auth_cfg()
+        };
+        let kv = timeout(
+            Duration::from_secs(5),
+            EtcdKv::connect(cfg, Arc::new(StringCodec)),
+        )
+        .await
+        .expect("startup hung")
+        .unwrap_or_else(|e| panic!("stalled peer {stalled} blocked failover: {e}"));
+        for _ in 0..2 {
+            assert!(timeout(Duration::from_secs(5), kv.get("k"))
+                .await
+                .unwrap()
+                .unwrap()
+                .is_none());
+        }
+        good.check();
+    }
+    assert_eq!(auth_hits.load(Ordering::Relaxed), 1);
+    silent_server.abort();
+}
+
+fn large_range_response() -> (wire::RangeResponse, usize) {
+    const SIZE: usize = 65 * 1024 * 1024;
+    let resp = wire::RangeResponse {
+        header: Some(wire::ResponseHeader { revision: 7 }),
+        kvs: vec![wire::KeyValue {
+            key: b"k".to_vec(),
+            value: vec![b'x'; SIZE],
+            mod_revision: 6,
+            version: 1,
+        }],
+    };
+    (resp, SIZE)
+}
+
+// Regression: a 64 MiB receive cap on unary RPCs rejected large unpaged Range responses,
+// wedging prefix-watch recovery after compaction on the same revision forever. client/v3
+// receives up to math.MaxInt32 bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn range_and_compacted_watch_recovery_accept_responses_over_64mib() {
+    let (range, size) = large_range_response();
+    let range = Bytes::from(range.encode_to_vec());
+    assert!(range.len() > 64 * 1024 * 1024);
+    let compacted = wire::WatchResponse {
+        header: Some(wire::ResponseHeader { revision: 7 }),
+        canceled: true,
+        compact_revision: 5,
+        cancel_reason: "mvcc: required revision has been compacted".into(),
+        ..Default::default()
+    };
+    let large_range = || Exchange {
+        path: RANGE,
+        request: Bytes::from_static(KEY),
+        token: None,
+        reply: Ok(vec![range.clone()]),
+    };
+    let peer = Peer::tcp(vec![
+        large_range(),
+        Exchange::watch(WATCH_K.to_vec(), vec![compacted]),
+        large_range(),
+    ])
+    .await;
+    let kv = EtcdKv::new(peer.cfg(), Arc::new(StringCodec)).unwrap();
+    let value = timeout(LIMIT, kv.get("k"))
+        .await
+        .expect("range hung")
+        .expect("large range rejected")
+        .expect("missing key");
+    assert_eq!(value.downcast::<String>().unwrap().len(), size);
+    let recovered = read_watch(&kv, "k", 1).await;
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].len(), size);
+    peer.check();
+}
