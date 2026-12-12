@@ -118,8 +118,13 @@ impl HttpProxyBackend {
         let mut builder = self.client.request(orig.method().clone(), url);
 
         let mut headers = HeaderMap::new();
+        let connection_tokens = connection_header_tokens(orig.headers());
         for (name, value) in orig.headers() {
-            if name == ACCEPT_ENCODING || name == AUTHORIZATION {
+            if name == ACCEPT_ENCODING
+                || name == AUTHORIZATION
+                || is_hop_by_hop_or_host(name)
+                || connection_tokens.iter().any(|t| t == name.as_str())
+            {
                 continue;
             }
             headers.append(name.clone(), value.clone());
@@ -151,12 +156,11 @@ impl HttpProxyBackend {
 
         let client_user_pass = basic_auth(orig.headers());
         let raw_endpoint_user = self.endpoint.username();
-        let endpoint_user = if raw_endpoint_user == REQUEST_HEADER_X_SCOPE_ORGID_USERNAME {
+        let endpoint_user: Vec<u8> = if raw_endpoint_user == REQUEST_HEADER_X_SCOPE_ORGID_USERNAME {
             orig.headers()
                 .get("x-scope-orgid")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_string()
+                .map(|v| v.as_bytes().to_vec())
+                .unwrap_or_default()
         } else {
             percent_decode(raw_endpoint_user)
         };
@@ -166,15 +170,15 @@ impl HttpProxyBackend {
         {
             Some(encode_basic_auth(
                 &endpoint_user,
-                endpoint_pass.as_deref().unwrap_or(""),
+                endpoint_pass.as_deref().unwrap_or(&[]),
             ))
         } else if !endpoint_user.is_empty() {
             Some(encode_basic_auth(
                 &endpoint_user,
                 client_user_pass
                     .as_ref()
-                    .map(|(_, p)| p.as_str())
-                    .unwrap_or(""),
+                    .map(|(_, p)| p.as_slice())
+                    .unwrap_or(&[]),
             ))
         } else {
             client_user_pass
@@ -258,6 +262,8 @@ impl ProxyBackend for HttpProxyBackend {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = BackendResponse> + Send + '_>> {
         Box::pin(async move {
             let request = self.create_backend_request(&req);
+            let method = request.method().clone();
+            let display_url = go_display_url(request.url());
             let start = Instant::now();
             let result = self.client.execute(request).await;
             let elapsed = start.elapsed();
@@ -265,6 +271,20 @@ impl ProxyBackend for HttpProxyBackend {
                 Ok(response) => {
                     let status = response.status().as_u16();
                     let headers = response.headers().clone();
+                    if let Some(location) = redirect_location(status, &headers, req.body().len()) {
+                        return BackendResponse {
+                            elapsed,
+                            status: 0,
+                            body: Bytes::new(),
+                            content_type: String::new(),
+                            headers: HeaderMap::new(),
+                            error: Some(format!(
+                                "executing backend request: {} {:?}: the query-tee proxy does not follow redirects",
+                                go_url_error_op(method.as_str()),
+                                location
+                            )),
+                        };
+                    }
                     let content_type = headers
                         .get(http::header::CONTENT_TYPE)
                         .and_then(|v| v.to_str().ok())
@@ -285,7 +305,10 @@ impl ProxyBackend for HttpProxyBackend {
                             body: Bytes::new(),
                             content_type: String::new(),
                             headers,
-                            error: Some(format!("reading backend response: {e}")),
+                            error: Some(format!(
+                                "reading backend response: {}",
+                                go_transport_error(&e)
+                            )),
                         },
                     }
                 }
@@ -295,7 +318,12 @@ impl ProxyBackend for HttpProxyBackend {
                     body: Bytes::new(),
                     content_type: String::new(),
                     headers: HeaderMap::new(),
-                    error: Some(format!("executing backend request: {e}")),
+                    error: Some(format!(
+                        "executing backend request: {} {:?}: {}",
+                        go_url_error_op(method.as_str()),
+                        display_url,
+                        go_transport_error(&e)
+                    )),
                 },
             }
         })
@@ -313,36 +341,34 @@ fn parse_go_duration_or_zero(s: &str) -> Duration {
         .unwrap_or(DEFAULT_MIN_DATA_QUERIED_AGE)
 }
 
-fn basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
-    let value = headers.get(AUTHORIZATION)?.to_str().ok()?;
-    let encoded = value
-        .strip_prefix("Basic ")
-        .or_else(|| value.strip_prefix("basic "))?;
-    let decoded = base64_decode(encoded)?;
-    let (user, pass) = decoded.split_once(':')?;
-    Some((user.to_string(), pass.to_string()))
+fn basic_auth(headers: &HeaderMap) -> Option<(Vec<u8>, Vec<u8>)> {
+    use base64::Engine as _;
+    const PREFIX: &[u8] = b"Basic ";
+    let value = headers.get(AUTHORIZATION)?.as_bytes();
+    if value.len() < PREFIX.len() || !value[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(&value[PREFIX.len()..])
+        .ok()?;
+    let at = decoded.iter().position(|b| *b == b':')?;
+    Some((decoded[..at].to_vec(), decoded[at + 1..].to_vec()))
 }
 
-fn encode_basic_auth(user: &str, pass: &str) -> String {
+fn encode_basic_auth(user: &[u8], pass: &[u8]) -> String {
     use base64::Engine as _;
+    let mut raw = Vec::with_capacity(user.len() + pass.len() + 1);
+    raw.extend_from_slice(user);
+    raw.push(b':');
+    raw.extend_from_slice(pass);
     format!(
         "Basic {}",
-        base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"))
+        base64::engine::general_purpose::STANDARD.encode(raw)
     )
 }
 
-fn base64_decode(value: &str) -> Option<String> {
-    use base64::Engine as _;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(value)
-        .ok()?;
-    String::from_utf8(bytes).ok()
-}
-
-fn percent_decode(value: &str) -> String {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8_lossy()
-        .into_owned()
+fn percent_decode(value: &str) -> Vec<u8> {
+    percent_encoding::percent_decode_str(value).collect()
 }
 
 fn join_url_path(base: &str, request_path: &str) -> String {
@@ -356,11 +382,124 @@ fn join_url_path(base: &str, request_path: &str) -> String {
             other => parts.push(other),
         }
     }
-    let joined = format!("/{}", parts.join("/"));
-    if request_path.ends_with('/') && joined != "/" {
-        format!("{joined}/")
+    format!("/{}", parts.join("/"))
+}
+
+pub fn is_hop_by_hop_or_host(name: &HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "host"
+            | "content-length"
+            | "connection"
+            | "proxy-connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+    )
+}
+
+pub fn connection_header_tokens(headers: &HeaderMap) -> Vec<String> {
+    headers
+        .get_all(http::header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+fn redirect_location(status: u16, headers: &HeaderMap, body_len: usize) -> Option<String> {
+    let follows = match status {
+        301..=303 => true,
+        307 | 308 => body_len == 0,
+        _ => false,
+    };
+    if !follows {
+        return None;
+    }
+    let location = headers.get(http::header::LOCATION)?.to_str().ok()?;
+    if location.is_empty() {
+        None
     } else {
-        joined
+        Some(location.to_string())
+    }
+}
+
+fn go_url_error_op(method: &str) -> String {
+    if method.is_empty() {
+        return "Get".to_string();
+    }
+    let mut chars = method.chars();
+    let first = chars.next().unwrap_or('G');
+    format!("{first}{}", chars.as_str().to_ascii_lowercase())
+}
+
+fn go_display_url(url: &Url) -> String {
+    let mut url = url.clone();
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.to_string()
+}
+
+fn go_transport_error(err: &reqwest::Error) -> String {
+    if err.is_timeout() {
+        return "context deadline exceeded".to_string();
+    }
+    let mut chain: Vec<String> = Vec::new();
+    let mut refused = false;
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = source {
+        if let Some(io) = e.downcast_ref::<std::io::Error>() {
+            if io.kind() == std::io::ErrorKind::ConnectionRefused {
+                refused = true;
+            }
+        }
+        chain.push(e.to_string());
+        source = e.source();
+    }
+    let host_port = err
+        .url()
+        .map(|u| {
+            format!(
+                "{}:{}",
+                u.host_str().unwrap_or(""),
+                u.port_or_known_default().unwrap_or(0)
+            )
+        })
+        .unwrap_or_default();
+    if refused {
+        return format!("dial tcp {host_port}: connect: connection refused");
+    }
+    if chain.iter().any(|c| c.contains("dns error")) {
+        let host = err.url().and_then(|u| u.host_str()).unwrap_or("");
+        return format!("dial tcp: lookup {host}: no such host");
+    }
+    if err.is_connect() {
+        return format!(
+            "dial tcp {host_port}: {}",
+            chain.last().cloned().unwrap_or_default()
+        );
+    }
+    chain.last().cloned().unwrap_or_else(|| err.to_string())
+}
+
+pub fn go_hostname(raw: &str) -> String {
+    let rest = raw.split_once("://").map_or(raw, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if let Some(inner) = host_port.strip_prefix('[') {
+        return inner.split(']').next().unwrap_or("").to_string();
+    }
+    match host_port.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') && port.bytes().all(|b| b.is_ascii_digit()) => {
+            host.to_string()
+        }
+        _ => host_port.to_string(),
     }
 }
 

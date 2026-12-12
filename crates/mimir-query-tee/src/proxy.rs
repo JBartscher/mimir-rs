@@ -92,7 +92,7 @@ impl Proxy {
             }
             let endpoint =
                 Url::parse(part).map_err(|e| format!("invalid backend endpoint {part}: {e}"))?;
-            let name = endpoint.host_str().unwrap_or("").to_string();
+            let name = crate::backend::go_hostname(part);
             let mut preferred = name == cfg.preferred_backend;
             if let Ok(preferred_idx) = cfg.preferred_backend.parse::<usize>() {
                 preferred = preferred_idx == idx;
