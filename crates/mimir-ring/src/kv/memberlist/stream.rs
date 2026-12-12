@@ -276,7 +276,7 @@ pub(super) async fn read_stream_header_with_metrics<R: AsyncRead + Unpin + Send>
 
 pub(super) async fn read_push_pull_from_stream<R: AsyncRead + Unpin + Send>(
     reader: &mut R,
-) -> Result<(bool, Vec<PushNodeState>, Vec<u8>), String> {
+) -> Result<(bool, Vec<PushNodeState>, bytes::Bytes), String> {
     let hdr_bytes = read_msgpack_map_bytes(reader).await?;
     let mut cumulative_bytes = hdr_bytes.len();
     let hdr = parse_push_pull_header_only(&hdr_bytes)?;
@@ -301,17 +301,46 @@ pub(super) async fn read_push_pull_from_stream<R: AsyncRead + Unpin + Send>(
         let ns = parse_push_node_state_only(&node_bytes)?;
         nodes.push(ns);
     }
-    if hdr.user_state_len > MAX_PUSH_STATE_BYTES.saturating_sub(cumulative_bytes) {
-        return Err(format!(
-            "user state length {} exceeds limit",
-            hdr.user_state_len
-        ));
-    }
-    let mut user_buf = Vec::new();
-    read_exact_bounded_append(reader, &mut user_buf, hdr.user_state_len)
-        .await
+    let user_buf = read_plain_user_state(reader, hdr.user_state_len).await
         .map_err(|e| format!("read user state: {e}"))?;
     Ok((hdr.join, nodes, user_buf))
+}
+
+/// The delegate needs a complete snapshot after the peer and protocol checks. Spool large
+/// transfers without allocating the declared length or applying a partial transfer.
+async fn read_plain_user_state<R: AsyncRead + Unpin + Send>(reader: &mut R, len: usize) -> io::Result<bytes::Bytes> {
+    const IN_MEMORY_BYTES: usize = 8 << 20;
+    if len <= IN_MEMORY_BYTES {
+        let mut buf = Vec::new();
+        read_exact_bounded_append(reader, &mut buf, len).await?;
+        return Ok(buf.into());
+    }
+
+    // Bound disk staging across all concurrent transfers, not just individual reads.
+    // Charge in MiB and keep the reservation until the delegate releases the snapshot.
+    static SPOOL_MIB: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4096);
+    let reservation = u32::try_from(len.div_ceil(1 << 20)).ok()
+        .and_then(|n| SPOOL_MIB.try_acquire_many(n).ok())
+        .ok_or_else(|| io::Error::other("memberlist snapshot staging budget exhausted"))?;
+    let file = tokio::task::spawn_blocking(tempfile::tempfile).await??;
+    let mut file = tokio::fs::File::from_std(file);
+    let copied = tokio::io::copy(&mut reader.take(len as u64), &mut file).await?;
+    if copied != len as u64 {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short user state"));
+    }
+    tokio::io::AsyncWriteExt::flush(&mut file).await?;
+    let file = file.into_std().await;
+    // SAFETY: the tempfile is private and unnamed. All writes completed, and this is its
+    // only handle; it is dropped here and cannot truncate or modify the mapped contents.
+    let snapshot = unsafe { memmap2::Mmap::map(&file)? };
+    struct StagedSnapshot {
+        map: memmap2::Mmap,
+        _reservation: tokio::sync::SemaphorePermit<'static>,
+    }
+    impl AsRef<[u8]> for StagedSnapshot {
+        fn as_ref(&self) -> &[u8] { &self.map }
+    }
+    Ok(bytes::Bytes::from_owner(StagedSnapshot { map: snapshot, _reservation: reservation }))
 }
 
 pub(super) async fn read_user_msg_from_stream<R: AsyncRead + Unpin + Send>(
@@ -351,10 +380,8 @@ fn parse_push_pull_header_only(bytes: &[u8]) -> Result<PushPullHeader, String> {
             }
             "UserStateLen" => {
                 let raw = read_sync_u64(bytes, &mut pos)?;
-                if raw > MAX_PUSH_STATE_BYTES as u64 {
-                    return Err(format!("user state length {raw} exceeds limit"));
-                }
-                hdr.user_state_len = raw as usize;
+                hdr.user_state_len = isize::try_from(raw)
+                    .map_err(|_| "user state length overflow".to_string())? as usize;
             }
             "Join" => hdr.join = read_sync_bool(bytes, &mut pos)?,
             _ => skip_sync_val(bytes, &mut pos)?,
@@ -677,7 +704,7 @@ pub async fn decrypt_remote_state_for_test<R: AsyncRead + Unpin + Send>(
 pub async fn read_push_pull_from_stream_for_test<R: AsyncRead + Unpin + Send>(
     reader: &mut R,
 ) -> Result<(bool, Vec<PushNodeState>, Vec<u8>), String> {
-    read_push_pull_from_stream(reader).await
+    read_push_pull_from_stream(reader).await.map(|(join, nodes, data)| (join, nodes, data.to_vec()))
 }
 
 #[doc(hidden)]
@@ -995,6 +1022,31 @@ mod tests {
         let mut out_arr = Vec::new();
         let err_arr = read_mp_item(&mut cursor_arr, &mut out_arr, 0).await.unwrap_err();
         assert_eq!(err_arr.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn plaintext_push_pull_accepts_large_aggregate_snapshot() {
+        use mimir_proto::memberlistpb::KeyValuePair;
+        use prost::Message as _;
+        use super::super::wire::{decode_push_pull, encode_push_pull};
+
+        let mut snapshot = Vec::new();
+        let value = bytes::Bytes::from(vec![b'v'; 64 * 1024]);
+        for i in 0..321 {
+            let pair = KeyValuePair {
+                key: format!("ring/{i}"), value: value.clone(), codec: "string".into(),
+                ..Default::default()
+            };
+            snapshot.extend_from_slice(&(pair.encoded_len() as u32).to_be_bytes());
+            pair.encode(&mut snapshot).unwrap();
+        }
+        assert!(snapshot.len() > MAX_PUSH_STATE_BYTES);
+        let frame = encode_push_pull(&[], &snapshot, true);
+        let body = &frame[1..];
+        assert_eq!(decode_push_pull(body).unwrap().2, snapshot.as_slice());
+        let (join, nodes, received) = read_push_pull_from_stream(&mut io::Cursor::new(body)).await.unwrap();
+        assert!(join && nodes.is_empty());
+        assert_eq!(received.as_ref(), snapshot.as_slice());
     }
 
     #[tokio::test]

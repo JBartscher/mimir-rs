@@ -17,6 +17,7 @@ hickory-resolver = { workspace = true }
 hyper-util = { version = "0.1", features = ["tokio"] }
 libc = { workspace = true }
 md-5 = { workspace = true }
+memmap2 = { workspace = true }
 parking_lot = { workspace = true }
 prometheus = { workspace = true }
 prost = { workspace = true }
@@ -27,6 +28,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 snap = { workspace = true }
 socket2 = { version = "0.5", features = ["all"] }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-rustls = { workspace = true }
@@ -38,7 +40,6 @@ tracing = { workspace = true }
 [dev-dependencies]
 criterion = { workspace = true }
 regex = { workspace = true }
-tempfile = { workspace = true }
 xxhash-rust = { workspace = true }
 
 [[bench]]

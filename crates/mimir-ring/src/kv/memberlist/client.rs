@@ -1789,7 +1789,7 @@ impl MemberlistKv {
                     return;
                 }
                 let res = match body_opt {
-                    Some(in_mem) => decode_push_pull(&in_mem).map(|(j, n, s)| (j, n, s.to_vec())),
+                    Some(in_mem) => decode_push_pull(&in_mem).map(|(j, n, s)| (j, n, Bytes::copy_from_slice(s))),
                     None => read_push_pull_from_stream(&mut reader).await,
                 };
                 match res {
@@ -1964,7 +1964,7 @@ impl MemberlistKv {
                 MessageType::PushPull => {
                     let (_j, remote_nodes, user_state) = match body_opt {
                         Some(b) => decode_push_pull(&b)
-                            .map(|(j, n, s)| (j, n, s.to_vec()))
+                            .map(|(j, n, s)| (j, n, Bytes::copy_from_slice(s)))
                             .map_err(KvError::Other)?,
                         None => read_push_pull_from_stream(&mut reader)
                             .await
