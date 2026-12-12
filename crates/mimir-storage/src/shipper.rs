@@ -114,7 +114,11 @@ impl ModelTime {
 impl Serialize for ModelTime {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let secs = (self.0 as f64) / 1000.0;
-        serializer.serialize_f64(secs)
+        if secs.fract() == 0.0 {
+            serializer.serialize_i64(secs as i64)
+        } else {
+            serializer.serialize_f64(secs)
+        }
     }
 }
 
@@ -1429,11 +1433,11 @@ mod tests {
 
         let meta = ShipperMeta {
             version: SHIPPER_META_VERSION_1,
-            shipped: BTreeMap::from([(id, ModelTime::from_millis(1250))]),
+            shipped: BTreeMap::from([(id, ModelTime::from_millis(1000))]),
         };
         write_shipper_meta_file(dir.path(), &meta).unwrap();
         let text = fs::read_to_string(dir.path().join(SHIPPER_META_FILENAME)).unwrap();
-        assert_eq!(text, format!("{{\n\t\"version\": 1,\n\t\"shipped\": {{\n\t\t\"{id}\": 1.25\n\t}}\n}}\n"));
+        assert_eq!(text, format!("{{\n\t\"version\": 1,\n\t\"shipped\": {{\n\t\t\"{id}\": 1\n\t}}\n}}\n"));
     }
 
     #[test]
