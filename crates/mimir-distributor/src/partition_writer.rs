@@ -8,7 +8,6 @@ use std::sync::Arc;
 use mimir_storage::ingest::{PartitionWriteRequest, ProduceContext, Writer};
 
 use crate::distributor::{PartitionWriteRequestOwned, PartitionWriter};
-use crate::errors::wrap_partitions_push_error;
 use mimir_ring::ring::replication_set_tracker::BoxDynError;
 
 pub struct KafkaPartitionWriter {
@@ -51,13 +50,7 @@ impl KafkaPartitionWriter {
                 &partition_requests,
             )
             .await
-            .map_err(|err| {
-                let too_large = matches!(
-                    err,
-                    mimir_storage::ingest::WriterError::WriteRequestDataItemTooLarge
-                );
-                Arc::new(wrap_partitions_push_error(err, too_large)) as BoxDynError
-            })
+            .map_err(|err| Arc::new(err) as BoxDynError)
     }
 }
 

@@ -2049,9 +2049,13 @@ impl Distributor {
         let batch_ring = ring
             .active_partition_batch_ring(user_id, shard_size)
             .map_err(|err| self.handle_push_error(&MessageError(err)))?;
-        let partition_keys = batch_ring
-            .get_keys_by_partition(None, keys)
-            .map_err(|err| self.handle_push_error(&MessageError(err.to_string())))?;
+        let partition_keys = batch_ring.get_keys_by_partition(None, keys).map_err(|err| {
+            let wrapped = crate::errors::wrap_push_error(
+                "send data to partitions",
+                Arc::new(MessageError(err.to_string())),
+            );
+            self.handle_push_error(wrapped.as_ref())
+        })?;
         let requests = partition_keys
             .into_iter()
             .map(|pk| PartitionWriteRequestOwned {
@@ -2064,7 +2068,10 @@ impl Distributor {
             .write_partitions(&topic, user_id, requests)
             .await
             .map_err(|err| {
-                let wrapped = crate::errors::wrap_push_error("send data to partitions", err);
+                let err = crate::errors::wrap_partitions_push_error_arc(err);
+                let err = wrap_deadline_exceeded_push_error(Box::new(err));
+                let wrapped =
+                    crate::errors::wrap_push_error("send data to partitions", Arc::from(err));
                 self.handle_push_error(wrapped.as_ref())
             })
     }
