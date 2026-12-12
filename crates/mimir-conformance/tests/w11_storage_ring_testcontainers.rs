@@ -606,17 +606,42 @@ fn test_w11_p0_1_memberlist_expired_tombstone_left_and_partition_deleted_merge()
         };
         kv_b.notify_msg(&pr_pkt.encode_to_vec());
 
-        let ring_after = tokio::time::timeout(Duration::from_secs(2), ring_rx.recv())
-            .await?
-            .context("ring update")?;
-        ensure!(ring_after.is_empty(), "expected ing-left removed, got {ring_after:?}");
-
-        let pr_after = tokio::time::timeout(Duration::from_secs(2), pr_rx.recv())
-            .await?
-            .context("pr update")?;
+        // dskit mergeValueForKey: the expired tombstone replaces the ACTIVE entry in the stored
+        // value and RemoveTombstones then drops it, but the change is empty after tombstone
+        // removal, so it returns version 0 and NotifyMsg does not notify watchers. The local
+        // value is still updated in place, so Get observes the removal.
+        let dl = Instant::now() + Duration::from_secs(2);
+        loop {
+            let ring_now = get_typed::<Desc>(ring_client_b.as_ref(), "ring")
+                .await?
+                .context("ring missing")?;
+            let pr_now =
+                get_typed::<PartitionRingDesc>(pr_client_b.as_ref(), "ingester-partitions")
+                    .await?
+                    .context("partition ring missing")?;
+            if ring_now.ingesters.is_empty()
+                && pr_now.partitions.is_empty()
+                && pr_now.owners.is_empty()
+            {
+                break;
+            }
+            ensure!(
+                Instant::now() < dl,
+                "expected ing-left, partition 7 and owner-7 removed, got ring {:?} partitions {:?} owners {:?}",
+                ring_now.ingesters.keys().collect::<Vec<_>>(),
+                pr_now.partitions.keys().collect::<Vec<_>>(),
+                pr_now.owners.keys().collect::<Vec<_>>()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
         ensure!(
-            pr_after.0.is_empty() && pr_after.1.is_empty(),
-            "expected partition 7 & owner-7 removed, got {pr_after:?}"
+            ring_rx.try_recv().is_err(),
+            "expired LEFT merge must not notify ring watchers (dskit returns version 0)"
+        );
+        ensure!(
+            pr_rx.try_recv().is_err(),
+            "expired PARTITION_DELETED merge must not notify partition watchers (dskit returns version 0)"
         );
 
         wctx.cancel();
