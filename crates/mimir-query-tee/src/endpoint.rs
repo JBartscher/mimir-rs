@@ -14,6 +14,7 @@ use crate::comparator::ModelTime;
 use crate::config::{
     ComparisonResult, ProxyMetrics, RequestTransformer, ResponsesComparator, Route,
 };
+use crate::logging::PrefixLogger;
 
 pub trait QueryRequestDecoder: Send + Sync {
     fn decode_min_time(&self, req: &Request<Bytes>) -> Option<ModelTime>;
@@ -105,6 +106,32 @@ fn extract_range_ms(query: &str) -> i64 {
         i += 1;
     }
     0
+}
+
+fn request_form_post_first(req: &Request<Bytes>) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let is_form = req
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .map(str::trim)
+                .is_some_and(|v| v.eq_ignore_ascii_case("application/x-www-form-urlencoded"))
+        });
+    let has_body_method = matches!(req.method().as_str(), "POST" | "PUT" | "PATCH");
+    if is_form && has_body_method && !req.body().is_empty() {
+        for (k, v) in url::form_urlencoded::parse(req.body()) {
+            out.push((k.into_owned(), v.into_owned()));
+        }
+    }
+    if let Some(query) = req.uri().query() {
+        for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+            out.push((k.into_owned(), v.into_owned()));
+        }
+    }
+    out
 }
 
 fn request_form(req: &Request<Bytes>) -> Vec<(String, String)> {
@@ -231,12 +258,16 @@ impl ProxyEndpoint {
             return http_error(StatusCode::BAD_REQUEST, "no backends selected for request");
         }
 
-        let evaluation_time = Utc::now();
-        let tagged = self
-            .execute_backend_requests(&req, &backends, evaluation_time)
-            .await;
+        let method = req.method().as_str().to_string();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaggedResponse>();
+        let detached = self.clone();
+        tokio::spawn(async move {
+            detached.execute_backend_requests(req, backends, tx).await;
+        });
+
         let downstream = self
-            .wait_backend_response_for_downstream(&tagged)
+            .wait_backend_response_for_downstream_channel(&mut rx)
+            .await
             .unwrap_or_else(|| TaggedResponse {
                 backend_index: 0,
                 response: BackendResponse {
@@ -258,31 +289,21 @@ impl ProxyEndpoint {
         let mut result = if let Some(err) = &downstream.error {
             http_error(StatusCode::INTERNAL_SERVER_ERROR, err)
         } else {
-            let mut headers = HeaderMap::new();
-            if !downstream.content_type.is_empty() {
-                if let Ok(value) = http::HeaderValue::from_str(&downstream.content_type) {
-                    headers.insert(CONTENT_TYPE, value);
-                }
-            }
             ResponseParts {
                 status: StatusCode::from_u16(downstream.status)
                     .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                headers,
+                headers: HeaderMap::new(),
                 body: downstream.body.clone(),
             }
         };
 
         self.metrics
             .responses_total
-            .with_label_values(&[&backend_name, req.method().as_str(), &self.route.route_name])
+            .with_label_values(&[&backend_name, &method, &self.route.route_name])
             .inc();
 
-        if let Some(comparator) = &self.comparator {
-            self.compare_responses(comparator, &tagged, evaluation_time)
-                .await;
-        }
-        result.headers.remove(CONTENT_TYPE);
-        if !downstream.content_type.is_empty() {
+        if downstream.error.is_none() {
+            result.headers.remove(CONTENT_TYPE);
             if let Ok(value) = http::HeaderValue::from_str(&downstream.content_type) {
                 result.headers.insert(CONTENT_TYPE, value);
             }
@@ -346,17 +367,21 @@ impl ProxyEndpoint {
         Ok(selected)
     }
 
+    fn is_downstream_candidate(&self, tagged: &TaggedResponse) -> bool {
+        let preferred = self
+            .backends
+            .get(tagged.backend_index)
+            .is_some_and(|b| b.preferred());
+        preferred || (self.preferred_backend.is_none() && tagged.response.succeeded())
+    }
+
     fn wait_backend_response_for_downstream(
         &self,
         responses: &[TaggedResponse],
     ) -> Option<TaggedResponse> {
         let mut first: Option<TaggedResponse> = None;
         for tagged in responses {
-            let preferred = self
-                .backends
-                .get(tagged.backend_index)
-                .is_some_and(|b| b.preferred());
-            if preferred || (self.preferred_backend.is_none() && tagged.response.succeeded()) {
+            if self.is_downstream_candidate(tagged) {
                 return Some(tagged.clone());
             }
             if first.is_none() {
@@ -366,26 +391,49 @@ impl ProxyEndpoint {
         first
     }
 
+    async fn wait_backend_response_for_downstream_channel(
+        &self,
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<TaggedResponse>,
+    ) -> Option<TaggedResponse> {
+        let mut first: Option<TaggedResponse> = None;
+        while let Some(tagged) = rx.recv().await {
+            if self.is_downstream_candidate(&tagged) {
+                return Some(tagged);
+            }
+            if first.is_none() {
+                first = Some(tagged);
+            }
+        }
+        first
+    }
+
     async fn execute_backend_requests(
         &self,
-        req: &Request<Bytes>,
-        backends: &[SharedBackend],
-        _evaluation_time: DateTime<Utc>,
-    ) -> Vec<TaggedResponse> {
+        req: Request<Bytes>,
+        backends: Vec<SharedBackend>,
+        tx: tokio::sync::mpsc::UnboundedSender<TaggedResponse>,
+    ) {
+        let evaluation_time = Utc::now();
+        let incoming_tags =
+            request_log_tags(&req, &self.route.route_name, "Incoming proxied request");
+        let logger: std::sync::Arc<dyn Logger> =
+            std::sync::Arc::new(PrefixLogger::new(self.logger.clone(), incoming_tags));
+        logger.log(LogLevel::Debug, &[("msg", "Received request")]);
+
         let mut transformed_req = req.clone();
         let mut body = req.body().clone();
         for transform in &self.route.request_transformers {
-            match transform(transformed_req, body.to_vec(), self.logger.as_ref()) {
+            match transform(transformed_req, body.to_vec(), logger.as_ref()) {
                 Ok((new_req, new_body)) => {
                     transformed_req = new_req;
                     body = Bytes::from(new_body);
                 }
                 Err(err) => {
-                    self.logger.log(
+                    logger.log(
                         LogLevel::Error,
                         &[("msg", "Transforming request failed"), ("err", &err)],
                     );
-                    return vec![TaggedResponse {
+                    let _ = tx.send(TaggedResponse {
                         backend_index: 0,
                         response: BackendResponse {
                             elapsed: Duration::ZERO,
@@ -395,13 +443,15 @@ impl ProxyEndpoint {
                             headers: HeaderMap::new(),
                             error: Some(err),
                         },
-                    }];
+                    });
+                    return;
                 }
             }
         }
 
         let mut set = tokio::task::JoinSet::new();
-        for (index_in_backends, backend) in backends.iter().cloned().enumerate() {
+        let backend_count = backends.len();
+        for (index_in_backends, backend) in backends.into_iter().enumerate() {
             let mut backend_req = match Request::builder()
                 .method(transformed_req.method().clone())
                 .uri(transformed_req.uri().clone())
@@ -416,43 +466,88 @@ impl ProxyEndpoint {
                 .iter()
                 .position(|candidate| std::sync::Arc::ptr_eq(candidate, &backend))
                 .unwrap_or(index_in_backends);
+            let mut tags = request_log_tags(
+                &backend_req,
+                &self.route.route_name,
+                "Outgoing proxied request",
+            );
+            tags.push(("backend".to_string(), backend.name().to_string()));
+            let backend_logger = PrefixLogger::new(self.logger.clone(), tags);
+            let metrics = self.metrics.clone();
+            let route_name = self.route.route_name.clone();
+            let method = backend_req.method().as_str().to_string();
+            let tx = tx.clone();
             set.spawn(async move {
                 let response = backend.forward_request(backend_req).await;
-                TaggedResponse {
-                    backend_index,
-                    response,
+                let level = if response.succeeded() {
+                    LogLevel::Debug
+                } else {
+                    LogLevel::Warn
+                };
+                let status = response.status.to_string();
+                let elapsed = mimir_config::format_go_duration(
+                    i64::try_from(response.elapsed.as_nanos()).unwrap_or(i64::MAX),
+                );
+                match &response.error {
+                    Some(err) => backend_logger.log(
+                        level,
+                        &[
+                            ("err", err),
+                            ("msg", "Backend response"),
+                            ("status", &status),
+                            ("elapsed", &elapsed),
+                        ],
+                    ),
+                    None => backend_logger.log(
+                        level,
+                        &[
+                            ("msg", "Backend response"),
+                            ("status", &status),
+                            ("elapsed", &elapsed),
+                        ],
+                    ),
                 }
-            });
-        }
-        let mut responses = Vec::new();
-        while let Some(joined) = set.join_next().await {
-            if let Ok(response) = joined {
-                self.metrics
+                metrics
                     .request_duration
                     .with_label_values(&[
-                        self.backends
-                            .get(response.backend_index)
-                            .map(|b| b.name())
-                            .unwrap_or(""),
-                        transformed_req.method().as_str(),
-                        &self.route.route_name,
-                        &response.response.status_code().to_string(),
+                        backend.name(),
+                        &method,
+                        &route_name,
+                        &response.status_code().to_string(),
                     ])
-                    .observe(response.response.elapsed.as_secs_f64());
-                responses.push(response);
+                    .observe(response.elapsed.as_secs_f64());
+                let tagged = TaggedResponse {
+                    backend_index,
+                    response,
+                };
+                let _ = tx.send(tagged.clone());
+                tagged
+            });
+        }
+        drop(tx);
+        let mut responses = Vec::with_capacity(backend_count);
+        while let Some(joined) = set.join_next().await {
+            if let Ok(tagged) = joined {
+                responses.push(tagged);
             }
         }
-        responses
+
+        if let Some(comparator) = &self.comparator {
+            if backend_count > 1 {
+                self.compare_responses(comparator, &responses, evaluation_time, logger.as_ref());
+            }
+        }
     }
 
-    async fn compare_responses(
+    fn compare_responses(
         &self,
         comparator: &std::sync::Arc<dyn ResponsesComparator>,
         responses: &[TaggedResponse],
         evaluation_time: DateTime<Utc>,
+        logger: &dyn Logger,
     ) {
         let Some(preferred_index) = self.backends.iter().position(|b| b.preferred()) else {
-            self.logger.log(
+            logger.log(
                 LogLevel::Warn,
                 &[(
                     "msg",
@@ -466,7 +561,7 @@ impl ProxyEndpoint {
             .find(|tagged| tagged.backend_index == preferred_index)
             .map(|tagged| &tagged.response)
         else {
-            self.logger.log(
+            logger.log(
                 LogLevel::Warn,
                 &[(
                     "msg",
@@ -475,6 +570,7 @@ impl ProxyEndpoint {
             );
             return;
         };
+        let expected_duration = go_duration(preferred.elapsed);
         for secondary_tagged in responses {
             let secondary_index = secondary_tagged.backend_index;
             if secondary_index == preferred_index {
@@ -492,33 +588,34 @@ impl ProxyEndpoint {
                 self.skip_preferred_backend_failures,
             );
             let err_text = err.err().unwrap_or_default();
+            let actual_duration = go_duration(secondary.elapsed);
             match result {
-                ComparisonResult::Failed => self.logger.log(
+                ComparisonResult::Failed => logger.log(
                     LogLevel::Error,
                     &[
                         ("msg", "response comparison failed"),
                         ("err", &err_text),
                         ("preferred_backend", self.backends[preferred_index].name()),
                         ("secondary_backend", backend.name()),
+                        ("expected_response_duration", &expected_duration),
+                        ("actual_response_duration", &actual_duration),
                     ],
                 ),
-                ComparisonResult::Skipped => self.logger.log(
+                ComparisonResult::Skipped => logger.log(
                     LogLevel::Warn,
                     &[
                         ("msg", "response comparison skipped"),
                         ("err", &err_text),
                         ("preferred_backend", self.backends[preferred_index].name()),
                         ("secondary_backend", backend.name()),
+                        ("expected_response_duration", &expected_duration),
+                        ("actual_response_duration", &actual_duration),
                     ],
                 ),
                 ComparisonResult::Success => {}
             }
             let relative = secondary.elapsed.as_secs_f64() - preferred.elapsed.as_secs_f64();
-            let proportional = if preferred.elapsed.as_secs_f64() == 0.0 {
-                0.0
-            } else {
-                relative / preferred.elapsed.as_secs_f64()
-            };
+            let proportional = relative / preferred.elapsed.as_secs_f64();
             self.metrics
                 .relative_duration
                 .with_label_values(&[&self.route.route_name, backend.name()])
@@ -536,29 +633,32 @@ impl ProxyEndpoint {
             let mut fastest: Option<&TaggedResponse> = None;
             let mut slowest: Option<&TaggedResponse> = None;
             for tagged in responses {
-                if fastest.is_none_or(|current| tagged.response.elapsed < current.response.elapsed)
-                {
-                    fastest = Some(tagged);
-                }
                 if slowest.is_none_or(|current| tagged.response.elapsed > current.response.elapsed)
+                    && tagged.response.elapsed > Duration::ZERO
                 {
                     slowest = Some(tagged);
                 }
+                if fastest.is_none_or(|current| {
+                    current.response.elapsed == Duration::ZERO
+                        || tagged.response.elapsed < current.response.elapsed
+                }) {
+                    fastest = Some(tagged);
+                }
             }
+            let slowest_elapsed = slowest.map_or(Duration::ZERO, |t| t.response.elapsed);
+            let fastest_elapsed = fastest.map_or(Duration::ZERO, |t| t.response.elapsed);
             if let (Some(fastest), Some(slowest)) = (fastest, slowest) {
-                if slowest
-                    .response
-                    .elapsed
-                    .saturating_sub(fastest.response.elapsed)
-                    >= self.slow_response_threshold
-                {
-                    self.logger.log(
+                if slowest_elapsed.saturating_sub(fastest_elapsed) >= self.slow_response_threshold {
+                    let slowest_duration = go_duration(slowest_elapsed);
+                    let fastest_duration = go_duration(fastest_elapsed);
+                    logger.log(
                         LogLevel::Warn,
                         &[
                             (
                                 "msg",
                                 "response time difference between backends exceeded threshold",
                             ),
+                            ("slowest_duration", &slowest_duration),
                             (
                                 "slowest_backend",
                                 self.backends
@@ -566,6 +666,7 @@ impl ProxyEndpoint {
                                     .map(|b| b.name())
                                     .unwrap_or(""),
                             ),
+                            ("fastest_duration", &fastest_duration),
                             (
                                 "fastest_backend",
                                 self.backends
@@ -579,6 +680,57 @@ impl ProxyEndpoint {
             }
         }
     }
+}
+
+fn go_duration(d: Duration) -> String {
+    mimir_config::format_go_duration(i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+}
+
+fn request_log_tags(req: &Request<Bytes>, route_name: &str, method: &str) -> Vec<(String, String)> {
+    let header = |name: &str| {
+        req.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    };
+    vec![
+        ("method".to_string(), method.to_string()),
+        ("path".to_string(), req.uri().path().to_string()),
+        ("query".to_string(), encoded_form(req)),
+        ("route_name".to_string(), route_name.to_string()),
+        ("user".to_string(), header("x-scope-orgid")),
+        ("user_agent".to_string(), header("user-agent")),
+    ]
+}
+
+fn go_query_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn encoded_form(req: &Request<Bytes>) -> String {
+    let mut form: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for (k, v) in request_form_post_first(req) {
+        form.entry(k).or_default().push(v);
+    }
+    let mut parts = Vec::new();
+    for (k, values) in form {
+        for v in values {
+            parts.push(format!("{}={}", go_query_escape(&k), go_query_escape(&v)));
+        }
+    }
+    parts.join("&")
 }
 
 #[derive(Debug, Clone)]
