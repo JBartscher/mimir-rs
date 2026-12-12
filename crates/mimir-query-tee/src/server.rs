@@ -290,7 +290,7 @@ impl ServerState {
         ))
     }
 
-    pub async fn handle_grpc(&self, request: HttpRequest) -> Result<HttpResponse, Status> {
+    pub async fn handle_grpc(&self, request: HttpRequest) -> Result<HttpResponse, Box<Status>> {
         let mut builder = Request::builder()
             .method(request.method.as_str())
             .uri(request.url.as_str());
@@ -308,14 +308,14 @@ impl ServerState {
         }
         let req = builder
             .body(Body::from(request.body.clone()))
-            .map_err(|e| Status::unknown(e.to_string()))?;
+            .map_err(|e| Box::new(Status::unknown(e.to_string())))?;
         let response = self.handle(req, None).await;
         let (parts, body) = response.into_parts();
         let body = body
             .collect()
             .await
             .map(|c| c.to_bytes())
-            .map_err(|e| Status::unknown(e.to_string()))?;
+            .map_err(|e| Box::new(Status::unknown(e.to_string())))?;
         let mut headers: Vec<HttpGrpcHeader> = Vec::new();
         for name in parts.headers.keys() {
             headers.push(HttpGrpcHeader {
@@ -335,8 +335,8 @@ impl ServerState {
         };
         if resp.code / 100 == 5 || resp.code / 100 == 4 {
             let message = String::from_utf8_lossy(&resp.body).into_owned();
-            return Err(mimir_proto::grpcutilpb::status_with_http_response(
-                &resp, message,
+            return Err(Box::new(
+                mimir_proto::grpcutilpb::status_with_http_response(&resp, message),
             ));
         }
         Ok(resp)
@@ -757,13 +757,13 @@ impl Http for GrpcService {
         }
         let status_label = match &result {
             Ok(_) => "OK".to_string(),
-            Err(status) => mimir_proto::grpcutilpb::extract_http_response(status)
+            Err(status) => mimir_proto::grpcutilpb::extract_http_response(status.as_ref())
                 .map(|r| r.code.to_string())
                 .unwrap_or_else(|| format!("{:?}", status.code())),
         };
         m.request_duration
             .with_label_values(&["gRPC", HTTPGRPC_HANDLE_METHOD, &status_label, "false"])
             .observe(start.elapsed().as_secs_f64());
-        result.map(TonicResponse::new)
+        result.map(TonicResponse::new).map_err(|status| *status)
     }
 }

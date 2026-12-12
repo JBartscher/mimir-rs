@@ -16,8 +16,10 @@ fn unset_skip_samples_before_is_go_zero_time() {
 
 #[test]
 fn pre_1970_samples_are_compared_with_default_skip_samples_before() {
-    let mut cfg = ProxyConfig::default();
-    cfg.skip_recent_samples = mimir_config::GoDuration::from_secs(0);
+    let cfg = ProxyConfig {
+        skip_recent_samples: mimir_config::GoDuration::from_secs(0),
+        ..Default::default()
+    };
     let comparator = SamplesComparator::new(cfg.sample_comparison_options());
     let vector = |v: &str| {
         format!(

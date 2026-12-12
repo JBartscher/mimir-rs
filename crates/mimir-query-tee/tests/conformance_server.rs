@@ -302,8 +302,7 @@ async fn httpgrpc_shares_the_http_router_and_returns_errors() {
     assert_eq!(hits(&preferred_seen), 1);
     assert_eq!(hits(&secondary_seen), 0);
 
-    let mut no_passthrough =
-        start(config(&[format!("{}", "http://127.0.0.1:1")], false), None).await;
+    let mut no_passthrough = start(config(&["http://127.0.0.1:1".to_string()], false), None).await;
     let grpc2 = no_passthrough.grpc_addr().unwrap_or_else(|| panic!("grpc"));
     let mut grpc2 = HttpClient::connect(format!("http://{grpc2}"))
         .await
@@ -363,7 +362,7 @@ async fn grpc_max_recv_message_size_is_applied() {
         body: Bytes::from(vec![b'a'; 5 * 1024 * 1024]),
     };
     let (url, _) = spawn_backend().await;
-    let mut proxy = start(config(&[url.clone()], false), None).await;
+    let mut proxy = start(config(std::slice::from_ref(&url), false), None).await;
     let addr = proxy.grpc_addr().unwrap_or_else(|| panic!("grpc"));
     let mut grpc = HttpClient::connect(format!("http://{addr}"))
         .await
