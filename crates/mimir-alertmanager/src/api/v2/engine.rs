@@ -325,14 +325,16 @@ impl Engine for AlertmanagerEngine {
         let cfg = self.config.read();
         let original = serde_yaml::to_string(&*cfg)
             .map_err(|e| ApiError::Internal(format!("failed to marshal Alertmanager config: {e}")))?;
+        // Mimir hands the API a `NilPeer` (name "", status "ready", no peers)
+        // and never sets prometheus/common/version, so its fields stay empty.
         Ok(AlertmanagerStatus {
             cluster: ClusterStatus {
                 name: String::new(),
-                status: "disabled".into(),
+                status: "ready".into(),
                 peers: vec![],
             },
             version_info: VersionInfo {
-                version: "0.34.1".into(),
+                version: String::new(),
                 revision: String::new(),
                 branch: String::new(),
                 build_user: String::new(),

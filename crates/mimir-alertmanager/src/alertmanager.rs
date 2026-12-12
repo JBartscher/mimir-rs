@@ -914,6 +914,25 @@ mod runtime_tests {
         am.stop();
     }
 
+    // Live twin S7: Mimir's NilPeer cluster status and upstream key order.
+    #[tokio::test]
+    async fn v2_status_reports_nil_peer_cluster() {
+        let am = alertmanager();
+        let config = am.config_snapshot();
+        am.apply_config(&config.config, &config.raw_config).unwrap();
+        let (status, body) = api_call(am.api_engine().unwrap(), "GET", "/api/v2/status", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body.starts_with(r#"{"cluster":{"peers":[],"status":"ready"},"config":{"original":"#),
+            "{body}"
+        );
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["cluster", "config", "uptime", "versionInfo"]);
+        assert!(body.contains(r#""versionInfo":{"branch":"","buildDate":"","buildUser":"","goVersion":"","revision":"","version":""}"#), "{body}");
+        am.stop();
+    }
+
     #[test]
     fn v2_query_pairs_follow_go_url_parse_query() {
         use crate::api::v2::query_pairs;

@@ -169,15 +169,15 @@ pub struct SilenceID {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VersionInfo {
-    pub version: String,
-    pub revision: String,
     pub branch: String,
-    #[serde(rename = "buildUser")]
-    pub build_user: String,
     #[serde(rename = "buildDate")]
     pub build_date: String,
+    #[serde(rename = "buildUser")]
+    pub build_user: String,
     #[serde(rename = "goVersion")]
     pub go_version: String,
+    pub revision: String,
+    pub version: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerStatus {
@@ -186,9 +186,10 @@ pub struct PeerStatus {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClusterStatus {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
-    pub status: String,
     pub peers: Vec<PeerStatus>,
+    pub status: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -197,11 +198,11 @@ pub struct Config {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlertmanagerStatus {
     pub cluster: ClusterStatus,
-    #[serde(rename = "versionInfo")]
-    pub version_info: VersionInfo,
     pub config: Config,
     #[serde(with = "time_format")]
     pub uptime: DateTime<Utc>,
+    #[serde(rename = "versionInfo")]
+    pub version_info: VersionInfo,
 }
 
 pub fn from_proto_silence(s: &crate::silence::Silence) -> GettableSilence {
