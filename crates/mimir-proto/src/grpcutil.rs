@@ -162,7 +162,8 @@ pub fn append_message_size_to_outgoing_context<S: Sizer>(md: &mut MetadataMap, r
 // ---------------------------------------------------------------------------
 
 pub(crate) fn unknown_method<S: tonic::server::NamedService>(path: &str) -> tonic::Status {
-    let method = path.rsplit('/').next().unwrap_or(path);
+    // tonic 0.12's grpc-message encoder does not escape literal percent signs.
+    let method = path.rsplit('/').next().unwrap_or(path).replace('%', "%25");
     tonic::Status::unimplemented(format!("unknown method {method} for service {}", S::NAME))
 }
 
