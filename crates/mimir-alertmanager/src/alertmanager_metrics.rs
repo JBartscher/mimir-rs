@@ -276,7 +276,13 @@ impl AlertmanagerMetrics {
         if grouped.is_empty() && !saw_source {
             return Vec::new();
         }
-        if grouped.is_empty() && saw_source {
+        if grouped.is_empty() {
+            // dskit `SendSumOfCountersPerTenant` with zero suppression and the
+            // labelled `Send*WithLabels` helpers emit nothing when every child
+            // was skipped; only an unlabelled sum still reports 0.
+            if desc.per_tenant() || is_snapshot_gauge || !desc.extra_labels().is_empty() {
+                return Vec::new();
+            }
             grouped.insert(Vec::new(), Aggregate::default());
         }
         vec![metric_family(desc, grouped)]

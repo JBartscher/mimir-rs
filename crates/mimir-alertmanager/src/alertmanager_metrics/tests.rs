@@ -64,6 +64,68 @@ fn test_alertmanager_metrics_store() {
     );
 }
 
+// Live twin A5: skipped zero-valued per-tenant children must not be replaced
+// by an unlabelled zero sample.
+#[test]
+fn per_tenant_zero_children_emit_no_unlabelled_sample() {
+    let metrics = AlertmanagerMetrics::new();
+    let idle = Arc::new(Registry::new());
+    let alerts = prometheus::IntGaugeVec::new(
+        prometheus::Opts::new("alertmanager_alerts", "help"),
+        &["state"],
+    )
+    .unwrap();
+    alerts.with_label_values(&["active"]).set(0);
+    alerts.with_label_values(&["suppressed"]).set(0);
+    idle.register(Box::new(alerts)).unwrap();
+    counter(&idle, "alertmanager_alerts_received_total", 0);
+    metrics.add_user_registry("idle", idle);
+
+    let find = |gathered: &[proto::MetricFamily], name: &str| {
+        gathered.iter().find(|mf| mf.get_name() == name).cloned()
+    };
+    let gathered = metrics.gather();
+    assert!(find(&gathered, "cortex_alertmanager_alerts").is_none());
+    assert!(find(&gathered, "cortex_alertmanager_alerts_received_total").is_none());
+
+    let busy = Arc::new(Registry::new());
+    let alerts = prometheus::IntGaugeVec::new(
+        prometheus::Opts::new("alertmanager_alerts", "help"),
+        &["state"],
+    )
+    .unwrap();
+    alerts.with_label_values(&["active"]).set(2);
+    alerts.with_label_values(&["suppressed"]).set(0);
+    busy.register(Box::new(alerts)).unwrap();
+    counter(&busy, "alertmanager_alerts_received_total", 2);
+    metrics.add_user_registry("rules-demo", busy);
+
+    let gathered = metrics.gather();
+    let labels = |mf: &proto::MetricFamily| {
+        mf.get_metric()
+            .iter()
+            .map(|m| {
+                (
+                    m.get_label()
+                        .iter()
+                        .map(|l| format!("{}={}", l.get_name(), l.get_value()))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    m.get_gauge().get_value() + m.get_counter().get_value(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        labels(&find(&gathered, "cortex_alertmanager_alerts").unwrap()),
+        vec![("state=active,user=rules-demo".to_string(), 2.0)]
+    );
+    assert_eq!(
+        labels(&find(&gathered, "cortex_alertmanager_alerts_received_total").unwrap()),
+        vec![("user=rules-demo".to_string(), 2.0)]
+    );
+}
+
 // Upstream: pkg/alertmanager/alertmanager_metrics_test.go::TestAlertmanagerMetricsRemoval
 #[test]
 fn test_alertmanager_metrics_removal() {
