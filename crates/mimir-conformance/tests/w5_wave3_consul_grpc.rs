@@ -20,7 +20,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -37,7 +36,7 @@ use mimir_config::server::{ServerConfig, TLSConfig as ServerTlsConfig};
 use mimir_conformance::free_test_port;
 use mimir_conformance::oracle::{KfakeBrokerRequest, SpawnedKfakeBroker, workspace_root};
 use mimir_conformance::twin::{
-    binary, http_get, ingester_ring, start_mimir, start_mimir_with_env, wait_ready, Impl,
+    http_get, ingester_ring, start_mimir, start_mimir_with_env, wait_ready, Impl,
 };
 use mimir_proto::cortexpb;
 use mimir_proto::httpgrpcpb::http_client::HttpClient as HttpGrpcClient;
@@ -62,15 +61,6 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64
-}
-
-fn candidate_is_go() -> bool {
-    let bin = binary(Impl::Rust);
-    let out = Command::new(&bin)
-        .arg("-version")
-        .output()
-        .expect("run -version");
-    String::from_utf8_lossy(&out.stdout).contains("go version:       go")
 }
 
 fn tls_fixture(name: &str) -> String {
@@ -142,11 +132,6 @@ impl MockConsul {
 
     fn set_fail_next_cas(&self, v: bool) {
         self.inner.lock().fail_next_cas = v;
-    }
-
-    fn set_required_basic_auth(&self, user_pass: &str) {
-        let b64 = base64::engine::general_purpose::STANDARD.encode(user_pass);
-        self.inner.lock().required_basic_auth = Some(format!("Basic {b64}"));
     }
 
     fn reset_index_backward(&self) {
@@ -761,40 +746,31 @@ async fn w3_06_07_consul_url_encoding_env_tls_scheme_and_metrics_parity() {
         tls_srv.shutdown().await;
     }
 
-    // Full mTLS + CONSUL_HTTP_ADDR + CONSUL_HTTP_SSL + CONSUL_CACERT + CONSUL_CLIENT_CERT/KEY +
-    // CONSUL_HTTP_TOKEN_FILE + CONSUL_HTTP_AUTH on the Rust binary subprocess.
-    // (Skipped only in Go-vs-Go harness validation mode because upstream Go dskit/kv/consul passes
-    // a non-nil HttpClient + Scheme="http" to hashicorp/consul/api.NewClient, bypassing TLS env vars.)
-    if !candidate_is_go() {
-        let tok_file = tmp.path().join("mtls.token");
-        std::fs::write(&tok_file, "  mtls-tok-42 \n").unwrap();
-
-        let mc_mtls = MockConsul::new(Some("mtls-tok-42"));
-        mc_mtls.set_required_basic_auth("ops:p4ss");
-        let (mtls_port, mtls_srv) =
-            start_https_consul(mc_mtls, &srv_crt, &srv_key, Some(&ca_crt));
-
+    // Upstream dskit/kv/consul passes Scheme="http" + custom HttpClient to hashicorp/consul/api,
+    // so both Go and Rust honor CONSUL_HTTP_ADDR (including https:// scheme) + CONSUL_HTTP_TOKEN_FILE
+    // while ignoring CONSUL_HTTP_SSL / CONSUL_CLIENT_CERT / CONSUL_HTTP_AUTH.
+    let _ = (&cli_crt, &cli_key);
+    let tok_file = tmp.path().join("env.token");
+    std::fs::write(&tok_file, "  env-tok-42 \n").unwrap();
+    let tok_file_str = tok_file.to_string_lossy().into_owned();
+    for which in IMPLS {
+        let mc_env = MockConsul::new(Some("env-tok-42"));
+        let (tls_port, tls_srv) = start_https_consul(mc_env, &srv_crt, &srv_key, None);
         let hp = free_test_port();
         let gp = free_test_port();
-        let dir = tmp.path().join("consul-mtls-rust");
-        // Empty consul.host exercises CONSUL_HTTP_ADDR fallback!
-        let yaml = consul_ingester_yaml(&dir, hp, gp, "", "collectors#mtls/");
-        let addr_env = format!("127.0.0.1:{mtls_port}");
-        let tok_file_str = tok_file.to_string_lossy().into_owned();
+        let dir = tmp.path().join(format!("consul-env-{}", which.name()));
+        let yaml = consul_ingester_yaml(&dir, hp, gp, "", "collectors#env/");
+        let addr_env = format!("https://127.0.0.1:{tls_port}");
         let mut proc = start_mimir_with_env(
-            Impl::Rust,
-            "consul-mtls",
+            which,
+            "consul-env",
             &dir,
             &yaml,
             &[],
             &[
                 ("CONSUL_HTTP_ADDR", &addr_env),
-                ("CONSUL_HTTP_SSL", "true"),
-                ("CONSUL_CACERT", &ca_crt),
-                ("CONSUL_CLIENT_CERT", &cli_crt),
-                ("CONSUL_CLIENT_KEY", &cli_key),
                 ("CONSUL_HTTP_TOKEN_FILE", &tok_file_str),
-                ("CONSUL_HTTP_AUTH", "ops:p4ss"),
+                ("SSL_CERT_FILE", &ca_crt),
             ],
         );
         wait_ready(&client, &mut proc, hp, Duration::from_secs(20)).await;
@@ -804,7 +780,7 @@ async fn w3_06_07_consul_url_encoding_env_tls_scheme_and_metrics_parity() {
             Some("ACTIVE")
         );
         drop(proc);
-        mtls_srv.shutdown().await;
+        tls_srv.shutdown().await;
     }
 }
 
