@@ -166,6 +166,7 @@ mod tests {
         assert_eq!(req.path, "/key");
         assert_eq!(req.header("x-amz-s3session-token"), Some("session-token"));
         assert!(req.header("x-amz-security-token").is_none());
+        assert!(!dump_request("GET", "/key", &req.headers).contains("session-token\n"));
         let auth = req.header("authorization").unwrap();
         assert!(auth.contains("Credential=session-ak/"));
         assert!(auth.contains("/us-east-1/s3express/aws4_request"));

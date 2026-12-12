@@ -1297,7 +1297,9 @@ fn dump_request(method: &str, url: &str, headers: &HeaderMap) -> String {
     let mut out = format!("---------START-HTTP---------\n{method} {url}\n");
     for (k, v) in headers {
         let v = v.to_str().unwrap_or("");
-        let v = if k.as_str() == "authorization" {
+        let v = if matches!(k.as_str(), "x-amz-s3session-token" | "x-amz-security-token") {
+            "**REDACTED**".to_string()
+        } else if k.as_str() == "authorization" {
             match v.find("Signature=") {
                 Some(i) => format!("{}Signature=**REDACTED**", &v[..i]),
                 None => "**REDACTED**".to_string(),
