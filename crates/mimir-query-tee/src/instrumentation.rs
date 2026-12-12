@@ -107,15 +107,12 @@ impl InstrumentationServer {
 
 fn pprof_response(path: &str) -> Response {
     match path {
-        "/debug/pprof/cmdline" => {
-            let args: Vec<String> = std::env::args().collect();
-            (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                args.join("\0"),
-            )
-                .into_response()
-        }
+        "/debug/pprof/cmdline" => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            redacted_cmdline(std::env::args()),
+        )
+            .into_response(),
         "/debug/pprof/symbol" => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -131,6 +128,47 @@ fn pprof_response(path: &str) -> Response {
     }
 }
 
+/// Go `pprof.Cmdline` joins `os.Args` with NUL. `-backend.endpoints` may embed basic-auth
+/// passwords, which must not leak on the metrics listener, so URL passwords are replaced with
+/// `xxxxx` (Go `url.URL.Redacted`).
+pub fn redacted_cmdline(args: impl IntoIterator<Item = String>) -> String {
+    args.into_iter()
+        .map(|arg| redact_url_passwords(&arg))
+        .collect::<Vec<_>>()
+        .join("\0")
+}
+
+/// Replaces the password of every `scheme://user:password@host` occurrence in `s`.
+pub fn redact_url_passwords(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("://") {
+        let (head, tail) = rest.split_at(i + 3);
+        out.push_str(head);
+        let authority_end = tail
+            .find(|c: char| matches!(c, '/' | '?' | '#' | ',' | ';') || c.is_whitespace())
+            .unwrap_or(tail.len());
+        let authority = &tail[..authority_end];
+        match authority.rfind('@') {
+            Some(at) => {
+                let userinfo = &authority[..at];
+                match userinfo.find(':') {
+                    Some(colon) => {
+                        out.push_str(&userinfo[..colon]);
+                        out.push_str(":xxxxx");
+                    }
+                    None => out.push_str(userinfo),
+                }
+                out.push_str(&authority[at..]);
+            }
+            None => out.push_str(authority),
+        }
+        rest = &tail[authority_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn gather_metrics(registry: &Registry) -> String {
     use prometheus::Encoder;
     let encoder = prometheus::TextEncoder::new();
@@ -144,3 +182,30 @@ pub fn gather_metrics(registry: &Registry) -> String {
 
 #[allow(dead_code)]
 fn _duration_reference(_: Duration) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_backend_url_passwords() {
+        let cases = [
+            ("query-tee", "query-tee"),
+            (
+                "-backend.endpoints=http://alice:s3cret@a:8080/prometheus,https://bob:hunter2@b",
+                "-backend.endpoints=http://alice:xxxxx@a:8080/prometheus,https://bob:xxxxx@b",
+            ),
+            ("http://user-only@a/x", "http://user-only@a/x"),
+            ("http://a:9090/path?x=http://c:d@e", "http://a:9090/path?x=http://c:xxxxx@e"),
+            ("http://u:p%40ss@h:1", "http://u:xxxxx@h:1"),
+            ("http://u:pa@ss@h", "http://u:xxxxx@h"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(redact_url_passwords(input), want, "{input}");
+        }
+        let body = redacted_cmdline(
+            ["query-tee", "-backend.endpoints", "http://u:topsecret@h"].map(String::from),
+        );
+        assert_eq!(body, "query-tee\0-backend.endpoints\0http://u:xxxxx@h");
+    }
+}
