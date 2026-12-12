@@ -1191,6 +1191,41 @@ mod runtime_tests {
         );
     }
 
+    // Regression: a snapshot holding a valid `team!="dev"` silence aborted tenant startup.
+    #[test]
+    fn tenant_starts_from_snapshot_with_not_equal_silence() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let mut s = silence(
+            vec![
+                matcher("alertname", "A"),
+                Matcher {
+                    r#type: MatcherType::NotEqual as i32,
+                    name: "team".into(),
+                    pattern: "dev".into(),
+                },
+            ],
+            now - Duration::minutes(1),
+            now + Duration::hours(1),
+        );
+        let source = alertmanager();
+        source.silences.set_mut(&mut s).unwrap();
+        std::fs::write(
+            dir.path().join(SILENCES_SNAPSHOT),
+            source.silences.marshal_binary().unwrap(),
+        )
+        .unwrap();
+
+        let mut am = alertmanager();
+        am.set_tenant_data_dir(dir.path().to_path_buf()).unwrap();
+        assert!(am.silences.get(&s.id).is_some());
+        let labels = |team: &str| {
+            [("alertname".to_string(), "A".to_string()), ("team".into(), team.into())].into()
+        };
+        assert_eq!(am.silencer.mutes(&labels("ops")), vec![s.id.clone()]);
+        assert!(am.silencer.mutes(&labels("dev")).is_empty());
+    }
+
     // Upstream: pkg/alertmanager/alertmanager_test.go::TestSilenceLimits
     #[test]
     fn test_silence_limits() {
