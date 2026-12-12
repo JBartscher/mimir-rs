@@ -366,6 +366,13 @@ where
 /// entry (field 5 tag + varint length + payload).
 #[inline]
 pub fn encoded_series_chunks_len(series_index: u64, chunks: &[RawChunk<'_>]) -> usize {
+    let payload = series_chunks_payload_len(series_index, chunks);
+    1 + varint_len(payload as u64) + payload
+}
+
+/// Size of QueryStreamSeriesChunks itself (Go's seriesChunks.Size() batch budget).
+#[inline]
+pub fn series_chunks_payload_len(series_index: u64, chunks: &[RawChunk<'_>]) -> usize {
     let mut sc_payload_len = if series_index != 0 {
         1 + varint_len(series_index)
     } else {
@@ -375,7 +382,7 @@ pub fn encoded_series_chunks_len(series_index: u64, chunks: &[RawChunk<'_>]) -> 
         let clen = raw_chunk_payload_len(c);
         sc_payload_len += 1 + varint_len(clen as u64) + clen;
     }
-    1 + varint_len(sc_payload_len as u64) + sc_payload_len
+    sc_payload_len
 }
 
 /// Appends one `QueryStreamResponse.streaming_series_chunks` entry (field 5) directly from raw
@@ -385,16 +392,7 @@ pub fn encode_query_stream_series_chunks(
     series_index: u64,
     chunks: &[RawChunk<'_>],
 ) {
-    let mut sc_payload_len = if series_index != 0 {
-        1 + varint_len(series_index)
-    } else {
-        0
-    };
-    for c in chunks {
-        let clen = raw_chunk_payload_len(c);
-        sc_payload_len += 1 + varint_len(clen as u64) + clen;
-    }
-
+    let sc_payload_len = series_chunks_payload_len(series_index, chunks);
     dst.reserve(1 + varint_len(sc_payload_len as u64) + sc_payload_len);
     dst.put_u8(0x2a); // field 5 (QueryStreamResponse.streaming_series_chunks), wire type 2
     write_varint(dst, sc_payload_len as u64);

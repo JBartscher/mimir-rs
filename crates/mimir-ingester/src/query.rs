@@ -20,7 +20,7 @@ use mimir_proto::cortexpb;
 use mimir_proto::ingesterpb;
 use mimir_proto::prost::Message;
 use mimir_proto::query_stream_enc::{
-    encode_metrics_for_label_matchers_response, encoded_series_chunks_len, QueryStreamBatchBuilder,
+    encode_metrics_for_label_matchers_response, series_chunks_payload_len, QueryStreamBatchBuilder,
     RawChunk,
 };
 use mimir_storage::ingest::partition_offset_watcher::OffsetWatcherError;
@@ -66,6 +66,39 @@ pub type QueryStreamBox = std::pin::Pin<
 >;
 pub type RawQueryStreamBox =
     std::pin::Pin<Box<dyn futures::Stream<Item = Result<Bytes, Status>> + Send + 'static>>;
+#[derive(Default)]
+struct RawChunkBatch {
+    payload_bytes: usize,
+    series: usize,
+}
+
+impl RawChunkBatch {
+    fn push(
+        &mut self,
+        builder: &mut QueryStreamBatchBuilder,
+        index: u64,
+        chunks: &[RawChunk<'_>],
+        limit: usize,
+    ) -> Option<Bytes> {
+        let size = series_chunks_payload_len(index, chunks);
+        let full = (self.payload_bytes > 0
+            && self.payload_bytes + size > QUERY_STREAM_BATCH_MESSAGE_SIZE)
+            || self.series >= limit;
+        let previous = full.then(|| {
+            *self = Self::default();
+            builder.finish()
+        });
+        builder.push_series_chunks(index, chunks);
+        self.payload_bytes += size;
+        self.series += 1;
+        previous
+    }
+
+    fn finish(self, builder: &mut QueryStreamBatchBuilder) -> Option<Bytes> {
+        (self.payload_bytes != 0).then(|| builder.finish())
+    }
+}
+
 pub const LABEL_NAMES_AND_VALUES_TARGET_SIZE_BYTES: usize = 1024 * 1024;
 pub const LABEL_VALUES_CARDINALITY_TARGET_SIZE_BYTES: usize = 1024 * 1024;
 pub const ACTIVE_SERIES_MAX_SIZE_BYTES: usize = 1024 * 1024;
@@ -294,6 +327,37 @@ pub fn lookup_encoded_consistency_offsets(
     None
 }
 
+fn invalid_shard_id(value: &str, parse_error: Option<(&str, &str)>) -> IngesterError {
+    use mimir_proto::compat::append_go_quote_str;
+
+    let mut message = String::from("invalid shard ID: ");
+    append_go_quote_str(&mut message, value);
+    if let Some((part, reason)) = parse_error {
+        message.push_str(": strconv.ParseUint: parsing ");
+        append_go_quote_str(&mut message, part);
+        message.push_str(": ");
+        message.push_str(reason);
+    }
+    IngesterError::BadRequest { message }
+}
+
+fn parse_shard_uint(value: &str, part: &str) -> Result<u64, IngesterError> {
+    if part.is_empty() {
+        return Err(invalid_shard_id(value, Some((part, "invalid syntax"))));
+    }
+    let mut n = 0u64;
+    for b in part.bytes() {
+        if !b.is_ascii_digit() {
+            return Err(invalid_shard_id(value, Some((part, "invalid syntax"))));
+        }
+        n = n
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(u64::from(b - b'0')))
+            .ok_or_else(|| invalid_shard_id(value, Some((part, "value out of range"))))?;
+    }
+    Ok(n)
+}
+
 pub type ShardAndMatchers = (Option<(u64, u64)>, Vec<LabelMatcher>);
 
 /// Parses `__query_shard__` matcher from a slice of matchers, returning `(Option<(shard_idx, shard_count)>, filtered)`.
@@ -302,26 +366,16 @@ pub fn remove_shard_from_matchers(
 ) -> Result<ShardAndMatchers, IngesterError> {
     for (idx, m) in matchers.iter().enumerate() {
         if m.name == "__query_shard__" && m.match_type == MatchType::Equal {
-            let parts: Vec<&str> = m.value.split('_').collect();
-            if parts.len() != 3
-                || parts[1] != "of"
-                || parts[0].starts_with('+')
-                || parts[2].starts_with('+')
-            {
-                return Err(IngesterError::BadRequest {
-                    message: format!("invalid shard ID: {:?}", m.value),
-                });
-            }
-            let one_based = parts[0].parse::<u64>().map_err(|e| IngesterError::BadRequest {
-                message: format!("invalid shard ID: {:?}: {e}", m.value),
-            })?;
-            let count = parts[2].parse::<u64>().map_err(|e| IngesterError::BadRequest {
-                message: format!("invalid shard ID: {:?}: {e}", m.value),
-            })?;
+            let mut parts = m.value.split('_');
+            let (Some(index), Some("of"), Some(count), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                return Err(invalid_shard_id(&m.value, None));
+            };
+            let one_based = parse_shard_uint(&m.value, index)?;
+            let count = parse_shard_uint(&m.value, count)?;
             if one_based == 0 || count == 0 || one_based > count {
-                return Err(IngesterError::BadRequest {
-                    message: format!("invalid shard ID: {:?}", m.value),
-                });
+                return Err(invalid_shard_id(&m.value, None));
             }
             let mut filtered = Vec::with_capacity(matchers.len() - 1);
             for (i, item) in matchers.into_iter().enumerate() {
@@ -1393,7 +1447,7 @@ impl Ingester {
                         let mut num_samples = 0usize;
                         let mut builder = QueryStreamBatchBuilder::with_capacity(64 * 1024);
                         let mut series_in_batch = 0usize;
-                        let mut chunks_in_batch = 0usize;
+                        let mut chunk_batch = RawChunkBatch::default();
                         let mut receiver_closed = false;
 
                         let res = cq_b.stream_prepared_chunks_lazy_with_shard(
@@ -1454,22 +1508,14 @@ impl Ingester {
                                             data: enc_chunk.as_bytes(),
                                         });
                                     }
-                                    let entry_len =
-                                        encoded_series_chunks_len(series_idx as u64, &raw_chunks);
-                                    if (chunks_in_batch > 0
-                                        && builder.len() + entry_len
-                                            > QUERY_STREAM_BATCH_MESSAGE_SIZE)
-                                        || chunks_in_batch >= batch_limit
-                                    {
-                                        let bytes = builder.finish();
-                                        chunks_in_batch = 0;
+                                    if let Some(bytes) = chunk_batch.push(
+                                        &mut builder, series_idx as u64, &raw_chunks, batch_limit,
+                                    ) {
                                         if tx.blocking_send(Ok(bytes)).is_err() {
                                             receiver_closed = true;
                                             return Ok(false);
                                         }
                                     }
-                                    builder.push_series_chunks(series_idx as u64, &raw_chunks);
-                                    chunks_in_batch += 1;
                                     Ok(true)
                                 }
                             },
@@ -1485,8 +1531,8 @@ impl Ingester {
                         match res {
                             Ok(()) => {
                                 if !receiver_closed {
-                                    if !builder.is_empty() {
-                                        let _ = tx.blocking_send(Ok(builder.finish()));
+                                    if let Some(bytes) = chunk_batch.finish(&mut builder) {
+                                        let _ = tx.blocking_send(Ok(bytes));
                                     }
                                     ingester
                                         .metrics
@@ -1566,7 +1612,7 @@ impl Ingester {
             responses.push(Ok(builder.finish()));
 
             let mut num_samples = 0usize;
-            let mut chunks_in_batch = 0usize;
+            let mut chunk_batch = RawChunkBatch::default();
             let mut raw_chunks: smallvec::SmallVec<[RawChunk<'_>; 4]> = smallvec::SmallVec::new();
 
             for (series_idx, cs) in chunk_series.iter().enumerate() {
@@ -1586,20 +1632,15 @@ impl Ingester {
                         data: enc_chunk.as_bytes(),
                     });
                 }
-                let entry_len = encoded_series_chunks_len(series_idx as u64, &raw_chunks);
-                if (chunks_in_batch > 0
-                    && builder.len() + entry_len > QUERY_STREAM_BATCH_MESSAGE_SIZE)
-                    || chunks_in_batch >= batch_limit
+                if let Some(bytes) =
+                    chunk_batch.push(&mut builder, series_idx as u64, &raw_chunks, batch_limit)
                 {
-                    responses.push(Ok(builder.finish()));
-                    chunks_in_batch = 0;
+                    responses.push(Ok(bytes));
                 }
-                builder.push_series_chunks(series_idx as u64, &raw_chunks);
-                chunks_in_batch += 1;
             }
 
-            if !builder.is_empty() {
-                responses.push(Ok(builder.finish()));
+            if let Some(bytes) = chunk_batch.finish(&mut builder) {
+                responses.push(Ok(bytes));
             }
 
             self.metrics
@@ -1658,7 +1699,7 @@ impl Ingester {
         }
 
         let mut num_samples = 0usize;
-        let mut chunks_in_batch = 0usize;
+        let mut chunk_batch = RawChunkBatch::default();
         let mut raw_chunks: smallvec::SmallVec<[RawChunk<'_>; 4]> = smallvec::SmallVec::new();
 
         for (series_idx, cs) in chunk_series.iter().enumerate() {
@@ -1677,23 +1718,19 @@ impl Ingester {
                     data: enc_chunk.as_bytes(),
                 });
             }
-            let entry_len = encoded_series_chunks_len(series_idx as u64, &raw_chunks);
-            if (chunks_in_batch > 0
-                && builder.len() + entry_len > QUERY_STREAM_BATCH_MESSAGE_SIZE)
-                || chunks_in_batch >= batch_limit
+            if let Some(bytes) =
+                chunk_batch.push(&mut builder, series_idx as u64, &raw_chunks, batch_limit)
             {
-                let bytes = builder.finish();
-                chunks_in_batch = 0;
                 if tx.send(Ok(bytes)).await.is_err() {
                     return Ok(());
                 }
             }
-            builder.push_series_chunks(series_idx as u64, &raw_chunks);
-            chunks_in_batch += 1;
         }
 
-        if !builder.is_empty() && tx.send(Ok(builder.finish())).await.is_err() {
-            return Ok(());
+        if let Some(bytes) = chunk_batch.finish(&mut builder) {
+            if tx.send(Ok(bytes)).await.is_err() {
+                return Ok(());
+            }
         }
 
         self.metrics
@@ -6094,6 +6131,55 @@ mod tests {
             got_shard.push(item.unwrap());
         }
         assert_eq!(got_shard, expected_shard);
+    }
+
+    #[test]
+    fn raw_chunk_batch_counts_only_series_payloads() {
+        let mut builder = QueryStreamBatchBuilder::new();
+        let mut batch = RawChunkBatch::default();
+        // Two nested length prefixes cost 6 bytes; non-zero series indexes add 2.
+        let data = vec![0; 10_479];
+        for i in 0..101 {
+            let chunk = RawChunk {
+                encoding: 0,
+                min_timestamp_ms: 0,
+                max_timestamp_ms: 0,
+                data: if i == 0 { &data } else { &data[2..] },
+            };
+            let previous = batch.push(&mut builder, i, &[chunk], 1000);
+            if i == 100 {
+                let bytes = previous.unwrap();
+                assert!(bytes.len() > QUERY_STREAM_BATCH_MESSAGE_SIZE);
+                let response = ingesterpb::QueryStreamResponse::decode(bytes).unwrap();
+                assert_eq!(response.streaming_series_chunks.len(), 100);
+                assert_eq!(response.streaming_series_chunks[99].series_index, 99);
+            } else {
+                assert!(previous.is_none());
+            }
+        }
+        let last = ingesterpb::QueryStreamResponse::decode(batch.finish(&mut builder).unwrap()).unwrap();
+        assert_eq!(last.streaming_series_chunks.len(), 1);
+        assert_eq!(last.streaming_series_chunks[0].series_index, 100);
+
+        let mut empty = RawChunkBatch::default();
+        assert!(empty.push(&mut builder, 0, &[], 1).is_none());
+        assert!(empty.finish(&mut builder).is_none());
+    }
+
+    #[test]
+    fn shard_matcher_errors_match_go() {
+        for (value, expected) in [
+            ("bad\0", r#"invalid shard ID: "bad\x00""#),
+            ("4_of_3", r#"invalid shard ID: "4_of_3""#),
+            ("_of_2", r#"invalid shard ID: "_of_2": strconv.ParseUint: parsing "": invalid syntax"#),
+            ("x_of_+2", r#"invalid shard ID: "x_of_+2": strconv.ParseUint: parsing "x": invalid syntax"#),
+            ("1_of_+2", r#"invalid shard ID: "1_of_+2": strconv.ParseUint: parsing "+2": invalid syntax"#),
+            ("1_of_18446744073709551616", r#"invalid shard ID: "1_of_18446744073709551616": strconv.ParseUint: parsing "18446744073709551616": value out of range"#),
+            ("é\u{2028}_of_2", r#"invalid shard ID: "é\u2028_of_2": strconv.ParseUint: parsing "é\u2028": invalid syntax"#),
+        ] {
+            let matcher = LabelMatcher::new(MatchType::Equal, "__query_shard__", value).unwrap();
+            assert_eq!(remove_shard_from_matchers(vec![matcher]).unwrap_err().to_string(), expected);
+        }
     }
 
     #[tokio::test]

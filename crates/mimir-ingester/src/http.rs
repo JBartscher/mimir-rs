@@ -1353,6 +1353,38 @@ fn percent_decode_form(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+struct GoJsonFormatter;
+
+impl serde_json::ser::Formatter for GoJsonFormatter {
+    fn write_string_fragment<W: std::io::Write + ?Sized>(
+        &mut self,
+        writer: &mut W,
+        fragment: &str,
+    ) -> std::io::Result<()> {
+        let mut start = 0;
+        for (i, ch) in fragment.char_indices() {
+            let escape = match ch {
+                '<' => br"\u003c",
+                '>' => br"\u003e",
+                '&' => br"\u0026",
+                '\u{2028}' => br"\u2028",
+                '\u{2029}' => br"\u2029",
+                _ => continue,
+            };
+            writer.write_all(&fragment.as_bytes()[start..i])?;
+            writer.write_all(escape)?;
+            start = i + ch.len_utf8();
+        }
+        writer.write_all(&fragment.as_bytes()[start..])
+    }
+}
+
+fn marshal_go_json(value: &impl Serialize) -> serde_json::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    value.serialize(&mut serde_json::Serializer::with_formatter(&mut body, GoJsonFormatter))?;
+    Ok(body)
+}
+
 async fn label_churn_handler(
     AxumState(st): AxumState<HttpState>,
     uri: Uri,
@@ -1445,7 +1477,7 @@ async fn label_churn_handler(
             },
         )?;
         Ok::<Result<Vec<u8>, String>, LabelChurnError>(
-            serde_json::to_vec(&resp).map_err(|e| e.to_string()),
+            marshal_go_json(&resp).map_err(|e| e.to_string()),
         )
     })
     .await;
@@ -1649,15 +1681,13 @@ mod tests {
         assert!(text.contains("prometheus_tsdb_head_series"));
     }
 
-    #[tokio::test]
-    async fn wave3_label_churn_503_bodies_match_go_http_error() {
-        let tmp = tempfile::tempdir().unwrap();
+    fn label_churn_test_ingester(tmp: &tempfile::TempDir) -> Arc<Ingester> {
         let mut cfg = mimir_config::IngesterConfig::default();
         cfg.ring.instance_id = "test-0".to_string();
         cfg.label_churn_enabled = true;
         let mut blocks_cfg = mimir_config::BlocksStorageConfig::default();
         blocks_cfg.tsdb.dir = tmp.path().to_string_lossy().into_owned();
-        let ing = Ingester::new(
+        Ingester::new(
             cfg,
             blocks_cfg,
             mimir_config::IngestStorageConfig::default(),
@@ -1669,8 +1699,36 @@ mod tests {
             None,
             None,
         )
-        .unwrap();
+        .unwrap()
+    }
 
+    #[tokio::test]
+    async fn label_churn_json_matches_go_marshal() {
+        use mimir_proto::cortexpb::{LabelPair, Sample, TimeSeries, WriteRequest};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ing = label_churn_test_ingester(&tmp);
+        ing.set_state_for_test(State::Running);
+        ing.push_to_storage("t1", &WriteRequest {
+            timeseries: vec![TimeSeries {
+                labels: vec![LabelPair::from_strs("__name__", "<&>\u{2028}\u{2029}é\\u003c")],
+                samples: vec![Sample { value: 1.0, timestamp_ms: 1000 }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }).unwrap();
+        ing.get_tsdb("t1").unwrap().series_ref_history.record(1000, 0);
+        let app = ingester_router(ing);
+        let (code, headers, body) = get(&app, "/ingester/label_churn/t1?lookback=100y", &[]).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(headers["content-type"], "application/json");
+        assert_eq!(body, r#"{"since":"1970-01-01T00:00:01Z","scores":[{"label_name":"__name__","score":1,"metric_names":[{"metric_name":"\u003c\u0026\u003e\u2028\u2029é\\u003c","sampled_series":5}]}]}"#);
+    }
+
+    #[tokio::test]
+    async fn wave3_label_churn_503_bodies_match_go_http_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ing = label_churn_test_ingester(&tmp);
         let db = ing.get_or_create_tsdb("t1").unwrap();
         let app = ingester_router(Arc::clone(&ing));
 
