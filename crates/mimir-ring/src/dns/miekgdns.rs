@@ -16,7 +16,7 @@ use hickory_resolver::proto::serialize::binary::{BinDecodable, BinEncodable};
 use parking_lot::{Mutex, RwLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Notify;
+use std::sync::mpsc::{self, RecvTimeoutError};
 
 use super::error::DnsError;
 use super::net::join_host_port;
@@ -25,6 +25,7 @@ use super::resolver::{IpLookupResolver, LookupError, Srv};
 pub const DEFAULT_RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
 pub const DEFAULT_RESOLV_CONF_RELOAD: Duration = Duration::from_secs(5);
 pub const DEFAULT_MAX_CONNS_PER_HOST: usize = 2;
+const DNS_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientConfig {
@@ -84,9 +85,7 @@ impl ClientConfig {
             match directive {
                 "nameserver" => {
                     if let Some(ip) = fields.next() {
-                        if ip.parse::<IpAddr>().is_ok() {
-                            conf.servers.push(ip.to_string());
-                        }
+                        conf.servers.push(ip.to_string());
                     }
                 }
                 "domain" => {
@@ -115,11 +114,11 @@ impl ClientConfig {
                                 conf.timeout = t.clamp(1, 30);
                             }
                         } else if let Some(val) = opt.strip_prefix("attempts:") {
-                            if let Ok(a) = val.parse::<usize>() {
-                                if a > 0 {
-                                    conf.attempts = a.min(5);
-                                }
-                            }
+                            let n = val.parse::<isize>().unwrap_or_else(|err| match err.kind() {
+                                std::num::IntErrorKind::PosOverflow => isize::MAX,
+                                _ => 0,
+                            });
+                            conf.attempts = n.max(1) as usize;
                         }
                     }
                 }
@@ -191,9 +190,9 @@ impl Pool {
                 return Ok(conn);
             }
         }
-        let stream = TcpStream::connect(server)
+        let stream = tokio::time::timeout(DNS_TIMEOUT, connect_tcp(server))
             .await
-            .map_err(|e| -> LookupError { Box::new(e) })?;
+            .map_err(|_| err_box("i/o timeout"))??;
         let _ = stream.set_nodelay(true);
         Ok(stream)
     }
@@ -221,6 +220,33 @@ impl Pool {
     pub fn idle_len(&self) -> usize {
         self.state.lock().conns.len()
     }
+}
+
+async fn connect_tcp(server: &str) -> std::io::Result<TcpStream> {
+    #[cfg(unix)]
+    if let Some((host, port)) = super::net::split_host_port(server) {
+        if let Some((ip, zone)) = host.rsplit_once('%') {
+            if let (Ok(ip), Ok(port)) = (ip.parse::<std::net::Ipv6Addr>(), port.parse::<u16>()) {
+                let scope = match zone.parse::<u32>() {
+                    Ok(index) => index,
+                    Err(_) => {
+                        let name = std::ffi::CString::new(zone)?;
+                        // SAFETY: name remains a valid NUL-terminated string during the call.
+                        let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+                        if index == 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        index
+                    }
+                };
+                return TcpStream::connect(std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+                    ip, port, 0, scope,
+                )))
+                .await;
+            }
+        }
+    }
+    TcpStream::connect(server).await
 }
 
 /// Go `miekgdns.PoolingClient`: pools TCP connections to each nameserver.
@@ -307,6 +333,7 @@ impl DnsClient for PoolingClient {
 }
 
 async fn exchange_tcp(stream: &mut TcpStream, msg: &Message) -> Result<Message, LookupError> {
+    let deadline = tokio::time::Instant::now() + DNS_TIMEOUT;
     let payload = msg.to_bytes().map_err(|e| -> LookupError { Box::new(e) })?;
     let len_u16 = u16::try_from(payload.len())
         .map_err(|_| err_box(format!("DNS message too large: {}", payload.len())))?;
@@ -325,7 +352,7 @@ async fn exchange_tcp(stream: &mut TcpStream, msg: &Message) -> Result<Message, 
         Ok::<Vec<u8>, std::io::Error>(resp_buf)
     };
 
-    let resp_buf = tokio::time::timeout(Duration::from_secs(5), io_fut)
+    let resp_buf = tokio::time::timeout_at(deadline, io_fut)
         .await
         .map_err(|_| err_box("i/o timeout"))?
         .map_err(|e| -> LookupError { Box::new(e) })?;
@@ -336,10 +363,25 @@ async fn exchange_tcp(stream: &mut TcpStream, msg: &Message) -> Result<Message, 
 /// Go `miekgdns.Resolver`.
 pub struct Resolver {
     client: Arc<dyn DnsClient>,
-    conf_path: String,
-    conf: RwLock<ClientConfig>,
-    stopped: Arc<AtomicBool>,
-    stop_notify: Arc<Notify>,
+    config: Arc<ReloadableConfig>,
+    stopped: AtomicBool,
+    reload_stop: Mutex<Option<mpsc::Sender<()>>>,
+}
+
+struct ReloadableConfig {
+    path: String,
+    current: RwLock<ClientConfig>,
+}
+
+impl ReloadableConfig {
+    fn load(&self, client: &dyn DnsClient) -> Result<(), LookupError> {
+        let conf = ClientConfig::from_file(&self.path)
+            .map_err(|e| err_box(format!("could not load {}: {e}", self.path)))?;
+        let servers: Vec<_> = conf.servers.iter().map(|ip| join_host_port(ip, &conf.port)).collect();
+        *self.current.write() = conf;
+        client.clean(&servers);
+        Ok(())
+    }
 }
 
 impl Resolver {
@@ -356,108 +398,53 @@ impl Resolver {
         reload_period: Duration,
         client: Arc<dyn DnsClient>,
     ) -> Self {
-        let conf_path = resolv_conf.into();
-        let initial_conf = match ClientConfig::from_file(&conf_path) {
-            Ok(c) => c,
-            Err(err) => {
-                tracing::warn!(
-                    path = %conf_path,
-                    err = %err,
-                    "unable to load resolv.conf, using default values"
-                );
-                default_client_config()
-            }
-        };
-
-        let stopped = Arc::new(AtomicBool::new(false));
-        let stop_notify = Arc::new(Notify::new());
-
         let resolver = Self {
-            client: client.clone(),
-            conf_path: conf_path.clone(),
-            conf: RwLock::new(initial_conf),
-            stopped: stopped.clone(),
-            stop_notify: stop_notify.clone(),
+            client,
+            config: Arc::new(ReloadableConfig {
+                path: resolv_conf.into(),
+                current: RwLock::new(default_client_config()),
+            }),
+            stopped: AtomicBool::new(false),
+            reload_stop: Mutex::new(None),
         };
-
-        // Ensure initial clean state matches loaded config if file existed.
-        let _ = reload_period;
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let client_bg = client;
-            let conf_path_bg = conf_path;
-            let stopped_bg = stopped;
-            let stop_notify_bg = stop_notify;
-            // Background reload loop stops when `stop()` or `Drop` fires.
-            // Note: reload updates only when `load_config` is triggered or on tick;
-            // we keep a Weak-less minimal loop using shared state via Arc if needed.
-            // To allow `load_config` from loop without self-referential Arc, use Weak?
-            // Actually, tests call `resolver.load_config()` directly, and production
-            // uses `Provider` wrapping `Arc<Resolver>`.
-            let _ = (client_bg, conf_path_bg, stopped_bg, stop_notify_bg, handle);
+        if let Err(err) = resolver.load_config() {
+            tracing::warn!(path = %resolver.config.path, %err, "unable to load resolv.conf, using default values");
         }
-
+        resolver.start_reload_loop(reload_period);
         resolver
     }
 
-    /// Starts the periodic resolv.conf reload loop on an `Arc<Resolver>` (matching Go `go r.loop()`).
-    pub fn start_reload_loop(self: &Arc<Self>, reload_period: Duration) {
-        if reload_period.is_zero() {
+    pub fn start_reload_loop(&self, reload_period: Duration) {
+        let mut stop = self.reload_stop.lock();
+        if reload_period.is_zero() || stop.is_some() || self.stopped.load(Ordering::Acquire) {
             return;
         }
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let weak = Arc::downgrade(self);
-            let stopped = self.stopped.clone();
-            let notify = self.stop_notify.clone();
-            handle.spawn(async move {
-                let mut interval = tokio::time::interval(reload_period);
-                interval.tick().await;
-                loop {
-                    tokio::select! {
-                        _ = notify.notified() => return,
-                        _ = interval.tick() => {
-                            if stopped.load(Ordering::Acquire) {
-                                return;
-                            }
-                            let Some(r) = weak.upgrade() else {
-                                return;
-                            };
-                            if let Err(err) = r.load_config() {
-                                tracing::warn!(
-                                    path = %r.conf_path,
-                                    err = %err,
-                                    "unable to reload resolv.conf, using old values"
-                                );
-                            }
-                        }
-                    }
+        let (tx, rx) = mpsc::channel();
+        let config = Arc::clone(&self.config);
+        let client = Arc::clone(&self.client);
+        match std::thread::Builder::new().name("dns-config-reload".into()).spawn(move || {
+            while let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(reload_period) {
+                if let Err(err) = config.load(client.as_ref()) {
+                    tracing::warn!(path = %config.path, %err, "unable to reload resolv.conf, using old values");
                 }
-            });
+            }
+        }) {
+            Ok(_) => *stop = Some(tx),
+            Err(err) => tracing::warn!(%err, "unable to start resolv.conf reload"),
         }
     }
 
     pub fn stop(&self) {
-        if !self.stopped.swap(true, Ordering::AcqRel) {
-            self.stop_notify.notify_waiters();
-        }
+        self.stopped.store(true, Ordering::Release);
+        self.reload_stop.lock().take();
     }
 
     pub fn load_config(&self) -> Result<(), LookupError> {
-        let conf = ClientConfig::from_file(&self.conf_path)
-            .map_err(|e| err_box(format!("could not load {}: {e}", self.conf_path)))?;
-
-        let servers: Vec<String> = conf
-            .servers
-            .iter()
-            .map(|ip| join_host_port(ip, &conf.port))
-            .collect();
-
-        *self.conf.write() = conf;
-        self.client.clean(&servers);
-        Ok(())
+        self.config.load(self.client.as_ref())
     }
 
     pub fn get_config(&self) -> ClientConfig {
-        self.conf.read().clone()
+        self.config.current.read().clone()
     }
 
     pub async fn lookup_srv(
