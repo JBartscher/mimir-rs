@@ -661,6 +661,126 @@ mod runtime_tests {
         am.stop();
     }
 
+    async fn capture_webhook() -> (
+        std::net::SocketAddr,
+        tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+        let app = axum::Router::new().route(
+            "/hook",
+            axum::routing::post(move |body: axum::body::Bytes| {
+                let tx = tx.clone();
+                async move {
+                    let _ = tx.send(serde_json::from_slice(&body).unwrap_or_default());
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (addr, rx)
+    }
+
+    fn drain(rx: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>) -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        while let Ok(v) = rx.try_recv() {
+            out.push(v);
+        }
+        out
+    }
+
+    async fn api_call(
+        engine: Arc<AlertmanagerEngine>,
+        method: &str,
+        uri: &str,
+        body: &str,
+    ) -> (StatusCode, String) {
+        let response = router(engine)
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    // Live twin R8: an unchanged firing alert is delivered once per
+    // repeat_interval (Go DedupStage), and never while a silence mutes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unchanged_alert_is_delivered_once_and_not_while_silenced() {
+        let (addr, mut rx) = capture_webhook().await;
+        let raw = format!(
+            "route:\n  receiver: web\n  group_by: [alertname]\n  group_wait: 50ms\n  group_interval: 100ms\n  repeat_interval: 1h\nreceivers:\n- name: web\n  webhook_configs:\n  - url: 'http://{addr}/hook'\n"
+        );
+        let config = AmConfig::load(&raw).unwrap();
+        let am = Alertmanager::with_retention(
+            Config {
+                user: "rules-demo".into(),
+                raw_config: raw.clone(),
+                config: config.clone(),
+                templates: Default::default(),
+            },
+            std::time::Duration::from_secs(120 * 3600),
+        );
+        am.apply_config(&config, &raw).unwrap();
+        let engine = am.api_engine().unwrap();
+        let alert = r#"[{"labels":{"alertname":"DemoDirectCz","team":"demo"},"annotations":{"summary":"direct"}}]"#;
+        let (status, _) = api_call(engine.clone(), "POST", "/api/v2/alerts", alert).await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        let first = drain(&mut rx);
+        assert_eq!(first.len(), 1, "unchanged alert must be delivered exactly once: {first:?}");
+        assert_eq!(first[0]["alerts"][0]["status"], "firing");
+        assert_eq!(first[0]["groupKey"], "{}:{alertname=\"DemoDirectCz\"}");
+        assert_eq!(first[0]["alerts"][0]["fingerprint"], "67fbb9c47cafc21f");
+        assert_eq!(first[0]["alerts"][0]["endsAt"], "0001-01-01T00:00:00Z");
+        assert_eq!(first[0]["notification_reason"], "first notification");
+
+        let (status, _) = api_call(engine.clone(), "POST", "/api/v2/alerts", alert).await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        assert!(drain(&mut rx).is_empty(), "re-posting an unchanged alert must not notify");
+
+        let now = Utc::now();
+        let silence = serde_json::json!({
+            "matchers": [{"name": "team", "value": "demo", "isRegex": false, "isEqual": true}],
+            "startsAt": now.to_rfc3339(),
+            "endsAt": (now + Duration::hours(1)).to_rfc3339(),
+            "createdBy": "test",
+            "comment": "mute",
+        });
+        let (status, body) =
+            api_call(engine.clone(), "POST", "/api/v2/silences", &silence.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let changed = r#"[{"labels":{"alertname":"DemoDirectCz","team":"demo","instance":"b"}}]"#;
+        let (status, _) = api_call(engine.clone(), "POST", "/api/v2/alerts", changed).await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        let during = drain(&mut rx);
+        assert!(during.is_empty(), "no delivery while silenced: {during:?}");
+
+        let id: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let id = id["silenceID"].as_str().unwrap().to_string();
+        let (status, _) =
+            api_call(engine.clone(), "DELETE", &format!("/api/v2/silence/{id}"), "").await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        let after = drain(&mut rx);
+        assert_eq!(after.len(), 1, "new alert notified once after the silence expired: {after:?}");
+        assert_eq!(after[0]["alerts"].as_array().unwrap().len(), 2);
+        am.stop();
+    }
+
     // Upstream: pkg/alertmanager/alertmanager_test.go::TestSilenceLimits
     #[test]
     fn test_silence_limits() {
