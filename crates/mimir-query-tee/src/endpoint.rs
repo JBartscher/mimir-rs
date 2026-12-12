@@ -740,7 +740,7 @@ pub struct ResponseParts {
     pub body: Bytes,
 }
 
-fn http_error(status: StatusCode, message: &str) -> ResponseParts {
+pub fn http_error(status: StatusCode, message: &str) -> ResponseParts {
     let mut headers = HeaderMap::new();
     headers.insert(
         CONTENT_TYPE,

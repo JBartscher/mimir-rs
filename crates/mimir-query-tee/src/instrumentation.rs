@@ -12,7 +12,6 @@ use axum::routing::get;
 use axum::Router;
 use mimir_common::logging::{LogLevel, Logger};
 use prometheus::Registry;
-use tokio::net::TcpListener;
 
 use crate::logging::log;
 
@@ -36,10 +35,11 @@ impl InstrumentationServer {
     }
 
     pub async fn start(&mut self) -> Result<(), String> {
-        let addr = SocketAddr::from(([0, 0, 0, 0], self.port as u16));
-        let listener = TcpListener::bind(addr)
+        let port = u16::try_from(self.port)
+            .map_err(|_| format!("invalid instrumentation server port {}", self.port))?;
+        let listener = crate::server::bind_tcp("", port)
             .await
-            .map_err(|e| format!("failed to bind instrumentation server on {addr}: {e}"))?;
+            .map_err(|e| format!("failed to bind instrumentation server on :{port}: {e}"))?;
         self.addr = listener.local_addr().ok();
         let registry = self.registry.clone();
         let app = Router::new()
@@ -56,11 +56,22 @@ impl InstrumentationServer {
                     )
                 }),
             )
-            .route("/debug/pprof", get(|| async { pprof_index() }))
-            .route(
-                "/debug/pprof/*rest",
-                get(|request: Request<Body>| async move { pprof_response(request.uri().path()) }),
-            )
+            .fallback(|request: Request<Body>| async move {
+                let path = request.uri().path().to_string();
+                if path.starts_with("/debug/pprof") {
+                    pprof_response(&path)
+                } else {
+                    (
+                        StatusCode::NOT_FOUND,
+                        [
+                            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                        ],
+                        "404 page not found\n",
+                    )
+                        .into_response()
+                }
+            })
             .with_state(registry);
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.shutdown = Some(tx);
@@ -94,33 +105,27 @@ impl InstrumentationServer {
     }
 }
 
-fn pprof_index() -> Response {
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        "<html><head><title>/debug/pprof/</title></head><body>/debug/pprof/</body></html>",
-    )
-        .into_response()
-}
-
 fn pprof_response(path: &str) -> Response {
     match path {
-        "/debug/pprof/cmdline" => (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-            "query-tee",
-        )
-            .into_response(),
+        "/debug/pprof/cmdline" => {
+            let args: Vec<String> = std::env::args().collect();
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                args.join("\0"),
+            )
+                .into_response()
+        }
         "/debug/pprof/symbol" => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-            "num_symbols: 1\n",
+            "num_symbols: 1\n".to_string(),
         )
             .into_response(),
         _ => (
-            StatusCode::OK,
+            StatusCode::NOT_IMPLEMENTED,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-            "pprof endpoint\n",
+            format!("{path}: pprof profiles are not implemented in the Rust port\n"),
         )
             .into_response(),
     }
