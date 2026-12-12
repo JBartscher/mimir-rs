@@ -312,7 +312,7 @@ macro_rules! go_stdtime_message {
     (@encode $field:expr, msg, $tag:literal, $buf:expr) => {
         prost::encoding::message::encode($tag, &$field, $buf);
     };
-    (@encode $field:expr, duration, $tag:literal) => {
+    (@encode $field:expr, duration, $tag:literal, $buf:expr) => {
         prost::encoding::message::encode($tag, &$field, $buf);
     };
     (@encode $field:expr, timestamp, $tag:literal, $buf:expr) => {
