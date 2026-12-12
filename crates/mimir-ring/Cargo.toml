@@ -14,6 +14,7 @@ bytes = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
 hickory-resolver = { workspace = true }
+hyper-util = { version = "0.1", features = ["tokio"] }
 libc = { workspace = true }
 md-5 = { workspace = true }
 parking_lot = { workspace = true }
@@ -30,6 +31,8 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-rustls = { workspace = true }
 tokio-stream = { workspace = true }
+tonic = { workspace = true }
+tower = { workspace = true, features = ["util"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
