@@ -14,24 +14,27 @@ pub fn expand_environment_variables_with<F>(config: &[u8], getenv: F) -> Vec<u8>
 where
     F: Fn(&str) -> Option<String>,
 {
-    let s = String::from_utf8_lossy(config);
-    let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
+    let bytes = config;
+    let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     let mut j = 0;
 
     while i < bytes.len() {
         if bytes[i] == b'$' && i + 1 < bytes.len() {
-            out.push_str(&s[j..i]);
-            let (name, w) = get_shell_name(&s[i + 1..]);
+            out.extend_from_slice(&bytes[j..i]);
+            let (name, w) = get_shell_name(&bytes[i + 1..]);
             if name.is_empty() && w > 0 {
                 // Bad syntax such as `${}`, eaten just like Go os.Expand.
             } else if name.is_empty() {
                 // Bare `$` not followed by valid shell name (e.g. `$ `).
-                out.push('$');
+                out.push(b'$');
             } else {
-                let expanded = expand_key(name, &getenv);
-                out.push_str(&expanded);
+                let mut parts = name.splitn(2, |b| *b == b':');
+                let key = parts.next().unwrap_or_default();
+                let value = std::str::from_utf8(key).ok().and_then(&getenv);
+                let value = value.as_deref().filter(|s| !s.is_empty()).map(str::as_bytes)
+                    .unwrap_or_else(|| parts.next().unwrap_or_default());
+                out.extend(value.iter().copied().filter(|b| *b != b'\n'));
             }
             i += 1 + w;
             j = i;
@@ -43,38 +46,14 @@ where
     if j == 0 {
         return config.to_vec();
     }
-    out.push_str(&s[j..]);
-    out.into_bytes()
+    out.extend_from_slice(&bytes[j..]);
+    out
 }
 
-fn expand_key<F>(key: &str, getenv: &F) -> String
-where
-    F: Fn(&str) -> Option<String>,
-{
-    let (var_name, default_val) = match key.split_once(':') {
-        Some((k, d)) => (k, Some(d)),
-        None => (key, None),
-    };
-
-    let mut v = getenv(var_name).unwrap_or_default();
-    if v.is_empty() {
-        if let Some(d) = default_val {
-            v = d.to_string();
-        }
-    }
-
-    if v.contains('\n') {
-        v.replace('\n', "")
-    } else {
-        v
-    }
-}
-
-/// Ported from Go stdlib `os.getShellName`.
-fn get_shell_name(s: &str) -> (&str, usize) {
-    let bytes = s.as_bytes();
+fn get_shell_name(s: &[u8]) -> (&[u8], usize) {
+    let bytes = s;
     if bytes.is_empty() {
-        return ("", 0);
+        return (b"", 0);
     }
 
     if bytes[0] == b'{' {
@@ -84,12 +63,12 @@ fn get_shell_name(s: &str) -> (&str, usize) {
         for i in 1..bytes.len() {
             if bytes[i] == b'}' {
                 if i == 1 {
-                    return ("", 2);
+                    return (b"", 2);
                 }
                 return (&s[1..i], i + 1);
             }
         }
-        return ("", 1);
+        return (b"", 1);
     }
 
     if is_shell_special_var(bytes[0]) {
@@ -115,6 +94,12 @@ fn is_alpha_num(c: u8) -> bool {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn expansion_preserves_invalid_bytes_in_literals_and_defaults() {
+        let result = expand_environment_variables_with(b"# \xe9\nport: ${PORT:8080}\nname: ${NAME:\xff}", |_| None);
+        assert_eq!(result, b"# \xe9\nport: 8080\nname: \xff");
+    }
 
     #[test]
     fn expands_vars_defaults_and_strips_newlines() {

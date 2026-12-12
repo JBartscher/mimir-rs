@@ -150,9 +150,24 @@ fn size_when_encoded(len: usize) -> usize {
 /// `encode_size(name.len()) || name || encode_size(value.len()) || value`
 /// where lengths `< 255` take 1 byte and lengths `>= 255` take `0xff` followed by
 /// 3-byte little-endian length.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct LabelsBytes {
     data: Vec<u8>,
+}
+
+impl Ord for LabelsBytes {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Raw inputs may have noncanonical length prefixes; keep Ord consistent with byte equality.
+        self.iter()
+            .cmp(other.iter())
+            .then_with(|| self.data.cmp(&other.data))
+    }
+}
+
+impl PartialOrd for LabelsBytes {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl LabelsBytes {
@@ -687,6 +702,16 @@ mod tests {
 
         assert!(is_valid_label_value_bytes(b"hello\xf0\x9f\x9a\x80"));
         assert!(!is_valid_label_value_bytes(b"\xff\xfe"));
+    }
+
+    #[test]
+    fn packed_labels_compare_by_fields() {
+        let pack = LabelsBytes::from_labels;
+        let a = pack(&[("job", "aa")]);
+        assert!(a < pack(&[("job", "z")]));
+        assert!(a < pack(&[("job", "aa"), ("zone", "a")]));
+        assert!(pack(&[("aaa", "z")]) < pack(&[("b", "a")]));
+        assert!(pack(&[("job", &"a".repeat(256))]) < pack(&[("job", "z")]));
     }
 
     #[test]

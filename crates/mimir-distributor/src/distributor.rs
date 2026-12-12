@@ -60,6 +60,8 @@ pub const INSTANCE_INGESTION_RATE_TICK_INTERVAL: Duration = Duration::from_secs(
 pub const INGESTION_RATE_LIMIT_CLEANUP_INTERVAL: Duration = Duration::from_secs(3600);
 pub const INGESTION_RATE_LIMIT_STALENESS_DURATION: Duration = Duration::from_secs(24 * 3600);
 pub const ARTIFICIAL_DELAY_JITTER: f64 = 0.10;
+pub const REMOTE_WRITE_VERSION_1: &str = "1.0";
+pub const REMOTE_WRITE_VERSION_2: &str = "2.0";
 pub const WRITE_REQUEST_SLAB_POOL_SIZE: usize = 512 * 1024;
 pub const DECOMPRESSION_EST_MULTIPLIER: i64 = 8;
 
@@ -607,6 +609,10 @@ pub struct RequestState {
     /// RW2 counts, populated only once the request has passed the
     /// distributor's admission checks (limits middleware).
     pub write_response_stats: Option<WriteResponseStats>,
+    /// Go `WriteRequest.unmarshalFromRW2`, reported as the `version` label.
+    pub unmarshal_from_rw2: bool,
+    /// Go `Request.artificialDelay`; `None` is Go's -1 (no delay configured).
+    pub artificial_delay: Option<Duration>,
 }
 
 struct InflightRequestGuard<'a> {
@@ -683,6 +689,37 @@ pub struct DistributorMetrics {
     pub replication_factor: Option<Gauge>,
     pub query_duration: Option<HistogramVec>,
     pub hash_collision_count: Option<Counter>,
+}
+
+/// Go's three `cortex_distributor_instance_limits` GaugeFuncs: the effective
+/// limits are read at scrape time.
+struct InstanceLimitsCollector {
+    gauge: GaugeVec,
+    default_limits: InstanceLimits,
+    limits_fn: Option<Arc<dyn Fn() -> InstanceLimits + Send + Sync>>,
+}
+
+impl prometheus::core::Collector for InstanceLimitsCollector {
+    fn desc(&self) -> Vec<&prometheus::core::Desc> {
+        self.gauge.desc()
+    }
+
+    fn collect(&self) -> Vec<prometheus::proto::MetricFamily> {
+        let limits = match &self.limits_fn {
+            Some(f) => effective_instance_limits(Some(&f())),
+            None => effective_instance_limits(Some(&self.default_limits)),
+        };
+        self.gauge
+            .with_label_values(&["max_inflight_push_requests"])
+            .set(limits.max_inflight_push_requests as f64);
+        self.gauge
+            .with_label_values(&["max_inflight_push_requests_bytes"])
+            .set(limits.max_inflight_push_requests_bytes as f64);
+        self.gauge
+            .with_label_values(&["max_ingestion_rate"])
+            .set(limits.max_ingestion_rate);
+        self.gauge.collect()
+    }
 }
 
 fn counter_vec(
@@ -949,12 +986,14 @@ impl DistributorMetrics {
                 "cortex_distributor_ingestion_rate_samples_per_second",
                 "Current ingestion rate in samples/sec that distributor is using to limit access.",
             ),
-            instance_limits: gauge_vec(
-                reg,
-                "cortex_distributor_instance_limits",
-                "Instance limits used by this distributor.",
+            instance_limits: GaugeVec::new(
+                Opts::new(
+                    "cortex_distributor_instance_limits",
+                    "Instance limits used by this distributor.",
+                ),
                 &["limit"],
-            ),
+            )
+            .ok(),
             ingest_storage_enabled: gauge(
                 reg,
                 "cortex_distributor_ingest_storage_enabled",
@@ -1012,7 +1051,8 @@ impl DistributorMetrics {
             let _ = counter.remove_label_values(&[user]);
         }
         if let Some(counter) = &self.incoming_requests {
-            let _ = counter.remove_label_values(&[user, "1.0"]);
+            let _ = counter.remove_label_values(&[user, REMOTE_WRITE_VERSION_1]);
+            let _ = counter.remove_label_values(&[user, REMOTE_WRITE_VERSION_2]);
         }
         if let Some(counter) = &self.deduped_samples {
             let _ = counter.remove_label_values(&[user, ""]);
@@ -1218,6 +1258,22 @@ impl DistributorBuilder {
             .ok()
             .flatten();
         let metrics = Arc::new(DistributorMetrics::new(reg));
+        if let Some(counter) = &metrics.rejected_requests {
+            for reason in [
+                REASON_DISTRIBUTOR_MAX_INGESTION_RATE,
+                REASON_DISTRIBUTOR_MAX_INFLIGHT_PUSH_REQUESTS,
+                REASON_DISTRIBUTOR_MAX_INFLIGHT_PUSH_REQUESTS_BYTES,
+            ] {
+                counter.with_label_values(&[reason]);
+            }
+        }
+        if let (Some(reg), Some(gauge)) = (reg, &metrics.instance_limits) {
+            let _ = reg.register(Box::new(InstanceLimitsCollector {
+                gauge: gauge.clone(),
+                default_limits: self.cfg.default_limits.clone(),
+                limits_fn: self.cfg.instance_limits_fn.clone(),
+            }));
+        }
         if let Some(gauge) = &metrics.ingest_storage_enabled {
             gauge.set(if self.cfg.ingest_storage_enabled {
                 1.0
@@ -1619,7 +1675,16 @@ impl Distributor {
         user_id: &str,
         req: WriteRequest,
     ) -> (Result<WriteResponse, ErrorWithStatus>, RequestState) {
-        let mut state = RequestState::default();
+        self.push_request_with_initial_state(user_id, req, RequestState::default())
+            .await
+    }
+
+    pub async fn push_request_with_initial_state(
+        &self,
+        user_id: &str,
+        req: WriteRequest,
+        mut state: RequestState,
+    ) -> (Result<WriteResponse, ErrorWithStatus>, RequestState) {
         let result = self.push_with_state(user_id, req, &mut state).await;
         if result.is_ok() {
             self.finish_push_request(&state);
@@ -1637,7 +1702,7 @@ impl Distributor {
         let result = self.push_with_state_inner(user_id, req, state).await;
         // Go's outerMaybeDelayMiddleware wraps the whole middleware chain,
         // including early-limit and error returns.
-        self.finish_artificial_delay(user_id, started).await;
+        state.artificial_delay = self.finish_artificial_delay(user_id, started).await;
         result
     }
 
@@ -1683,7 +1748,7 @@ impl Distributor {
         &self,
         user_id: &str,
         mut req: WriteRequest,
-        _state: &mut RequestState,
+        state: &mut RequestState,
     ) -> Result<WriteResponse, ErrorWithStatus> {
         let now_ms = self.now_ms();
         let incoming_samples: usize = req
@@ -1693,7 +1758,16 @@ impl Distributor {
             .sum();
         let incoming_exemplars: usize = req.timeseries.iter().map(|ts| ts.exemplars.len()).sum();
         let incoming_metadata = req.metadata.len();
-        DistributorMetrics::inc(&self.metrics.incoming_requests, &[user_id, "1.0"], 1.0);
+        let protocol_version = if state.unmarshal_from_rw2 {
+            REMOTE_WRITE_VERSION_2
+        } else {
+            REMOTE_WRITE_VERSION_1
+        };
+        DistributorMetrics::inc(
+            &self.metrics.incoming_requests,
+            &[user_id, protocol_version],
+            1.0,
+        );
         DistributorMetrics::inc(
             &self.metrics.incoming_samples,
             &[user_id],
@@ -1906,16 +1980,19 @@ impl Distributor {
         }
     }
 
-    async fn finish_artificial_delay(&self, user_id: &str, started: std::time::Instant) {
-        let Some(delay) = self.artificial_delay(user_id) else {
-            return;
-        };
+    async fn finish_artificial_delay(
+        &self,
+        user_id: &str,
+        started: std::time::Instant,
+    ) -> Option<Duration> {
+        let delay = self.artificial_delay(user_id)?;
         let remaining = delay.saturating_sub(started.elapsed());
         if remaining.is_zero() {
-            return;
+            return Some(Duration::ZERO);
         }
         let jittered = duration_with_jitter(remaining, ARTIFICIAL_DELAY_JITTER);
         (self.async_sleep)(jittered).await;
+        Some(jittered)
     }
 
     fn apply_push_middlewares(
@@ -2049,9 +2126,13 @@ impl Distributor {
         let batch_ring = ring
             .active_partition_batch_ring(user_id, shard_size)
             .map_err(|err| self.handle_push_error(&MessageError(err)))?;
-        let partition_keys = batch_ring
-            .get_keys_by_partition(None, keys)
-            .map_err(|err| self.handle_push_error(&MessageError(err.to_string())))?;
+        let partition_keys = batch_ring.get_keys_by_partition(None, keys).map_err(|err| {
+            let wrapped = crate::errors::wrap_push_error(
+                "send data to partitions",
+                Arc::new(MessageError(err.to_string())),
+            );
+            self.handle_push_error(wrapped.as_ref())
+        })?;
         let requests = partition_keys
             .into_iter()
             .map(|pk| PartitionWriteRequestOwned {
@@ -2064,7 +2145,10 @@ impl Distributor {
             .write_partitions(&topic, user_id, requests)
             .await
             .map_err(|err| {
-                let wrapped = crate::errors::wrap_push_error("send data to partitions", err);
+                let err = crate::errors::wrap_partitions_push_error_arc(err);
+                let err = wrap_deadline_exceeded_push_error(Box::new(err));
+                let wrapped =
+                    crate::errors::wrap_push_error("send data to partitions", Arc::from(err));
                 self.handle_push_error(wrapped.as_ref())
             })
     }

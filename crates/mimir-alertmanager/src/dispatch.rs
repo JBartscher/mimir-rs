@@ -197,6 +197,7 @@ pub struct Dispatcher {
     pub insight_log: Arc<parking_lot::Mutex<Vec<String>>>,
     stopped: Arc<AtomicBool>,
     notify: Arc<tokio::sync::Notify>,
+    group_mutes: parking_lot::RwLock<BTreeMap<String, Vec<String>>>,
 }
 impl Dispatcher {
     pub fn new(route: Route, intervener: crate::timeinterval::Intervener) -> Self {
@@ -221,7 +222,26 @@ impl Dispatcher {
             insight_log: Arc::new(parking_lot::Mutex::new(Vec::new())),
             stopped: Arc::new(AtomicBool::new(false)),
             notify: Arc::new(tokio::sync::Notify::new()),
+            group_mutes: parking_lot::RwLock::new(BTreeMap::new()),
         }
+    }
+    /// Go `GroupMarker.SetMuted`: the time intervals muting a group, as last
+    /// evaluated by its flush.
+    pub fn set_group_muted(&self, storage_key: &str, muted_by: Vec<String>) {
+        let mut mutes = self.group_mutes.write();
+        if muted_by.is_empty() {
+            mutes.remove(storage_key);
+        } else {
+            mutes.insert(storage_key.to_string(), muted_by);
+        }
+    }
+    /// Go `GroupMarker.Muted`.
+    pub fn group_muted_by(&self, storage_key: &str) -> Vec<String> {
+        self.group_mutes
+            .read()
+            .get(storage_key)
+            .cloned()
+            .unwrap_or_default()
     }
     pub fn with_default_receiver(mut self, receiver: &str) -> Self {
         self.route.opts.receiver = receiver.into();
@@ -439,6 +459,7 @@ impl Dispatcher {
         group.alerts.retain(|_, a| !a.resolved_at(now));
         if group.alerts.is_empty() {
             groups.remove(&storage_key);
+            self.group_mutes.write().remove(&storage_key);
         }
     }
 
@@ -466,12 +487,14 @@ impl Dispatcher {
         }
         if group.alerts.is_empty() {
             groups.remove(storage_key);
+            self.group_mutes.write().remove(storage_key);
         }
     }
     pub fn remove_destroyed(&self, now: DateTime<Utc>) -> usize {
         let mut groups = self.groups.write();
         let before = groups.len();
         groups.retain(|_, g| g.alerts.values().any(|a| !a.resolved_at(now)));
+        self.group_mutes.write().retain(|k, _| groups.contains_key(k));
         before - groups.len()
     }
     pub fn group_count(&self) -> usize {
@@ -496,8 +519,10 @@ impl Dispatcher {
     }
 }
 
+/// Go `DedupStage.needsUpdate`: the `NotifyReason` string, or `None` for
+/// `ReasonDoNotNotify`.
 #[allow(clippy::too_many_arguments)]
-fn notifications_suppressed(
+fn notification_reason(
     notification_log: &crate::nflog::Log,
     receiver: &crate::nflog::Receiver,
     group_key: &str,
@@ -506,54 +531,86 @@ fn notifications_suppressed(
     resolved: &[u64],
     repeat: Duration,
     now: DateTime<Utc>,
-) -> bool {
-        let Ok(entry) = notification_log.query(receiver, group_key) else {
-            return firing.is_empty();
-        };
-        let prev_firing: BTreeSet<u64> = entry.firing_alerts.iter().copied().collect();
-        let prev_resolved: BTreeSet<u64> = entry.resolved_alerts.iter().copied().collect();
-        let firing_set: BTreeSet<u64> = firing.iter().copied().collect();
-        let resolved_set: BTreeSet<u64> = resolved.iter().copied().collect();
-        if !firing_set.is_subset(&prev_firing) {
-            return false;
+) -> Option<&'static str> {
+    let Ok(entry) = notification_log.query(receiver, group_key) else {
+        return (!firing.is_empty()).then_some("first notification");
+    };
+    let prev_firing: BTreeSet<u64> = entry.firing_alerts.iter().copied().collect();
+    let prev_resolved: BTreeSet<u64> = entry.resolved_alerts.iter().copied().collect();
+    let firing_set: BTreeSet<u64> = firing.iter().copied().collect();
+    let resolved_set: BTreeSet<u64> = resolved.iter().copied().collect();
+    if !firing_set.is_subset(&prev_firing) {
+        if prev_firing.is_empty() {
+            return Some("first notification");
         }
-        if firing.is_empty() {
-            return prev_firing.is_empty();
-        }
-        if send_resolved && !resolved_set.is_subset(&prev_resolved) {
-            return false;
-        }
-        let timestamp = entry
-            .timestamp
-            .as_ref()
-            .and_then(|t| Utc.timestamp_opt(t.seconds, t.nanos.max(0) as u32).single());
-        let Some(timestamp) = timestamp else {
-            return false;
-        };
-        !(timestamp < now - chrono::Duration::from_std(repeat).unwrap_or_default())
+        return Some("new alerts added");
     }
+    if firing.is_empty() {
+        return (!prev_firing.is_empty()).then_some("all alerts resolved");
+    }
+    if send_resolved && !resolved_set.is_subset(&prev_resolved) {
+        return Some("some alerts resolved");
+    }
+    let timestamp = entry
+        .timestamp
+        .as_ref()
+        .and_then(|t| Utc.timestamp_opt(t.seconds, t.nanos.max(0) as u32).single())
+        .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+    (timestamp < now - chrono::Duration::from_std(repeat).unwrap_or_default())
+        .then_some("repeat interval elapsed")
+}
 
+fn match_type_order(t: crate::config::MatchType) -> u8 {
+    match t {
+        crate::config::MatchType::Equal => 0,
+        crate::config::MatchType::NotEqual => 1,
+        crate::config::MatchType::Regex => 2,
+        crate::config::MatchType::NotRegex => 3,
+    }
+}
+
+fn is_reserved_matcher_char(c: char) -> bool {
+    c.is_whitespace() || "{}!=~,\\\"'`".contains(c)
+}
+
+/// Go `labels.Matchers.String` over the route's matchers after
+/// `sort.Sort(matchers)` (name, then value, then type).
 pub fn matchers_string(matchers: &Matchers) -> String {
-    let mut parts: Vec<String> = matchers
-        .0
-        .iter()
+    let mut sorted: Vec<_> = matchers.0.iter().collect();
+    sorted.sort_by(|a, b| {
+        a.name
+            .cmp(&b.name)
+            .then_with(|| a.value.cmp(&b.value))
+            .then_with(|| match_type_order(a.match_type).cmp(&match_type_order(b.match_type)))
+    });
+    let parts: Vec<String> = sorted
+        .into_iter()
         .map(|m| {
-            format!(
-                "{}{}\"{}\"",
-                m.name,
-                m.match_type.as_str(),
-                escape_label_value(&m.value)
-            )
+            if m.name.contains(is_reserved_matcher_char) {
+                format!(
+                    "{}{}{}",
+                    crate::util::go_quote(&m.name),
+                    m.match_type.as_str(),
+                    crate::util::go_quote(&m.value)
+                )
+            } else {
+                format!(
+                    "{}{}\"{}\"",
+                    m.name,
+                    m.match_type.as_str(),
+                    escape_label_value(&m.value)
+                )
+            }
         })
         .collect();
-    parts.sort();
     format!("{{{}}}", parts.join(","))
 }
 
+/// Go `model.LabelSet.String`.
 pub fn label_set_string(labels: &Labels) -> String {
     let parts: Vec<String> = labels
         .iter()
-        .map(|(k, v)| format!("{k}=\"{}\"", escape_label_value(v)))
+        .map(|(k, v)| format!("{k}={}", crate::util::go_quote(v)))
         .collect();
     format!("{{{}}}", parts.join(", "))
 }
@@ -1018,18 +1075,27 @@ impl DispatchWorker {
             (*self.template).clone(),
         ));
         ctx.notification_reason = "unknown".into();
-        let muted = self
-            .intervener
-            .mutes(&route_intervals.mute_time_intervals, now)
-            .map(|(m, _)| m)
-            .unwrap_or(false);
         let active = route_intervals.active_time_intervals.is_empty()
             || self
                 .intervener
                 .mutes(&route_intervals.active_time_intervals, now)
                 .map(|(m, _)| m)
                 .unwrap_or(false);
-        if muted || !active {
+        if !active {
+            self.dispatcher.set_group_muted(
+                &group.storage_key,
+                route_intervals.active_time_intervals.clone(),
+            );
+            return true;
+        }
+        let muted_by = self
+            .intervener
+            .mutes(&route_intervals.mute_time_intervals, now)
+            .map(|(_, names)| names)
+            .unwrap_or_default();
+        let muted = !muted_by.is_empty();
+        self.dispatcher.set_group_muted(&group.storage_key, muted_by);
+        if muted {
             return true;
         }
         let Some(integrations) = self.integrations.get(&route_receiver) else {
@@ -1055,7 +1121,7 @@ impl DispatchWorker {
                 integration: integration.name.clone(),
                 idx: integration.index as u32,
             };
-            if notifications_suppressed(
+            let Some(reason) = notification_reason(
                 &self.notification_log.read(),
                 &receiver,
                 &group.group_key,
@@ -1064,9 +1130,9 @@ impl DispatchWorker {
                 &resolved,
                 route.opts.repeat_interval,
                 now,
-            ) {
+            ) else {
                 continue;
-            }
+            };
             if !integration.send_resolved && firing.is_empty() {
                 let _ = self.notification_log.read().log_at(
                     receiver,
@@ -1079,7 +1145,7 @@ impl DispatchWorker {
                 );
                 continue;
             }
-            pending.push((integration, receiver));
+            pending.push((integration, receiver, reason));
         }
         if pending.is_empty() {
             return true;
@@ -1091,7 +1157,10 @@ impl DispatchWorker {
         let group_key = &group.group_key;
         let repeat_interval = route.opts.repeat_interval;
         let results = futures::future::join_all(pending.into_iter().map(
-            |(integration, receiver)| async move {
+            |(integration, receiver, reason)| async move {
+                let mut ctx = ctx.clone();
+                ctx.notification_reason = reason.into();
+                let ctx = &ctx;
                 let deliveries = if integration.send_resolved {
                     notifications.clone()
                 } else {
@@ -1378,36 +1447,78 @@ mod tests {
         )
         .unwrap();
 
-        assert!(notifications_suppressed(
-            &log,
-            &receiver,
-            "group",
-            true,
-            &[1],
-            &[],
-            Duration::from_secs(3600),
-            now + chrono::Duration::seconds(60),
-        ));
-        assert!(!notifications_suppressed(
-            &log,
-            &receiver,
-            "group",
-            true,
-            &[1],
-            &[],
-            Duration::from_secs(3600),
-            now + chrono::Duration::seconds(3601),
-        ));
-        assert!(!notifications_suppressed(
-            &log,
-            &receiver,
-            "group",
-            true,
-            &[1, 2],
-            &[],
-            Duration::from_secs(3600),
-            now + chrono::Duration::seconds(60),
-        ));
+        let reason = |send_resolved: bool, firing: &[u64], resolved: &[u64], after: i64| {
+            notification_reason(
+                &log,
+                &receiver,
+                "group",
+                send_resolved,
+                firing,
+                resolved,
+                Duration::from_secs(3600),
+                now + chrono::Duration::seconds(after),
+            )
+        };
+        assert_eq!(reason(true, &[1], &[], 60), None);
+        assert_eq!(reason(true, &[1], &[], 3601), Some("repeat interval elapsed"));
+        assert_eq!(reason(true, &[1, 2], &[], 60), Some("new alerts added"));
+        assert_eq!(reason(true, &[1], &[2], 60), Some("some alerts resolved"));
+        assert_eq!(reason(false, &[1], &[2], 60), None);
+        assert_eq!(reason(true, &[], &[1], 60), Some("all alerts resolved"));
+        let unknown = crate::nflog::Receiver {
+            group_name: "other".into(),
+            ..receiver.clone()
+        };
+        let first = |firing: &[u64]| {
+            notification_reason(
+                &log,
+                &unknown,
+                "group",
+                true,
+                firing,
+                &[],
+                Duration::from_secs(3600),
+                now,
+            )
+        };
+        assert_eq!(first(&[1]), Some("first notification"));
+        assert_eq!(first(&[]), None);
+        log.log_at(
+            receiver.clone(),
+            "resolved-group",
+            Vec::new(),
+            vec![1],
+            None,
+            Duration::from_secs(7200),
+            now,
+        )
+        .unwrap();
+        assert_eq!(
+            notification_reason(
+                &log,
+                &receiver,
+                "resolved-group",
+                true,
+                &[1],
+                &[],
+                Duration::from_secs(3600),
+                now,
+            ),
+            Some("first notification")
+        );
+        assert_eq!(
+            notification_reason(
+                &log,
+                &receiver,
+                "resolved-group",
+                true,
+                &[],
+                &[1],
+                Duration::from_secs(3600),
+                now,
+            ),
+            None
+        );
     }
 
     #[tokio::test]

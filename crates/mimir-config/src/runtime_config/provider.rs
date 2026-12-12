@@ -44,8 +44,30 @@ pub fn is_url(path: &str) -> bool {
 
 /// `sanitizeURLForMetrics`: drops userinfo, query and fragment, returning an error on invalid URLs.
 pub fn sanitize_url_for_metrics_checked(raw: &str) -> Result<String, ConfigError> {
+    crate::flagext::validate_url_escapes(raw)
+        .map_err(|e| ConfigError::RuntimeConfig(format!("parse runtime config URL: {e}")))?;
     let mut u = reqwest::Url::parse(raw)
         .map_err(|e| ConfigError::RuntimeConfig(format!("parse runtime config URL: {e}")))?;
+    if let Some((scheme, tail)) = raw.split_once("://") {
+        let before_query = tail.split(['?', '#']).next().unwrap_or_default();
+        let authority_end = before_query.find('/').unwrap_or(before_query.len());
+        let host_port = before_query[..authority_end].rsplit('@').next().unwrap_or_default();
+        // net/url preserves the explicit port, original host spelling and an empty path.
+        if host_port.is_empty() || before_query[..authority_end].contains('\\') || raw.bytes().any(|b| b.is_ascii_control()) {
+            return Err(ConfigError::RuntimeConfig("parse runtime config URL: invalid authority".into()));
+        }
+        let path = &before_query[authority_end..];
+        let mut label = format!("{scheme}://{host_port}");
+        for byte in path.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/[]%".contains(&byte) {
+                label.push(char::from(byte));
+            } else {
+                use std::fmt::Write as _;
+                let _ = write!(label, "%{byte:02X}");
+            }
+        }
+        return Ok(label);
+    }
     let _ = u.set_username("");
     let _ = u.set_password(None);
     u.set_query(None);
@@ -355,7 +377,7 @@ async fn fetch_typed(
         }
     };
 
-    let mut req = client.get(url);
+    let mut req = client.get(url).header(reqwest::header::ACCEPT_ENCODING, "gzip");
     if disable_keep_alives {
         // Go's Transport.DisableKeepAlives sends "Connection: close".
         req = req.header(reqwest::header::CONNECTION, "close");
@@ -439,6 +461,8 @@ async fn read_bounded_body(
     mut resp: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Vec<u8>, String> {
+    let gzip = resp.headers().get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|h| h.to_str().ok()).is_some_and(|h| h.eq_ignore_ascii_case("gzip"));
     if let Some(len) = resp.content_length() {
         if len > max_bytes as u64 {
             return Err(format!(
@@ -454,6 +478,17 @@ async fn read_bounded_body(
             ));
         }
         out.extend_from_slice(&chunk);
+    }
+    if gzip {
+        let mut decoded = Vec::new();
+        flate2::read::MultiGzDecoder::new(out.as_slice())
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut decoded)
+            .map_err(|e| format!("decode gzip response: {e}"))?;
+        if decoded.len() > max_bytes {
+            return Err(format!("runtime config HTTP response body exceeds maximum size of {max_bytes} bytes"));
+        }
+        return Ok(decoded);
     }
     Ok(out)
 }

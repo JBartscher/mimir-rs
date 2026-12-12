@@ -39,7 +39,7 @@ pub use loader::{
 };
 pub use storage::{
     delete_index, delete_index_with_bucket, read_index, read_index_with_bucket, write_index,
-    write_index_with_bucket,
+    write_index_with_bucket, write_index_with_config,
 };
 pub use updater::{
     deletion_mark_filepath, is_deletion_mark_filename, is_no_compact_mark_filename,

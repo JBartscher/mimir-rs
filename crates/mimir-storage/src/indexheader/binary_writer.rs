@@ -8,12 +8,13 @@ use std::path::{Path, PathBuf};
 
 use mimir_tsdb::index::IndexToc;
 
+use super::encoding::BucketRead;
 use super::header::{
     IndexHeaderError, Result, BINARY_FORMAT_V1, BINARY_FORMAT_V2, BINARY_TOC_LEN, HEADER_LEN,
     INDEX_FILENAME, INDEX_FORMAT_V2, MAGIC_INDEX,
 };
 use super::versions::index_header_path;
-use crate::bucket::{BucketClient, BucketError};
+use crate::bucket::BucketError;
 
 const MAX_INDEX_HEADER_SIZE: u64 = 16 * u32::MAX as u64;
 const INDEX_TOC_BYTES: usize = 6 * 8 + 4;
@@ -277,11 +278,12 @@ fn slice_range(bytes: &[u8], start: u64, end: u64) -> Result<&[u8]> {
 
 /// Go: WriteBinary. bkt is rooted at the tenant's TSDB path.
 pub async fn write_binary(
-    bkt: &BucketClient,
+    bkt: &dyn BucketRead,
     block_id: ulid::Ulid,
     block_dir: impl AsRef<Path>,
     version: i32,
 ) -> Result<PathBuf> {
+    validate_version(version)?;
     let object = format!("{}/{INDEX_FILENAME}", block_id);
     let attrs = bkt.attributes(&object).await.map_err(bucket_err)?;
     let header = bkt.get_range(&object, 0, 5).await.map_err(bucket_err)?;
@@ -296,38 +298,75 @@ pub async fn write_binary(
     }
     let toc_offset = attrs
         .size
-        .checked_sub(INDEX_TOC_BYTES as u64)
+        .checked_sub((INDEX_TOC_BYTES + 4) as u64)
         .ok_or_else(|| IndexHeaderError::InvalidData("index too small".into()))?;
     let toc_bytes = bkt
-        .get_range(&object, toc_offset, INDEX_TOC_BYTES as u64)
+        .get_range(&object, toc_offset, (INDEX_TOC_BYTES + 4) as u64)
         .await
         .map_err(bucket_err)?;
     let toc = IndexToc::parse(&toc_bytes).map_err(|e| invalid(e.to_string()))?;
-    let symbols = bkt
-        .get_range(&object, toc.symbols, toc.series.saturating_sub(toc.symbols))
-        .await
-        .map_err(bucket_err)?;
-    let postings = if version == BINARY_FORMAT_V2 {
-        None
-    } else {
-        Some(
-            bkt.get_range(
-                &object,
-                toc.postings_table,
-                attrs.size.saturating_sub(toc.postings_table),
-            )
-            .await
-            .map_err(bucket_err)?,
-        )
-    };
-    write_index_header_file(
-        block_dir,
-        version,
-        INDEX_FORMAT_V2,
-        toc.label_indices_table,
-        &symbols,
-        postings.as_deref(),
+    if toc.symbols > toc.series || toc.series > attrs.size || toc.postings_table > attrs.size {
+        return Err(invalid("index section outside object"));
+    }
+    let block_dir = block_dir.as_ref();
+    fs::create_dir_all(block_dir).map_err(io_err)?;
+    let filename = index_header_path(block_dir, version);
+    let tmp = filename.with_extension(format!("{}.tmp", ulid::Ulid::new()));
+    let cleanup = TempHeader(tmp);
+    let mut writer = BinaryWriter::new(&cleanup.0, version)?;
+    writer.add_index_meta(INDEX_FORMAT_V2, toc.label_indices_table)?;
+    copy_section(
+        bkt,
+        &object,
+        writer.symbols_writer(),
+        toc.symbols,
+        toc.series,
     )
+    .await?;
+    if version == BINARY_FORMAT_V1 {
+        copy_section(
+            bkt,
+            &object,
+            writer.posting_offsets_writer(),
+            toc.postings_table,
+            attrs.size,
+        )
+        .await?;
+    }
+    writer.write_toc()?;
+    writer.finish()?;
+    fs::rename(&cleanup.0, &filename).map_err(io_err)?;
+    Ok(filename)
+}
+
+struct TempHeader(PathBuf);
+
+impl Drop for TempHeader {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+async fn copy_section(
+    bkt: &dyn BucketRead,
+    object: &str,
+    writer: &mut BinaryWriter,
+    mut start: u64,
+    end: u64,
+) -> Result<()> {
+    while start < end {
+        let len = (end - start).min(1024 * 1024);
+        let bytes = bkt
+            .get_range(object, start, len)
+            .await
+            .map_err(bucket_err)?;
+        if bytes.len() as u64 != len {
+            return Err(invalid("incomplete index section range"));
+        }
+        writer.write_section(&bytes)?;
+        start += len;
+    }
+    Ok(())
 }
 
 fn bucket_err(err: BucketError) -> IndexHeaderError {

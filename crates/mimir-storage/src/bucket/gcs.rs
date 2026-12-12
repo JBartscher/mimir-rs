@@ -3236,12 +3236,13 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let mp = store_retry
+        let mut mp = store_retry
             .put_multipart(&Path::from("big/chunks/000001"))
             .await
             .expect("put_multipart must retry post-connect EOF when enable_upload_retries=true");
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
-        drop(mp);
+        // Finish the DELETE before resetting the counter for the next request.
+        mp.abort().await.unwrap();
 
         // 2. enable_upload_retries = true: PutMode::Create also retries post-connect EOF.
         attempts.store(0, Ordering::SeqCst);

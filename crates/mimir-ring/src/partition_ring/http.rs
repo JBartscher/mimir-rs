@@ -22,7 +22,7 @@ use super::lifecycler::PartitionRingEditor;
 use super::model::{clean_partition_state_name, clean_token_scheme_raw_name};
 use crate::dns::go_quote;
 use crate::kv::memberlist::gofmt::GoJson;
-use crate::ring::http::{go_format_g3, go_http_error, go_parse_query, html_escape, parse_go_form};
+use crate::ring::http::{go_format_g3, go_http_error, go_parse_query, html_escape, parse_go_form_value};
 
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
@@ -205,13 +205,12 @@ fn partition_page_data_to_go_json(p: &PartitionPageData) -> GoJson {
 }
 
 /// Go `PartitionRingPageHandler.handlePostRequest`: every parameter is read with
-/// `req.FormValue` (URL query merged with an optional `application/x-www-form-urlencoded` body;
-/// no `Content-Type` is required).
+/// `req.FormValue`.
 pub async fn handle_partition_ring_post(
     State(state): State<PartitionRingPageState>,
     req: Request,
 ) -> Response {
-    let form = parse_go_form(req).await;
+    let form = parse_go_form_value(req).await;
     let action = form.value("action");
     match action {
         "change_state" | "change_state_and_lock" => {
@@ -548,6 +547,21 @@ mod tests {
             "action=state_change_lock&partition_id=0&locked=T",
         )
         .await;
+        assert_eq!(code, StatusCode::FOUND);
+        assert!(stored(&kv).await.partitions[&0].state_change_locked);
+    }
+
+    #[tokio::test]
+    async fn multipart_lock_is_persisted_after_redirect() {
+        let (app, kv) = setup().await;
+        let body = concat!(
+            "--form\r\nContent-Disposition: form-data; name=\"action\"; filename=\"action.txt\"\r\n\r\nignored\r\n",
+            "--form\r\nContent-Disposition: form-data; name=\"action\"\r\n\r\nstate_change_lock\r\n",
+            "--form\r\nContent-Disposition: form-data; name=\"partition_id\"\r\n\r\n99\r\n",
+            "--form\r\nContent-Disposition: form-data; name=\"locked\"\r\n\r\ntrue\r\n--form--\r\n",
+        );
+        let (code, _) = post(&app, "/ingester/partition-ring?partition_id=0",
+            Some("multipart/form-data; boundary=\"form\""), body).await;
         assert_eq!(code, StatusCode::FOUND);
         assert!(stored(&kv).await.partitions[&0].state_change_locked);
     }

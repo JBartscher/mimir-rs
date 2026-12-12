@@ -323,7 +323,8 @@ struct LoaderState {
 
 impl LoaderState {
     async fn run(&self) {
-        let check_interval = duration_with_jitter(self.cfg.check_interval, 0.2);
+        let check_interval =
+            duration_with_jitter(self.cfg.check_interval, 0.2, &mut rand::thread_rng());
         let mut ticker = tokio::time::interval(check_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // First tick fires immediately; skip it like services.NewTimerService's first wait.
@@ -407,17 +408,31 @@ impl LoaderState {
     }
 }
 
-fn duration_with_jitter(input: Duration, variance_perc: f64) -> Duration {
-    let variance = (input.as_nanos() as f64 * variance_perc) as i128;
-    if variance <= 0 {
+fn duration_with_jitter(input: Duration, variance_perc: f64, rng: &mut impl rand::Rng) -> Duration {
+    let variance = Duration::from_nanos((input.as_nanos() as f64 * variance_perc) as u64);
+    if variance.is_zero() {
         return input;
     }
-    // Deterministic-ish spread over [input-variance, input+variance) without a rand dependency.
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() as i128)
-        .unwrap_or(0);
-    let jitter = (nanos.rem_euclid(variance * 2)) - variance;
-    let result = input.as_nanos() as i128 + jitter;
-    Duration::from_nanos(result.max(1) as u64)
+    rng.gen_range(input.saturating_sub(variance)..input.saturating_add(variance))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::{rngs::StdRng, SeedableRng};
+
+    #[test]
+    fn jitter_uses_full_refresh_window() {
+        let mut rng = StdRng::seed_from_u64(42);
+        let input = Duration::from_secs(60);
+        let intervals = (0..128)
+            .map(|_| duration_with_jitter(input, 0.2, &mut rng))
+            .collect::<Vec<_>>();
+        assert!(intervals
+            .iter()
+            .all(|i| (Duration::from_secs(48)..Duration::from_secs(72)).contains(i)));
+        assert!(intervals.iter().any(|i| *i < Duration::from_secs(50)));
+        assert!(intervals.iter().any(|i| *i > Duration::from_secs(70)));
+        assert_eq!(duration_with_jitter(input, 0.0, &mut rng), input);
+    }
 }

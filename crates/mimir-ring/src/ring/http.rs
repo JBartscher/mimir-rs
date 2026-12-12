@@ -137,7 +137,7 @@ impl RingPageHandler {
     }
 
     pub async fn handle_post(&self, req: Request) -> Response {
-        let form = parse_go_form(req).await;
+        let form = parse_go_form_value(req).await;
         let forget = form.value("forget").to_string();
         let Some(kv) = self.access.kv_client() else {
             return go_http_error(
@@ -259,10 +259,9 @@ fn render_ring_response(
     ([(header::CONTENT_TYPE, "text/html")], html).into_response()
 }
 
-/// Go `ringPageHandler.handle` for `POST`: `req.FormValue("forget")` (URL query merged with an
-/// optional `application/x-www-form-urlencoded` body; no `Content-Type` is required).
+/// Go `ringPageHandler.handle` for `POST`: `req.FormValue("forget")`.
 pub async fn handle_ring_post(State(state): State<RingPageState>, req: Request) -> Response {
-    let form = parse_go_form(req).await;
+    let form = parse_go_form_value(req).await;
     let forget = form.value("forget").to_string();
     let Some(kv) = state.ring.kv_client() else {
         return go_http_error(
@@ -673,8 +672,7 @@ const MAX_FORM_SIZE: usize = 10 << 20;
 /// values. Values are strictly percent/`+` decoded (`url.QueryUnescape`); invalid escapes,
 /// `;` separators and oversized bodies are reported through [`GoForm::error`].
 ///
-/// `multipart/form-data` bodies are not decoded (only `Request.ParseMultipartForm` does that in
-/// Go, and none of the ingester admin handlers rely on it); such requests see the URL values.
+/// Multipart bodies are decoded by `FormValue`, not by `ParseForm`.
 pub async fn parse_go_form(req: Request) -> GoForm {
     let (parts, body) = req.into_parts();
     let mut form = GoForm::default();
@@ -721,6 +719,55 @@ pub async fn parse_go_form(req: Request) -> GoForm {
         for (k, v) in query_values {
             form.values.entry(k).or_default().extend(v);
         }
+    }
+    form
+}
+
+/// Go FormValue precedence: URL-encoded body, query, then non-file multipart values.
+pub(crate) async fn parse_go_form_value(req: Request) -> GoForm {
+    use axum::extract::{FromRequest, Multipart};
+
+    let is_multipart = req.headers().get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| go_parse_media_type(v).0 == "multipart/form-data");
+    if !is_multipart {
+        return parse_go_form(req).await;
+    }
+    let mut form = GoForm::default();
+    form.err = go_parse_query(&mut form.values, req.uri().query().unwrap_or(""));
+    let Ok(mut parts) = Multipart::from_request(req, &()).await else { return form };
+    let mut values: HashMap<String, Vec<String>> = HashMap::new();
+    let mut count = 0;
+    let mut remaining: usize = (32 + 10) << 20; // net/http.defaultMaxMemory + non-file allowance
+    loop {
+        match parts.next_field().await {
+            Ok(Some(mut field)) => {
+                count += 1;
+                if count > 1000 { return form; }
+                let Some(name) = field.name().filter(|n| !n.is_empty()) else { continue };
+                let Some(rest) = remaining.checked_sub(name.len() + 200) else { return form };
+                remaining = rest;
+                if field.file_name().is_some_and(|v| !v.is_empty()) { continue; }
+                let name = name.to_owned();
+                let mut data = Vec::new();
+                loop {
+                    match field.chunk().await {
+                        Ok(Some(chunk)) if chunk.len() <= remaining => {
+                            data.extend_from_slice(&chunk);
+                            remaining -= chunk.len();
+                        }
+                        Ok(None) => break,
+                        _ => return form,
+                    }
+                }
+                values.entry(name).or_default().push(String::from_utf8_lossy(&data).into_owned());
+            }
+            Ok(None) => break,
+            Err(_) => return form,
+        }
+    }
+    for (name, fields) in values {
+        form.values.entry(name).or_default().extend(fields);
     }
     form
 }

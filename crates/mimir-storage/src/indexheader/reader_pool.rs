@@ -16,19 +16,20 @@ use ulid::Ulid;
 
 use super::block_dir;
 use super::encoding::BucketRead;
-use super::header::{Config, IndexHeaderError, LabelFilter, Range, Reader, Result, SymbolsReader};
+use super::header::{Config, LabelFilter, Range, Reader, Result, SymbolsReader};
 use super::index::PostingListOffset;
 use super::lazy_binary_reader::{
-    LazyBinaryReader, LazyBinaryReaderMetrics, LazyLoadingGate, OnClosed, PrepareFn, ReaderFactory,
+    LazyBinaryReader, LazyBinaryReaderMetrics, LazyLoadingGate, OnClosed, ReaderFactory,
     ERR_NOT_IDLE,
 };
+use super::stream_binary_reader::{StreamBinaryReader, StreamBinaryReaderMetrics};
 use super::versions::index_headers_on_disk;
 
 /// Go: ReaderPoolMetrics.
 #[derive(Clone, Debug)]
 pub struct ReaderPoolMetrics {
     pub lazy_reader: Arc<LazyBinaryReaderMetrics>,
-    pub stream_reader: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    pub stream_reader: Arc<StreamBinaryReaderMetrics>,
     pub on_disk_version: OnDiskVersionMetrics,
 }
 
@@ -36,16 +37,13 @@ impl ReaderPoolMetrics {
     pub fn new(registry: Option<&Registry>) -> Self {
         Self {
             lazy_reader: Arc::new(LazyBinaryReaderMetrics::new(registry)),
-            stream_reader: None,
+            stream_reader: Arc::new(StreamBinaryReaderMetrics::new(registry)),
             on_disk_version: OnDiskVersionMetrics::new(registry),
         }
     }
 
-    pub fn with_stream_reader<T>(mut self, stream_reader: Arc<T>) -> Self
-    where
-        T: std::any::Any + Send + Sync,
-    {
-        self.stream_reader = Some(stream_reader);
+    pub fn with_stream_reader(mut self, stream_reader: Arc<StreamBinaryReaderMetrics>) -> Self {
+        self.stream_reader = stream_reader;
         self
     }
 }
@@ -352,6 +350,41 @@ impl ReaderPool {
         }
     }
 
+    /// Creates the stream reader with this pool's registered metrics, including on lazy reload.
+    pub async fn new_block_reader(
+        self: &Arc<Self>,
+        config: Config,
+        block_id: Ulid,
+        bkt: Arc<dyn BucketRead>,
+        dir: PathBuf,
+        sampling: usize,
+    ) -> Result<ReaderHandle> {
+        let metrics = Arc::clone(&self.metrics.stream_reader);
+        let factory = {
+            let config = config.clone();
+            let dir = dir.clone();
+            let bkt = Arc::clone(&bkt);
+            move || {
+                let (config, dir, bkt, metrics) =
+                    (config.clone(), dir.clone(), bkt.clone(), metrics.clone());
+                async move {
+                    let reader =
+                        StreamBinaryReader::new(block_id, bkt, dir, config, sampling, metrics)
+                            .await?;
+                    Ok(Arc::new(reader) as Arc<dyn Reader>)
+                }
+            }
+        };
+        self.new_binary_reader(ReaderPoolRequest::new(
+            config,
+            block_id,
+            Arc::new(factory),
+            Some(dir),
+            Some(bkt),
+        ))
+        .await
+    }
+
     /// Go: NewBinaryReader.
     pub async fn new_binary_reader(
         self: &Arc<Self>,
@@ -368,68 +401,15 @@ impl ReaderPool {
         };
 
         let handle = if self.lazy_reader_enabled {
-            let prepare = if let Some(dir) = request.local_dir.clone() {
-                let bkt = request.bkt.clone();
-                let config = request.config.clone();
-                let block_id = request.block_id;
-                Some(Arc::new(move || {
-                    let bkt = bkt.clone();
-                    let dir = dir.clone();
-                    let config = config.clone();
-                    Box::pin(async move {
-                        let block_dir = block_dir(&dir, block_id);
-                        std::fs::create_dir_all(&block_dir).map_err(|err| {
-                            IndexHeaderError::Io(format!(
-                                "cannot create index-header dir {}: {err}",
-                                block_dir.display()
-                            ))
-                        })?;
-                        if let Some(bkt) = bkt {
-                            super::lazy_binary_reader::ensure_index_header_on_disk(
-                                block_id,
-                                bkt.clone(),
-                                &dir,
-                                &config,
-                            )
-                            .await?;
-                            if let Err(err) =
-                                super::lazy_binary_reader::download_sparse_header_to_disk(
-                                    block_id, bkt, &dir,
-                                )
-                                .await
-                            {
-                                tracing::info!(
-                                    %err,
-                                    block = %block_id,
-                                    "could not download sparse index-header from bucket; will reconstruct when the block is queried"
-                                );
-                            }
-                        }
-                        Ok(())
-                    }) as super::lazy_binary_reader::BoxPrepareFuture
-                }) as PrepareFn)
-            } else {
-                None
-            };
-            let filepath = request
-                .local_dir
-                .as_ref()
-                .map(|dir| {
-                    super::index_header_path(
-                        block_dir(dir, request.block_id),
-                        request.config.version,
-                    )
-                })
-                .unwrap_or_default();
-            let reader = LazyBinaryReader::new_with_prepare(
+            let reader = LazyBinaryReader::new(
                 request.config.clone(),
                 request.reader_factory,
-                filepath,
+                request.bkt,
+                request.local_dir.clone(),
                 request.block_id,
                 Arc::clone(&self.metrics.lazy_reader),
                 on_closed,
                 self.lazy_loading_gate.clone(),
-                prepare,
             )
             .await?;
             if self.lazy_reader_idle_timeout > Duration::ZERO {

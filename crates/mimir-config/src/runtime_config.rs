@@ -7,9 +7,11 @@
 //! - github.com/grafana/dskit/runtimeconfig/config_source.go
 //! - github.com/grafana/dskit/runtimeconfig/provider.go (see `provider` submodule)
 
+mod listener;
 mod merge;
 mod provider;
 
+pub use listener::RuntimeConfigListener;
 pub use provider::{
     is_url, sanitize_url_for_metrics, sanitize_url_for_metrics_checked, HttpProvider,
     HttpProviderError, RuntimeConfigHttpObserver, CLUSTER_VALIDATION_LABEL_HEADER,
@@ -363,12 +365,9 @@ fn merge_ruler_am_client_config(dst: &mut Value, src: Value) {
                 for (ok, ov) in src_oauth {
                     // `oauth2.endpoint_params` is `flagext.LimitsMap[string]`: replaces instead of merging.
                     if ok.as_str() == Some("endpoint_params") {
-                        let val = if ov.is_null() {
-                            Value::Mapping(Mapping::new())
-                        } else {
-                            ov.clone()
-                        };
-                        dst_oauth.insert(ok.clone(), val);
+                        if !ov.is_null() {
+                            dst_oauth.insert(ok.clone(), ov.clone());
+                        }
                     } else {
                         dst_oauth.insert(ok.clone(), ov.clone());
                     }
@@ -487,12 +486,9 @@ fn parse_runtime_config_value(
                                     | "ruler_max_rule_groups_per_tenant_by_namespace"
                                     | "alertmanager_notification_rate_limit_per_integration"
                             ) {
-                                let val = if v.is_null() {
-                                    Value::Mapping(Mapping::new())
-                                } else {
-                                    v.clone()
-                                };
-                                merged_map.insert(k.clone(), val);
+                                if !v.is_null() {
+                                    merged_map.insert(k.clone(), v.clone());
+                                }
                             } else if matches!(
                                 key_str,
                                 "cost_attribution_trackers" | "additional_cost_attribution_trackers"
@@ -667,7 +663,7 @@ pub struct RuntimeConfigManager {
     sources: RwLock<Vec<ConfigSource>>,
     current: RwLock<Arc<RuntimeConfigValues>>,
     last_hash: RwLock<Option<String>>,
-    listeners: parking_lot::Mutex<Vec<tokio::sync::mpsc::Sender<Arc<RuntimeConfigValues>>>>,
+    listeners: parking_lot::Mutex<Vec<listener::Sender<Arc<RuntimeConfigValues>>>>,
     http_observer: Arc<RwLock<Option<Arc<dyn RuntimeConfigHttpObserver>>>>,
     stop_signal: Arc<(StdMutex<bool>, Condvar)>,
     reloader: parking_lot::Mutex<Option<JoinHandle<()>>>,
@@ -799,15 +795,19 @@ impl RuntimeConfigManager {
 
         let handle = thread::spawn(move || {
             let (lock, cvar) = &*stop_signal;
+            let origin = std::time::Instant::now();
+            let mut next_tick = period;
             let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
             while !*stopped {
+                let wait = next_tick.saturating_sub(origin.elapsed());
                 let (next_guard, _) = cvar
-                    .wait_timeout_while(stopped, period, |s| !*s)
+                    .wait_timeout_while(stopped, wait, |s| !*s)
                     .unwrap_or_else(|e| e.into_inner());
                 stopped = next_guard;
                 if *stopped {
                     break;
                 }
+                next_tick = next_reload_tick(origin.elapsed(), period);
                 drop(stopped);
                 let Some(mgr) = weak.upgrade() else {
                     return;
@@ -873,8 +873,8 @@ impl RuntimeConfigManager {
     pub fn create_listener_channel(
         &self,
         buffer: usize,
-    ) -> tokio::sync::mpsc::Receiver<Arc<RuntimeConfigValues>> {
-        let (tx, rx) = tokio::sync::mpsc::channel(buffer.max(1));
+    ) -> RuntimeConfigListener<Arc<RuntimeConfigValues>> {
+        let (tx, rx) = listener::channel(buffer);
         self.listeners.lock().push(tx);
         rx
     }
@@ -898,12 +898,7 @@ impl RuntimeConfigManager {
     /// `Manager.callListeners`: non-blocking send; full or closed channels are skipped
     /// (closed ones are dropped).
     fn call_listeners(&self, values: &Arc<RuntimeConfigValues>) {
-        self.listeners.lock().retain(|tx| {
-            !matches!(
-                tx.try_send(Arc::clone(values)),
-                Err(tokio::sync::mpsc::error::TrySendError::Closed(_))
-            )
-        });
+        self.listeners.lock().retain(|tx| tx.notify(Arc::clone(values)));
     }
 
     /// `Manager.loadConfig`, reported to the observer.
@@ -1108,8 +1103,10 @@ impl RuntimeConfigManager {
                 ));
             }
         }
+        let root = Value::Mapping(merged);
+        crate::yaml_v3::validate_runtime_map_nulls(&root)?;
         parse_runtime_config_value(
-            Value::Mapping(merged),
+            root,
             &self.default_limits,
             &self.default_ingester_limits,
             &self.default_distributor_limits,
@@ -1117,6 +1114,14 @@ impl RuntimeConfigManager {
         )
         .map_err(strip_rc)
     }
+}
+
+// Go's ticker keeps at most one unread tick; after consuming it the next tick is
+// still on the original period boundary, regardless of how long the last load took.
+fn next_reload_tick(elapsed: Duration, period: Duration) -> Duration {
+    let remainder = elapsed.as_nanos() % period.as_nanos();
+    // The configured Go duration is an i64 count of nanoseconds.
+    elapsed.saturating_add(period - Duration::from_nanos(remainder as u64))
 }
 
 fn strip_rc(e: ConfigError) -> String {
@@ -1163,7 +1168,7 @@ pub struct GenericRuntimeConfigManager<T: Clone + Send + Sync + 'static> {
     sources: RwLock<Vec<ConfigSource>>,
     current: RwLock<Option<T>>,
     last_hash: RwLock<Option<String>>,
-    listeners: parking_lot::Mutex<Vec<(u64, tokio::sync::mpsc::Sender<T>)>>,
+    listeners: parking_lot::Mutex<Vec<(u64, listener::Sender<T>)>>,
     next_listener_id: parking_lot::Mutex<u64>,
     http_observer: Arc<RwLock<Option<Arc<dyn RuntimeConfigHttpObserver>>>>,
     stop_signal: Arc<(StdMutex<bool>, Condvar)>,
@@ -1247,15 +1252,19 @@ impl<T: Clone + Send + Sync + 'static> GenericRuntimeConfigManager<T> {
 
         let handle = thread::spawn(move || {
             let (lock, cvar) = &*stop_signal;
+            let origin = std::time::Instant::now();
+            let mut next_tick = period;
             let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
             while !*stopped {
+                let wait = next_tick.saturating_sub(origin.elapsed());
                 let (next_guard, _) = cvar
-                    .wait_timeout_while(stopped, period, |s| !*s)
+                    .wait_timeout_while(stopped, wait, |s| !*s)
                     .unwrap_or_else(|e| e.into_inner());
                 stopped = next_guard;
                 if *stopped {
                     break;
                 }
+                next_tick = next_reload_tick(origin.elapsed(), period);
                 drop(stopped);
                 let Some(mgr) = weak.upgrade() else {
                     return;
@@ -1307,8 +1316,8 @@ impl<T: Clone + Send + Sync + 'static> GenericRuntimeConfigManager<T> {
             .collect()
     }
 
-    pub fn create_listener_channel(&self, buffer: usize) -> (u64, tokio::sync::mpsc::Receiver<T>) {
-        let (tx, rx) = tokio::sync::mpsc::channel(buffer.max(1));
+    pub fn create_listener_channel(&self, buffer: usize) -> (u64, RuntimeConfigListener<T>) {
+        let (tx, rx) = listener::channel(buffer);
         let mut next = self.next_listener_id.lock();
         let id = *next;
         *next += 1;
@@ -1325,12 +1334,7 @@ impl<T: Clone + Send + Sync + 'static> GenericRuntimeConfigManager<T> {
     }
 
     fn call_listeners(&self, value: &T) {
-        self.listeners.lock().retain(|(_, tx)| {
-            !matches!(
-                tx.try_send(value.clone()),
-                Err(tokio::sync::mpsc::error::TrySendError::Closed(_))
-            )
-        });
+        self.listeners.lock().retain(|(_, tx)| tx.notify(value.clone()));
     }
 
     fn load_internal(&self, initial: bool) -> Result<(), ConfigError> {
@@ -2059,6 +2063,13 @@ mod secret_tests {
 #[cfg(test)]
 mod null_override_tests {
     use super::*;
+
+    #[test]
+    fn reload_ticks_remain_aligned_after_slow_loads() {
+        let period = Duration::from_secs(10);
+        assert_eq!(next_reload_tick(Duration::from_secs(14), period), Duration::from_secs(20));
+        assert_eq!(next_reload_tick(Duration::from_secs(37), period), Duration::from_secs(40));
+    }
 
     /// Go `TenantLimits map[string]*validation.Limits` keeps `t: null` as a nil entry that
     /// `Overrides` resolves to the default limits.

@@ -26,6 +26,7 @@ use parking_lot::Mutex;
 struct Response {
     status: u16,
     content_type: &'static str,
+    gzip: bool,
     body: Vec<u8>,
     delay: Duration,
 }
@@ -34,6 +35,7 @@ impl Response {
     fn ok(body: &str) -> Self {
         Self {
             status: 200,
+            gzip: false,
             content_type: "text/plain",
             body: body.as_bytes().to_vec(),
             delay: Duration::ZERO,
@@ -132,10 +134,11 @@ fn serve_conn(stream: TcpStream, resp: Arc<Mutex<Response>>, reqs: Arc<Mutex<Vec
             _ => "Error",
         };
         let head = format!(
-            "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}\r\n",
+            "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}{}\r\n",
             r.status,
             r.content_type,
             r.body.len(),
+            if r.gzip { "Content-Encoding: gzip\r\n" } else { "" },
             if close { "Connection: close\r\n" } else { "" }
         );
         if stream.write_all(head.as_bytes()).is_err() || stream.write_all(&r.body).is_err() {
@@ -209,6 +212,28 @@ fn http_and_file_sources_merge_left_to_right() {
     let mgr = new_mgr(rt_cfg(&[file.to_str().unwrap(), &srv.url("/o.yaml")])).unwrap();
     assert_eq!(series_limit(&mgr, "t1"), Some(1));
     assert_eq!(series_limit(&mgr, "t2"), Some(20));
+}
+
+#[test]
+fn http_content_coding_is_independent_of_filename_compression() {
+    fn gzip(bytes: &[u8]) -> Vec<u8> {
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(bytes).unwrap();
+        enc.finish().unwrap()
+    }
+    let yaml = overrides("acme", 123);
+    for (file, bytes) in [("/rt.yaml", yaml.as_bytes().to_vec()), ("/rt.yaml.gz", gzip(yaml.as_bytes()))] {
+        let srv = TestServer::start(Response { body: gzip(&bytes), gzip: true, ..Response::ok("") });
+        let mgr = new_mgr(rt_cfg(&[&srv.url(file)])).unwrap();
+        assert_eq!(series_limit(&mgr, "acme"), Some(123));
+        assert_eq!(srv.requests.lock()[0].header("accept-encoding"), Some("gzip"));
+    }
+}
+
+#[test]
+fn explicit_default_ports_distinguish_sanitized_source_ids() {
+    let cfg = rt_cfg(&["http://user:pass@cfg:80/rt?q=secret#frag", "http://cfg/rt", "https://[::1]:443/rt"]);
+    assert_eq!(mimir_config::runtime_config_source_ids(&cfg).unwrap(), ["http://cfg:80/rt", "http://cfg/rt", "https://[::1]:443/rt"]);
 }
 
 #[test]
@@ -322,6 +347,7 @@ fn http_cluster_validation_label() {
     srv.set(Response {
         status: 511,
         content_type: "application/json",
+        gzip: false,
         body: br#"{"cluster_validation_error_message":"rejected request with wrong cluster validation label \"cluster-a\" - it should be \"cluster-b\"","route":"runtime_config"}"#.to_vec(),
         delay: Duration::ZERO,
     });
@@ -368,6 +394,41 @@ fn only_first_yaml_document_of_a_source_is_used() {
     let mgr = new_mgr(rt_cfg(&[&f])).unwrap();
     assert_eq!(series_limit(&mgr, "t1"), Some(5));
     assert_eq!(series_limit(&mgr, "t2"), None);
+}
+
+#[test]
+fn null_namespace_limit_inherits_but_empty_map_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = write(&dir, "runtime.yaml", br#"overrides:
+  acme: {ruler_max_rules_per_rule_group_by_namespace: null}
+  empty: {ruler_max_rules_per_rule_group_by_namespace: {}}
+"#);
+    let defaults = LimitsConfig {
+        ruler_max_rules_per_rule_group_by_namespace: [("ops".into(), 3)].into(),
+        ruler_max_rules_per_rule_group: 20,
+        ..Default::default()
+    };
+    let mgr = RuntimeConfigManager::new(rt_cfg(&[&f]), defaults, InstanceLimits::default()).unwrap();
+    assert_eq!(mgr.overrides().ruler_max_rules_per_rule_group("acme", "ops"), 3);
+    assert_eq!(mgr.overrides().ruler_max_rules_per_rule_group("empty", "ops"), 20);
+}
+
+#[test]
+fn invalid_null_reload_preserves_last_good_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    for (loader, bad, field) in [
+        ("map", "overrides: {acme: {max_global_series_per_user: null}}", "max_global_series_per_user"),
+        ("yaml", "ingester_limitz: null", "ingester_limitz"),
+    ] {
+        let f = write(&dir, "runtime.yaml", overrides("acme", 777).as_bytes());
+        let mut cfg = rt_cfg(&[&f]);
+        cfg.loader = loader.to_string();
+        let mgr = new_mgr(cfg).unwrap();
+        std::fs::write(&f, bad).unwrap();
+        let err = mgr.reload().unwrap_err().to_string();
+        assert!(err.contains(field), "{err}");
+        assert_eq!(series_limit(&mgr, "acme"), Some(777));
+    }
 }
 
 #[test]

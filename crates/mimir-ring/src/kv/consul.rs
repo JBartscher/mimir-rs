@@ -30,7 +30,7 @@ use mimir_common::tls::{go_read_err, parse_server_name, system_roots, CachedRelo
 use mimir_config::ingester::ConsulConfig;
 use prometheus::{HistogramOpts, HistogramVec, Registry};
 use rand::Rng;
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, HOST};
+use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use serde::Deserialize;
 use tokio::sync::Mutex;
 use tokio_rustls::rustls;
@@ -299,50 +299,6 @@ impl ServerCertVerifier for ConsulTlsVerifier {
     }
 }
 
-struct ConsulSniResolver {
-    sni_host: String,
-    target_host: String,
-}
-
-impl reqwest::dns::Resolve for ConsulSniResolver {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let lookup_host = if name.as_str().eq_ignore_ascii_case(&self.sni_host) {
-            self.target_host.clone()
-        } else {
-            name.as_str().to_string()
-        };
-        Box::pin(async move {
-            if let Ok(ip) = lookup_host.parse::<std::net::IpAddr>() {
-                let addrs: reqwest::dns::Addrs =
-                    Box::new(std::iter::once(std::net::SocketAddr::new(ip, 0)));
-                return Ok(addrs);
-            }
-            let resolved: Vec<std::net::SocketAddr> =
-                tokio::net::lookup_host((lookup_host.as_str(), 0))
-                    .await
-                    .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
-                    .collect();
-            let addrs: reqwest::dns::Addrs = Box::new(resolved.into_iter());
-            Ok(addrs)
-        })
-    }
-}
-
-fn split_authority_host_port(authority: &str) -> (&str, Option<&str>) {
-    if let Some(rest) = authority.strip_prefix('[') {
-        if let Some((host, after)) = rest.split_once(']') {
-            let port = after.strip_prefix(':');
-            return (host, port);
-        }
-    }
-    if let Some((host, port)) = authority.rsplit_once(':') {
-        if !host.contains(':') {
-            return (host, Some(port));
-        }
-    }
-    (authority, None)
-}
-
 fn build_consul_tls_config(env: &ConsulEnv) -> Result<rustls::ClientConfig, KvError> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
 
@@ -527,6 +483,18 @@ pub struct ConsulKv {
     long_poll_duration: Duration,
 }
 
+pub(super) fn new_request_histogram() -> Result<HistogramVec, KvError> {
+    HistogramVec::new(
+        HistogramOpts::new(
+            "consul_request_duration_seconds",
+            "Time spent on consul requests.",
+        )
+        .buckets(prometheus::DEFAULT_BUCKETS.to_vec()),
+        &["operation", "status_code"],
+    )
+    .map_err(|e| KvError::Other(format!("creating consul_request_duration_seconds: {e}")))
+}
+
 impl ConsulKv {
     pub fn new(
         cfg: ConsulConfig,
@@ -556,13 +524,6 @@ impl ConsulKv {
         env: &ConsulEnv,
     ) -> Result<Self, KvError> {
         let mut scheme = "http".to_string();
-        if !env.http_ssl.is_empty() {
-            match consul_parse_bool(&env.http_ssl) {
-                Ok(true) => scheme = "https".to_string(),
-                Ok(false) => {}
-                Err(err) => warn!(%err, "could not parse CONSUL_HTTP_SSL"),
-            }
-        }
 
         let raw_addr = if !cfg.host.is_empty() {
             cfg.host.as_str()
@@ -576,23 +537,8 @@ impl ConsulKv {
         let (host_authority, path_prefix) = match raw_addr.split_once("://") {
             Some((proto, rest)) => {
                 match proto {
-                    "http" => {
-                        // Never revert to http if TLS was explicitly requested via CONSUL_HTTP_SSL.
-                        match rest.split_once('/') {
-                            Some((h, p)) => {
-                                let p = p.trim_end_matches('/');
-                                let prefix = if p.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!("/{p}")
-                                };
-                                (h.to_string(), prefix)
-                            }
-                            None => (rest.to_string(), String::new()),
-                        }
-                    }
-                    "https" => {
-                        scheme = "https".to_string();
+                    "http" | "https" => {
+                        scheme = proto.to_string();
                         match rest.split_once('/') {
                             Some((h, p)) => {
                                 let p = p.trim_end_matches('/');
@@ -668,77 +614,28 @@ impl ConsulKv {
                 .map_err(|e| KvError::InvalidConfig(format!("invalid consul acl token: {e}")))?;
             headers.insert("X-Consul-Token", val);
         }
-        if !env.http_auth.is_empty() {
-            let (user, pass) = match env.http_auth.split_once(':') {
-                Some((u, p)) => (u, p),
-                None => (env.http_auth.as_str(), ""),
-            };
-            let encoded =
-                base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
-            let val = HeaderValue::from_str(&format!("Basic {encoded}"))
-                .map_err(|e| KvError::InvalidConfig(format!("invalid consul http auth: {e}")))?;
-            headers.insert(AUTHORIZATION, val);
-        }
-
-        let tls_config = build_consul_tls_config(env)?;
-        let timeout: Duration = cfg.http_client_timeout.as_std().unwrap_or(Duration::ZERO);
-        let mut connect_authority = host_authority.clone();
-        let mut sni_resolver: Option<Arc<ConsulSniResolver>> = None;
-        if unix_socket.is_none() && scheme == "https" && !env.tls_server_name.is_empty() {
-            let sni_host =
-                extract_tls_server_host(&env.tls_server_name).map_err(KvError::InvalidConfig)?;
-            let (target_host, target_port) = split_authority_host_port(&host_authority);
-            if matches!(
-                parse_server_name(&sni_host),
-                Ok(ServerName::DnsName(_))
-            ) && !sni_host.eq_ignore_ascii_case(target_host)
-            {
-                connect_authority = match target_port {
-                    Some(p) => format!("{sni_host}:{p}"),
-                    None => sni_host.clone(),
-                };
-                let host_hdr = HeaderValue::from_str(&host_authority).map_err(|e| {
-                    KvError::InvalidConfig(format!("invalid consul host header: {e}"))
-                })?;
-                headers.insert(HOST, host_hdr);
-                sni_resolver = Some(Arc::new(ConsulSniResolver {
-                    sni_host,
-                    target_host: target_host.to_string(),
-                }));
-            }
-        }
-
+        // dskit supplies Scheme and HttpClient. The SDK constructs its own transport
+        // only for unix://, and does not merge HttpAuth from DefaultConfig.
         let mut builder = reqwest::Client::builder().default_headers(headers);
         if let Some(sock_path) = &unix_socket {
+            let tls = build_consul_tls_config(env)?;
+            builder = builder.use_preconfigured_tls(tls);
             #[cfg(unix)]
             {
                 builder = builder.unix_socket(sock_path.as_path());
             }
-            if scheme == "https" {
-                builder = builder.use_preconfigured_tls(tls_config);
-            }
         } else {
-            builder = builder.use_preconfigured_tls(tls_config);
-            if let Some(resolver) = sni_resolver {
-                builder = builder.dns_resolver(resolver);
+            builder = builder.use_preconfigured_tls(build_consul_tls_config(&ConsulEnv::default())?);
+            let timeout = cfg.http_client_timeout.as_std().unwrap_or(Duration::ZERO);
+            if !timeout.is_zero() {
+                builder = builder.timeout(timeout);
             }
-        }
-        if !timeout.is_zero() {
-            builder = builder.timeout(timeout);
         }
         let http = builder
             .build()
             .map_err(|e| KvError::Http(format!("build consul http client: {e}")))?;
 
-        let request_duration = HistogramVec::new(
-            HistogramOpts::new(
-                "consul_request_duration_seconds",
-                "Time spent on consul requests.",
-            )
-            .buckets(prometheus::DEFAULT_BUCKETS.to_vec()),
-            &["operation", "status_code"],
-        )
-        .map_err(|e| KvError::Other(format!("creating consul_request_duration_seconds: {e}")))?;
+        let request_duration = new_request_histogram()?;
         if let Some(r) = reg {
             let _ = r.register(Box::new(request_duration.clone()));
         }
@@ -746,7 +643,7 @@ impl ConsulKv {
         Ok(Self {
             http,
             scheme,
-            host_authority: connect_authority,
+            host_authority,
             path_prefix,
             namespace: env.namespace.clone(),
             partition: env.partition.clone(),
@@ -1482,7 +1379,7 @@ mod tests {
             .unwrap_or("")
             .to_string();
         let auth = headers
-            .get(AUTHORIZATION)
+            .get(reqwest::header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
@@ -2072,147 +1969,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_consul_env_vars_and_mtls() {
+    async fn test_consul_tcp_preserves_dskit_http_client() {
         let tmp = tempfile::tempdir().unwrap();
-        let tok_file = tmp.path().join("consul.token");
-        std::fs::write(&tok_file, "  secret-from-file \n").unwrap();
-
+        let tok_file = tmp.path().join("token");
+        std::fs::write(&tok_file, "  file-token \n").unwrap();
         let st = MockConsulState::new();
         {
-            let mut g = st.inner.lock();
-            g.required_token = Some("secret-from-file".to_string());
-            g.required_basic_auth = Some(format!(
-                "Basic {}",
-                base64::engine::general_purpose::STANDARD.encode("alice:s3cr3t")
-            ));
+            let mut mock = st.inner.lock();
+            mock.required_token = Some("file-token".into());
+            mock.required_basic_auth = Some(String::new());
         }
-
-        let (tls_addr, handles) = spawn_https_mock(
-            st.clone(),
-            &tls_fixture("server.crt"),
-            &tls_fixture("server.key"),
-            Some(&tls_fixture("ca.crt")),
-        )
-        .await;
-
+        let (addr, server) = spawn_http_mock(st.clone()).await;
         let env = ConsulEnv {
-            http_addr: tls_addr.to_string(),
-            token: "fallback-token".to_string(),
+            http_addr: addr.to_string(),
+            token: "fallback".into(),
             token_file: tok_file.to_string_lossy().into_owned(),
-            http_auth: "alice:s3cr3t".to_string(),
-            http_ssl: "true".to_string(),
+            http_auth: "alice:secret".into(),
+            http_ssl: "true".into(),
+            client_cert: "nonexistent".into(),
+            namespace: "team-a".into(),
+            partition: "part-1".into(),
+            ..Default::default()
+        };
+        let cfg = ConsulConfig { host: String::new(), ..Default::default() };
+        let c = ConsulKv::with_registerer_and_env(cfg, Arc::new(StringCodec), None, &env).unwrap();
+        c.put("ring", &"value".to_string()).await.unwrap();
+        assert_eq!(st.recorded(), ["PUT /v1/kv/ring?ns=team-a&partition=part-1"]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_consul_https_does_not_use_sdk_tls_environment() {
+        let (addr, handles) = spawn_https_mock(MockConsulState::new(), &tls_fixture("server.crt"),
+            &tls_fixture("server.key"), None).await;
+        let env = ConsulEnv {
             ca_cert: tls_fixture("ca.crt"),
-            client_cert: tls_fixture("client.crt"),
-            client_key: tls_fixture("client.key"),
-            namespace: "team-a".to_string(),
-            partition: "part-1".to_string(),
+            http_ssl_verify: "false".into(),
             ..Default::default()
         };
-        let cfg = ConsulConfig {
-            host: String::new(), // falls back to CONSUL_HTTP_ADDR
-            ..Default::default()
-        };
-        let c = ConsulKv::with_registerer_and_env(cfg.clone(), Arc::new(StringCodec), None, &env)
-            .unwrap();
-        c.put("k1", &"v1".to_string()).await.unwrap();
-        let got: Option<String> = get_typed(&c, "k1").await.unwrap();
-        assert_eq!(got.as_deref(), Some("v1"));
-
-        let reqs = st.recorded();
-        assert_eq!(reqs[0], "PUT /v1/kv/k1?ns=team-a&partition=part-1");
-        assert_eq!(reqs[1], "GET /v1/kv/k1?ns=team-a&partition=part-1&stale=");
-
-        // Without client cert against mTLS server -> handshake must fail.
-        let mut no_client_cert_env = env.clone();
-        no_client_cert_env.client_cert.clear();
-        no_client_cert_env.client_key.clear();
-        let c_no_mtls = ConsulKv::with_registerer_and_env(
-            cfg.clone(),
-            Arc::new(StringCodec),
-            None,
-            &no_client_cert_env,
-        )
-        .unwrap();
-        assert!(c_no_mtls.get("k1").await.is_err());
-
-        // Mismatched client cert/key pairing (only cert set) -> startup error!
-        let mut half_cert_env = env.clone();
-        half_cert_env.client_key.clear();
-        let err = match ConsulKv::with_registerer_and_env(
-            cfg.clone(),
-            Arc::new(StringCodec),
-            None,
-            &half_cert_env,
-        ) {
-            Ok(_) => panic!("expected error when client_key is missing"),
-            Err(e) => e.to_string(),
-        };
-        assert!(err.contains("both client cert and client key must be provided"));
-
-        for h in handles {
-            h.abort();
-        }
-
-        // Test CONSUL_TLS_SERVER_NAME + CONSUL_CAPATH + CONSUL_HTTP_SSL_VERIFY=false against sni.crt
-        let ca_dir = tmp.path().join("capath");
-        std::fs::create_dir_all(&ca_dir).unwrap();
-        std::fs::copy(tls_fixture("ca.crt"), ca_dir.join("root.pem")).unwrap();
-
-        let st2 = MockConsulState::new();
-        let (sni_addr, sni_handles) = spawn_https_mock(
-            st2,
-            &tls_fixture("sni.crt"),
-            &tls_fixture("sni.key"),
-            None,
-        )
-        .await;
-
-        // Dialing 127.0.0.1 against sni.crt (DNS:kafka.mimir-rs.test only) fails without CONSUL_TLS_SERVER_NAME:
-        let env_no_sni = ConsulEnv {
-            http_ssl: "true".to_string(),
-            ca_path: ca_dir.to_string_lossy().into_owned(),
-            ..Default::default()
-        };
-        let sni_cfg = ConsulConfig {
-            host: sni_addr.to_string(),
-            ..Default::default()
-        };
-        let c_no_sni = ConsulKv::with_registerer_and_env(
-            sni_cfg.clone(),
-            Arc::new(StringCodec),
-            None,
-            &env_no_sni,
-        )
-        .unwrap();
-        assert!(c_no_sni.get("k").await.is_err());
-
-        // Succeeds with CONSUL_TLS_SERVER_NAME=kafka.mimir-rs.test:8501:
-        let mut env_with_sni = env_no_sni.clone();
-        env_with_sni.tls_server_name = "kafka.mimir-rs.test:8501".to_string();
-        let c_with_sni = ConsulKv::with_registerer_and_env(
-            sni_cfg.clone(),
-            Arc::new(StringCodec),
-            None,
-            &env_with_sni,
-        )
-        .unwrap();
-        assert_eq!(get_typed::<String>(&c_with_sni, "k").await.unwrap(), None);
-
-        // Succeeds with wrong CA (other-ca.crt) when CONSUL_HTTP_SSL_VERIFY=false:
-        let env_skip_verify = ConsulEnv {
-            http_ssl: "true".to_string(),
-            ca_cert: tls_fixture("other-ca.crt"),
-            http_ssl_verify: "false".to_string(),
-            ..Default::default()
-        };
-        let c_skip =
-            ConsulKv::with_registerer_and_env(sni_cfg, Arc::new(StringCodec), None, &env_skip_verify)
-                .unwrap();
-        assert_eq!(get_typed::<String>(&c_skip, "k").await.unwrap(), None);
-
-        for h in sni_handles {
-            h.abort();
-        }
+        let cfg = ConsulConfig { host: format!("https://{addr}"), ..Default::default() };
+        let c = ConsulKv::with_registerer_and_env(cfg, Arc::new(StringCodec), None, &env).unwrap();
+        assert_eq!(c.scheme, "https");
+        assert!(c.get("ring").await.is_err()); // fixture CA is not a system root
+        for h in handles { h.abort(); }
     }
 
     #[tokio::test]
@@ -2298,70 +2097,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_consul_tls_sni_client_hello_and_canceled_watch_records_500() {
-        // 1. Verify CONSUL_TLS_SERVER_NAME actually sets TLS ClientHello SNI on the wire.
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let cert_pem = std::fs::read(tls_fixture("sni.crt")).unwrap();
-        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&cert_pem)
-            .map(|c| c.unwrap())
-            .collect();
-        let key_pem = std::fs::read(tls_fixture("sni.key")).unwrap();
-        let key = PrivateKeyDer::from_pem_slice(&key_pem).unwrap();
-        let server_cfg = Arc::new(
-            rustls::ServerConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_no_client_auth()
-                .with_single_cert(certs, key)
-                .unwrap(),
-        );
-
-        let observed_sni: Arc<std::sync::Mutex<Option<String>>> =
-            Arc::new(std::sync::Mutex::new(None));
-        let observed_sni_srv = Arc::clone(&observed_sni);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let tls_addr = listener.local_addr().unwrap();
-        let tls_srv = tokio::spawn(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            if let Ok((tcp, _)) = listener.accept().await {
-                let conn = tokio_rustls::LazyConfigAcceptor::new(
-                    rustls::server::Acceptor::default(),
-                    tcp,
-                )
-                .await
-                .unwrap();
-                *observed_sni_srv.lock().unwrap() =
-                    conn.client_hello().server_name().map(str::to_string);
-                let mut stream = conn.into_stream(server_cfg).await.unwrap();
-                let mut buf = [0u8; 1024];
-                let _ = stream.read(&mut buf).await;
-                let _ = stream
-                    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nX-Consul-Index: 1\r\nConnection: close\r\n\r\n")
-                    .await;
-                let _ = stream.shutdown().await;
-            }
-        });
-
-        let env = ConsulEnv {
-            http_ssl: "true".to_string(),
-            ca_cert: tls_fixture("ca.crt"),
-            tls_server_name: "kafka.mimir-rs.test:8501".to_string(),
-            ..Default::default()
-        };
-        let cfg = ConsulConfig {
-            host: tls_addr.to_string(),
-            ..Default::default()
-        };
-        let c_tls = ConsulKv::with_registerer_and_env(cfg, Arc::new(StringCodec), None, &env)
-            .unwrap();
-        assert_eq!(get_typed::<String>(&c_tls, "k").await.unwrap(), None);
-        tls_srv.abort();
-        assert_eq!(
-            observed_sni.lock().unwrap().as_deref(),
-            Some("kafka.mimir-rs.test")
-        );
-
-        // 2. Verify canceled long-poll watches record status_code="500" like Go dskit.
+    async fn test_consul_canceled_watch_records_500() {
         let mut st = MockConsulState::new();
         st.max_wait = Duration::from_secs(10);
         let (http_addr, http_srv) = spawn_http_mock(st).await;

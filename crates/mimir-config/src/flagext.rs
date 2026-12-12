@@ -162,8 +162,30 @@ pub struct URLValue {
     raw: Option<String>,
 }
 
+pub(crate) fn validate_url_escapes(s: &str) -> Result<(), String> {
+    let (before_fragment, fragment) = s.split_once('#').unwrap_or((s, ""));
+    let hierarchical = before_fragment.split('?').next().unwrap_or_default();
+    // net/url does not unescape RawQuery or the opaque part of a scheme URL.
+    let path = if let Some((scheme, rest)) = hierarchical.split_once(':') {
+        if scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+            && !rest.starts_with('/') { "" } else { hierarchical }
+    } else { hierarchical };
+    for component in [path, fragment] {
+        let bytes = component.as_bytes();
+        for (i, &b) in bytes.iter().enumerate() {
+            if b == b'%' && !bytes.get(i+1..i+3).is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit)) {
+                let escape = String::from_utf8_lossy(&bytes[i..bytes.len().min(i+3)]);
+                return Err(format!("invalid URL escape {escape:?}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl URLValue {
     pub fn set(&mut self, s: &str) -> Result<(), ConfigError> {
+        validate_url_escapes(s).map_err(ConfigError::Flag)?;
         // Validate with reqwest::Url if absolute; Go's net/url.Parse also accepts relative paths.
         if s.contains("://") {
             reqwest::Url::parse(s).map_err(|e| ConfigError::Flag(e.to_string()))?;

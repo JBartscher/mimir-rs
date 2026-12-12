@@ -136,16 +136,16 @@ impl Config {
         self.validate_common()?;
         self.events_storage_writer
             .validate()
-            .map_err(|e| format!("Events Kafka writer: {e}"))?;
+            .map_err(|e| format!("Events Kafka writer: {}", config_error_message(e)))?;
         self.events_storage_reader
             .validate()
-            .map_err(|e| format!("Events Kafka reader: {e}"))?;
+            .map_err(|e| format!("Events Kafka reader: {}", config_error_message(e)))?;
         self.snapshots_metadata_writer
             .validate()
-            .map_err(|e| format!("Snapshots metadata Kafka writer: {e}"))?;
+            .map_err(|e| format!("Snapshots metadata Kafka writer: {}", config_error_message(e)))?;
         self.snapshots_metadata_reader
             .validate()
-            .map_err(|e| format!("Snapshots metadata Kafka reader: {e}"))?;
+            .map_err(|e| format!("Snapshots metadata Kafka reader: {}", config_error_message(e)))?;
         if self.events_storage_writer.auto_create_topic_enabled
             && self
                 .events_storage_writer
@@ -171,7 +171,7 @@ impl Config {
         }
         self.snapshots_storage
             .validate()
-            .map_err(|e| e.to_string())?;
+            .map_err(config_error_message)?;
         if self.idle_timeout <= Duration::ZERO || self.idle_timeout > Duration::from_secs(3600) {
             return Err(format!(
                 "invalid usage-tracker idle timeout {:?}, should be greater than 0 and less than 1 hour",
@@ -194,6 +194,14 @@ impl Config {
 
     pub fn partition_count(&self) -> i32 {
         self.partitions as i32
+    }
+}
+
+/// The Go error text, without `ConfigError::Validation`'s "error validating config: " prefix.
+fn config_error_message(e: mimir_config::ConfigError) -> String {
+    match e {
+        mimir_config::ConfigError::Validation(msg) => msg,
+        other => other.to_string(),
     }
 }
 

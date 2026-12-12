@@ -9,28 +9,36 @@ pub mod mem;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 
 pub type Labels = BTreeMap<String, String>;
 pub type Annotations = BTreeMap<String, String>;
 
-/// Stable fingerprint for a label set.
+/// Go `model.LabelSet.Fingerprint`: FNV-1a over sorted names and values,
+/// each followed by the 0xff separator byte.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
 )]
 pub struct Fingerprint(pub u64);
 impl Fingerprint {
     pub fn of(labels: &Labels) -> Self {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        const OFFSET64: u64 = 14695981039346656037;
+        const PRIME64: u64 = 1099511628211;
+        let mut h = OFFSET64;
+        let mut add = |bytes: &[u8]| {
+            for b in bytes {
+                h ^= u64::from(*b);
+                h = h.wrapping_mul(PRIME64);
+            }
+        };
         for (k, v) in labels {
-            k.hash(&mut h);
-            b'\0'.hash(&mut h);
-            v.hash(&mut h);
-            b'\n'.hash(&mut h);
+            add(k.as_bytes());
+            add(&[0xff]);
+            add(v.as_bytes());
+            add(&[0xff]);
         }
-        Self(h.finish())
+        Self(h)
     }
 }
 impl std::fmt::Display for Fingerprint {

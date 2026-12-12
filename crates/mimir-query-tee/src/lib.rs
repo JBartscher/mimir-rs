@@ -8,8 +8,12 @@ pub mod comparator;
 pub mod config;
 pub mod endpoint;
 pub mod instrumentation;
+pub mod minmax;
 pub mod logging;
 pub mod proxy;
+pub mod router;
+pub mod server;
+pub mod server_metrics;
 pub mod transform;
 
 pub use backend::*;

@@ -61,6 +61,7 @@ pub enum IndexHeaderError {
     Closed,
     Canceled,
     Timeout,
+    GateTimeout,
     Other(String),
 }
 
@@ -84,6 +85,9 @@ impl fmt::Display for IndexHeaderError {
             }
             Self::Closed => f.write_str("index-header reader is closed"),
             Self::Canceled => f.write_str("context canceled"),
+            Self::GateTimeout => {
+                f.write_str("failed to wait for turn: timeout waiting for concurrency gate")
+            }
             Self::Timeout => f.write_str("context deadline exceeded"),
         }
     }
@@ -199,6 +203,19 @@ pub trait Reader: Send + Sync {
         prefix: &str,
         filter: Option<Arc<dyn LabelFilter>>,
     ) -> Result<Vec<PostingListOffset>>;
+    async fn label_values_offsets_until<'cancel>(
+        &self,
+        name: &str,
+        prefix: &str,
+        filter: Option<Arc<dyn LabelFilter>>,
+        cancelled: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'cancel>>,
+    ) -> Result<Vec<PostingListOffset>> {
+        tokio::select! {
+            biased;
+            _ = cancelled => Err(IndexHeaderError::Canceled),
+            offsets = self.label_values_offsets(name, prefix, filter) => offsets,
+        }
+    }
     async fn label_names(&self) -> Result<Vec<String>>;
 }
 

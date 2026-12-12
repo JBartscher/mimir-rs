@@ -321,6 +321,7 @@ pub struct ErrorWithStatus {
     pub details: Option<ErrorDetails>,
     pub do_not_log: bool,
     pub ctx_err: Option<ContextError>,
+    original_status: Option<Arc<Status>>,
     underlying_err: Option<Arc<dyn StdError + Send + Sync>>,
 }
 
@@ -381,6 +382,7 @@ impl ErrorWithStatus {
             details,
             do_not_log: false,
             ctx_err: None,
+            original_status: None,
             underlying_err: None,
         }
     }
@@ -431,6 +433,9 @@ impl ErrorWithStatus {
     /// Encodes this error as a `tonic::Status`, embedding `cortexpb.ErrorDetails` into
     /// `grpc-status-details-bin` if present.
     pub fn to_tonic_status(&self) -> Status {
+        if let Some(status) = &self.original_status {
+            return status.as_ref().clone();
+        }
         if let Some(details) = self.details {
             let pb = cortexpb::ErrorDetails {
                 cause: details.cause as i32,
@@ -493,36 +498,31 @@ pub fn wrap_grpc_error_with_context_error<E: StdError + Send + Sync + 'static>(
     ctx_err: Option<ContextError>,
     err: E,
 ) -> Result<E, ErrorWithStatus> {
-    let Some(ctx_err) = ctx_err else {
+    if ctx_err.is_none() {
         return Ok(err);
-    };
+    }
 
     let any: &dyn StdError = &err;
     if let Some(status) = extract_status_from_error_chain(any) {
         let code = status.code();
-        let msg = status.message().to_string();
+        let context_error = match code {
+            Code::Cancelled if status.message() != GRPC_CLIENT_CONNECTION_IS_CLOSING_ERR => {
+                ContextError::Canceled
+            }
+            Code::DeadlineExceeded => ContextError::DeadlineExceeded,
+            _ => return Ok(err),
+        };
         let details = grpcutilpb::extract_cortex_error_details(&status).map(|d| ErrorDetails {
             cause: error_cause_from_i32(d.cause),
             soft: d.soft,
             rejected_samples: d.rejected_samples,
         });
-        match code {
-            Code::Cancelled => {
-                if msg != GRPC_CLIENT_CONNECTION_IS_CLOSING_ERR {
-                    return Err(ErrorWithStatus::new(msg, code, details)
-                        .with_underlying(err)
-                        .with_ctx_err(ContextError::Canceled));
-                }
-            }
-            Code::DeadlineExceeded => {
-                return Err(ErrorWithStatus::new(msg, code, details)
-                    .with_underlying(err)
-                    .with_ctx_err(ContextError::DeadlineExceeded));
-            }
-            _ => return Ok(err),
-        }
+        let mut wrapped = ErrorWithStatus::new(status.message(), code, details)
+            .with_underlying(err)
+            .with_ctx_err(context_error);
+        wrapped.original_status = Some(Arc::new(status));
+        return Err(wrapped);
     }
-    let _ = ctx_err;
     Ok(err)
 }
 
@@ -628,6 +628,30 @@ pub fn map_native_histogram_err(err: NativeHistogramValidationError) -> GlobalEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapped_deadline_preserves_non_cortex_details() {
+        let details = grpcutilpb::ErrorDetails {
+            cause: grpcutilpb::ErrorCause::WrongClusterValidationLabel as i32,
+        };
+        let status = grpcutilpb::status_with_grpcutil_error_details(
+            Code::DeadlineExceeded,
+            "deadline",
+            &details,
+        );
+        let wrapped = wrap_grpc_error_with_context_error(
+            Some(ContextError::DeadlineExceeded),
+            status.clone(),
+        )
+        .unwrap_err();
+        assert_eq!(wrapped.ctx_err, Some(ContextError::DeadlineExceeded));
+        let exported = wrapped.err().unwrap();
+        assert_eq!(exported.details(), status.details());
+        assert_eq!(
+            grpcutilpb::extract_grpcutil_error_details(&exported),
+            Some(details)
+        );
+    }
 
     #[test]
     fn test_global_error_messages() {

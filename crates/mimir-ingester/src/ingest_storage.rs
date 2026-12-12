@@ -41,22 +41,7 @@ use crate::push::{
 };
 
 /// Parses the numeric partition ID suffix from `ingester_id` (e.g. `"ingester-zone-a-2"` -> `2`).
-pub fn ingester_partition_id_from_instance_id(ingester_id: &str) -> Result<i32, String> {
-    let Some(pos) = ingester_id.rfind('-') else {
-        return Err(format!(
-            "ingester ID {ingester_id} doesn't match regular expression \"-([0-9]+)$\""
-        ));
-    };
-    let suffix = &ingester_id[pos + 1..];
-    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!(
-            "ingester ID {ingester_id} doesn't match regular expression \"-([0-9]+)$\""
-        ));
-    }
-    suffix
-        .parse::<i32>()
-        .map_err(|e| format!("no ingester sequence number in ingester ID {ingester_id}: {e}"))
-}
+pub use mimir_storage::ingest::ingester_partition_id as ingester_partition_id_from_instance_id;
 
 pub enum IngestReaderHandle {
     Single(Arc<SingleClusterPartitionReader>),
@@ -2250,6 +2235,14 @@ impl PartitionRingWatcherDelegate for IngesterPartitionRingDelegate {
 mod tests {
     use super::*;
     use mimir_common::services::State;
+
+    #[test]
+    fn overflowing_partition_id_has_upstream_startup_error() {
+        assert_eq!(
+            ingester_partition_id_from_instance_id("ingester-zone-a-2147483648").unwrap_err(),
+            "no ingester sequence number in ingester ID ingester-zone-a-2147483648"
+        );
+    }
 
     #[test]
     fn error_mapping_distinguishes_client_and_server_errors() {

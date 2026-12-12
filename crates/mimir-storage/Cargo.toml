@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 mimir-common = { path = "../mimir-common" }
+mimir-cache = { path = "../mimir-cache" }
 mimir-tsdb = { path = "../mimir-tsdb" }
 mimir-config = { path = "../mimir-config" }
 mimir-proto = { path = "../mimir-proto" }
@@ -43,6 +44,9 @@ tracing = { workspace = true }
 rand = { workspace = true }
 ulid = { workspace = true }
 zstd = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+xattr = "1"
 
 [dev-dependencies]
 criterion = { workspace = true }

@@ -6,7 +6,9 @@ license.workspace = true
 
 [dependencies]
 mimir-common = { path = "../mimir-common" }
+mimir-promql = { path = "../mimir-promql" }
 mimir-proto = { path = "../mimir-proto" }
+base64 = { workspace = true }
 flate2 = { workspace = true }
 chrono = { workspace = true }
 parking_lot = { workspace = true }

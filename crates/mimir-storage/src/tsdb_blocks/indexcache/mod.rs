@@ -11,6 +11,7 @@ pub mod blake2b;
 pub mod cache;
 pub mod config;
 pub mod inmemory;
+mod memcached;
 pub mod remote;
 pub mod tracing;
 

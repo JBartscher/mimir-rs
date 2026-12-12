@@ -134,6 +134,8 @@ async fn download_meta_compat(
                 .await
                 .map_err(|_| primary.to_string())?;
             let mut value: Value = serde_json::from_slice(&raw).map_err(|_| primary.to_string())?;
+            zero_null_map_values(&mut value);
+            strip_json_nulls(&mut value);
             let source = value
                 .pointer("/thanos/source")
                 .and_then(Value::as_str)
@@ -155,6 +157,36 @@ async fn download_meta_compat(
             let meta: BlockMeta = serde_json::from_value(value).map_err(|_| primary.to_string())?;
             Ok((meta, source))
         }
+    }
+}
+
+/// Go's json.Unmarshal stores a null map value as the element's zero value, keeping the key:
+/// `{"labels":{"__compactor_shard_id__":null}}` decodes to `map[__compactor_shard_id__:""]`.
+/// `thanos.labels` is the only map in meta.json, so its nulls become "" before stripping.
+fn zero_null_map_values(value: &mut Value) {
+    if let Some(Value::Object(labels)) = value.pointer_mut("/thanos/labels") {
+        for v in labels.values_mut().filter(|v| v.is_null()) {
+            *v = Value::String(String::new());
+        }
+    }
+}
+
+/// Go's json.Unmarshal treats an explicit null as a no-op for non-pointer fields, so the field
+/// keeps its zero value. Dropping the key lets the serde defaults produce the same result.
+fn strip_json_nulls(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|_, v| !v.is_null());
+            for v in map.values_mut() {
+                strip_json_nulls(v);
+            }
+        }
+        Value::Array(items) => {
+            for v in items {
+                strip_json_nulls(v);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -184,6 +216,35 @@ fn normalize_go_meta_defaults(value: &mut Value) {
     obj.entry("version").or_insert_with(|| Value::from(0));
     obj.entry("thanos")
         .or_insert_with(|| Value::Object(Default::default()));
+    if let Some(thanos) = obj.get_mut("thanos").and_then(Value::as_object_mut) {
+        let downsample = thanos
+            .entry("downsample")
+            .or_insert_with(|| Value::Object(Default::default()));
+        if let Some(downsample) = downsample.as_object_mut() {
+            downsample
+                .entry("resolution")
+                .or_insert_with(|| Value::from(0));
+        }
+        if let Some(Value::Array(files)) = thanos.get_mut("files") {
+            for file in files.iter_mut().filter_map(Value::as_object_mut) {
+                file.entry("rel_path")
+                    .or_insert_with(|| Value::String(String::new()));
+            }
+        }
+    }
+    if let Some(Value::Array(parents)) = obj
+        .get_mut("compaction")
+        .and_then(Value::as_object_mut)
+        .and_then(|compaction| compaction.get_mut("parents"))
+    {
+        for parent in parents.iter_mut().filter_map(Value::as_object_mut) {
+            parent
+                .entry("ulid")
+                .or_insert_with(|| Value::String("00000000000000000000000000".to_string()));
+            parent.entry("minTime").or_insert_with(|| Value::from(0));
+            parent.entry("maxTime").or_insert_with(|| Value::from(0));
+        }
+    }
 }
 
 /// uploadMetadata from cmd/metaconvert/main.go.
@@ -235,7 +296,8 @@ pub fn run() -> i32 {
     } else {
         mimir_common::logging::LogFormat::Logfmt
     };
-    let logger = ConvertLogger::new(format, min_level, Box::new(std::io::stderr()));
+    let logger = ConvertLogger::new(format, min_level, Box::new(std::io::stderr()))
+        .with_timestamp_and_caller();
 
     if cfg.tenant.is_empty() {
         eprintln!(

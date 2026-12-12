@@ -7,6 +7,21 @@ use mimir_proto::schedulerpb::{
     ERR_SCHEDULER_IS_NOT_RUNNING,
 };
 
+#[test]
+fn repeated_scheduler_payload_replaces_previous_request() {
+    use mimir_proto::schedulerpb::{frontend_to_scheduler, scheduler_to_querier, FrontendToScheduler, SchedulerToQuerier};
+    use prost::Message;
+
+    let Some(frontend_to_scheduler::Payload::HttpRequest(request)) =
+        FrontendToScheduler::decode(&[0x2a, 3, 0x12, 1, b'x', 0x2a, 3, 0x0a, 1, b'M'][..]).unwrap().payload else { panic!("expected HTTP request") };
+    assert_eq!(request.method, "M");
+    assert!(request.url.is_empty());
+    let Some(scheduler_to_querier::Payload::HttpRequest(request)) =
+        SchedulerToQuerier::decode(&[0x12, 3, 0x12, 1, b'x', 0x12, 3, 0x0a, 1, b'M'][..]).unwrap().payload else { panic!("expected HTTP request") };
+    assert_eq!(request.method, "M");
+    assert!(request.url.is_empty());
+}
+
 // Upstream: pkg/scheduler/schedulerpb/custom.go::ErrSchedulerIsNotRunning (custom helper coverage)
 #[test]
 fn upstream_schedulerpb_custom_err_scheduler_is_not_running() {

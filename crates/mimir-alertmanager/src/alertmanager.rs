@@ -72,6 +72,39 @@ pub struct Alertmanager {
     reload_mu: parking_lot::Mutex<()>,
     stop_mu: parking_lot::Mutex<()>,
     stopped: AtomicBool,
+    tenant_data_dir: Option<std::path::PathBuf>,
+    maintenance: parking_lot::Mutex<Option<Maintenance>>,
+}
+
+struct Maintenance {
+    stop: Arc<tokio::sync::Notify>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// Go `maintenancePeriod`.
+pub const MAINTENANCE_PERIOD: Duration = Duration::from_secs(15 * 60);
+/// Go `notificationLogSnapshot`.
+pub const NOTIFICATION_LOG_SNAPSHOT: &str = "notifications";
+/// Go `silencesSnapshot`.
+pub const SILENCES_SNAPSHOT: &str = "silences";
+
+/// Go `openReplace` + `replaceFile.Close`: write `<file>.<rand hex>`, then
+/// rename it over `file`.
+fn replace_file(
+    path: &std::path::Path,
+    write: impl FnOnce(&mut std::fs::File) -> Result<u64, String>,
+) -> Result<u64, String> {
+    let tmp = std::path::PathBuf::from(format!(
+        "{}.{:x}",
+        path.display(),
+        rand::random::<u64>() >> 1
+    ));
+    let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    let size = write(&mut file)?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    drop(file);
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    Ok(size)
 }
 
 impl Alertmanager {
@@ -111,7 +144,105 @@ impl Alertmanager {
             reload_mu: parking_lot::Mutex::new(()),
             stop_mu: parking_lot::Mutex::new(()),
             stopped: AtomicBool::new(false),
+            tenant_data_dir: None,
+            maintenance: parking_lot::Mutex::new(None),
         }
+    }
+
+    /// Go `nflog.New` / `silence.New` with `SnapshotFile` under the tenant data
+    /// directory: load an existing snapshot; a missing file is not an error.
+    pub fn set_tenant_data_dir(&mut self, dir: std::path::PathBuf) -> Result<(), String> {
+        let nflog_file = dir.join(NOTIFICATION_LOG_SNAPSHOT);
+        match std::fs::File::open(&nflog_file) {
+            Ok(f) => self
+                .notification_log
+                .write()
+                .load_snapshot(std::io::BufReader::new(f))
+                .map_err(|e| format!("failed to create notification log: {e}"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("failed to create notification log: {e}")),
+        }
+        let silences_file = dir.join(SILENCES_SNAPSHOT);
+        match std::fs::File::open(&silences_file) {
+            Ok(f) => self
+                .silences
+                .load_snapshot(std::io::BufReader::new(f))
+                .map_err(|e| format!("failed to create silences: {e}"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("failed to create silences: {e}")),
+        }
+        self.tenant_data_dir = Some(dir);
+        Ok(())
+    }
+
+    /// One Go `Log.Maintenance` / `Silences.Maintenance` pass for both: GC,
+    /// then snapshot to the tenant data directory. Returns the snapshot sizes.
+    pub fn run_maintenance(&self) -> (Result<u64, String>, Result<u64, String>) {
+        let dir = self.tenant_data_dir.clone();
+        let nflog = (|| {
+            let log = self.notification_log.read();
+            log.gc().map_err(|e| e.to_string())?;
+            match &dir {
+                Some(dir) => replace_file(&dir.join(NOTIFICATION_LOG_SNAPSHOT), |f| {
+                    log.snapshot(f).map_err(|e| e.to_string())
+                }),
+                None => Ok(0),
+            }
+        })();
+        let silences = (|| {
+            self.silences.gc().map_err(|e| e.to_string())?;
+            match &dir {
+                Some(dir) => replace_file(&dir.join(SILENCES_SNAPSHOT), |f| {
+                    self.silences.snapshot(f).map_err(|e| e.to_string())
+                }),
+                None => Ok(0),
+            }
+        })();
+        (nflog, silences)
+    }
+
+    /// Run maintenance every `period` and once more on stop (Go runs the
+    /// shutdown snapshot when a snapshot file is configured).
+    pub fn start_maintenance(self: &Arc<Self>, period: Duration) {
+        if period.is_zero() {
+            return;
+        }
+        let mut slot = self.maintenance.lock();
+        if slot.is_some() || self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        let stop = Arc::new(tokio::sync::Notify::new());
+        let weak = Arc::downgrade(self);
+        let stopped = stop.clone();
+        let task = self.runtime().handle().spawn(async move {
+            let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            loop {
+                tokio::select! {
+                    _ = ticker.tick() => {}
+                    _ = stopped.notified() => break,
+                }
+                let Some(am) = weak.upgrade() else { return };
+                let (nflog, silences) = am.run_maintenance();
+                if let Err(e) = nflog {
+                    tracing::error!(user = %am.user(), component = "nflog", err = %e, "Running maintenance failed");
+                }
+                if let Err(e) = silences {
+                    tracing::error!(user = %am.user(), component = "silences", err = %e, "Running maintenance failed");
+                }
+            }
+            let Some(am) = weak.upgrade() else { return };
+            if am.tenant_data_dir.is_none() {
+                return;
+            }
+            let (nflog, silences) = am.run_maintenance();
+            if let Err(e) = nflog {
+                tracing::error!(user = %am.user(), component = "nflog", err = %e, "Creating shutdown snapshot failed");
+            }
+            if let Err(e) = silences {
+                tracing::error!(user = %am.user(), component = "silences", err = %e, "Creating shutdown snapshot failed");
+            }
+        });
+        *slot = Some(Maintenance { stop, task });
     }
 
     pub fn user(&self) -> String {
@@ -352,6 +483,9 @@ impl Alertmanager {
         if let Some(worker) = self.dispatch_worker.read().clone() {
             worker.stop();
         }
+        if let Some(m) = self.maintenance.lock().as_ref() {
+            m.stop.notify_one();
+        }
         let persister = self.state_persister();
         let state = self.replicated_state();
         if persister.is_none() && state.is_none() {
@@ -375,6 +509,14 @@ impl Alertmanager {
         self.stop();
         if let Some(worker) = self.dispatch_worker.read().clone() {
             worker.wait_stopped();
+        }
+        if let Some(m) = self.maintenance.lock().take() {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            self.runtime().handle().spawn(async move {
+                let _ = m.task.await;
+                let _ = done_tx.send(());
+            });
+            let _ = done_rx.recv();
         }
         if let Some(persister) = self.state_persister() {
             let service = persister.service();
@@ -659,6 +801,429 @@ mod runtime_tests {
         assert_eq!(payload["commonAnnotations"]["summary"], "rendered");
         assert!(payload["groupKey"].as_str().is_some_and(|k| !k.is_empty()));
         am.stop();
+    }
+
+    async fn capture_webhook() -> (
+        std::net::SocketAddr,
+        tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+        let app = axum::Router::new().route(
+            "/hook",
+            axum::routing::post(move |body: axum::body::Bytes| {
+                let tx = tx.clone();
+                async move {
+                    let _ = tx.send(serde_json::from_slice(&body).unwrap_or_default());
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (addr, rx)
+    }
+
+    fn drain(rx: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>) -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        while let Ok(v) = rx.try_recv() {
+            out.push(v);
+        }
+        out
+    }
+
+    async fn api_call(
+        engine: Arc<AlertmanagerEngine>,
+        method: &str,
+        uri: &str,
+        body: &str,
+    ) -> (StatusCode, String) {
+        let response = router(engine)
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    // Live twin R8: an unchanged firing alert is delivered once per
+    // repeat_interval (Go DedupStage), and never while a silence mutes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unchanged_alert_is_delivered_once_and_not_while_silenced() {
+        let (addr, mut rx) = capture_webhook().await;
+        let raw = format!(
+            "route:\n  receiver: web\n  group_by: [alertname]\n  group_wait: 50ms\n  group_interval: 100ms\n  repeat_interval: 1h\nreceivers:\n- name: web\n  webhook_configs:\n  - url: 'http://{addr}/hook'\n"
+        );
+        let config = AmConfig::load(&raw).unwrap();
+        let am = Alertmanager::with_retention(
+            Config {
+                user: "rules-demo".into(),
+                raw_config: raw.clone(),
+                config: config.clone(),
+                templates: Default::default(),
+            },
+            std::time::Duration::from_secs(120 * 3600),
+        );
+        am.apply_config(&config, &raw).unwrap();
+        let engine = am.api_engine().unwrap();
+        let alert = r#"[{"labels":{"alertname":"DemoDirectCz","team":"demo"},"annotations":{"summary":"direct"}}]"#;
+        let (status, _) = api_call(engine.clone(), "POST", "/api/v2/alerts", alert).await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        let first = drain(&mut rx);
+        assert_eq!(first.len(), 1, "unchanged alert must be delivered exactly once: {first:?}");
+        assert_eq!(first[0]["alerts"][0]["status"], "firing");
+        assert_eq!(first[0]["groupKey"], "{}:{alertname=\"DemoDirectCz\"}");
+        assert_eq!(first[0]["alerts"][0]["fingerprint"], "67fbb9c47cafc21f");
+        assert_eq!(first[0]["alerts"][0]["endsAt"], "0001-01-01T00:00:00Z");
+        assert_eq!(first[0]["notification_reason"], "first notification");
+
+        let (status, _) = api_call(engine.clone(), "POST", "/api/v2/alerts", alert).await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        assert!(drain(&mut rx).is_empty(), "re-posting an unchanged alert must not notify");
+
+        let now = Utc::now();
+        let silence = serde_json::json!({
+            "matchers": [{"name": "team", "value": "demo", "isRegex": false, "isEqual": true}],
+            "startsAt": now.to_rfc3339(),
+            "endsAt": (now + Duration::hours(1)).to_rfc3339(),
+            "createdBy": "test",
+            "comment": "mute",
+        });
+        let (status, body) =
+            api_call(engine.clone(), "POST", "/api/v2/silences", &silence.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let changed = r#"[{"labels":{"alertname":"DemoDirectCz","team":"demo","instance":"b"}}]"#;
+        let (status, _) = api_call(engine.clone(), "POST", "/api/v2/alerts", changed).await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        let during = drain(&mut rx);
+        assert!(during.is_empty(), "no delivery while silenced: {during:?}");
+
+        let id: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let id = id["silenceID"].as_str().unwrap().to_string();
+        let (status, _) =
+            api_call(engine.clone(), "DELETE", &format!("/api/v2/silence/{id}"), "").await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        let after = drain(&mut rx);
+        assert_eq!(after.len(), 1, "new alert notified once after the silence expired: {after:?}");
+        assert_eq!(after[0]["alerts"].as_array().unwrap().len(), 2);
+        am.stop();
+    }
+
+    // P0-7 / R11 / P1-14 / R12: go-swagger "multi" query binding, upstream
+    // 400 payloads and separate silencedBy / mutedBy.
+    #[tokio::test]
+    async fn v2_api_filters_bind_repeated_params_and_reject_invalid_ones() {
+        let raw = "route:\n  receiver: web\n  group_by: [alertname]\nreceivers:\n- name: web\n- name: other\n";
+        let config = AmConfig::load(raw).unwrap();
+        let am = Alertmanager::new(Config {
+            user: "rules-demo".into(),
+            raw_config: raw.into(),
+            config: config.clone(),
+            templates: Default::default(),
+        });
+        am.apply_config(&config, raw).unwrap();
+        let engine = am.api_engine().unwrap();
+        let (status, _) = api_call(
+            engine.clone(),
+            "POST",
+            "/api/v2/alerts",
+            r#"[{"labels":{"alertname":"DemoDirectCz","team":"demo"}},{"labels":{"alertname":"Other","team":"x"}}]"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let count = |body: &str| serde_json::from_str::<Vec<serde_json::Value>>(body).unwrap().len();
+
+        let (status, body) = api_call(
+            engine.clone(),
+            "GET",
+            "/api/v2/alerts?filter=alertname%3DDemoDirectCz&filter=team%3Ddemo",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(count(&body), 1);
+        let (_, body) = api_call(engine.clone(), "GET", "/api/v2/alerts?filter=team%3Ddemo", "").await;
+        assert_eq!(count(&body), 1);
+        let (_, body) = api_call(
+            engine.clone(),
+            "GET",
+            "/api/v2/alerts?filter=alertname%3DDemoDirectCz&filter=team%3Dx",
+            "",
+        )
+        .await;
+        assert_eq!(count(&body), 0);
+        let (_, body) = api_call(engine.clone(), "GET", "/api/v2/alerts?active=bogus", "").await;
+        assert_eq!(count(&body), 0, "swag.ConvertBool maps unknown strings to false");
+        let (_, body) = api_call(engine.clone(), "GET", "/api/v2/alerts?active=", "").await;
+        assert_eq!(count(&body), 2);
+
+        let (status, body) = api_call(
+            engine.clone(),
+            "GET",
+            "/api/v2/alerts/groups?filter=team%3Ddemo&filter=alertname%3DDemoDirectCz",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let groups: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["alerts"].as_array().unwrap().len(), 1);
+
+        for (uri, prefix) in [
+            ("/api/v2/alerts?filter=%7B", ""),
+            ("/api/v2/alerts/groups?filter=%7B", ""),
+            ("/api/v2/silences?filter=%7B", ""),
+            ("/api/v2/alerts?receiver=%28", "failed to parse receiver param: "),
+            ("/api/v2/alerts/groups?receiver=%28", "failed to parse receiver param: "),
+            (
+                "/api/v2/alerts?receiver_matchers=%7B",
+                "failed to parse receiver_matchers param: ",
+            ),
+            (
+                "/api/v2/receivers?receiver_matchers=%7B",
+                "failed to parse receiver_matchers param: ",
+            ),
+        ] {
+            let (status, body) = api_call(engine.clone(), "GET", uri, "").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+            assert!(body.ends_with('\n'), "{uri}: {body:?}");
+            let payload: String = serde_json::from_str(body.trim_end()).unwrap();
+            assert!(payload.starts_with(prefix), "{uri}: {payload}");
+            assert!(!payload.is_empty());
+        }
+
+        let (status, body) = api_call(
+            engine.clone(),
+            "GET",
+            "/api/v2/receivers?receiver_matchers=a%3Db&receiver_matchers=c%3Dd",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(count(&body), 0);
+
+        let now = Utc::now();
+        let silence = serde_json::json!({
+            "matchers": [{"name": "team", "value": "demo", "isRegex": false, "isEqual": true}],
+            "startsAt": now.to_rfc3339(),
+            "endsAt": (now + Duration::hours(1)).to_rfc3339(),
+            "createdBy": "test",
+            "comment": "mute",
+        });
+        let (_, body) =
+            api_call(engine.clone(), "POST", "/api/v2/silences", &silence.to_string()).await;
+        let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["silenceID"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (_, body) = api_call(engine.clone(), "GET", "/api/v2/alerts?filter=team%3Ddemo", "").await;
+        let alerts: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(alerts[0]["status"]["state"], "suppressed");
+        assert_eq!(alerts[0]["status"]["silencedBy"], serde_json::json!([id]));
+        assert_eq!(alerts[0]["status"]["mutedBy"], serde_json::json!([]));
+        let (_, body) = api_call(
+            engine.clone(),
+            "GET",
+            "/api/v2/silences?filter=team%3Ddemo&filter=team%3Ddemo",
+            "",
+        )
+        .await;
+        assert_eq!(count(&body), 1);
+
+        let (status, body) = api_call(
+            engine.clone(),
+            "GET",
+            "/api/v2/silence/00000000-0000-0000-0000-000000000000",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.is_empty());
+        am.stop();
+    }
+
+    // Live twin S7: Mimir's NilPeer cluster status and upstream key order.
+    #[tokio::test]
+    async fn v2_status_reports_nil_peer_cluster() {
+        let am = alertmanager();
+        let config = am.config_snapshot();
+        am.apply_config(&config.config, &config.raw_config).unwrap();
+        let (status, body) = api_call(am.api_engine().unwrap(), "GET", "/api/v2/status", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body.starts_with(r#"{"cluster":{"peers":[],"status":"ready"},"config":{"original":"#),
+            "{body}"
+        );
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["cluster", "config", "uptime", "versionInfo"]);
+        assert!(body.contains(r#""versionInfo":{"branch":"","buildDate":"","buildUser":"","goVersion":"","revision":"","version":""}"#), "{body}");
+        am.stop();
+    }
+
+    #[test]
+    fn v2_query_pairs_follow_go_url_parse_query() {
+        use crate::api::v2::query_pairs;
+        assert_eq!(
+            query_pairs(Some("filter=a%3D%22b+c%22&filter=x&bad=%zz&semi=a;b&&k")),
+            vec![
+                ("filter".to_string(), "a=\"b c\"".to_string()),
+                ("filter".to_string(), "x".to_string()),
+                ("k".to_string(), String::new()),
+            ]
+        );
+        assert!(query_pairs(None).is_empty());
+    }
+
+    // Upstream: alertmanager pkg/labels/parse_test.go::TestMatchers (single
+    // matcher cases) and matcher/compat fallback semantics.
+    #[test]
+    fn classic_and_fallback_matcher_parsing() {
+        use crate::config::{parse_matcher_classic, parse_matcher_fallback, MatchType};
+        let m = parse_matcher_classic("foo=bar").unwrap();
+        assert_eq!((m.name.as_str(), m.value.as_str(), m.match_type), ("foo", "bar", MatchType::Equal));
+        let m = parse_matcher_classic(" foo =~ \"ba\\\"r\" ").unwrap();
+        assert_eq!((m.value.as_str(), m.match_type), ("ba\"r", MatchType::Regex));
+        let m = parse_matcher_classic(r#"foo="\n\x""#).unwrap();
+        assert_eq!(m.value, "\n\\x");
+        assert_eq!(
+            parse_matcher_classic("foo=\"bar").unwrap_err(),
+            "matcher value contains unescaped double quote: \"bar"
+        );
+        assert_eq!(parse_matcher_classic("1foo=bar").unwrap_err(), "bad matcher format: 1foo=bar");
+        assert_eq!(parse_matcher_fallback("alertname=DemoDirectCz").unwrap().value, "DemoDirectCz");
+        assert_eq!(parse_matcher_fallback("team=\"demo\"").unwrap().value, "demo");
+        assert_eq!(
+            parse_matcher_fallback("{a=\"b\"}").unwrap_err(),
+            "unexpected open or close brace: {a=\"b\"}"
+        );
+    }
+
+    // Go nflog/silences Maintenance: GC plus snapshot files under the tenant
+    // data dir, loaded again by the next instance.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn maintenance_snapshots_and_reloads_local_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let retained = || {
+            Alertmanager::with_retention(
+                alertmanager().config_snapshot(),
+                std::time::Duration::from_secs(3600),
+            )
+        };
+        let mut am = retained();
+        am.set_tenant_data_dir(dir.path().to_path_buf()).unwrap();
+        let mut active = silence(
+            vec![matcher("alertname", "A")],
+            now - Duration::minutes(1),
+            now + Duration::hours(1),
+        );
+        am.silences.set_mut(&mut active).unwrap();
+        let receiver = crate::nflog::Receiver {
+            group_name: "prod".into(),
+            integration: "webhook".into(),
+            idx: 0,
+        };
+        am.notification_log
+            .read()
+            .log_at(
+                receiver.clone(),
+                "{}:{}",
+                vec![1],
+                vec![],
+                None,
+                std::time::Duration::from_secs(3600),
+                now,
+            )
+            .unwrap();
+        let (nflog, silences) = am.run_maintenance();
+        assert!(nflog.unwrap() > 0);
+        assert!(silences.unwrap() > 0);
+        assert!(dir.path().join("notifications").exists());
+        assert!(dir.path().join("silences").exists());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n != "notifications" && n != "silences")
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+
+        let mut reloaded = retained();
+        reloaded.set_tenant_data_dir(dir.path().to_path_buf()).unwrap();
+        assert!(reloaded.silences.get(&active.id).is_some());
+        assert!(reloaded
+            .notification_log
+            .read()
+            .query(&receiver, "{}:{}")
+            .is_ok());
+
+        std::fs::write(dir.path().join("silences"), b"\xff\xff\xff").unwrap();
+        let mut corrupt = alertmanager();
+        assert!(corrupt
+            .set_tenant_data_dir(dir.path().to_path_buf())
+            .unwrap_err()
+            .starts_with("failed to create silences: "));
+
+        let am = Arc::new(am);
+        am.start_maintenance(MAINTENANCE_PERIOD);
+        std::fs::remove_file(dir.path().join("silences")).unwrap();
+        let stopper = am.clone();
+        tokio::task::spawn_blocking(move || stopper.stop_and_wait())
+            .await
+            .unwrap();
+        assert!(
+            dir.path().join("silences").exists(),
+            "stop runs the shutdown snapshot"
+        );
+    }
+
+    // Regression: a snapshot holding a valid `team!="dev"` silence aborted tenant startup.
+    #[test]
+    fn tenant_starts_from_snapshot_with_not_equal_silence() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let mut s = silence(
+            vec![
+                matcher("alertname", "A"),
+                Matcher {
+                    r#type: MatcherType::NotEqual as i32,
+                    name: "team".into(),
+                    pattern: "dev".into(),
+                },
+            ],
+            now - Duration::minutes(1),
+            now + Duration::hours(1),
+        );
+        let source = alertmanager();
+        source.silences.set_mut(&mut s).unwrap();
+        std::fs::write(
+            dir.path().join(SILENCES_SNAPSHOT),
+            source.silences.marshal_binary().unwrap(),
+        )
+        .unwrap();
+
+        let mut am = alertmanager();
+        am.set_tenant_data_dir(dir.path().to_path_buf()).unwrap();
+        assert!(am.silences.get(&s.id).is_some());
+        let labels = |team: &str| {
+            [("alertname".to_string(), "A".to_string()), ("team".into(), team.into())].into()
+        };
+        assert_eq!(am.silencer.mutes(&labels("ops")), vec![s.id.clone()]);
+        assert!(am.silencer.mutes(&labels("dev")).is_empty());
     }
 
     // Upstream: pkg/alertmanager/alertmanager_test.go::TestSilenceLimits

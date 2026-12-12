@@ -103,10 +103,7 @@ impl prost::Message for SchedulerToQuerier {
     ) -> Result<(), prost::DecodeError> {
         macro_rules! merge_payload {
             ($variant:path) => {{
-                let mut owned = match self.payload.take() {
-                    Some($variant(value)) => value,
-                    _ => Default::default(),
-                };
+                let mut owned = Default::default();
                 prost::encoding::message::merge(wire_type, &mut owned, buf, ctx)?;
                 self.payload = Some($variant(owned));
             }};
@@ -272,10 +269,7 @@ impl prost::Message for FrontendToScheduler {
     ) -> Result<(), prost::DecodeError> {
         macro_rules! merge_payload {
             ($variant:path) => {{
-                let mut owned = match self.payload.take() {
-                    Some($variant(value)) => value,
-                    _ => Default::default(),
-                };
+                let mut owned = Default::default();
                 prost::encoding::message::merge(wire_type, &mut owned, buf, ctx)?;
                 self.payload = Some($variant(owned));
             }};
@@ -454,7 +448,7 @@ pub mod scheduler_for_querier_client {
 
     #[derive(Debug, Clone)]
     pub struct SchedulerForQuerierClient<T> {
-        inner: tonic::client::Grpc<T>,
+        inner: tonic::client::Grpc<crate::scheduler_transport::CheckedTransport<T>>,
     }
 
     impl SchedulerForQuerierClient<tonic::transport::Channel> {
@@ -476,12 +470,12 @@ pub mod scheduler_for_querier_client {
         <T::ResponseBody as Body>::Error: Into<StdError> + std::marker::Send,
     {
         pub fn new(inner: T) -> Self {
-            let inner = tonic::client::Grpc::new(inner);
+            let inner = tonic::client::Grpc::new(crate::scheduler_transport::CheckedTransport(inner));
             Self { inner }
         }
 
         pub fn with_origin(inner: T, origin: Uri) -> Self {
-            let inner = tonic::client::Grpc::with_origin(inner, origin);
+            let inner = tonic::client::Grpc::with_origin(crate::scheduler_transport::CheckedTransport(inner), origin);
             Self { inner }
         }
 
@@ -513,7 +507,7 @@ pub mod scheduler_for_querier_client {
             tonic::Status,
         > {
             self.inner.ready().await.map_err(|e| {
-                tonic::Status::unknown(format!("Service was not ready: {}", e.into()))
+                tonic::Status::unknown(format!("Service was not ready: {e}"))
             })?;
             let codec = tonic::codec::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
@@ -535,7 +529,7 @@ pub mod scheduler_for_querier_client {
             tonic::Status,
         > {
             self.inner.ready().await.map_err(|e| {
-                tonic::Status::unknown(format!("Service was not ready: {}", e.into()))
+                tonic::Status::unknown(format!("Service was not ready: {e}"))
             })?;
             let codec = tonic::codec::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
@@ -737,19 +731,10 @@ pub mod scheduler_for_querier_server {
                     };
                     Box::pin(fut)
                 }
-                _ => Box::pin(async move {
-                    let mut response = http::Response::new(empty_body());
-                    let headers = response.headers_mut();
-                    headers.insert(
-                        tonic::Status::GRPC_STATUS,
-                        (tonic::Code::Unimplemented as i32).into(),
-                    );
-                    headers.insert(
-                        http::header::CONTENT_TYPE,
-                        tonic::metadata::GRPC_CONTENT_TYPE,
-                    );
-                    Ok(response)
-                }),
+                _ => {
+                    let status = crate::grpcutil::unknown_method::<Self>(req.uri().path());
+                    Box::pin(async move { Ok(status.into_http()) })
+                }
             }
         }
     }
@@ -786,7 +771,7 @@ pub mod scheduler_for_frontend_client {
 
     #[derive(Debug, Clone)]
     pub struct SchedulerForFrontendClient<T> {
-        inner: tonic::client::Grpc<T>,
+        inner: tonic::client::Grpc<crate::scheduler_transport::CheckedTransport<T>>,
     }
 
     impl SchedulerForFrontendClient<tonic::transport::Channel> {
@@ -808,12 +793,12 @@ pub mod scheduler_for_frontend_client {
         <T::ResponseBody as Body>::Error: Into<StdError> + std::marker::Send,
     {
         pub fn new(inner: T) -> Self {
-            let inner = tonic::client::Grpc::new(inner);
+            let inner = tonic::client::Grpc::new(crate::scheduler_transport::CheckedTransport(inner));
             Self { inner }
         }
 
         pub fn with_origin(inner: T, origin: Uri) -> Self {
-            let inner = tonic::client::Grpc::with_origin(inner, origin);
+            let inner = tonic::client::Grpc::with_origin(crate::scheduler_transport::CheckedTransport(inner), origin);
             Self { inner }
         }
 
@@ -845,7 +830,7 @@ pub mod scheduler_for_frontend_client {
             tonic::Status,
         > {
             self.inner.ready().await.map_err(|e| {
-                tonic::Status::unknown(format!("Service was not ready: {}", e.into()))
+                tonic::Status::unknown(format!("Service was not ready: {e}"))
             })?;
             let codec = tonic::codec::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
@@ -994,19 +979,10 @@ pub mod scheduler_for_frontend_server {
                     };
                     Box::pin(fut)
                 }
-                _ => Box::pin(async move {
-                    let mut response = http::Response::new(empty_body());
-                    let headers = response.headers_mut();
-                    headers.insert(
-                        tonic::Status::GRPC_STATUS,
-                        (tonic::Code::Unimplemented as i32).into(),
-                    );
-                    headers.insert(
-                        http::header::CONTENT_TYPE,
-                        tonic::metadata::GRPC_CONTENT_TYPE,
-                    );
-                    Ok(response)
-                }),
+                _ => {
+                    let status = crate::grpcutil::unknown_method::<Self>(req.uri().path());
+                    Box::pin(async move { Ok(status.into_http()) })
+                }
             }
         }
     }

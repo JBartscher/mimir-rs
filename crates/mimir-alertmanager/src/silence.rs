@@ -342,15 +342,24 @@ impl Silences {
         self.snapshot(&mut v)?;
         Ok(v)
     }
-    pub fn load_snapshot<R: Read>(&mut self, r: R) -> Result<()> {
+    pub fn load_snapshot<R: Read>(&self, r: R) -> Result<()> {
         let entries = decode_state(r)?;
         let mut inner = self.inner.write();
+        let mut version = self.version.write();
         let mut index = BTreeMap::new();
-        for (i, (id, e)) in entries.iter().enumerate() {
-            compile_silence(&e.silence)?;
-            index.insert(id.clone(), i as u64 + 1);
+        for (id, e) in &entries {
+            if let Err(err) = compile_silence(&e.silence) {
+                tracing::error!(
+                    silence_id = %id,
+                    err = %err,
+                    "Failed to compile silence matchers during snapshot load"
+                );
+                continue;
+            }
+            index.insert(id.clone(), *version + 1);
         }
-        *self.version.write() += 1;
+        *version += 1;
+        drop(version);
         inner.entries = entries;
         inner.index = index;
         Ok(())
@@ -592,30 +601,27 @@ fn matcher_matches_empty(m: &Matcher) -> bool {
         _ => false,
     }
 }
-fn compile_matcher(m: &Matcher) -> Result<Regex> {
+/// Go `labels.NewMatcher`: only regex matchers compile a pattern; `=` and `!=`
+/// compare the value directly.
+fn compile_matcher(m: &Matcher) -> Result<()> {
     match MatcherType::try_from(m.r#type) {
-        Ok(MatcherType::Equal) => Ok(Regex::new(&format!("^{}$", regex::escape(&m.pattern)))
-            .map_err(|e| Error::InvalidSilence(e.to_string()))?),
-        Ok(MatcherType::NotEqual) => Ok(Regex::new(&format!(
-            "^(?:(?!^{}$).)*$",
-            regex::escape(&m.pattern)
-        ))
-        .map_err(|e| Error::InvalidSilence(e.to_string()))?),
-        Ok(MatcherType::Regexp) => Regex::new(&format!("^(?:{})$", m.pattern))
-            .map_err(|e| Error::InvalidSilence(e.to_string())),
-        Ok(MatcherType::NotRegexp) => Regex::new(&format!("^(?:{})$", m.pattern))
-            .map_err(|e| Error::InvalidSilence(e.to_string())),
+        Ok(MatcherType::Equal | MatcherType::NotEqual) => Ok(()),
+        Ok(MatcherType::Regexp | MatcherType::NotRegexp) => {
+            Regex::new(&format!("^(?:{})$", m.pattern))
+                .map(|_| ())
+                .map_err(|e| Error::InvalidSilence(e.to_string()))
+        }
         Err(_) => Err(Error::InvalidSilence(format!(
             "unknown matcher type {}",
             m.r#type
         ))),
     }
 }
-fn compile_silence(s: &Silence) -> Result<Vec<Vec<Regex>>> {
+fn compile_silence(s: &Silence) -> Result<()> {
     s.matcher_sets
         .iter()
-        .map(|set| set.matchers.iter().map(compile_matcher).collect())
-        .collect()
+        .flat_map(|set| &set.matchers)
+        .try_for_each(compile_matcher)
 }
 fn silence_matches(s: &Silence, labels: &BTreeMap<String, String>) -> bool {
     let sets = if s.matcher_sets.is_empty() {
@@ -697,29 +703,51 @@ impl Silencer {
     pub fn mutes(&self, labels: &BTreeMap<String, String>) -> Vec<String> {
         self.mutes_at(labels, Utc::now())
     }
+    /// Go `Silencer.Mutes`: the cache holds active and pending silence IDs, so a
+    /// scheduled silence starts muting once `now` reaches its start even though
+    /// the store version did not change.
     pub fn mutes_at(&self, labels: &BTreeMap<String, String>, now: DateTime<Utc>) -> Vec<String> {
+        const LIVE: [SilenceState; 2] = [SilenceState::Active, SilenceState::Pending];
         let fp = crate::provider::Fingerprint::of(labels).0;
-        let version = self.silences.version();
         let mut cache = self.cache.lock();
-        let (v, previous) = cache.get(&fp).cloned().unwrap_or((0, BTreeSet::new()));
-        let mut q = Query::default().state(SilenceState::Active).at(now);
-        if version == v {
-            if previous.is_empty() {
-                return Vec::new();
-            }
-            q.ids = previous.into_iter().collect();
-            let (found, _) = self.silences.query(&q);
-            let ids: BTreeSet<String> = found.into_iter().map(|s| s.id).collect();
-            cache.insert(fp, (version, ids.clone()));
-            return ids.into_iter().collect();
+        let (cached_version, cached_ids) =
+            cache.get(&fp).cloned().unwrap_or((0, BTreeSet::new()));
+        let up_to_date = cached_version == self.silences.version();
+        if up_to_date && cached_ids.is_empty() {
+            return Vec::new();
         }
-        // Query all matching silences. Querying only "since" the cached
-        // version would omit silences present in the previous cache entry.
-        q = q.matches(labels.clone());
-        let (found, _) = self.silences.query(&q);
-        let ids: BTreeSet<String> = found.into_iter().map(|s| s.id).collect();
-        cache.insert(fp, (version, ids.clone()));
-        ids.into_iter().collect()
+        let mut new_version = cached_version;
+        let mut sils = Vec::new();
+        if !cached_ids.is_empty() {
+            let q = Query::default().ids(cached_ids).states(&LIVE).at(now);
+            sils.extend(self.silences.query(&q).0);
+        }
+        if !up_to_date {
+            let q = Query::default()
+                .since(cached_version)
+                .states(&LIVE)
+                .matches(labels.clone())
+                .at(now);
+            let (found, version) = self.silences.query(&q);
+            sils.extend(found);
+            new_version = version;
+        }
+        let mut active = BTreeSet::new();
+        let mut all = BTreeSet::new();
+        for s in sils {
+            match state_at(&s, now) {
+                SilenceState::Pending => {
+                    all.insert(s.id);
+                }
+                SilenceState::Active => {
+                    active.insert(s.id.clone());
+                    all.insert(s.id);
+                }
+                SilenceState::Expired => {}
+            }
+        }
+        cache.insert(fp, (new_version, all));
+        active.into_iter().collect()
     }
 }
 
@@ -803,7 +831,7 @@ mod tests {
         s.set_at(sil("", now, now + chrono::Duration::hours(1)), now)
             .unwrap();
         let b = s.marshal_binary().unwrap();
-        let mut s2 = Silences::new(Duration::from_secs(3600));
+        let s2 = Silences::new(Duration::from_secs(3600));
         s2.load_snapshot(b.as_slice()).unwrap();
         assert_eq!(s2.len(), 1);
     }
@@ -822,7 +850,7 @@ mod tests {
             .set_at(sil("", now, now + chrono::Duration::hours(1)), now)
             .unwrap();
         let b = s.marshal_binary().unwrap();
-        let mut s2 = Silences::new(Duration::from_secs(3600));
+        let s2 = Silences::new(Duration::from_secs(3600));
         s2.load_snapshot(b.as_slice()).unwrap();
         assert_eq!(s2.get(&id).unwrap().id, id);
     }
@@ -910,5 +938,101 @@ mod tests {
         )
         .unwrap();
         assert_eq!(silencer.mutes_at(&labels, now).len(), 2);
+    }
+
+    // Regression: a pending silence evaluated before startsAt cached an empty result
+    // and, since crossing startsAt bumps no version, the alert stayed unmuted for the
+    // whole active window. Upstream Silencer caches pending+active IDs and re-checks
+    // their state against now.
+    #[test]
+    fn scheduled_silence_mutes_once_start_is_reached() {
+        let s = Arc::new(Silences::new(Duration::from_secs(3600)));
+        let now = Utc::now();
+        let id = s
+            .set_at(
+                sil(
+                    "",
+                    now + chrono::Duration::minutes(5),
+                    now + chrono::Duration::hours(1),
+                ),
+                now,
+            )
+            .unwrap();
+        let silencer = Silencer::new(s.clone());
+        let labels = [("alertname".into(), "Test".into())].into();
+        let version = s.version();
+        assert!(silencer.mutes_at(&labels, now).is_empty());
+        assert!(silencer
+            .mutes_at(&labels, now + chrono::Duration::minutes(4))
+            .is_empty());
+        assert_eq!(s.version(), version);
+        assert_eq!(
+            silencer.mutes_at(&labels, now + chrono::Duration::minutes(5)),
+            vec![id.clone()]
+        );
+        assert_eq!(
+            silencer.mutes_at(&labels, now + chrono::Duration::minutes(30)),
+            vec![id]
+        );
+        assert!(silencer
+            .mutes_at(&labels, now + chrono::Duration::hours(2))
+            .is_empty());
+        let other = [("alertname".into(), "Other".into())].into();
+        assert!(silencer
+            .mutes_at(&other, now + chrono::Duration::minutes(10))
+            .is_empty());
+    }
+
+    // Regression: `!=` used to compile to a negative-lookahead regex, which the regex
+    // crate rejects, so loading a valid snapshot with `team!="dev"` failed.
+    #[test]
+    fn load_snapshot_with_not_equal_matcher() {
+        let s = Silences::new(Duration::from_secs(3600));
+        let now = Utc::now();
+        let mut x = sil(
+            "",
+            now - chrono::Duration::minutes(1),
+            now + chrono::Duration::hours(1),
+        );
+        x.matchers.push(Matcher {
+            r#type: MatcherType::NotEqual as i32,
+            name: "team".into(),
+            pattern: "dev".into(),
+        });
+        x.matchers.push(Matcher {
+            r#type: MatcherType::NotRegexp as i32,
+            name: "env".into(),
+            pattern: "stag.*".into(),
+        });
+        let id = s.set_at(x, now).unwrap();
+        let snapshot = s.marshal_binary().unwrap();
+
+        let restored = Arc::new(Silences::new(Duration::from_secs(3600)));
+        restored.load_snapshot(snapshot.as_slice()).unwrap();
+        assert!(restored.get(&id).is_some());
+        let silencer = Silencer::new(restored);
+        let lset = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            silencer.mutes_at(&lset(&[("alertname", "Test"), ("team", "ops")]), now),
+            vec![id.clone()]
+        );
+        assert_eq!(
+            silencer.mutes_at(&lset(&[("alertname", "Test")]), now),
+            vec![id]
+        );
+        assert!(silencer
+            .mutes_at(&lset(&[("alertname", "Test"), ("team", "dev")]), now)
+            .is_empty());
+        assert!(silencer
+            .mutes_at(
+                &lset(&[("alertname", "Test"), ("team", "ops"), ("env", "staging")]),
+                now
+            )
+            .is_empty());
     }
 }

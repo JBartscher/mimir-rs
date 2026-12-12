@@ -2,6 +2,7 @@
 
 use hyper::{HeaderMap, Request};
 
+use crate::propagation::Context;
 use crate::tenant::ORG_ID_HEADER_NAME;
 
 /// Injects the configured tenant ID into a request context when multitenancy is disabled.
@@ -21,14 +22,26 @@ impl NoAuthTenant {
         &self.tenant_id
     }
 
+    /// For the outgoing transport boundary, not inbound HTTP middleware.
     pub fn inject_headers(&self, headers: &mut HeaderMap) {
         if let Ok(value) = self.tenant_id.parse() {
             headers.insert(ORG_ID_HEADER_NAME, value);
         }
     }
 
+    pub fn from_context(ctx: &Context) -> Option<&Self> {
+        ctx.typed_value::<Self, Self>(ORG_ID_HEADER_NAME)
+    }
+
     pub fn wrap_request<B>(&self, request: &mut Request<B>) {
-        self.inject_headers(request.headers_mut());
+        let parent = request
+            .extensions()
+            .get::<Context>()
+            .cloned()
+            .unwrap_or_default();
+        request
+            .extensions_mut()
+            .insert(parent.with_typed_value::<Self, _>(ORG_ID_HEADER_NAME, self.clone()));
     }
 }
 
@@ -74,17 +87,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_disabled_multitenancy_injects_tenant_header() {
+    fn test_disabled_multitenancy_sets_only_local_tenant() {
         let mw = NoAuthMiddleware::new(false, "anonymous", vec![]);
-        let mut req = Request::builder().body(()).unwrap();
-        mw.apply_http(&mut req);
-        assert_eq!(
-            "anonymous",
-            req.headers()
-                .get(ORG_ID_HEADER_NAME)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default()
-        );
+        for incoming in [None, Some("other")] {
+            let mut req = Request::new(());
+            if let Some(id) = incoming {
+                req.headers_mut()
+                    .insert(ORG_ID_HEADER_NAME, id.parse().unwrap());
+            }
+            mw.apply_http(&mut req);
+            let ctx = req.extensions().get::<Context>().unwrap();
+            assert_eq!(
+                NoAuthTenant::from_context(ctx).unwrap().tenant_id(),
+                "anonymous"
+            );
+            assert_eq!(
+                req.headers()
+                    .get(ORG_ID_HEADER_NAME)
+                    .map(|v| v.to_str().unwrap()),
+                incoming
+            );
+        }
     }
 
     #[test]
@@ -93,6 +116,7 @@ mod tests {
         let mut req = Request::builder().body(()).unwrap();
         mw.apply_http(&mut req);
         assert!(req.headers().is_empty());
+        assert!(req.extensions().get::<Context>().is_none());
         assert!(mw.grpc_method_is_ignored("/ignored"));
         assert!(!mw.grpc_method_is_ignored("/authenticated"));
     }

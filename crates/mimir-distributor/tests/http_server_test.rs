@@ -106,7 +106,7 @@ async fn router_decodes_snappy_rw2_from_proto_parameter() {
     let mut req = make_write_request(2_000, 1, 0, false, false, "http_rw2");
     req.timeseries[0].samples[0].value = 42.0;
     assert_remote_write_reaches_ingester(
-        "application/x-protobuf; proto=io.prometheus.write.v2.Request",
+        "application/x-protobuf;proto=io.prometheus.write.v2.Request",
         rw2_wire(&req),
     )
     .await;
@@ -120,7 +120,7 @@ async fn router_emits_rw2_written_headers_and_honors_skip_validation_policy() {
     let response = router(test_handler(&prepared[0]))
         .oneshot(push_request(
             snappy(&rw2_wire(&req)),
-            "application/x-protobuf; proto=io.prometheus.write.v2.Request",
+            "application/x-protobuf;proto=io.prometheus.write.v2.Request",
         ))
         .await
         .expect("router response");
@@ -240,7 +240,7 @@ async fn rw2_written_headers_are_emitted_on_error_responses() {
     let response = router(test_handler(&prepared[0]))
         .oneshot(push_request(
             snappy(&rw2_wire(&req)),
-            "application/x-protobuf; proto=io.prometheus.write.v2.Request",
+            "application/x-protobuf;proto=io.prometheus.write.v2.Request",
         ))
         .await
         .expect("router response");
@@ -394,7 +394,7 @@ async fn router_rejects_snappy_payload_above_request_limit() {
     assert_eq!(prepared[0].ingesters[0].count_calls("Push"), 0);
 }
 
-const RW2_CONTENT_TYPE: &str = "application/x-protobuf; proto=io.prometheus.write.v2.Request";
+const RW2_CONTENT_TYPE: &str = "application/x-protobuf;proto=io.prometheus.write.v2.Request";
 
 fn assert_rw2_zero_written(response: &axum::response::Response, case: &str) {
     for name in [

@@ -344,7 +344,7 @@ async fn w34_active_series_disabled_gate_matches_go() {
         .unwrap();
     assert!(empty.is_empty());
 
-    // Push a sample so tenant has a TSDB, then ActiveSeries must return Go's error string.
+    // A tenant with a populated TSDB still has an empty active-series tracker.
     ing.push_grpc(
         "u-as-off",
         &cortexpb::WriteRequest {
@@ -362,23 +362,13 @@ async fn w34_active_series_disabled_gate_matches_go() {
     .await
     .unwrap();
 
-    let err1 = ing
+    let batches = ing
         .handle_active_series(&md, "u-as-off", req.clone())
         .await
-        .unwrap_err();
-    assert_eq!(
-        err1.to_string(),
-        "error listing active series: active series tracker is not initialized"
-    );
-
-    let err2 = match ing.handle_active_series_rx(&md, "u-as-off", req).await {
-        Ok(_) => panic!("expected ActiveSeries rx error when tracker disabled"),
-        Err(e) => e,
-    };
-    assert_eq!(
-        err2.to_string(),
-        "error listing active series: active series tracker is not initialized"
-    );
+        .unwrap();
+    assert!(batches.is_empty());
+    let stream = ing.handle_active_series_rx(&md, "u-as-off", req).await.unwrap();
+    assert!(stream.into_inner().recv().await.is_none());
 }
 
 #[tokio::test]

@@ -173,6 +173,8 @@ impl BucketIndexStore for FailingDownloadStore {
         Ok(ObjectAttributes {
             size: 0,
             last_modified_unix_secs: 0,
+            last_modified_subsec_nanos: 0,
+            version: None,
         })
     }
     fn for_user(&self, _user_id: &str) -> Arc<dyn BucketIndexStore> {

@@ -79,6 +79,29 @@ async fn test_am_config_validation_api() {
     assert_eq!(resp.status, 400);
     assert!(String::from_utf8_lossy(&resp.body).contains("invalid"));
 
+    let route = "alertmanager_config: |\n  route:\n    receiver: r\n  receivers:\n  - name: r\n";
+    for (files, templates, want) in [
+        ("\"/absolute/filepath\": \"t\"", "", r#"invalid template name "/absolute/filepath": the template name cannot contain any path"#),
+        ("\"../filepath\": \"t\"", "", r#"invalid template name "../filepath": the template name cannot contain any path"#),
+        ("\"sub/x.tmpl\": \"t\"", "", r#"invalid template name "sub/x.tmpl": the template name cannot contain any path"#),
+        ("\"good.tpl\": \"good\"\n  \".\": \"bad\"", "", r#"invalid template name ".""#),
+        ("", "  templates:\n  - \"/\"\n", r#"invalid template name "/": the template name cannot contain any path"#),
+        ("", "  templates:\n  - \"///\"\n", r#"invalid template name "///": the template name cannot contain any path"#),
+        ("", "  templates:\n  - \"../filepath\"\n", r#"invalid template name "../filepath": the template name cannot contain any path"#),
+    ] {
+        let mut body = format!("{route}{templates}");
+        if !files.is_empty() {
+            body.push_str(&format!("template_files:\n  {files}\n"));
+        }
+        let resp = set_user_config(&store, Some("testing"), body.as_bytes(), &limits, &cfg).await;
+        assert_eq!(resp.status, 400, "{body}");
+        assert_eq!(
+            String::from_utf8_lossy(&resp.body).trim(),
+            format!("error validating Alertmanager config: {want}"),
+            "{body}"
+        );
+    }
+
     let sns = ApiCfg { sns: true };
     let sns_cfg = "route:\n  receiver: r\nreceivers:\n- name: r\n  sns_configs:\n  - topic_arn: arn:aws:sns:us-east-2:111111111111:My-Topic\n";
     let resp = set_user_config(&store, Some("testing"), &config(sns_cfg), &limits, &sns).await;
@@ -184,6 +207,38 @@ fn test_validate_alertmanager_config() {
             validate_alertmanager_config(&value, &sns),
             Err("must provide a AWS SigV4 Access key and Secret Key if credentials are specified in the SigV4 config".into())
         );
+}
+
+#[test]
+fn test_validate_user_config_uses_unique_temp_dirs_concurrently() {
+    let desc = AlertConfigDesc {
+        user: "race".into(),
+        raw_config: "route:\n  receiver: r\nreceivers:\n- name: r\n".into(),
+        templates: vec![crate::alertspb::TemplateDesc {
+            filename: "a.tmpl".into(),
+            body: "{{ define \"a\" }}ok{{ end }}".into(),
+        }],
+    };
+    let handles: Vec<_> = (0..16)
+        .map(|_| {
+            let desc = desc.clone();
+            std::thread::spawn(move || {
+                let limits = Limits {
+                    config_size: 0,
+                    templates: 0,
+                    template_size: 0,
+                };
+                (0..20)
+                    .map(|_| validate_user_config(&desc, &limits, &ApiCfg::default()))
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    for h in handles {
+        for r in h.join().unwrap() {
+            assert_eq!(r, Ok(()));
+        }
+    }
 }
 
 #[test]

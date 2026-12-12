@@ -78,15 +78,12 @@ impl AlertmanagerEngine {
             .map(|r| r.opts.receiver.clone())
             .collect()
     }
-    fn alert_matches(&self, alert: &Alert, q: &AlertQuery) -> bool {
+    fn alert_matches(&self, alert: &Alert, q: &AlertQuery, p: &ParsedAlertQuery) -> bool {
         let now = Utc::now();
         if alert.ends_at <= now {
             return false;
         }
-        let Ok(ms) = parse_matchers(&q.filters) else {
-            return false;
-        };
-        if !Self::matches(&ms, &alert.labels) {
+        if !Self::matches(&p.matchers, &alert.labels) {
             return false;
         }
         let (sil, inh) = self.status_for(alert);
@@ -104,22 +101,17 @@ impl AlertmanagerEngine {
         if state == "suppressed" && !q.inhibited && !inh.is_empty() {
             return false;
         }
-        if let Some(re) = &q.receiver {
-            let Ok(re) = regex::Regex::new(&format!("^(?:{re})$")) else {
-                return false;
-            };
+        if let Some(re) = &p.receiver {
             if !self.route_receivers(alert).iter().any(|r| re.is_match(r)) {
                 return false;
             }
         }
-        if !q.receiver_matchers.is_empty() {
-            let Ok(ms) = parse_matchers(&q.receiver_matchers) else {
-                return false;
-            };
+        if !p.receiver_matchers.is_empty() {
+            let ms = &p.receiver_matchers;
             let receivers = self.route_receivers(alert);
             if !receivers.iter().any(|r| {
                 self.receiver_name(r)
-                    .is_some_and(|rc| Self::matches(&ms, &rc.labels))
+                    .is_some_and(|rc| Self::matches(ms, &rc.labels))
             }) {
                 return false;
             }
@@ -128,19 +120,45 @@ impl AlertmanagerEngine {
     }
 }
 
+struct ParsedAlertQuery {
+    matchers: Vec<crate::config::LabelMatcher>,
+    receiver: Option<regex::Regex>,
+    receiver_matchers: Vec<crate::config::LabelMatcher>,
+}
+
+/// Go `getAlertsHandler` / `getAlertGroupsHandler` parameter validation,
+/// in upstream order, with upstream 400 payloads.
+fn parse_alert_query(q: &AlertQuery) -> Result<ParsedAlertQuery> {
+    let matchers = parse_matchers(&q.filters).map_err(ApiError::BadRequest)?;
+    let receiver = match &q.receiver {
+        Some(re) => Some(regex::Regex::new(&format!("^(?:{re})$")).map_err(|e| {
+            ApiError::BadRequest(format!("failed to parse receiver param: {e}"))
+        })?),
+        None => None,
+    };
+    let receiver_matchers = parse_matchers(&q.receiver_matchers).map_err(|e| {
+        ApiError::BadRequest(format!("failed to parse receiver_matchers param: {e}"))
+    })?;
+    Ok(ParsedAlertQuery {
+        matchers,
+        receiver,
+        receiver_matchers,
+    })
+}
+
 fn parse_matchers(
     lines: &[String],
 ) -> std::result::Result<Vec<crate::config::LabelMatcher>, String> {
-    let mut out = Vec::new();
-    for line in lines {
-        out.extend(crate::config::parse_matchers(line)?);
-    }
-    Ok(out)
+    lines
+        .iter()
+        .map(|line| crate::config::parse_matcher_fallback(line))
+        .collect()
 }
 
 #[async_trait::async_trait]
 impl Engine for AlertmanagerEngine {
     async fn alerts(&self, filter: AlertQuery) -> Result<Vec<GettableAlert>> {
+        let parsed = parse_alert_query(&filter)?;
         let alerts = self
             .alerts
             .list()
@@ -148,7 +166,7 @@ impl Engine for AlertmanagerEngine {
             .map_err(|e| ApiError::Internal(e.to_string()))?;
         let mut out = Vec::new();
         for alert in &alerts {
-            if !self.alert_matches(alert, &filter) {
+            if !self.alert_matches(alert, &filter, &parsed) {
                 continue;
             }
             let (sil, inh) = self.status_for(alert);
@@ -157,6 +175,7 @@ impl Engine for AlertmanagerEngine {
                 sil,
                 inh,
                 self.route_receivers(alert),
+                Vec::new(),
             ));
         }
         out.sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
@@ -188,26 +207,32 @@ impl Engine for AlertmanagerEngine {
         Ok(())
     }
     async fn alert_groups(&self, filter: AlertQuery) -> Result<Vec<AlertGroup>> {
+        let parsed = parse_alert_query(&filter)?;
         let groups = self.dispatcher.groups_filtered(|_, _| true);
         let mut out = Vec::new();
         for g in groups {
-            if let Some(re) = &filter.receiver {
-                let Ok(re) = regex::Regex::new(&format!("^(?:{re})$")) else {
-                    return Err(ApiError::BadRequest(format!(
-                        "failed to parse receiver param: {re}"
-                    )));
-                };
+            if let Some(re) = &parsed.receiver {
                 if !re.is_match(&g.receiver) {
                     continue;
                 }
             }
+            let muted_by = self.dispatcher.group_muted_by(&g.storage_key);
+            if !filter.muted && !muted_by.is_empty() {
+                continue;
+            }
             let mut alerts = Vec::new();
             for a in &g.alerts {
-                if !self.alert_matches(a, &filter) {
+                if !self.alert_matches(a, &filter, &parsed) {
                     continue;
                 }
                 let (sil, inh) = self.status_for(a);
-                alerts.push(super::to_gettable(a, sil, inh, vec![g.receiver.clone()]));
+                alerts.push(super::to_gettable(
+                    a,
+                    sil,
+                    inh,
+                    vec![g.receiver.clone()],
+                    muted_by.clone(),
+                ));
             }
             if alerts.is_empty() {
                 continue;
@@ -232,18 +257,14 @@ impl Engine for AlertmanagerEngine {
         if filter.pending {
             states.push(SilenceState::Pending);
         }
+        let ms = parse_matchers(&filter.filters).map_err(ApiError::BadRequest)?;
         let (sils, _) = self
             .silences
             .query(&crate::silence::Query::default().states(&states));
         let mut out = Vec::new();
         for s in sils {
-            if !filter.filters.is_empty() {
-                let Ok(ms) = parse_matchers(&filter.filters) else {
-                    return Err(ApiError::BadRequest("invalid silence filter".into()));
-                };
-                if !check_silence_matches(&s, &ms) {
-                    continue;
-                }
+            if !ms.is_empty() && !check_silence_matches(&s, &ms) {
+                continue;
             }
             out.push(from_proto_silence(&s));
         }
@@ -281,7 +302,9 @@ impl Engine for AlertmanagerEngine {
         })
     }
     async fn receivers(&self, receiver_matchers: Vec<String>) -> Result<Vec<Receiver>> {
-        let matchers = parse_matchers(&receiver_matchers).map_err(ApiError::BadRequest)?;
+        let matchers = parse_matchers(&receiver_matchers).map_err(|e| {
+            ApiError::BadRequest(format!("failed to parse receiver_matchers param: {e}"))
+        })?;
         let cfg = self.config.read();
         let mut out = Vec::new();
         for r in &cfg.receivers {
@@ -302,14 +325,16 @@ impl Engine for AlertmanagerEngine {
         let cfg = self.config.read();
         let original = serde_yaml::to_string(&*cfg)
             .map_err(|e| ApiError::Internal(format!("failed to marshal Alertmanager config: {e}")))?;
+        // Mimir hands the API a `NilPeer` (name "", status "ready", no peers)
+        // and never sets prometheus/common/version, so its fields stay empty.
         Ok(AlertmanagerStatus {
             cluster: ClusterStatus {
                 name: String::new(),
-                status: "disabled".into(),
+                status: "ready".into(),
                 peers: vec![],
             },
             version_info: VersionInfo {
-                version: "0.34.1".into(),
+                version: String::new(),
                 revision: String::new(),
                 branch: String::new(),
                 build_user: String::new(),

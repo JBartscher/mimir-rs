@@ -259,6 +259,67 @@ async fn spawn_local_tcp_dns_server() -> (String, tokio::task::JoinHandle<()>) {
     (addr, handle)
 }
 
+#[tokio::test]
+async fn resolv_conf_attempts_control_srv_exchange_count() {
+    let tmp = TempDir::new().unwrap();
+    for (option, attempts) in [("0", 1), ("6", 6), ("-1", 1), ("bad", 1)] {
+        let path = write_resolv_conf(tmp.path(), &format!("nameserver 127.0.0.1\noptions attempts:{option}\n"));
+        let client = Arc::new(MockDnsClient::new());
+        let mut response = new_srv_dns_response("example.com.", "cache.example.com.");
+        response.set_truncated(true);
+        client.push_res("127.0.0.1:53", vec![response; attempts]);
+        let r = MiekgResolver::new_with_client(path, Duration::ZERO, client.clone());
+        assert!(r.lookup_srv("", "", "example.com").await.is_err());
+        assert!(client.res.lock()["127.0.0.1:53"].is_empty());
+    }
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn scoped_ipv6_nameserver_reaches_tcp_listener() {
+    let listener = TcpListener::bind("[::1]:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let tmp = TempDir::new().unwrap();
+    let path = write_resolv_conf(tmp.path(), &format!("nameserver ::1%lo\nport {port}\noptions attempts:1\n"));
+    let r = MiekgResolver::new_with_client(path, Duration::ZERO, Arc::new(PoolingClient::new(1)));
+    let server = tokio::spawn(async move {
+        let (mut conn, _) = listener.accept().await.unwrap();
+        let len = conn.read_u16().await.unwrap();
+        let mut query = vec![0; len as usize];
+        conn.read_exact(&mut query).await.unwrap();
+        let resp = new_srv_dns_response("example.com.", "cache.example.com.").to_bytes().unwrap();
+        conn.write_u16(resp.len() as u16).await.unwrap();
+        conn.write_all(&resp).await.unwrap();
+    });
+    let (_, records) = r.lookup_srv("", "", "example.com").await.unwrap();
+    assert_eq!(records[0].target, "cache.example.com.");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn srv_fails_over_from_silent_tcp_server_in_two_seconds() {
+    let slow = TcpListener::bind("127.0.0.2:0").await.unwrap();
+    let port = slow.local_addr().unwrap().port();
+    let fast = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let tmp = TempDir::new().unwrap();
+    let path = write_resolv_conf(tmp.path(), &format!("nameserver 127.0.0.2\nnameserver 127.0.0.1\nport {port}\noptions attempts:1\n"));
+    let r = MiekgResolver::new_with_client(path, Duration::ZERO, Arc::new(PoolingClient::new(1)));
+    let fast_server = tokio::spawn(async move {
+        let (_silent, _) = slow.accept().await.unwrap();
+        let (mut conn, _) = fast.accept().await.unwrap();
+        let len = conn.read_u16().await.unwrap();
+        let mut query = vec![0; len as usize];
+        conn.read_exact(&mut query).await.unwrap();
+        let resp = new_srv_dns_response("example.com.", "fast.example.com.").to_bytes().unwrap();
+        conn.write_u16(resp.len() as u16).await.unwrap();
+        conn.write_all(&resp).await.unwrap();
+    });
+    let (_, records) = tokio::time::timeout(Duration::from_secs(4), r.lookup_srv("", "", "example.com"))
+        .await.expect("slow server exhausted failover budget").unwrap();
+    assert_eq!(records[0].target, "fast.example.com.");
+    fast_server.await.unwrap();
+}
+
 // Upstream: github.com/grafana/dskit/dns/miekgdns/resolver_test.go::TestResolver_ConfigParsing
 #[test]
 fn test_resolver_config_parsing() {
@@ -466,7 +527,7 @@ async fn test_resolver_lookup_srv() {
         );
 
         let cfg_path = write_resolv_conf(tmp.path(), "nameserver 127.0.0.11\n");
-        let resolver = MiekgResolver::new_with_client(cfg_path, period, client);
+        let resolver = MiekgResolver::new_with_client(cfg_path, Duration::from_millis(20), client);
 
         let (_, res) = resolver
             .lookup_srv("cache", "tcp", "example.com")
@@ -483,7 +544,11 @@ async fn test_resolver_lookup_srv() {
         );
 
         let _ = write_resolv_conf(tmp.path(), "nameserver 127.0.0.22\n");
-        resolver.load_config().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while resolver.get_config().servers != ["127.0.0.22"] {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.expect("constructor didn't reload resolv.conf");
 
         let (_, res) = resolver
             .lookup_srv("cache", "tcp", "example.com")

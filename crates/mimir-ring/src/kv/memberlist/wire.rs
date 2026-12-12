@@ -1023,10 +1023,8 @@ pub fn decode_push_pull(buf: &[u8]) -> Result<(bool, Vec<PushNodeState>, &[u8]),
             }
             "UserStateLen" => {
                 let raw = r.read_u64()?;
-                if raw > MAX_PUSH_STATE_BYTES as u64 {
-                    return Err(format!("user state length {raw} exceeds limit"));
-                }
-                hdr.user_state_len = raw as usize;
+                hdr.user_state_len = isize::try_from(raw)
+                    .map_err(|_| "user state length overflow".to_string())? as usize;
             }
             "Join" => hdr.join = r.read_bool()?,
             _ => r.skip_value()?,

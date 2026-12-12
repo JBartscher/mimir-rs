@@ -161,6 +161,60 @@ pub fn append_message_size_to_outgoing_context<S: Sizer>(md: &mut MetadataMap, r
 // status.go
 // ---------------------------------------------------------------------------
 
+pub(crate) fn unknown_method<S: tonic::server::NamedService>(path: &str) -> tonic::Status {
+    // tonic 0.12's grpc-message encoder does not escape literal percent signs.
+    let method = path.rsplit('/').next().unwrap_or(path).replace('%', "%25");
+    tonic::Status::unimplemented(format!("unknown method {method} for service {}", S::NAME))
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+    use crate::alertmanagerpb::alertmanager_server::AlertmanagerServer;
+    use crate::rulerpb::ruler_server::RulerServer;
+    use crate::schedulerpb::{scheduler_for_frontend_server::SchedulerForFrontendServer, scheduler_for_querier_server::SchedulerForQuerierServer};
+    use crate::storegatewaypb::store_gateway_server::StoreGatewayServer;
+
+    #[test]
+    fn validate_status_details_before_classifying_cancellation() {
+        let details = google_rpc::Status { code: 1, message: "embedded".into(), details: vec![] }.encode_to_vec();
+        let matched = tonic::Status::with_details(tonic::Code::Cancelled, "outer", details.clone().into());
+        assert!(is_canceled(Some(&matched)));
+        assert_eq!(error_to_status(Some(&matched)).unwrap().message, "embedded");
+        let mismatched = tonic::Status::with_details(tonic::Code::Unavailable, "outer", details.into());
+        assert!(!is_canceled(Some(&mismatched)));
+        let actual = error_to_status(Some(&mismatched)).unwrap();
+        assert_eq!(actual.code, tonic::Code::Internal as i32);
+        assert!(actual.message.contains("grpc-status-details-bin mismatch: grpc-status=Unavailable"));
+    }
+
+    #[test]
+    fn raw_wire_status_survives_tonic_enum_mapping() {
+        for (raw_code, expected) in [(429, 429), (503, tonic::Code::Internal as i32)] {
+            let details = google_rpc::Status { code: 429, message: "rate limited".into(), details: vec![] };
+            let mut response = tonic::Status::with_details(tonic::Code::Unknown, "outer", details.encode_to_vec().into()).into_http();
+            response.headers_mut().insert(tonic::Status::GRPC_STATUS, raw_code.into());
+            let status = wire_error(response.headers()).unwrap();
+            assert_eq!(error_to_status_code(Some(&status)), expected);
+        }
+    }
+
+    #[test]
+    fn unknown_methods_have_go_diagnostics() {
+        fn check<S: tonic::server::NamedService>(name: &str) {
+            let res = unknown_method::<S>(&format!("/{name}/Example%25")).into_http();
+            let status = tonic::Status::from_header_map(res.headers()).unwrap();
+            assert_eq!(status.code(), tonic::Code::Unimplemented);
+            assert_eq!(status.message(), format!("unknown method Example%25 for service {name}"));
+        }
+        check::<RulerServer<()>>("ruler.Ruler");
+        check::<AlertmanagerServer<()>>("alertmanagerpb.Alertmanager");
+        check::<StoreGatewayServer<()>>("gatewaypb.StoreGateway");
+        check::<SchedulerForQuerierServer<()>>("schedulerpb.SchedulerForQuerier");
+        check::<SchedulerForFrontendServer<()>>("schedulerpb.SchedulerForFrontend");
+    }
+}
+
 /// Error sentinel representing a canceled operation (analogous to `context.Canceled`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextCanceledError;
@@ -203,22 +257,66 @@ impl fmt::Display for RawRpcStatusError {
 
 impl StdError for RawRpcStatusError {}
 
+pub(crate) fn checked_rpc_status(code: i32, message: &str, details: &[u8]) -> google_rpc::Status {
+    if !details.is_empty() {
+        if let Ok(decoded) = google_rpc::Status::decode(details) {
+            if code == decoded.code {
+                return decoded;
+            }
+            let name = match code {
+                0 => "OK".to_string(),
+                1 => "Canceled".to_string(),
+                2..=16 => format!("{:?}", tonic::Code::from_i32(code)),
+                _ => format!("Code({code})"),
+            };
+            return google_rpc::Status {
+                code: tonic::Code::Internal as i32,
+                message: format!("grpc-status-details-bin mismatch: grpc-status={name}, grpc-message={message:?}, grpc-status-details-bin={decoded:?}"),
+                details: Vec::new(),
+            };
+        }
+    }
+    google_rpc::Status { code, message: message.to_string(), details: Vec::new() }
+}
+
+/// Recover numeric codes before tonic maps nonstandard grpc-status to Unknown.
+/// Handles trailers-only responses as well as trailers on a streaming body.
+pub fn wire_error(headers: &tonic::codegen::http::HeaderMap) -> Option<tonic::Status> {
+    let code = headers.get(tonic::Status::GRPC_STATUS)?.to_str().ok()?.parse::<i32>().ok()?;
+    let first_detail = headers.get(tonic::Status::GRPC_STATUS_DETAILS);
+    if first_detail.is_none() && (0..=16).contains(&code) {
+        return None;
+    }
+    // Decode the outer message separately; tonic assumes valid base64 in details.
+    let mut outer = headers.clone();
+    outer.remove(tonic::Status::GRPC_STATUS_DETAILS);
+    let outer = tonic::Status::from_header_map(&outer)?;
+    let metadata = MetadataMap::from_headers(headers.clone());
+    let mut details = metadata.get_all_bin("grpc-status-details-bin").iter();
+    let details = details.next().and_then(|v| v.to_bytes().ok()).filter(|_| details.next().is_none());
+    let checked = checked_rpc_status(code, outer.message(), details.as_deref().unwrap_or_default());
+    if checked.code == 0 {
+        return None;
+    }
+    let mut status = tonic::Status::with_details_and_metadata(
+        tonic::Code::from_i32(checked.code), checked.message.clone(),
+        checked.encode_to_vec().into(), outer.metadata().clone(),
+    );
+    if !(0..=16).contains(&checked.code) {
+        status.set_source(Arc::new(RawRpcStatusError { status: checked }));
+    }
+    Some(status)
+}
+
 /// Extracts `google_rpc::Status` from an error chain if any error in the chain is a
 /// `tonic::Status` or `RawRpcStatusError`.
 pub fn error_to_status(err: Option<&(dyn StdError + 'static)>) -> Option<google_rpc::Status> {
     let mut cur = err;
     while let Some(e) = cur {
         if let Some(st) = e.downcast_ref::<tonic::Status>() {
-            if !st.details().is_empty() {
-                if let Ok(decoded) = google_rpc::Status::decode(st.details()) {
-                    return Some(decoded);
-                }
-            }
-            return Some(google_rpc::Status {
-                code: st.code() as i32,
-                message: st.message().to_string(),
-                details: Vec::new(),
-            });
+            let code = st.source().and_then(|e| e.downcast_ref::<RawRpcStatusError>())
+                .map_or(st.code() as i32, |raw| raw.status.code);
+            return Some(checked_rpc_status(code, st.message(), st.details()));
         }
         if let Some(raw) = e.downcast_ref::<RawRpcStatusError>() {
             return Some(raw.status.clone());

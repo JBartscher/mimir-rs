@@ -354,7 +354,7 @@ fn test_handler_remote_write_rw2_written_headers() {
     );
     req.headers_mut().insert(
         CONTENT_TYPE,
-        HeaderValue::from_static("application/x-protobuf; proto=io.prometheus.write.v2.Request"),
+        HeaderValue::from_static("application/x-protobuf;proto=io.prometheus.write.v2.Request"),
     );
     req.headers_mut()
         .insert(CONTENT_ENCODING, HeaderValue::from_static("snappy"));
@@ -1493,4 +1493,32 @@ fn test_otlp_handler_compression_ratio_metric() {
     )
     .expect("compression ratio metric");
     assert_eq!(count, 1);
+}
+
+
+// Go push.go always calls addErrorHeaders, so a 202 dedupe still carries
+// X-DoNotLogError; only the error log line is skipped.
+#[test]
+fn test_handler_202_error_keeps_do_not_log_header() {
+    let limits = overrides(1, Duration::ZERO);
+    let push: PushFunc = Arc::new(|_req| {
+        Err(Box::new(
+            mimir_common::errors::ErrorWithStatus::new(
+                "replicas did not match, rejecting sample: replica=b, elected=a",
+                mimir_common::errors::Code::AlreadyExists,
+                None,
+            )
+            .with_http_status(202)
+            .with_do_not_log(true),
+        ))
+    });
+    let response = handle_http_push(
+        &push_request(snappy(&remote_write_proto())),
+        &handler_config(&limits),
+        &push,
+    );
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(response.headers()["x-donotlogerror"], "true");
+    assert!(response.headers().get("retry-after").is_none());
+    assert!(response.body().ends_with(b"\n"));
 }

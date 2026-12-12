@@ -110,6 +110,55 @@ fn labels_hash_bytes(labels: &LabelSet) -> Vec<u8> {
     }
     b
 }
+/// Go `strconv.Quote`.
+pub fn go_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{7}' => out.push_str("\\a"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{b}' => out.push_str("\\v"),
+            c if is_go_print(c) => out.push(c),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+            }
+            c if (c as u32) < 0x10000 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push_str(&format!("\\U{:08x}", c as u32)),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Go `strconv.IsPrint`: exact for ASCII; outside ASCII rejects controls,
+/// separators and the common format characters.
+fn is_go_print(c: char) -> bool {
+    if c.is_ascii() {
+        return (' '..='~').contains(&c);
+    }
+    let cp = c as u32;
+    !(c.is_control()
+        || c.is_whitespace()
+        || cp == 0x00ad
+        || (0x0600..=0x0605).contains(&cp)
+        || cp == 0x061c
+        || cp == 0x06dd
+        || cp == 0x070f
+        || (0x200b..=0x200f).contains(&cp)
+        || (0x202a..=0x202e).contains(&cp)
+        || (0x2060..=0x206f).contains(&cp)
+        || cp == 0xfeff
+        || (0xfff9..=0xfffb).contains(&cp)
+        || (0xe000..=0xf8ff).contains(&cp))
+}
+
 pub fn labels_hash(labels: &LabelSet) -> u64 {
     xxh64(&labels_hash_bytes(labels))
 }
@@ -143,6 +192,32 @@ pub fn parse_time_rfc3339(s: &str) -> Result<DateTime<Utc>, String> {
 pub fn format_time_rfc3339(t: &DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
+fn go_fraction(t: &DateTime<Utc>) -> String {
+    let n = t.timestamp_subsec_nanos();
+    if n == 0 {
+        return String::new();
+    }
+    format!(".{}", format!("{n:09}").trim_end_matches('0'))
+}
+
+/// Go `time.Time.MarshalJSON` (RFC3339Nano) for a UTC time.
+pub fn go_time_json(t: &DateTime<Utc>) -> String {
+    format!("{}{}Z", t.format("%Y-%m-%dT%H:%M:%S"), go_fraction(t))
+}
+
+/// Go `time.Time.String` for a UTC time without a monotonic reading.
+pub fn go_time_string(t: &DateTime<Utc>) -> String {
+    format!("{}{} +0000 UTC", t.format("%Y-%m-%d %H:%M:%S"), go_fraction(t))
+}
+
+/// Go's zero `time.Time` (0001-01-01T00:00:00Z).
+pub fn go_zero_time() -> DateTime<Utc> {
+    chrono::NaiveDate::from_ymd_opt(1, 1, 1)
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .map(|t| t.and_utc())
+        .unwrap_or(DateTime::<Utc>::MIN_UTC)
+}
+
 pub fn format_time_millis(t: &DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Millis, false)
 }

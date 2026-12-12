@@ -24,7 +24,8 @@ use mimir_config::S3BucketLookupType;
 use rand::Rng;
 use reqwest::header::{HeaderMap, HeaderValue};
 
-use super::credentials::{Credentials, SignerType};
+use super::credentials::{Credentials, SignerType, Value};
+mod express;
 use super::signer::{self, SignableRequest};
 use super::transport::HttpTransport;
 use crate::bucket::s3utils::{self, EndpointUrl};
@@ -297,6 +298,7 @@ pub(crate) struct Client {
     credentials: Credentials,
     http: HttpTransport,
     bucket_loc_cache: parking_lot::Mutex<HashMap<String, String>>,
+    sessions: tokio::sync::Mutex<HashMap<String, Value>>,
     max_retries: usize,
     user_agent: String,
     trace: bool,
@@ -635,6 +637,7 @@ impl Client {
             credentials: opts.credentials,
             http: opts.http,
             bucket_loc_cache: parking_lot::Mutex::new(HashMap::new()),
+            sessions: tokio::sync::Mutex::new(HashMap::new()),
             max_retries: MAX_RETRY,
             user_agent: user_agent(&opts.component),
             trace: opts.trace,
@@ -665,7 +668,9 @@ impl Client {
         bucket_location: &str,
         virtual_host: bool,
     ) -> (String, String) {
-        let host = s3utils::target_host(&self.endpoint, bucket_location, self.dualstack);
+        let host = if s3utils::is_amazon_express_regional_endpoint(&self.endpoint.hostname) {
+            express::endpoint(bucket_location, super::is_s3_express_bucket(bucket_name)).unwrap_or_default()
+        } else { s3utils::target_host(&self.endpoint, bucket_location, self.dualstack) };
         if bucket_name.is_empty() {
             return (host, "/".to_string());
         }
@@ -773,7 +778,10 @@ impl Client {
         let (host, path) =
             self.make_target_url(&meta.bucket_name, &meta.object_name, &location, virtual_host);
 
-        let value = self.credentials.get().await.map_err(S3Error::Other)?;
+        let directory = super::is_s3_express_bucket(&meta.bucket_name);
+        let value = if directory && s3utils::is_amazon_endpoint(&self.endpoint.hostname) {
+            self.express_session(&meta.bucket_name).await?
+        } else { self.credentials.get().await.map_err(S3Error::Other)? };
         let mut req = SignableRequest {
             method,
             host,
@@ -784,6 +792,9 @@ impl Client {
         req.headers.insert("user-agent", header_value(&self.user_agent));
         for (k, v) in meta.custom_header.iter() {
             req.headers.insert(k.clone(), v.clone());
+        }
+        if directory && !value.session_token.is_empty() {
+            req.set_header("x-amz-s3session-token", &value.session_token).map_err(S3Error::Other)?;
         }
         let content_length = meta.body.len();
         if !meta.content_md5_base64.is_empty() {
@@ -798,7 +809,9 @@ impl Client {
             let raw = (!meta.query.is_empty()).then(|| query_encode(&meta.query));
             return Ok((req, raw, WireBody::plain(meta.body.clone())));
         }
-        let service = self.service_type();
+        let service = if s3utils::is_amazon_express_regional_endpoint(&self.endpoint.hostname) {
+            express::SERVICE
+        } else { self.service_type() };
         if meta.stream_sha256 && !self.secure {
             let (chunk_signer, wire_len) = signer::streaming_sign_v4(
                 &mut req,
@@ -1284,7 +1297,9 @@ fn dump_request(method: &str, url: &str, headers: &HeaderMap) -> String {
     let mut out = format!("---------START-HTTP---------\n{method} {url}\n");
     for (k, v) in headers {
         let v = v.to_str().unwrap_or("");
-        let v = if k.as_str() == "authorization" {
+        let v = if matches!(k.as_str(), "x-amz-s3session-token" | "x-amz-security-token") {
+            "**REDACTED**".to_string()
+        } else if k.as_str() == "authorization" {
             match v.find("Signature=") {
                 Some(i) => format!("{}Signature=**REDACTED**", &v[..i]),
                 None => "**REDACTED**".to_string(),

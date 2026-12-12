@@ -248,7 +248,10 @@ pub enum TokenSource {
         client_id: Option<String>,
     },
     AzureCli,
+    AzureDeveloperCli,
 }
+
+mod azd;
 
 const CRED_ENV: u8 = 1;
 const CRED_WORKLOAD: u8 = 2;
@@ -397,7 +400,7 @@ pub fn select_token_source(
         return Ok(TokenSource::AzureCli);
     }
     if selected & CRED_AZD != 0 {
-        return Err(unsupported("AzureDeveloperCLICredential"));
+        return Ok(TokenSource::AzureDeveloperCli);
     }
     if selected & CRED_PWSH != 0 {
         return Err(unsupported("AzurePowerShellCredential"));
@@ -744,6 +747,7 @@ async fn fetch_azure_token(
             ];
             post_oauth_form(client, &url, &form).await
         }
+        TokenSource::AzureDeveloperCli => azd::token().await,
         TokenSource::AzureCli => {
             let program = if cfg!(target_os = "windows") { "cmd" } else { "az" };
             let mut args = Vec::new();
@@ -1307,6 +1311,9 @@ impl fmt::Display for AzureStore {
     }
 }
 
+// PutMode has no IfNotMatch variant. This private tag is consumed here, not sent as a blob tag.
+pub(crate) const IF_NONE_MATCH_TAG: &str = "__mimir_if_none_match";
+
 fn apply_azure_attributes(
     mut rb: reqwest::RequestBuilder,
     attrs: &object_store::Attributes,
@@ -1537,7 +1544,14 @@ impl ObjectStore for AzureStore {
     ) -> object_store::Result<PutResult> {
         let url = self.inner.path_url(location)?;
         let len = payload.content_length();
-        let idempotent = matches!(opts.mode, PutMode::Overwrite);
+        let if_none_match = opts.tags.encoded().split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(key, _)| *key == IF_NONE_MATCH_TAG)
+            .map(|(_, value)| -> Result<HeaderValue, Box<dyn std::error::Error + Send + Sync>> {
+                Ok(HeaderValue::from_bytes(&hex::decode(value)?)?)
+            })
+            .transpose().map_err(|source| object_store::Error::Generic { store: STORE, source })?;
+        let idempotent = matches!(opts.mode, PutMode::Overwrite) && if_none_match.is_none();
         let resp = self
             .inner
             .send_with_retry(location.as_ref(), idempotent, |c| {
@@ -1547,7 +1561,10 @@ impl ObjectStore for AzureStore {
                     .header(CONTENT_LENGTH, len);
                 rb = apply_azure_attributes(rb, &opts.attributes)?;
                 rb = match &opts.mode {
-                    PutMode::Overwrite => rb,
+                    PutMode::Overwrite => match &if_none_match {
+                        Some(etag) => rb.header(IF_NONE_MATCH, etag),
+                        None => rb,
+                    },
                     PutMode::Create => rb.header(IF_NONE_MATCH, "*"),
                     PutMode::Update(v) => {
                         let etag = v.e_tag.as_ref().ok_or_else(|| object_store::Error::Generic {
@@ -2120,6 +2137,8 @@ mod tests {
             select_token_source("", &env, &no_path),
             Ok(TokenSource::AzureCli)
         );
+        let env = env_of(&[("AZURE_TOKEN_CREDENTIALS", "AzureDeveloperCLICredential")]);
+        assert_eq!(select_token_source("", &env, &no_path), Ok(TokenSource::AzureDeveloperCli));
         let env = env_of(&[("AZURE_TOKEN_CREDENTIALS", "environmentcredential")]);
         let err = select_token_source("", &env, &no_path).unwrap_err();
         assert!(

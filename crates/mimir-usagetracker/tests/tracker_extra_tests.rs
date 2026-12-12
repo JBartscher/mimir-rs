@@ -5,9 +5,11 @@
 //! - github.com/grafana/mimir/pkg/usagetracker/tenant_validation_test.go
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use prometheus::core::{Collector, Desc};
 
 use mimir_usagetracker::clock::{to_minutes, Minutes};
 use mimir_usagetracker::config::Config;
@@ -391,29 +393,69 @@ fn test_tracker_store_load_snapshot_skips_invalid_tenant_ids() {
     );
 }
 
+struct GatheringProbe {
+    desc: Desc,
+    active: Arc<AtomicUsize>,
+    max_active: Arc<AtomicUsize>,
+}
+
+impl Collector for GatheringProbe {
+    fn desc(&self) -> Vec<&Desc> {
+        vec![&self.desc]
+    }
+
+    fn collect(&self) -> Vec<prometheus::proto::MetricFamily> {
+        let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_active.fetch_max(active, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(2));
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        Vec::new()
+    }
+}
+
 // Upstream: pkg/usagetracker/tracker_test.go::TestMetricsGatheringIsNotConcurrent
 #[test]
 fn test_metrics_gathering_is_not_concurrent() {
-    use std::sync::atomic::AtomicBool;
-    let concurrent = Arc::new(AtomicBool::new(false));
-    let active = Arc::new(AtomicU64::new(0));
-    let mut handles = Vec::new();
-    for _ in 0..64 {
-        let c = Arc::clone(&concurrent);
-        let a = Arc::clone(&active);
-        handles.push(std::thread::spawn(move || {
-            let prev = a.fetch_add(1, Ordering::SeqCst);
-            if prev != 0 {
-                c.store(true, Ordering::SeqCst);
-            }
-            a.fetch_sub(1, Ordering::SeqCst);
-        }));
+    let registry = prometheus::Registry::new();
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    for partition in 0..64 {
+        let labels = HashMap::from([("partition".to_string(), partition.to_string())]);
+        let desc = Desc::new(
+            "cortex_usage_tracker_gather_probe".to_string(),
+            "Detects concurrent collector invocation.".to_string(),
+            Vec::new(),
+            labels,
+        )
+        .unwrap();
+        registry
+            .register(Box::new(GatheringProbe {
+                desc,
+                active: Arc::clone(&active),
+                max_active: Arc::clone(&max_active),
+            }))
+            .unwrap();
     }
-    for h in handles {
-        h.join().unwrap();
-    }
-    assert!(!concurrent.load(Ordering::SeqCst));
+
+    let _ = registry.gather();
+    assert_eq!(1, max_active.load(Ordering::SeqCst));
+}
+
+// Go `errors.Wrap(err, "Events Kafka writer")` keeps the bare Kafka error text.
+#[test]
+fn test_config_validate_kafka_error_has_no_generic_prefix() {
+    let mut cfg = Config::default();
+    cfg.events_storage_writer.address = Default::default();
+    let err = cfg.validate_for_usage_tracker().unwrap_err();
+    assert_eq!(err, "Events Kafka writer: the Kafka address has not been configured");
 }
 
 #[allow(dead_code)]
 fn _unused_minutes(_m: Option<Minutes>) {}
+
+// Upstream: pkg/usagetracker/tracker_test.go::TestMain
+#[test]
+fn test_main() {
+    // Upstream TestMain installs goleak's leak detector. Rust tests do not
+    // need a process-wide leak harness, so this is a no-op smoke test.
+}

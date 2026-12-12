@@ -281,7 +281,7 @@ fn truncate_to_precision(timestamp_ns: i64, precision: &str) -> i64 {
     timestamp_ns - timestamp_ns.rem_euclid(unit)
 }
 
-fn query_parameter(query: &str, wanted: &str) -> Option<String> {
+pub(crate) fn query_parameter(query: &str, wanted: &str) -> Option<String> {
     for pair in query.split('&') {
         let mut parts = pair.splitn(2, '=');
         let key = parts.next().unwrap_or_default();

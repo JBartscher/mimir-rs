@@ -59,7 +59,7 @@ fn main() {
             std::process::exit(1);
         }
     }
-    let format = mimir_common::logging::LogFormat::parse(&cfg.server.server.log_format);
+    let format = mimir_common::logging::LogFormat::parse("logfmt");
     mimir_query_tee::logging::init_logger(cfg.server.server.log_level, format);
     let logger = Arc::new(
         mimir_common::logging::global_logger()

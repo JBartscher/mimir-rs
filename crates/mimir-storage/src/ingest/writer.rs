@@ -41,6 +41,21 @@ pub fn err_write_request_data_item_too_large_msg() -> String {
     ))
 }
 
+struct PartitionList<'a>(&'a [i32]);
+
+impl std::fmt::Display for PartitionList<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[")?;
+        for (i, partition) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(" ")?;
+            }
+            write!(f, "{partition}")?;
+        }
+        f.write_str("]")
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum WriterError {
     #[error("kafka client error: {0}")]
@@ -53,7 +68,7 @@ pub enum WriterError {
     WriteRequestDataItemTooLarge,
     #[error("the Kafka writer client is not in the running state")]
     NotRunning,
-    #[error("failed to write to partitions {partitions:?}: {source}")]
+    #[error("failed to write to partitions {}: {source}", PartitionList(.partitions))]
     FailedPartitions {
         partitions: Vec<i32>,
         source: ProducerError,
@@ -484,7 +499,7 @@ impl IngestWriter {
                             WriterError::Kafka(KafkaClientError::RequestTimeout(_)) => {
                                 ProducerError::RecordTimeout
                             }
-                            WriterError::Kafka(ke) => ProducerError::Other(ke.to_string()),
+                            WriterError::Kafka(ke) => ke.into(),
                             other => ProducerError::Other(other.to_string()),
                         });
                     }
@@ -826,6 +841,32 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn failed_produce_results_match_kgo_and_kerr() {
+        for (source, expected) in [
+            (ProducerError::RecordTimeout, "records have timed out before they were able to be produced"),
+            (ProducerError::MaxBuffered, "the maximum amount of records are buffered, cannot buffer more"),
+            (ProducerError::Closed, "client closed"),
+            (
+                KafkaClientError::Broker(ResponseError::NotLeaderOrFollower).into(),
+                "NOT_LEADER_FOR_PARTITION: This server is not the leader for that topic-partition.",
+            ),
+            (
+                KafkaClientError::Broker(ResponseError::Unknown(32767)).into(),
+                "UNKNOWN_SERVER_ERROR: The server experienced an unexpected error when processing the request.",
+            ),
+        ] {
+            let results = [2, 0, 2].map(|partition| ProduceResult {
+                record: WriterRecord { partition, ..Default::default() },
+                err: Some(source.clone()),
+            });
+            assert_eq!(
+                produce_results_err(&results).unwrap_err().to_string(),
+                format!("failed to write to partitions [2 0]: {expected}")
+            );
+        }
+    }
 
     #[test]
     fn ingest_writer_from_config_defaults_compression_to_snappy_and_honors_overhead() {

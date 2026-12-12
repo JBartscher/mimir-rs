@@ -211,7 +211,17 @@ pub fn new_empty_search_result_set() -> Box<dyn SearchResultSet> {
 }
 
 /// Prometheus `storage.Querier`.
-pub trait Querier: Send {
+pub trait Querier: Send + Sync {
+    /// Advertise search support through a type-erased querier.
+    fn as_search_querier(&self) -> Option<&dyn SearchQuerier> {
+        None
+    }
+
+    /// Advertise metric metadata support through a type-erased querier.
+    fn as_metadata_fetcher(&self) -> Option<&dyn MetricMetadataFetcher> {
+        None
+    }
+
     fn select(
         &self,
         ctx: &Context,
@@ -299,22 +309,12 @@ pub fn new_lazy_queryable(q: Arc<dyn Queryable>) -> LazyQueryable {
     LazyQueryable::new(q)
 }
 
-enum LazyQuerierInner {
-    Plain(Box<dyn Querier>),
-    Search(Box<dyn SearchQuerier>),
-    Metadata(Box<dyn MetadataQuerier>),
-    Full(Box<dyn FullQuerier>),
-}
-
-trait MetadataQuerier: Querier + MetricMetadataFetcher {}
-impl<T: Querier + MetricMetadataFetcher> MetadataQuerier for T {}
-
-trait FullQuerier: Querier + SearchQuerier + MetricMetadataFetcher {}
-impl<T: Querier + SearchQuerier + MetricMetadataFetcher> FullQuerier for T {}
-
 /// Adapter around a `storage.Querier` whose `Select` runs in the background.
 pub struct LazyQuerier {
-    next: Arc<Mutex<LazyQuerierInner>>,
+    next: Arc<dyn Querier>,
+    // Explicit constructors also support backends predating the capability accessors.
+    search: Option<Arc<dyn SearchQuerier>>,
+    metadata: Option<Arc<dyn MetricMetadataFetcher>>,
 }
 
 impl LazyQuerier {
@@ -322,8 +322,11 @@ impl LazyQuerier {
     where
         T: Querier + SearchQuerier + MetricMetadataFetcher + 'static,
     {
+        let next = Arc::new(next);
         Self {
-            next: Arc::new(Mutex::new(LazyQuerierInner::Full(Box::new(next)))),
+            search: Some(next.clone()),
+            metadata: Some(next.clone()),
+            next,
         }
     }
 
@@ -331,10 +334,11 @@ impl LazyQuerier {
     where
         T: SearchQuerier + 'static,
     {
+        let next = Arc::new(next);
         Self {
-            next: Arc::new(Mutex::new(LazyQuerierInner::Search(Box::new(SearchOnly(
-                next,
-            ))))),
+            search: Some(next.clone()),
+            metadata: None,
+            next,
         }
     }
 
@@ -342,8 +346,11 @@ impl LazyQuerier {
     where
         T: Querier + MetricMetadataFetcher + 'static,
     {
+        let next = Arc::new(next);
         Self {
-            next: Arc::new(Mutex::new(LazyQuerierInner::Metadata(Box::new(next)))),
+            search: None,
+            metadata: Some(next.clone()),
+            next,
         }
     }
 
@@ -351,25 +358,25 @@ impl LazyQuerier {
     where
         T: Querier + 'static,
     {
-        Self {
-            next: Arc::new(Mutex::new(LazyQuerierInner::Plain(Box::new(next)))),
-        }
+        Self::from_arc_plain_querier(Arc::new(next))
     }
 
     pub fn from_plain_trait_object(next: Box<dyn Querier>) -> Self {
         Self {
-            next: Arc::new(Mutex::new(LazyQuerierInner::Plain(next))),
+            next: Arc::from(next),
+            search: None,
+            metadata: None,
         }
     }
 
     pub fn from_arc_plain_querier<T>(next: Arc<T>) -> Self
     where
-        T: Querier + Sync + 'static,
+        T: Querier + 'static,
     {
         Self {
-            next: Arc::new(Mutex::new(LazyQuerierInner::Plain(Box::new(
-                SharedQuerier(next),
-            )))),
+            next,
+            search: None,
+            metadata: None,
         }
     }
 
@@ -380,12 +387,7 @@ impl LazyQuerier {
         hints: Option<&LabelHints>,
         matchers: &[LabelMatcher],
     ) -> Result<(Vec<String>, Annotations), String> {
-        match &*self.next.lock().unwrap_or_else(|e| e.into_inner()) {
-            LazyQuerierInner::Plain(q) => q.label_values(ctx, name, hints, matchers),
-            LazyQuerierInner::Search(q) => q.label_values(ctx, name, hints, matchers),
-            LazyQuerierInner::Metadata(q) => q.label_values(ctx, name, hints, matchers),
-            LazyQuerierInner::Full(q) => q.label_values(ctx, name, hints, matchers),
-        }
+        self.next.label_values(ctx, name, hints, matchers)
     }
 
     pub fn label_names(
@@ -394,12 +396,7 @@ impl LazyQuerier {
         hints: Option<&LabelHints>,
         matchers: &[LabelMatcher],
     ) -> Result<(Vec<String>, Annotations), String> {
-        match &*self.next.lock().unwrap_or_else(|e| e.into_inner()) {
-            LazyQuerierInner::Plain(q) => q.label_names(ctx, hints, matchers),
-            LazyQuerierInner::Search(q) => q.label_names(ctx, hints, matchers),
-            LazyQuerierInner::Metadata(q) => q.label_names(ctx, hints, matchers),
-            LazyQuerierInner::Full(q) => q.label_names(ctx, hints, matchers),
-        }
+        self.next.label_names(ctx, hints, matchers)
     }
 
     pub fn search_label_names(
@@ -409,10 +406,9 @@ impl LazyQuerier {
         hints: Option<&SearchHints>,
         matchers: &[LabelMatcher],
     ) -> Box<dyn SearchResultSet> {
-        match &*self.next.lock().unwrap_or_else(|e| e.into_inner()) {
-            LazyQuerierInner::Search(q) => q.search_label_names(ctx, params, hints, matchers),
-            LazyQuerierInner::Full(q) => q.search_label_names(ctx, params, hints, matchers),
-            _ => new_err_search_result_set("wrapped querier does not implement search"),
+        match self.as_search_querier() {
+            Some(q) => q.search_label_names(ctx, params, hints, matchers),
+            None => new_err_search_result_set("wrapped querier does not implement search"),
         }
     }
 
@@ -424,12 +420,9 @@ impl LazyQuerier {
         hints: Option<&SearchHints>,
         matchers: &[LabelMatcher],
     ) -> Box<dyn SearchResultSet> {
-        match &*self.next.lock().unwrap_or_else(|e| e.into_inner()) {
-            LazyQuerierInner::Search(q) => {
-                q.search_label_values(ctx, name, params, hints, matchers)
-            }
-            LazyQuerierInner::Full(q) => q.search_label_values(ctx, name, params, hints, matchers),
-            _ => new_err_search_result_set("wrapped querier does not implement search"),
+        match self.as_search_querier() {
+            Some(q) => q.search_label_values(ctx, name, params, hints, matchers),
+            None => new_err_search_result_set("wrapped querier does not implement search"),
         }
     }
 
@@ -439,24 +432,29 @@ impl LazyQuerier {
         names: &[String],
         matcher_sets: &[Vec<LabelMatcher>],
     ) -> Result<BTreeMap<String, MetricMetadata>, String> {
-        match &*self.next.lock().unwrap_or_else(|e| e.into_inner()) {
-            LazyQuerierInner::Metadata(q) => q.fetch_metric_metadata(ctx, names, matcher_sets),
-            LazyQuerierInner::Full(q) => q.fetch_metric_metadata(ctx, names, matcher_sets),
-            _ => Err("wrapped querier does not support metric metadata fetch".to_string()),
-        }
+        self.as_metadata_fetcher()
+            .ok_or_else(|| "wrapped querier does not support metric metadata fetch".to_string())?
+            .fetch_metric_metadata(ctx, names, matcher_sets)
     }
 
     pub fn close(&self) -> Result<(), String> {
-        match &*self.next.lock().unwrap_or_else(|e| e.into_inner()) {
-            LazyQuerierInner::Plain(q) => q.close(),
-            LazyQuerierInner::Search(q) => q.close(),
-            LazyQuerierInner::Metadata(q) => q.close(),
-            LazyQuerierInner::Full(q) => q.close(),
-        }
+        self.next.close()
     }
 }
 
 impl Querier for LazyQuerier {
+    fn as_search_querier(&self) -> Option<&dyn SearchQuerier> {
+        self.search
+            .as_deref()
+            .or_else(|| self.next.as_search_querier())
+    }
+
+    fn as_metadata_fetcher(&self) -> Option<&dyn MetricMetadataFetcher> {
+        self.metadata
+            .as_deref()
+            .or_else(|| self.next.as_metadata_fetcher())
+    }
+
     fn select(
         &self,
         ctx: &Context,
@@ -610,23 +608,7 @@ impl LazyQuerier {
         let (tx, rx) = mpsc::sync_channel(1);
         let next = Arc::clone(&self.next);
         thread::spawn(move || {
-            let result = {
-                let next = next.lock().unwrap_or_else(|e| e.into_inner());
-                match &*next {
-                    LazyQuerierInner::Plain(q) => {
-                        q.select(&ctx, select_sorted, params.as_ref(), &matchers)
-                    }
-                    LazyQuerierInner::Search(q) => {
-                        q.select(&ctx, select_sorted, params.as_ref(), &matchers)
-                    }
-                    LazyQuerierInner::Metadata(q) => {
-                        q.select(&ctx, select_sorted, params.as_ref(), &matchers)
-                    }
-                    LazyQuerierInner::Full(q) => {
-                        q.select(&ctx, select_sorted, params.as_ref(), &matchers)
-                    }
-                }
-            };
+            let result = next.select(&ctx, select_sorted, params.as_ref(), &matchers);
             let _ = tx.send(result);
         });
         LazySeriesSet {
@@ -636,103 +618,6 @@ impl LazyQuerier {
     }
 }
 
-struct SearchOnly<T>(T);
-
-impl<T: SearchQuerier> Querier for SearchOnly<T> {
-    fn select(
-        &self,
-        ctx: &Context,
-        sort_series: bool,
-        hints: Option<&SelectHints>,
-        matchers: &[LabelMatcher],
-    ) -> Box<dyn SeriesSet> {
-        self.0.select(ctx, sort_series, hints, matchers)
-    }
-
-    fn label_values(
-        &self,
-        ctx: &Context,
-        name: &str,
-        hints: Option<&LabelHints>,
-        matchers: &[LabelMatcher],
-    ) -> Result<(Vec<String>, Annotations), String> {
-        self.0.label_values(ctx, name, hints, matchers)
-    }
-
-    fn label_names(
-        &self,
-        ctx: &Context,
-        hints: Option<&LabelHints>,
-        matchers: &[LabelMatcher],
-    ) -> Result<(Vec<String>, Annotations), String> {
-        self.0.label_names(ctx, hints, matchers)
-    }
-
-    fn close(&self) -> Result<(), String> {
-        self.0.close()
-    }
-}
-
-impl<T: SearchQuerier> SearchQuerier for SearchOnly<T> {
-    fn search_label_names(
-        &self,
-        ctx: &Context,
-        params: Option<&SearchParams>,
-        hints: Option<&SearchHints>,
-        matchers: &[LabelMatcher],
-    ) -> Box<dyn SearchResultSet> {
-        self.0.search_label_names(ctx, params, hints, matchers)
-    }
-
-    fn search_label_values(
-        &self,
-        ctx: &Context,
-        name: &str,
-        params: Option<&SearchParams>,
-        hints: Option<&SearchHints>,
-        matchers: &[LabelMatcher],
-    ) -> Box<dyn SearchResultSet> {
-        self.0
-            .search_label_values(ctx, name, params, hints, matchers)
-    }
-}
-
-struct SharedQuerier<T>(Arc<T>);
-
-impl<T: Querier + Sync> Querier for SharedQuerier<T> {
-    fn select(
-        &self,
-        ctx: &Context,
-        sort_series: bool,
-        hints: Option<&SelectHints>,
-        matchers: &[LabelMatcher],
-    ) -> Box<dyn SeriesSet> {
-        self.0.select(ctx, sort_series, hints, matchers)
-    }
-
-    fn label_values(
-        &self,
-        ctx: &Context,
-        name: &str,
-        hints: Option<&LabelHints>,
-        matchers: &[LabelMatcher],
-    ) -> Result<(Vec<String>, Annotations), String> {
-        self.0.label_values(ctx, name, hints, matchers)
-    }
-
-    fn label_names(
-        &self,
-        ctx: &Context,
-        hints: Option<&LabelHints>,
-        matchers: &[LabelMatcher],
-    ) -> Result<(Vec<String>, Annotations), String> {
-        self.0.label_names(ctx, hints, matchers)
-    }
-
-    fn close(&self) -> Result<(), String> {
-        self.0.close()
-    }
-}
 /// Builds a `SeriesSet` from concrete series.
 pub fn concrete_series_set(series: Vec<ConcreteSeries>) -> Box<dyn SeriesSet> {
     let series = series

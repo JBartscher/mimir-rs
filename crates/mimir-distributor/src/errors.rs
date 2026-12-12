@@ -1163,20 +1163,46 @@ pub fn wrap_partitions_push_error(
     err: impl std::error::Error + Send + Sync + 'static,
     is_data_item_too_large: bool,
 ) -> PartitionPushError {
-    let message = format!("{FAILED_PUSHING_TO_PARTITION_MESSAGE}: {err}");
     let cause = if is_data_item_too_large {
         ErrorCause::BadData
     } else {
         ErrorCause::Unknown
     };
-    PartitionPushError::new(MessageError(message), cause)
+    PartitionPushError::new(
+        WrappedPushError {
+            context: FAILED_PUSHING_TO_PARTITION_MESSAGE.to_string(),
+            source: Box::new(err),
+        },
+        cause,
+    )
+}
+
+/// Go `wrapPartitionsPushError` for the writer's type-erased error; the
+/// cause is BAD_DATA when the chain holds `ingest.ErrWriteRequestDataItemTooLarge`.
+pub fn wrap_partitions_push_error_arc(
+    err: Arc<dyn std::error::Error + Send + Sync + 'static>,
+) -> PartitionPushError {
+    let mut too_large = false;
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err.as_ref());
+    while let Some(e) = cur {
+        if matches!(
+            e.downcast_ref::<mimir_storage::ingest::WriterError>(),
+            Some(mimir_storage::ingest::WriterError::WriteRequestDataItemTooLarge)
+        ) {
+            too_large = true;
+            break;
+        }
+        cur = e.source();
+    }
+    wrap_partitions_push_error(ArcError(err), too_large)
 }
 
 pub fn wrap_deadline_exceeded_push_error(err: PushError) -> PushError {
     if mimir_common::errors::error_has_context_error(err.as_ref(), ContextError::DeadlineExceeded) {
-        return Box::new(MessageError(format!(
-            "{DEADLINE_EXCEEDED_WRAP_MESSAGE}: {err}"
-        )));
+        return Box::new(WrappedPushError {
+            context: DEADLINE_EXCEEDED_WRAP_MESSAGE.to_string(),
+            source: err,
+        });
     }
     err
 }

@@ -20,10 +20,7 @@ use super::encoding::{BucketRead, DecbufFactory, FilePoolDecbufFactory};
 use super::header::{Config, IndexHeaderError, LabelFilter, Range, Reader, Result, SymbolsReader};
 use super::index::PostingListOffset;
 use super::versions::{index_header_path, index_headers_on_disk, remove_index_headers};
-use super::{
-    block_dir, build_index_header_bytes, stream_binary_reader::toc_from_index_header,
-    OnDiskIndexHeader,
-};
+use super::{block_dir, stream_binary_reader::toc_from_index_header, OnDiskIndexHeader};
 
 pub const UNLOADING_BIT: u64 = 1 << 62;
 pub const ERR_NOT_IDLE: &str = "the reader is not idle";
@@ -177,8 +174,15 @@ pub type BoxPrepareFuture = Pin<Box<dyn Future<Output = Result<()>> + Send + 'st
 pub type PrepareFn = Arc<dyn Fn() -> BoxPrepareFuture + Send + Sync>;
 pub type OnClosed = Arc<dyn Fn(&LazyBinaryReader) + Send + Sync>;
 
+#[async_trait]
+pub trait LazyGateDelegate: Send + Sync {
+    /// Dropping the acquired guard releases the gateway's instrumented gate.
+    async fn acquire(&self) -> Result<Box<dyn Send + Sync>>;
+}
+
 #[derive(Clone)]
 pub struct LazyLoadingGate {
+    delegate: Option<Arc<dyn LazyGateDelegate>>,
     semaphore: Option<Arc<Semaphore>>,
     queue_timeout: Duration,
 }
@@ -186,7 +190,10 @@ pub struct LazyLoadingGate {
 impl std::fmt::Debug for LazyLoadingGate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LazyLoadingGate")
-            .field("limited", &self.semaphore.is_some())
+            .field(
+                "limited",
+                &(self.semaphore.is_some() || self.delegate.is_some()),
+            )
             .field("queue_timeout", &self.queue_timeout)
             .finish()
     }
@@ -195,8 +202,16 @@ impl std::fmt::Debug for LazyLoadingGate {
 impl LazyLoadingGate {
     pub fn new(concurrency: usize, queue_timeout: Duration) -> Self {
         Self {
+            delegate: None,
             semaphore: (concurrency > 0).then(|| Arc::new(Semaphore::new(concurrency))),
             queue_timeout,
+        }
+    }
+
+    pub fn with_delegate(delegate: Arc<dyn LazyGateDelegate>) -> Self {
+        Self {
+            delegate: Some(delegate),
+            ..Self::noop()
         }
     }
 
@@ -212,8 +227,17 @@ impl LazyLoadingGate {
     }
 
     pub async fn acquire(&self) -> Result<LazyLoadingPermit> {
+        if let Some(delegate) = &self.delegate {
+            return Ok(LazyLoadingPermit {
+                _permit: None,
+                _delegate: Some(delegate.acquire().await?),
+            });
+        }
         let Some(semaphore) = &self.semaphore else {
-            return Ok(LazyLoadingPermit { _permit: None });
+            return Ok(LazyLoadingPermit {
+                _permit: None,
+                _delegate: None,
+            });
         };
         let acquire = Arc::clone(semaphore).acquire_owned();
         let permit = if self.queue_timeout.is_zero() {
@@ -221,12 +245,13 @@ impl LazyLoadingGate {
         } else {
             match tokio::time::timeout(self.queue_timeout, acquire).await {
                 Ok(result) => result,
-                Err(_) => return Err(IndexHeaderError::Timeout),
+                Err(_) => return Err(IndexHeaderError::GateTimeout),
             }
         };
         match permit {
             Ok(permit) => Ok(LazyLoadingPermit {
                 _permit: Some(permit),
+                _delegate: None,
             }),
             Err(_) => Err(IndexHeaderError::Other(
                 "lazy loading gate closed".to_string(),
@@ -236,6 +261,7 @@ impl LazyLoadingGate {
 }
 
 pub struct LazyLoadingPermit {
+    _delegate: Option<Box<dyn Send + Sync>>,
     _permit: Option<OwnedSemaphorePermit>,
 }
 
@@ -411,7 +437,7 @@ impl SymbolsReader for LazySymbolsReader {
     }
 }
 
-pub type LoadResult = std::result::Result<Arc<SharedReader>, IndexHeaderError>;
+pub type LoadResult = std::result::Result<ReaderGuard, IndexHeaderError>;
 type LoadRequest = oneshot::Sender<LoadResult>;
 
 pub struct UnloadRequest {
@@ -529,16 +555,18 @@ impl LazyBinaryReader {
                         ))
                     })?;
                     if let Some(bkt) = bkt {
-                        ensure_index_header_on_disk(block_id, bkt.clone(), &dir, &config)
-                            .await?;
-                        if let Err(err) = download_sparse_header_to_disk(block_id, bkt, &dir).await
-                        {
+                        let (header, sparse) = tokio::join!(
+                            ensure_index_header_on_disk(block_id, bkt.clone(), &dir, &config),
+                            download_sparse_header_to_disk(block_id, bkt, &dir),
+                        );
+                        if let Err(err) = sparse {
                             tracing::info!(
                                 %err,
                                 block = %block_id,
                                 "could not download sparse index-header from bucket; will reconstruct when the block is queried"
                             );
                         }
+                        header?;
                     }
                     Ok(())
                 }) as BoxPrepareFuture
@@ -705,13 +733,6 @@ impl LazyBinaryReader {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             if is_cancelled() {
-                let release_reader = self.clone();
-                tokio::spawn(async move {
-                    if let Ok(Ok(shared)) = response_rx.await {
-                        shared.release();
-                    }
-                    drop(release_reader);
-                });
                 return Err(IndexHeaderError::Canceled);
             }
             tokio::select! {
@@ -735,11 +756,11 @@ impl LazyBinaryReader {
         response: std::result::Result<LoadResult, oneshot::error::RecvError>,
     ) -> Result<ReaderGuard> {
         match response {
-            Ok(Ok(shared)) => {
+            Ok(Ok(guard)) => {
                 self.state
                     .used_at
                     .store(Self::now_nanos(), Ordering::SeqCst);
-                Ok(ReaderGuard::new(shared))
+                Ok(guard)
             }
             Ok(Err(err)) => Err(err),
             Err(_) => {
@@ -753,11 +774,7 @@ impl LazyBinaryReader {
 
     /// Go: loadReader.
     pub async fn load_reader(&self) -> Result<Arc<dyn Reader>> {
-        let _permit =
-            self.state.gate.acquire().await.map_err(|err| {
-                IndexHeaderError::Other(format!("failed to wait for turn: {err}"))
-            })?;
-        load_reader_inner(&self.state).await
+        load_reader_for(&self.state).await
     }
 
     /// Go: unloadIfIdleSince. A zero timestamp skips the idle check.
@@ -881,9 +898,7 @@ fn spawn_control_loop(state: Arc<LazyState>, mut rx: mpsc::UnboundedReceiver<Con
                         state
                             .used_at
                             .store(LazyBinaryReader::now_nanos(), Ordering::SeqCst);
-                        if response.send(Ok(Arc::clone(current))).is_err() {
-                            current.release();
-                        }
+                        let _ = response.send(Ok(ReaderGuard::new(Arc::clone(current))));
                     } else {
                         let _ = response.send(Err(IndexHeaderError::Other(
                             ERR_UNLOADED_WHILE_LOADING.to_string(),
@@ -943,11 +958,10 @@ fn spawn_control_loop(state: Arc<LazyState>, mut rx: mpsc::UnboundedReceiver<Con
 }
 
 async fn load_reader_for(state: &Arc<LazyState>) -> Result<Arc<dyn Reader>> {
-    let _permit = state
-        .gate
-        .acquire()
-        .await
-        .map_err(|err| IndexHeaderError::Other(format!("failed to wait for turn: {err}")))?;
+    let _permit = state.gate.acquire().await.map_err(|err| match err {
+        IndexHeaderError::GateTimeout => err,
+        other => IndexHeaderError::Other(format!("failed to wait for turn: {other}")),
+    })?;
     load_reader_inner(state).await
 }
 
@@ -1095,25 +1109,9 @@ pub async fn ensure_index_header_on_disk(
         }
     }
 
-    let object = format!("{block_id}/index");
-    let index_bytes = bkt
-        .get(&object)
-        .await
-        .map_err(|err| IndexHeaderError::Io(format!("download TSDB index {object}: {err}")))?;
-    let bytes = build_index_header_bytes(&index_bytes, config.version)?;
-    let path = index_header_path(&local_block_dir, config.version);
-    write_index_header_bytes(&path, &bytes)?;
+    super::binary_writer::write_binary(bkt.as_ref(), block_id, &local_block_dir, config.version)
+        .await?;
     remove_index_headers(&local_block_dir, &headers)
-}
-
-fn write_index_header_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
 }
 
 /// Go: downloadSparseHeaderToDisk.

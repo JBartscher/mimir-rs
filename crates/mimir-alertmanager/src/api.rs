@@ -299,16 +299,23 @@ pub fn validate_user_config(
         }
     }
 
-    let temp_dir = std::env::temp_dir().join(format!(
-        "validate-config-{}-{}",
-        cfg.user,
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
     for tmpl in &cfg.templates {
-        let path = safe_template_filepath(&temp_dir, &tmpl.filename)?;
-        store_template_file(&path, &tmpl.body)?;
+        validate_template_filename(&tmpl.filename)?;
+    }
+
+    let temp_dir = make_temp_dir(&format!("validate-config-{}", cfg.user))?;
+    for tmpl in &cfg.templates {
+        let path = match safe_template_filepath(&temp_dir, &tmpl.filename) {
+            Ok(path) => path,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&temp_dir);
+                return Err(e);
+            }
+        };
+        if store_template_file(&path, &tmpl.body).is_err() {
+            let _ = std::fs::remove_dir_all(&temp_dir);
+            return Err(format!("unable to store template file '{}'", tmpl.filename));
+        }
     }
     let result = crate::alertmanager_template::load_templates(&cfg.templates);
     let _ = std::fs::remove_dir_all(&temp_dir);
@@ -540,20 +547,31 @@ pub fn validate_sns_receiver_config(
     Ok(())
 }
 
+/// Go `validateTemplateFilename`: `filepath.Base(f) != f` or
+/// `filepath.Dir(filepath.Clean(f)) != "."`, which on Unix rejects exactly the
+/// empty name and any name containing a separator.
 pub fn validate_template_filename(filename: &str) -> Result<(), String> {
-    let path = Path::new(filename);
-    if path.file_name().and_then(|v| v.to_str()) != Some(filename)
-        || path.components().count() != 1
-        || filename == "."
-    {
+    if filename.is_empty() || filename.contains('/') {
         return Err(format!(
-            "invalid template name {filename:?}: the template name cannot contain any path"
+            "invalid template name {}: the template name cannot contain any path",
+            crate::util::go_quote(filename)
         ));
     }
-    if path.components().next().is_none() {
-        return Err(format!("invalid template name {filename:?}"));
-    }
     Ok(())
+}
+
+/// Go `os.MkdirTemp(os.TempDir(), pattern)`: a fresh, uniquely named directory.
+fn make_temp_dir(pattern: &str) -> Result<std::path::PathBuf, String> {
+    let base = std::env::temp_dir();
+    for _ in 0..10000 {
+        let dir = base.join(format!("{pattern}{}", rand::random::<u32>()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("mkdirtemp {}: {e}", dir.display())),
+        }
+    }
+    Err(format!("mkdirtemp {}: too many attempts", base.join(pattern).display()))
 }
 
 pub fn safe_template_filepath(dir: &Path, template_name: &str) -> Result<PathBuf, String> {

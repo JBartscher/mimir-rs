@@ -5,27 +5,23 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Body;
-use axum::http::{header, HeaderMap, Request, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::Router;
-use bytes::Bytes;
-use http_body_util::BodyExt;
 use mimir_common::logging::{LogLevel, Logger};
-use mimir_proto::httpgrpcpb::http_server::{Http, HttpServer};
-use mimir_proto::httpgrpcpb::{Header as HttpGrpcHeader, HttpRequest, HttpResponse};
+use mimir_proto::httpgrpcpb::http_server::HttpServer;
 use reqwest::Url;
-use tokio::net::TcpListener;
+use tokio_stream::StreamExt;
 use tonic::transport::Server as TonicServer;
-use tonic::{Request as TonicRequest, Response as TonicResponse, Status};
 
 use crate::backend::{HttpProxyBackend, ProxyBackend, SharedBackend};
-use crate::comparator::SamplesComparator;
 use crate::config::{mimir_read_routes, ProxyConfig, ProxyMetrics, Route};
 use crate::endpoint::{CodecQueryDecoder, ProxyEndpoint};
 use crate::instrumentation::{gather_metrics, InstrumentationServer};
 use crate::logging::log;
+use crate::router::ServerRouter;
+use crate::server::{
+    bind_tcp, run_http, validate_server_config, CountedIo, GrpcService, HttpLoopOptions,
+    PassthroughTarget, ServerState,
+};
+use crate::server_metrics::ServerMetrics;
 
 pub struct Proxy {
     pub cfg: ProxyConfig,
@@ -92,7 +88,7 @@ impl Proxy {
             }
             let endpoint =
                 Url::parse(part).map_err(|e| format!("invalid backend endpoint {part}: {e}"))?;
-            let name = endpoint.host_str().unwrap_or("").to_string();
+            let name = crate::backend::go_hostname(part);
             let mut preferred = name == cfg.preferred_backend;
             if let Ok(preferred_idx) = cfg.preferred_backend.parse::<usize>() {
                 preferred = preferred_idx == idx;
@@ -169,18 +165,14 @@ impl Proxy {
 
     pub async fn start(&mut self) -> Result<(), String> {
         let server_cfg = self.cfg.normalized_server();
-        let routes = self.routes.clone();
-        let backends = self.backends.clone();
-        let metrics = self.metrics.clone();
-        let logger = self.logger.clone();
+        validate_server_config(&server_cfg)?;
+        let s = &server_cfg.server;
         let compare_responses = self.cfg.compare_responses;
         let slow_threshold = self
             .cfg
             .log_slow_query_response_threshold
             .as_std()
             .unwrap_or_default();
-        let proportion = self.cfg.secondary_backends_request_proportion;
-        let skip_preferred = self.cfg.skip_preferred_backend_failures;
         let lookback = self
             .cfg
             .backends_lookback_delta
@@ -191,175 +183,142 @@ impl Proxy {
             ..CodecQueryDecoder::default()
         });
 
-        let mut app: Router<()> = Router::new();
-        app = app.route("/", get(|| async { StatusCode::OK }));
-        app = app.route(
-            "/ready",
-            get(|| async { ([(header::CONTENT_TYPE, "text/plain")], "ready") }),
-        );
-        let pprof_message =
-            "pprof endpoints are not accessible from the main port, use metrics port instead";
-        app = app.route(
-            "/debug/pprof",
-            get(move || async move {
-                (
-                    StatusCode::NOT_FOUND,
-                    [(header::CONTENT_TYPE, "text/plain")],
-                    pprof_message,
-                )
-            }),
-        );
-        app = app.route(
-            "/debug/pprof/*rest",
-            get(move || async move {
-                (
-                    StatusCode::NOT_FOUND,
-                    [(header::CONTENT_TYPE, "text/plain")],
-                    pprof_message,
-                )
-            }),
-        );
-
-        let mut route_dispatch: Vec<(Route, Arc<ProxyEndpoint>)> = Vec::new();
-        for route in routes {
+        let router = ServerRouter::new(
+            &s.http_path_prefix,
+            &self.routes,
+            self.cfg.pass_through_non_registered_routes,
+        )?;
+        let mut endpoints: Vec<Arc<ProxyEndpoint>> = Vec::new();
+        for route in &self.routes {
             let comparator = if compare_responses {
-                route.response_comparator.clone().map(|comparator_fn| {
-                    let opts = crate::comparator::SampleComparisonOptions {
-                        tolerance: self.cfg.value_comparison_tolerance,
-                        use_relative_error: self.cfg.use_relative_error,
-                        skip_recent_samples: self
-                            .cfg
-                            .skip_recent_samples
-                            .as_std()
-                            .unwrap_or_default(),
-                        skip_samples_before: self
-                            .cfg
-                            .skip_samples_before
-                            .0
-                            .map(|t| crate::comparator::ModelTime(t.timestamp_millis()))
-                            .unwrap_or_default(),
-                        require_exact_error_match: self.cfg.require_exact_error_match,
-                    };
-                    let _ = comparator_fn;
-                    Arc::new(SamplesComparator::new(opts))
-                        as Arc<dyn crate::config::ResponsesComparator>
-                })
+                route.response_comparator.clone()
             } else {
                 None
             };
-            let endpoint = ProxyEndpoint::new(
-                backends.clone(),
+            endpoints.push(Arc::new(ProxyEndpoint::new(
+                self.backends.clone(),
                 route.clone(),
-                metrics.clone(),
-                logger.clone(),
+                self.metrics.clone(),
+                self.logger.clone(),
                 comparator,
                 slow_threshold,
-                proportion,
-                skip_preferred,
+                self.cfg.secondary_backends_request_proportion,
+                self.cfg.skip_preferred_backend_failures,
                 decoder.clone(),
-            );
-            let state = Arc::new(endpoint);
-            route_dispatch.push((route.clone(), state));
+            )));
         }
-
-        let dispatch = Arc::new(route_dispatch);
-        let passthrough_endpoint = if self.cfg.pass_through_non_registered_routes {
+        let passthrough = if self.cfg.pass_through_non_registered_routes {
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(30))
+                .pool_idle_timeout(Duration::from_secs(90))
+                .build()
+                .map_err(|e| format!("failed to build passthrough client: {e}"))?;
             self.backends
                 .iter()
                 .find(|b| b.preferred())
-                .map(|b| b.endpoint().clone())
+                .map(|b| PassthroughTarget {
+                    endpoint: b.endpoint().clone(),
+                    client,
+                })
         } else {
             None
         };
-        app = app.fallback(move |req: Request<Body>| {
-            let dispatch = dispatch.clone();
-            let passthrough_endpoint = passthrough_endpoint.clone();
-            async move {
-                let (parts, body) = req.into_parts();
-                let path = parts.uri.path().to_string();
-                let endpoint = dispatch
-                    .iter()
-                    .find(|(route, _)| route_matches(&route.path, &path))
-                    .map(|(_, endpoint)| endpoint.clone());
-                let Some(endpoint) = endpoint else {
-                    if let Some(endpoint) = passthrough_endpoint {
-                        return passthrough(endpoint, Request::from_parts(parts, body)).await;
-                    }
-                    return Response::builder()
-                        .status(StatusCode::NOT_FOUND)
-                        .body(Body::from(
-                            "404 page not found
-",
-                        ))
-                        .unwrap_or_else(|_| Response::new(Body::empty()));
-                };
-                let bytes = body
-                    .collect()
-                    .await
-                    .map(|b| b.to_bytes())
-                    .unwrap_or_else(|_| Bytes::new());
-                let request = Request::from_parts(parts, bytes);
-                let response = endpoint.serve(request).await;
-                let mut builder = Response::builder().status(response.status);
-                for (name, value) in &response.headers {
-                    builder = builder.header(name, value);
-                }
-                builder
-                    .body(Body::from(response.body))
-                    .unwrap_or_else(|_| Response::new(Body::empty()))
-            }
+        let state = Arc::new(ServerState {
+            router,
+            endpoints,
+            passthrough,
         });
 
-        let http_addr = SocketAddr::from((
-            parse_ipv4_or_unspecified(&server_cfg.server.http_listen_address),
-            server_cfg.server.http_listen_port as u16,
+        let server_metrics = Arc::new(ServerMetrics::new(
+            self.registry.as_deref(),
+            &s.throughput_unit,
+            s.throughput_latency_cutoff
+                .as_std()
+                .unwrap_or_default()
+                .as_millis() as i64,
         ));
-        let listener = TcpListener::bind(http_addr)
-            .await
-            .map_err(|e| format!("failed to bind HTTP server on {http_addr}: {e}"))?;
-        self.http_addr = listener.local_addr().ok();
+        server_metrics
+            .tcp_connections_limit
+            .with_label_values(&["http"])
+            .set(0.0);
+        server_metrics
+            .tcp_connections_limit
+            .with_label_values(&["grpc"])
+            .set(0.0);
+        server_metrics
+            .grpc_concurrent_streams_limit
+            .with_label_values(&[])
+            .set(s.grpc_server_max_concurrent_streams as f64);
 
+        let http_port = u16::try_from(s.http_listen_port)
+            .map_err(|_| format!("invalid HTTP listen port {}", s.http_listen_port))?;
+        let grpc_port = u16::try_from(s.grpc_listen_port)
+            .map_err(|_| format!("invalid gRPC listen port {}", s.grpc_listen_port))?;
+        let listener = bind_tcp(&s.http_listen_address, http_port)
+            .await
+            .map_err(|e| {
+                format!(
+                    "failed to bind HTTP server on {}:{http_port}: {e}",
+                    s.http_listen_address
+                )
+            })?;
+        self.http_addr = listener.local_addr().ok();
+        let grpc_listener = bind_tcp(&s.grpc_listen_address, grpc_port)
+            .await
+            .map_err(|e| {
+                format!(
+                    "failed to bind gRPC server on {}:{grpc_port}: {e}",
+                    s.grpc_listen_address
+                )
+            })?;
+        self.grpc_addr = grpc_listener.local_addr().ok();
+
+        let positive = |d: mimir_config::GoDuration| d.as_std().filter(|d| !d.is_zero());
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         self.shutdown = Some(shutdown_tx);
-        tokio::spawn(async move {
-            let server = axum::serve(listener, app).with_graceful_shutdown(async move {
-                let _ = shutdown_rx.await;
-            });
-            let _ = server.await;
-        });
-
-        // HTTP-over-gRPC server (dskit httpgrpc) for query-tee clients.
-        let grpc_addr = SocketAddr::from((
-            parse_ipv4_or_unspecified(&server_cfg.server.grpc_listen_address),
-            server_cfg.server.grpc_listen_port as u16,
+        tokio::spawn(run_http(
+            listener,
+            state.clone(),
+            server_metrics.clone(),
+            HttpLoopOptions {
+                read_timeout: positive(s.http_server_read_timeout),
+                write_timeout: positive(s.http_server_write_timeout),
+                read_header_timeout: positive(s.http_server_read_header_timeout),
+                graceful_shutdown_timeout: s.graceful_shutdown_timeout.as_std().unwrap_or_default(),
+            },
+            shutdown_rx,
         ));
-        let grpc_listener = TcpListener::bind(grpc_addr)
-            .await
-            .map_err(|e| format!("failed to bind gRPC server on {grpc_addr}: {e}"))?;
-        self.grpc_addr = grpc_listener.local_addr().ok();
+
         let (grpc_tx, grpc_rx) = tokio::sync::oneshot::channel();
         self.grpc_shutdown = Some(grpc_tx);
-        let grpc_service = QueryTeeHttpGrpc {
-            backends: self.backends.clone(),
-            metrics: self.metrics.clone(),
-            logger: self.logger.clone(),
-            routes: self.routes.clone(),
-            compare_responses,
-            slow_threshold,
-            proportion,
-            skip_preferred,
-            lookback,
-            cfg: self.cfg.clone(),
-        };
+        let max_recv = usize::try_from(s.grpc_server_max_recv_msg_size).unwrap_or(usize::MAX);
+        let max_send = usize::try_from(s.grpc_server_max_send_msg_size).unwrap_or(usize::MAX);
+        let grpc_service = HttpServer::new(GrpcService {
+            state,
+            metrics: server_metrics.clone(),
+            stats_tracking: s.grpc_server_stats_tracking_enabled,
+        })
+        .max_decoding_message_size(max_recv)
+        .max_encoding_message_size(max_send);
+        let mut grpc_server = TonicServer::builder();
+        if s.grpc_server_max_concurrent_streams > 0 {
+            grpc_server = grpc_server.max_concurrent_streams(Some(
+                u32::try_from(s.grpc_server_max_concurrent_streams).unwrap_or(u32::MAX),
+            ));
+        }
+        grpc_server = grpc_server
+            .http2_keepalive_interval(positive(s.grpc_server_keepalive_time))
+            .http2_keepalive_timeout(positive(s.grpc_server_keepalive_timeout));
+        let grpc_gauge = server_metrics.tcp_connections.with_label_values(&["grpc"]);
         tokio::spawn(async move {
-            let _ = TonicServer::builder()
-                .add_service(HttpServer::new(grpc_service))
-                .serve_with_incoming_shutdown(
-                    tokio_stream::wrappers::TcpListenerStream::new(grpc_listener),
-                    async move {
-                        let _ = grpc_rx.await;
-                    },
-                )
+            let incoming = tokio_stream::wrappers::TcpListenerStream::new(grpc_listener)
+                .map(move |stream| stream.map(|s| CountedIo::new(s, grpc_gauge.clone())));
+            let _ = grpc_server
+                .add_service(grpc_service)
+                .serve_with_incoming_shutdown(incoming, async move {
+                    let _ = grpc_rx.await;
+                })
                 .await;
         });
 
@@ -368,20 +327,8 @@ impl Proxy {
             LogLevel::Info,
             &[
                 ("msg", "The proxy is up and running."),
-                (
-                    "httpPort",
-                    &self
-                        .http_addr
-                        .map(|a| a.port().to_string())
-                        .unwrap_or_default(),
-                ),
-                (
-                    "grpcPort",
-                    &self
-                        .grpc_addr
-                        .map(|a| a.port().to_string())
-                        .unwrap_or_default(),
-                ),
+                ("httpPort", &s.http_listen_port.to_string()),
+                ("grpcPort", &s.grpc_listen_port.to_string()),
             ],
         );
         Ok(())
@@ -405,200 +352,18 @@ impl Proxy {
     }
 
     pub async fn await_done(&self) {
-        std::future::pending::<()>().await;
-    }
-}
-
-fn parse_ipv4_or_unspecified(address: &str) -> [u8; 4] {
-    if address.is_empty() || address == "0.0.0.0" {
-        return [0, 0, 0, 0];
-    }
-    let mut octets = [0, 0, 0, 0];
-    let parts: Vec<&str> = address.split('.').collect();
-    if parts.len() == 4 {
-        for (idx, part) in parts.iter().enumerate() {
-            octets[idx] = part.parse().unwrap_or(0);
-        }
-    }
-    octets
-}
-
-async fn passthrough(endpoint: Url, req: Request<Body>) -> Response {
-    let mut url = endpoint.clone();
-    url.set_path(req.uri().path());
-    url.set_query(req.uri().query());
-    let client = match reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
-        Ok(client) => client,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
-    let mut builder = client.request(req.method().clone(), url);
-    for (name, value) in req.headers() {
-        builder = builder.header(name, value);
-    }
-    let body = match req.into_body().collect().await {
-        Ok(body) => body.to_bytes(),
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
-    builder = builder.body(body);
-    match builder.send().await {
-        Ok(response) => {
-            let status = response.status();
-            let headers = response.headers().clone();
-            let body = response.bytes().await.unwrap_or_default();
-            let mut out = Response::builder().status(status);
-            for (name, value) in &headers {
-                out = out.header(name, value);
-            }
-            out.body(Body::from(body))
-                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
-        }
-        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
-    }
-}
-
-struct QueryTeeHttpGrpc {
-    backends: Vec<SharedBackend>,
-    metrics: Arc<ProxyMetrics>,
-    logger: Arc<dyn Logger>,
-    routes: Vec<Route>,
-    compare_responses: bool,
-    slow_threshold: Duration,
-    proportion: f64,
-    skip_preferred: bool,
-    lookback: Duration,
-    cfg: ProxyConfig,
-}
-
-#[tonic::async_trait]
-impl Http for QueryTeeHttpGrpc {
-    async fn handle(
-        &self,
-        request: TonicRequest<HttpRequest>,
-    ) -> Result<TonicResponse<HttpResponse>, Status> {
-        let request = request.into_inner();
-        let builder =
-            Request::builder()
-                .method(request.method.as_str())
-                .uri(if request.url.is_empty() {
-                    "/"
-                } else {
-                    &request.url
-                });
-        let mut headers = HeaderMap::new();
-        for header in &request.headers {
-            let Ok(name) = http::HeaderName::from_bytes(header.key.as_bytes()) else {
-                continue;
-            };
-            for value in &header.values {
-                if let Ok(value) = http::HeaderValue::from_str(value) {
-                    headers.append(name.clone(), value);
-                }
-            }
-        }
-        let mut req = match builder.body(request.body.clone()) {
-            Ok(req) => req,
-            Err(e) => {
-                return Ok(TonicResponse::new(HttpResponse {
-                    code: 500,
-                    headers: Vec::new(),
-                    body: Bytes::from(format!("{e}\n")),
-                }))
-            }
+        use tokio::signal::unix::{signal, SignalKind};
+        let (Ok(mut term), Ok(mut int)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::interrupt()),
+        ) else {
+            std::future::pending::<()>().await;
+            return;
         };
-        *req.headers_mut() = headers;
-        let url_path = req.uri().path().to_string();
-        let mut route = self
-            .routes
-            .iter()
-            .find(|r| {
-                route_matches(&r.path, &url_path)
-                    && r.methods.iter().any(|m| m == req.method().as_str())
-            })
-            .cloned();
-        if route.is_none() && self.cfg.pass_through_non_registered_routes {
-            route = Some(Route {
-                path: url_path.clone(),
-                route_name: String::new(),
-                methods: vec![req.method().as_str().to_string()],
-                response_comparator: None,
-                request_transformers: Vec::new(),
-            });
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = int.recv() => {}
         }
-        let Some(route) = route else {
-            return Ok(TonicResponse::new(HttpResponse {
-                code: 404,
-                headers: vec![grpc_header("content-type", "text/plain")],
-                body: Bytes::from("404 page not found\n"),
-            }));
-        };
-        let comparator = if self.compare_responses {
-            let opts = crate::comparator::SampleComparisonOptions {
-                tolerance: self.cfg.value_comparison_tolerance,
-                use_relative_error: self.cfg.use_relative_error,
-                skip_recent_samples: self.cfg.skip_recent_samples.as_std().unwrap_or_default(),
-                skip_samples_before: self
-                    .cfg
-                    .skip_samples_before
-                    .0
-                    .map(|t| crate::comparator::ModelTime(t.timestamp_millis()))
-                    .unwrap_or_default(),
-                require_exact_error_match: self.cfg.require_exact_error_match,
-            };
-            Some(Arc::new(SamplesComparator::new(opts))
-                as Arc<dyn crate::config::ResponsesComparator>)
-        } else {
-            None
-        };
-        let endpoint = ProxyEndpoint::new(
-            self.backends.clone(),
-            route,
-            self.metrics.clone(),
-            self.logger.clone(),
-            comparator,
-            self.slow_threshold,
-            self.proportion,
-            self.skip_preferred,
-            Arc::new(CodecQueryDecoder {
-                lookback_delta: self.lookback,
-                ..CodecQueryDecoder::default()
-            }),
-        );
-        let response = endpoint.serve(req).await;
-        let headers = response
-            .headers
-            .iter()
-            .map(|(name, value)| HttpGrpcHeader {
-                key: name.as_str().to_string(),
-                values: vec![value.to_str().unwrap_or("").to_string()],
-            })
-            .collect();
-        Ok(TonicResponse::new(HttpResponse {
-            code: i32::from(response.status.as_u16()),
-            headers,
-            body: response.body,
-        }))
-    }
-}
-
-fn route_matches(pattern: &str, path: &str) -> bool {
-    let pattern_parts: Vec<&str> = pattern.trim_matches('/').split('/').collect();
-    let path_parts: Vec<&str> = path.trim_matches('/').split('/').collect();
-    if pattern_parts.len() != path_parts.len() {
-        return false;
-    }
-    pattern_parts
-        .iter()
-        .zip(path_parts.iter())
-        .all(|(p, actual)| p.starts_with('{') || p == actual)
-}
-
-fn grpc_header(key: &str, value: &str) -> HttpGrpcHeader {
-    HttpGrpcHeader {
-        key: key.to_string(),
-        values: vec![value.to_string()],
     }
 }
 

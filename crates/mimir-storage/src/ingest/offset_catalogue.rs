@@ -273,7 +273,12 @@ impl OffsetCatalogue {
         write_offset_catalogue_to_file(&self.dir, &data)?;
 
         self.metrics.syncs.inc();
-        self.metrics.last_sync_time.set(now_secs as f64);
+        self.metrics.last_sync_time.set(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs_f64(),
+        );
         for (cluster_id, wm) in &offsets {
             self.metrics
                 .last_synced_offset
@@ -325,7 +330,9 @@ pub fn write_offset_catalogue_to_file(
     data: &OffsetCatalogueData,
 ) -> Result<(), OffsetCatalogueError> {
     let file_path = dir.as_ref().join(OFFSET_CATALOGUE_FILENAME);
-    let mut encoded = serde_json::to_vec_pretty(data)?;
+    let mut encoded = Vec::new();
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(b"\t");
+    data.serialize(&mut serde_json::Serializer::with_formatter(&mut encoded, formatter))?;
     encoded.push(b'\n');
     atomic_write_file(&file_path, &encoded)?;
     Ok(())
@@ -337,6 +344,21 @@ mod tests {
 
     fn create_dummy_block_dir(dir: &Path, id: Ulid) {
         fs::create_dir_all(dir.join(id.to_string())).unwrap();
+    }
+
+    #[test]
+    fn catalogue_uses_go_encoder_indent_and_trailing_newline() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = OffsetCatalogueData {
+            version: OFFSET_CATALOGUE_VERSION,
+            updated_at: 42,
+            data: BTreeMap::new(),
+        };
+        write_offset_catalogue_to_file(dir.path(), &data).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(OFFSET_CATALOGUE_FILENAME)).unwrap(),
+            "{\n\t\"version\": 2,\n\t\"updated_at\": 42,\n\t\"data\": {}\n}\n"
+        );
     }
 
     #[test]

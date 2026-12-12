@@ -427,7 +427,7 @@ fn create_client_with_multi_provider(
     multi_config_provider: Option<multi::MultiConfigProvider>,
 ) -> Result<Arc<dyn KvClient>, KvError> {
     let base: Arc<dyn KvClient> = match backend {
-        "inmemory" => Arc::new(inmemory::InMemoryKv::shared_with_codec(codec)),
+        "inmemory" => Arc::new(inmemory::InMemoryKv::shared_with_registerer(codec, reg)?),
         "consul" => Arc::new(consul::ConsulKv::with_registerer(
             cfg.consul.clone(),
             codec,

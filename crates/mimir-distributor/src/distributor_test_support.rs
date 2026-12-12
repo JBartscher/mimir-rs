@@ -97,10 +97,10 @@ impl PartitionWriter for MockPartitionWriter {
             if let Some(err) = error {
                 Err(err)
             } else if oversized {
-                Err(Arc::new(crate::errors::wrap_partitions_push_error(
-                    mimir_storage::ingest::WriterError::WriteRequestDataItemTooLarge,
-                    true,
-                )) as BoxDynError)
+                Err(
+                    Arc::new(mimir_storage::ingest::WriterError::WriteRequestDataItemTooLarge)
+                        as BoxDynError,
+                )
             } else if fail {
                 Err(
                     Arc::new(MockIngesterError("partition write failed".to_string()))

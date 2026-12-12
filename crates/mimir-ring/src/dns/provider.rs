@@ -145,14 +145,10 @@ impl Provider {
     ) -> Result<Self, DnsError> {
         let backend: Arc<dyn IpLookupResolver> = match resolver_type.as_str() {
             "golang" => Arc::new(godns::Resolver::new()),
-            "miekgdns" => {
-                let r = Arc::new(miekgdns::Resolver::new(
-                    miekgdns::DEFAULT_RESOLV_CONF_PATH,
-                    max_idle_connections as usize,
-                ));
-                r.start_reload_loop(miekgdns::DEFAULT_RESOLV_CONF_RELOAD);
-                r
-            }
+            "miekgdns" => Arc::new(miekgdns::Resolver::new(
+                miekgdns::DEFAULT_RESOLV_CONF_PATH,
+                max_idle_connections as usize,
+            )),
             other => {
                 tracing::warn!(r#type = %other, "no such resolver type, defaulting to golang");
                 Arc::new(godns::Resolver::new())

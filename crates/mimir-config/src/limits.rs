@@ -1666,16 +1666,22 @@ impl<'de> serde::Deserialize<'de> for NotificationRateLimitMap {
 }
 
 impl LimitsConfig {
-    /// Canonicalizes non-regex `blocked_queries` patterns via PromQL selector normalization
+    /// Canonicalizes non-regex `blocked_queries` patterns with the Mimir PromQL AST printer
     /// (`pkg/util/validation/limits.go:canonicalizeQueries`).
     pub fn canonicalize_queries(&mut self) {
+        use mimir_promql::parse::{new_parser, Options, Parser};
+        use mimir_promql::promqlext::{extend_promql, new_promql_parser_options};
+        if self.blocked_queries.is_empty() {
+            return;
+        }
+        let parser = new_parser(Options {
+            functions: Some(extend_promql()),
+            ..new_promql_parser_options()
+        });
         for q in &mut self.blocked_queries {
-            if q.regex {
-                continue;
-            }
-            if let Some(canon) = canonicalize_promql_expr(&q.pattern) {
-                if canon != q.pattern {
-                    q.pattern = canon;
+            if !q.regex {
+                if let (Some(expr), Ok(())) = parser.parse_expr(&q.pattern) {
+                    q.pattern = expr.to_string();
                 }
             }
         }
@@ -2249,201 +2255,6 @@ pub fn max_duration_per_tenant<S: AsRef<str>>(
         }
     }
     ModelDuration(result)
-}
-
-// ---------------------------------------------------------------------------------------------
-// PromQL vector-selector canonicalizer for BlockedQuery (Go: promqlext + VectorSelector.String)
-// ---------------------------------------------------------------------------------------------
-
-fn canonicalize_promql_expr(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let bytes = trimmed.as_bytes();
-    let mut i = 0usize;
-    let mut paren_depth = 0i32;
-    let mut brace_depth = 0i32;
-    let mut bracket_depth = 0i32;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' | b'\'' | b'`' => {
-                let q = bytes[i];
-                i += 1;
-                let mut closed = false;
-                while i < bytes.len() {
-                    if q != b'`' && bytes[i] == b'\\' {
-                        i += 2;
-                        continue;
-                    }
-                    if bytes[i] == q {
-                        i += 1;
-                        closed = true;
-                        break;
-                    }
-                    i += 1;
-                }
-                if !closed {
-                    return None;
-                }
-                continue;
-            }
-            b'(' => paren_depth += 1,
-            b')' => {
-                paren_depth -= 1;
-                if paren_depth < 0 {
-                    return None;
-                }
-            }
-            b'{' => brace_depth += 1,
-            b'}' => {
-                brace_depth -= 1;
-                if brace_depth < 0 {
-                    return None;
-                }
-            }
-            b'[' => bracket_depth += 1,
-            b']' => {
-                bracket_depth -= 1;
-                if bracket_depth < 0 {
-                    return None;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    if paren_depth != 0 || brace_depth != 0 || bracket_depth != 0 {
-        return None;
-    }
-
-    let mut out = String::with_capacity(trimmed.len());
-    let mut pos = 0usize;
-    while pos < trimmed.len() {
-        let rest = &trimmed[pos..];
-        let ch = rest.chars().next()?;
-        if matches!(ch, '"' | '\'' | '`') {
-            let end = scan_quoted_literal(rest)?;
-            out.push_str(&rest[..end]);
-            pos += end;
-            continue;
-        }
-        if ch == '{' {
-            let close_rel = find_matching_brace(rest)?;
-            let inner = &rest[1..close_rel];
-            let canon_inner = canonicalize_label_matchers(inner)?;
-            out.push('{');
-            out.push_str(&canon_inner);
-            out.push('}');
-            pos += close_rel + 1;
-            continue;
-        }
-        out.push(ch);
-        pos += ch.len_utf8();
-    }
-    Some(out)
-}
-
-fn scan_quoted_literal(s: &str) -> Option<usize> {
-    let bytes = s.as_bytes();
-    let q = *bytes.first()?;
-    let mut i = 1usize;
-    while i < bytes.len() {
-        if q != b'`' && bytes[i] == b'\\' {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == q {
-            return Some(i + 1);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn find_matching_brace(s: &str) -> Option<usize> {
-    let mut i = 1usize;
-    let bytes = s.as_bytes();
-    while i < bytes.len() {
-        if matches!(bytes[i], b'"' | b'\'' | b'`') {
-            let len = scan_quoted_literal(&s[i..])?;
-            i += len;
-            continue;
-        }
-        if bytes[i] == b'}' {
-            return Some(i);
-        }
-        if bytes[i] == b'{' {
-            return None;
-        }
-        i += 1;
-    }
-    None
-}
-
-fn canonicalize_label_matchers(inner: &str) -> Option<String> {
-    let mut matchers = Vec::new();
-    let mut i = 0usize;
-    let bytes = inner.as_bytes();
-    loop {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let name_start = i;
-        if matches!(bytes[i], b'"' | b'\'' | b'`') {
-            let len = scan_quoted_literal(&inner[i..])?;
-            i += len;
-        } else {
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b':')
-            {
-                i += 1;
-            }
-        }
-        let name = inner[name_start..i].trim();
-        if name.is_empty() {
-            return None;
-        }
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let op = if inner[i..].starts_with("=~") {
-            i += 2;
-            "=~"
-        } else if inner[i..].starts_with("!~") {
-            i += 2;
-            "!~"
-        } else if inner[i..].starts_with("!=") {
-            i += 2;
-            "!="
-        } else if inner[i..].starts_with('=') {
-            i += 1;
-            "="
-        } else {
-            return None;
-        };
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || !matches!(bytes[i], b'"' | b'\'' | b'`') {
-            return None;
-        }
-        let val_len = scan_quoted_literal(&inner[i..])?;
-        let val = &inner[i..i + val_len];
-        i += val_len;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i < bytes.len() && bytes[i] != b',' {
-            return None;
-        }
-        matchers.push(format!("{name}{op}{val}"));
-    }
-    matchers.sort();
-    Some(matchers.join(","))
 }
 
 fn deserialize_metric_relabel_configs<'de, D>(

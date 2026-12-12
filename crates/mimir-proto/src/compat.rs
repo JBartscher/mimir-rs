@@ -915,13 +915,16 @@ fn get_bound_exponential(idx: i32, schema: i32) -> f64 {
     }
 
     let frac_idx = (idx & ((1 << schema) - 1)) as usize;
+    // Prometheus uses the lower adjacent float, not FRAC_1_SQRT_2.
+    #[allow(clippy::approx_constant)]
+    let sqrt_half = 0.7071067811865475;
     let frac = match schema {
         0 => 0.5_f64,
-        1 => [0.5_f64, std::f64::consts::FRAC_1_SQRT_2][frac_idx],
+        1 => [0.5_f64, sqrt_half][frac_idx],
         2 => [
             0.5_f64,
             0.5946035575013605,
-            std::f64::consts::FRAC_1_SQRT_2,
+            sqrt_half,
             0.8408964152537144,
         ][frac_idx],
         _ => {
@@ -1014,7 +1017,10 @@ pub fn from_float_histogram_to_prom_histogram(h: &PromFloatHistogram) -> PromSam
     neg.reverse(); // negative buckets iterate from lowest (-inf) towards 0
 
     let mut buckets = Vec::with_capacity(neg.len() + 1 + h.positive_buckets.len());
-    for b in neg {
+    for mut b in neg {
+        if b.upper < 0.0 && b.upper > -h.zero_threshold {
+            b.upper = -h.zero_threshold;
+        }
         if b.count != 0.0 {
             buckets.push(b);
         }
@@ -1036,7 +1042,10 @@ pub fn from_float_histogram_to_prom_histogram(h: &PromFloatHistogram) -> PromSam
         true,
         &h.custom_values,
     );
-    for b in pos {
+    for mut b in pos {
+        if b.lower > 0.0 && b.lower < h.zero_threshold {
+            b.lower = h.zero_threshold;
+        }
         if b.count != 0.0 {
             buckets.push(b);
         }
@@ -1170,21 +1179,30 @@ pub fn marshal_sample_histogram_pair_json(
     ))
 }
 
+fn parse_model_time(token: &str) -> Result<i64, String> {
+    let (base, fraction) = token.split_once('.').unwrap_or((token, ""));
+    let seconds = base.parse::<i64>().map_err(|e| e.to_string())?;
+    let mut ms = 0;
+    for (digit, place) in fraction.bytes().zip([100, 10, 1]) {
+        if !digit.is_ascii_digit() {
+            return Err("invalid timestamp fraction".to_string());
+        }
+        ms += i64::from(digit - b'0') * place;
+    }
+    if base.starts_with('-') {
+        ms = -ms;
+    }
+    Ok(seconds.wrapping_mul(1000).wrapping_add(ms))
+}
+
 /// Ported from `SampleHistogramPair.UnmarshalJSON` in `pkg/mimirpb/compat.go`.
 pub fn unmarshal_sample_histogram_pair_json(
     data: &[u8],
 ) -> Result<cortexpb::SampleHistogramPair, String> {
-    let val: serde_json::Value = serde_json::from_slice(data).map_err(|e| e.to_string())?;
-    let arr = val
-        .as_array()
-        .ok_or_else(|| "expected JSON array".to_string())?;
-    if arr.len() != 2 {
-        return Err("expected 2-element array".to_string());
-    }
-    let t_sec = arr[0]
-        .as_f64()
-        .ok_or_else(|| "expected timestamp number".to_string())?;
-    let obj = arr[1]
+    let (raw_time, histogram): (&serde_json::value::RawValue, serde_json::Value) =
+        serde_json::from_slice(data).map_err(|e| e.to_string())?;
+    let timestamp = parse_model_time(raw_time.get())?;
+    let obj = histogram
         .as_object()
         .ok_or_else(|| "expected histogram object".to_string())?;
     let count = parse_prom_float(
@@ -1197,10 +1215,11 @@ pub fn unmarshal_sample_histogram_pair_json(
             .and_then(|v| v.as_str())
             .ok_or_else(|| "missing sum".to_string())?,
     )?;
-    let buckets_arr = obj
-        .get("buckets")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| "missing buckets".to_string())?;
+    let buckets_arr = match obj.get("buckets") {
+        None | Some(serde_json::Value::Null) => &[][..],
+        Some(serde_json::Value::Array(values)) => values.as_slice(),
+        _ => return Err("expected buckets array".to_string()),
+    };
     let mut buckets = Vec::with_capacity(buckets_arr.len());
     for b in buckets_arr {
         let ba = b
@@ -1232,7 +1251,7 @@ pub fn unmarshal_sample_histogram_pair_json(
         });
     }
     Ok(cortexpb::SampleHistogramPair {
-        timestamp: (t_sec * 1000.0) as i64,
+        timestamp,
         histogram: Some(cortexpb::SampleHistogram {
             count,
             sum,

@@ -159,7 +159,9 @@ pub fn status_with_http_response(
         details: vec![any],
     };
     let tonic_code = http_code_to_grpc_code(resp.code);
-    tonic::Status::with_details(tonic_code, message, rpc_status.encode_to_vec().into())
+    let mut status = tonic::Status::with_details(tonic_code, message, rpc_status.encode_to_vec().into());
+    status.set_source(std::sync::Arc::new(crate::grpcutil::RawRpcStatusError { status: rpc_status }));
+    status
 }
 
 /// Extract `httpgrpcpb::HttpResponse` from a `tonic::Status` (matching `dskit/httpgrpc.HTTPResponseFromError`).

@@ -12,6 +12,7 @@ use mimir_config::{ConfigError, FlagSet, FlagTime, GoDuration, ServerConfig};
 use prometheus::{CounterVec, HistogramOpts, HistogramVec, Opts, Registry};
 use serde::{Deserialize, Serialize};
 
+pub const GO_ZERO_TIME_UNIX_MILLI: i64 = -62_135_596_800_000;
 pub const QUERYTEE_METRICS_NAMESPACE: &str = "cortex_querytee";
 pub const DEFAULT_REQUEST_PROPORTION: f64 = 1.0;
 pub const DEFAULT_MIN_DATA_QUERIED_AGE: Duration = Duration::ZERO;
@@ -291,6 +292,20 @@ impl ProxyConfig {
             .register_flags_into(f, |t| &t.server.server, |t| &mut t.server.server);
     }
 
+    pub fn sample_comparison_options(&self) -> crate::comparator::SampleComparisonOptions {
+        crate::comparator::SampleComparisonOptions {
+            tolerance: self.value_comparison_tolerance,
+            use_relative_error: self.use_relative_error,
+            skip_recent_samples: self.skip_recent_samples.as_std().unwrap_or_default(),
+            skip_samples_before: crate::comparator::ModelTime(
+                self.skip_samples_before
+                    .0
+                    .map_or(GO_ZERO_TIME_UNIX_MILLI, |t| t.timestamp_millis()),
+            ),
+            require_exact_error_match: self.require_exact_error_match,
+        }
+    }
+
     pub fn normalized_server(&self) -> QueryTeeServerConfig {
         let mut server = self.server.clone();
         if !self.deprecated_server_http_service_address.is_empty() {
@@ -464,17 +479,7 @@ pub struct Route {
 
 pub fn mimir_read_routes(cfg: &ProxyConfig) -> Vec<Route> {
     let comparator: ResponseComparatorRef = Arc::new(crate::comparator::SamplesComparator::new(
-        crate::comparator::SampleComparisonOptions {
-            tolerance: cfg.value_comparison_tolerance,
-            use_relative_error: cfg.use_relative_error,
-            skip_recent_samples: cfg.skip_recent_samples.as_std().unwrap_or_default(),
-            skip_samples_before: cfg
-                .skip_samples_before
-                .0
-                .map(|t| crate::comparator::ModelTime(t.timestamp_millis()))
-                .unwrap_or_default(),
-            require_exact_error_match: cfg.require_exact_error_match,
-        },
+        cfg.sample_comparison_options(),
     ));
 
     let mut instant_transformers = Vec::new();

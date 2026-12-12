@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 mimir-common = { path = "../mimir-common" }
 mimir-config = { path = "../mimir-config" }
+mimir-promql = { path = "../mimir-promql" }
 mimir-proto = { path = "../mimir-proto" }
 axum = { workspace = true }
 bytes = { workspace = true }
@@ -18,7 +19,7 @@ chrono = { workspace = true }
 http = "1"
 http-body-util = "0.1"
 hyper = { workspace = true }
-hyper-util = { version = "0.1", features = ["server", "server-auto", "service", "http1", "http2", "tokio"] }
+hyper-util = { version = "0.1", features = ["server", "server-auto", "server-graceful", "service", "http1", "http2", "tokio"] }
 prometheus = { workspace = true }
 rand = { workspace = true }
 regex = { workspace = true }

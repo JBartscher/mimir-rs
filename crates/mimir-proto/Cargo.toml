@@ -7,13 +7,14 @@ license.workspace = true
 [dependencies]
 bytes = { workspace = true }
 crc32c = { workspace = true }
+http-body-util = "0.1"
 parking_lot = { workspace = true }
 prometheus = { workspace = true }
 prost = { workspace = true }
 prost-types = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 snap = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }

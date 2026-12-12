@@ -602,6 +602,95 @@ pub fn parse_matchers(input: &str) -> Result<Vec<LabelMatcher>, String> {
     Ok(out)
 }
 
+/// Go `pkg/labels.ParseMatcher` (the classic matcher parser).
+pub fn parse_matcher_classic(s: &str) -> Result<LabelMatcher, String> {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r"^[\t\n\f\r ]*([a-zA-Z_:][a-zA-Z0-9_:]*)[\t\n\f\r ]*(=~|=|!=|!~)[\t\n\f\r ]*((?s).*?)[\t\n\f\r ]*$",
+        )
+        .unwrap_or_else(|_| unreachable!())
+    });
+    let caps = re
+        .captures(s)
+        .ok_or_else(|| format!("bad matcher format: {s}"))?;
+    let raw_full = &caps[3];
+    let (mut raw, mut expect_trailing_quote) = (raw_full, false);
+    if let Some(after) = raw_full.strip_prefix('"') {
+        raw = after;
+        expect_trailing_quote = true;
+    }
+    let mut value = String::new();
+    let mut escaped = false;
+    for (i, r) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            match r {
+                'n' => value.push('\n'),
+                '"' | '\\' => value.push(r),
+                _ => {
+                    value.push('\\');
+                    value.push(r);
+                }
+            }
+            continue;
+        }
+        match r {
+            '\\' => {
+                if i < raw.len() - 1 {
+                    escaped = true;
+                    continue;
+                }
+                value.push('\\');
+            }
+            '"' => {
+                if !expect_trailing_quote || i < raw.len() - 1 {
+                    return Err(format!(
+                        "matcher value contains unescaped double quote: {raw_full}"
+                    ));
+                }
+                expect_trailing_quote = false;
+            }
+            _ => value.push(r),
+        }
+    }
+    if expect_trailing_quote {
+        return Err(format!(
+            "matcher value contains unescaped double quote: {raw_full}"
+        ));
+    }
+    let op = match &caps[2] {
+        "=~" => MatchType::Regex,
+        "!=" => MatchType::NotEqual,
+        "!~" => MatchType::NotRegex,
+        _ => MatchType::Equal,
+    };
+    LabelMatcher::new(op, &caps[1], &value)
+}
+
+/// Go `compat.Matcher` in the default (fallback) mode: the UTF-8 parser,
+/// falling back to the classic parser when only it accepts the input or the
+/// two disagree.
+pub fn parse_matcher_fallback(input: &str) -> Result<LabelMatcher, String> {
+    if input.starts_with('{') || input.ends_with('}') {
+        return Err(format!("unexpected open or close brace: {input}"));
+    }
+    let utf8 = parse_matchers(input).and_then(|mut ms| {
+        if ms.len() == 1 {
+            Ok(ms.remove(0))
+        } else {
+            Err(format!("expected exactly one matcher: {input}"))
+        }
+    });
+    let classic = parse_matcher_classic(input);
+    match (utf8, classic) {
+        (Err(_), Err(e)) => Err(e),
+        (Err(_), Ok(c)) => Ok(c),
+        (Ok(n), Ok(c)) if n != c => Ok(c),
+        (Ok(n), _) => Ok(n),
+    }
+}
+
 /// Regular expression with the value anchored as Alertmanager does for match_re.
 #[derive(Debug, Clone)]
 pub struct Regexp {

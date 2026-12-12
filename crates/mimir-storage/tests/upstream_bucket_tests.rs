@@ -554,7 +554,7 @@ async fn test_retry_always_bucket_upload() {
                             buf.extend_from_slice(&tmp[..n]);
                         }
                         log_c.lock().unwrap().push(CapturedReq {
-                            method,
+                            method: method.clone(),
                             target,
                             headers,
                         });
@@ -563,6 +563,9 @@ async fn test_retry_always_bucket_upload() {
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
                             body.len()
                         );
+                        let resp = if method == "HEAD" {
+                            "HTTP/1.1 200 OK\r\nx-goog-generation: 1234\r\nContent-Length: 4\r\n\r\n".to_string()
+                        } else { resp };
                         if sock.write_all(resp.as_bytes()).await.is_err() {
                             return;
                         }
@@ -600,13 +603,13 @@ async fn test_retry_always_bucket_upload() {
         .await
         .unwrap();
 
+        let version = bkt.attributes("obj").await.unwrap().version.unwrap();
+        assert_eq!(version, ObjectVersion::Generation("1234".into()));
         bkt.upload_with_options(
             "obj",
             Bytes::from_static(b"data"),
             ObjectUploadOptions {
-                condition: Some(UploadCondition::IfMatch(ObjectVersion::Generation(
-                    "1234".into(),
-                ))),
+                condition: Some(UploadCondition::IfMatch(version)),
                 ..Default::default()
             },
         )
@@ -627,7 +630,8 @@ async fn test_retry_always_bucket_upload() {
         .unwrap();
 
         let reqs = log.lock().unwrap().clone();
-        assert_eq!(reqs.len(), 3);
+        assert_eq!(reqs.len(), 4);
+        assert_eq!(reqs[1].method, "HEAD");
         assert_eq!(reqs[0].method, "PUT");
         assert_eq!(reqs[0].target, "/buck/obj");
         assert_eq!(
@@ -635,11 +639,11 @@ async fn test_retry_always_bucket_upload() {
             Some("0")
         );
         assert_eq!(
-            reqs[1].headers.get("x-goog-if-generation-match").map(String::as_str),
+            reqs[2].headers.get("x-goog-if-generation-match").map(String::as_str),
             Some("1234")
         );
         assert_eq!(
-            reqs[2]
+            reqs[3]
                 .headers
                 .get("x-goog-if-generation-not-match")
                 .map(String::as_str),

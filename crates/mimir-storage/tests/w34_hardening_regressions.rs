@@ -778,6 +778,8 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
     };
     let bkt = BucketClient::new_client(&cfg, "ingester", None).unwrap();
 
+    let attrs = bkt.attributes("exists.bin").await.unwrap();
+    assert_eq!(attrs.version, Some(ObjectVersion::ETag(b"e1".to_vec())));
     let empty = bkt.get_range("exists.bin", 0, 0).await.unwrap();
     assert!(empty.is_empty());
     let missing = bkt.get_range("missing.bin", 0, 0).await.unwrap_err();
@@ -799,15 +801,27 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
         ObjectUploadOptions {
             content_type: None,
             condition: Some(UploadCondition::IfMatch(ObjectVersion::ETag(
-                r#""e1""#.into(),
+                "e1".into(),
             ))),
         },
     )
     .await
     .unwrap();
 
+    let tenant = bkt.for_user("t");
+    tenant.upload("k", Bytes::from_static(b"A")).await.unwrap();
+    tenant.upload("/k", Bytes::from_static(b"B")).await.unwrap();
+    let err = bkt.upload_with_options("rejected", Bytes::from_static(b"X"), ObjectUploadOptions {
+        condition: Some(UploadCondition::IfNotMatch(ObjectVersion::ETag("old".into()))),
+        ..Default::default()
+    }).await.unwrap_err();
+    assert_eq!(err.to_string(), "upload option is not supported: 3");
+
     {
         let log = requests.lock();
+        assert!(log.iter().any(|(r, _)| r.starts_with("PUT /bkt/t/k ")));
+        assert!(log.iter().any(|(r, _)| r.starts_with("PUT /bkt/t//k ")));
+        assert!(!log.iter().any(|(r, _)| r.contains("rejected")));
         assert!(log
             .iter()
             .any(|(r, _)| r.starts_with("HEAD /bkt/exists.bin")));
@@ -983,7 +997,10 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
                     }
                 }
                 let head = String::from_utf8_lossy(&buf);
-                let resp = if head.contains("restype=container") {
+                let resp = if head.starts_with("PUT ") && head.contains("/cas ") {
+                    assert!(head.to_ascii_lowercase().contains("\r\nif-none-match: \"old\"\r\n"));
+                    "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else if head.contains("restype=container") {
                     "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 } else {
                     cnt.fetch_add(1, Ordering::SeqCst);
@@ -1014,6 +1031,10 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
             .await
             .unwrap()
             .unwrap();
+    az_bkt.upload_with_options("cas", Bytes::from_static(b"new"), ObjectUploadOptions {
+        condition: Some(UploadCondition::IfNotMatch(ObjectVersion::ETag(r#""old""#.into()))),
+        ..Default::default()
+    }).await.unwrap();
     let az_res = az_bkt
         .upload_with_options(
             "k",

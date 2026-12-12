@@ -44,6 +44,7 @@ pub mod rulerpb;
 pub mod rulespb;
 pub mod s2;
 pub mod schedulerpb;
+mod scheduler_transport;
 pub mod sharding;
 pub mod snappy;
 pub mod split;

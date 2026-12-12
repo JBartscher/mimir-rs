@@ -48,7 +48,7 @@ pub enum LifecyclerError {
     InvalidConfig(String),
     #[error("KV error: {0}")]
     Kv(#[from] KvError),
-    #[error("state transition disallowed: {from:?} -> {to:?}")]
+    #[error("changing instance state from {} -> {} is disallowed", .from.as_str_name(), .to.as_str_name())]
     DisallowedTransition {
         from: InstanceState,
         to: InstanceState,
@@ -2410,6 +2410,15 @@ async fn _unused_oneshot_helper(_tx: oneshot::Sender<()>) {}
 mod tests {
     use super::*;
     use crate::kv::inmemory::InMemoryKv;
+
+    #[test]
+    fn disallowed_transition_names_match_protobuf_states() {
+        let error = LifecyclerError::DisallowedTransition {
+            from: InstanceState::Active,
+            to: InstanceState::Joining,
+        };
+        assert_eq!(error.to_string(), "changing instance state from ACTIVE -> JOINING is disallowed");
+    }
 
     fn lifecycler_addr(cfg: &RingConfig, listen_port: u16) -> Result<String, LifecyclerError> {
         let lc_cfg = LifecyclerConfig::from_ring_config(cfg, listen_port)?;

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use http::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use http::{Request as HttpRequest, Response, StatusCode};
 use mimir_common::errors::{DoNotLogError, ErrorWithStatus};
-use mimir_common::logging::{go_format_float_v, LogLevel, LogValue, Logger};
+use mimir_common::logging::{LogLevel, LogValue, Logger};
 use mimir_common::native_histogram::{HistogramOpts, HistogramVec};
 use mimir_config::{LimitsConfig, Overrides};
 use mimir_proto::cortexpb::WriteRequest;
@@ -378,7 +378,6 @@ pub fn is_remote_write_2(headers: &HeaderMap) -> Result<bool, String> {
         return Ok(false);
     }
     for parameter in parts {
-        let parameter = parameter.trim();
         let pair: Vec<&str> = parameter.split('=').collect();
         if pair.len() != 2 {
             return Err(format!(
@@ -426,9 +425,8 @@ pub fn calculate_retry_after(
 
 pub fn add_success_headers(headers: &mut HeaderMap, delay: Option<Duration>) {
     if let Some(delay) = delay {
-        let ms = delay.as_secs_f64() * 1000.0;
-        let rendered = go_format_float_v(ms);
-        if let Ok(value) = HeaderValue::from_str(&format!("artificial_delay;dur={rendered}")) {
+        let ms = delay.as_nanos() as f64 / 1_000_000.0;
+        if let Ok(value) = HeaderValue::from_str(&format!("artificial_delay;dur={ms}")) {
             headers.append(HeaderName::from_static("server-timing"), value);
         }
     }
@@ -645,10 +643,49 @@ fn tenant_id(headers: &HeaderMap) -> Option<String> {
     mimir_common::tenant::extract_org_id_from_http_headers(headers).ok()
 }
 
+/// Go `util.decompressSnappyFromBuffer`, with `golang/snappy` error texts.
+pub fn decompress_snappy_from_buffer(body: &[u8], max_size: usize) -> Result<Vec<u8>, PushError> {
+    let decoded_len = go_snappy_decoded_len(body).ok_or_else(|| {
+        Box::new(crate::errors::MessageError(format!(
+            "getting snappy decoded length: {GO_SNAPPY_ERR_CORRUPT}"
+        ))) as PushError
+    })?;
+    if decoded_len > max_size {
+        return Err(Box::new(DistributorMaxWriteMessageSizeError {
+            compressed: 0,
+            actual: decoded_len,
+            limit: max_size,
+        }));
+    }
+    snap::raw::Decoder::new().decompress_vec(body).map_err(|_| {
+        Box::new(crate::errors::MessageError(format!(
+            "decompress snappy: {GO_SNAPPY_ERR_CORRUPT}"
+        ))) as PushError
+    })
+}
+
+const GO_SNAPPY_ERR_CORRUPT: &str = "snappy: corrupt input";
+
+/// `snappy.DecodedLen`: `binary.Uvarint` must consume at least one byte and
+/// the length must fit in 32 bits (an empty body is corrupt input).
+fn go_snappy_decoded_len(body: &[u8]) -> Option<usize> {
+    let mut value: u64 = 0;
+    for (i, &byte) in body.iter().enumerate().take(10) {
+        if byte < 0x80 {
+            if i == 9 && byte > 1 {
+                return None;
+            }
+            value |= u64::from(byte) << (7 * i);
+            return (value <= 0xffff_ffff).then_some(value as usize);
+        }
+        value |= u64::from(byte & 0x7f) << (7 * i);
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn parse_request(
     body: &[u8],
-    content_encoding_snappy: bool,
     max_size: usize,
     content_length: i64,
     is_rw2: bool,
@@ -657,44 +694,6 @@ fn parse_request(
     allow_skip_count: bool,
     headers: &HeaderMap,
 ) -> Result<(WriteRequest, usize), PushError> {
-    let uncompressed_size = if content_encoding_snappy {
-        let decoded_len = snap::raw::decompress_len(body).map_err(|e| {
-            Box::new(crate::errors::MessageError(format!(
-                "getting snappy decoded length: {e}"
-            ))) as PushError
-        })?;
-        if decoded_len > max_size {
-            return Err(Box::new(DistributorMaxWriteMessageSizeError {
-                compressed: 0,
-                actual: decoded_len,
-                limit: max_size,
-            }));
-        }
-        let decoded = snap::raw::Decoder::new()
-            .decompress_vec(body)
-            .map_err(|e| {
-                Box::new(crate::errors::MessageError(format!(
-                    "decompress snappy: {e}"
-                ))) as PushError
-            })?;
-        if decoded.len() > max_size {
-            return Err(Box::new(DistributorMaxWriteMessageSizeError {
-                compressed: 0,
-                actual: decoded.len(),
-                limit: max_size,
-            }));
-        }
-        decoded
-    } else {
-        if body.len() > max_size {
-            return Err(Box::new(DistributorMaxWriteMessageSizeError {
-                compressed: 0,
-                actual: body.len(),
-                limit: max_size,
-            }));
-        }
-        body.to_vec()
-    };
     if content_length > 0 && content_length as usize > max_size {
         return Err(Box::new(DistributorMaxWriteMessageSizeError {
             compressed: content_length as usize,
@@ -702,6 +701,8 @@ fn parse_request(
             limit: max_size,
         }));
     }
+    let truncated = &body[..body.len().min(max_size.saturating_add(1))];
+    let uncompressed_size = decompress_snappy_from_buffer(truncated, max_size)?;
 
     let mut req = PreallocWriteRequest {
         unmarshal_from_rw2: is_rw2,
@@ -745,9 +746,6 @@ pub fn handle_http_push(
         .as_deref()
         .map(|t| cfg.limits.max_global_exemplars_per_user(t) == 0)
         .unwrap_or(false);
-    let content_encoding_snappy = header_str(headers, "content-encoding")
-        .map(|v| v.eq_ignore_ascii_case("snappy"))
-        .unwrap_or(true);
     let allow_name = cfg.allow_skip_label_name_validation;
     let allow_count = cfg.allow_skip_label_count_validation;
     let max_size = cfg.max_recv_msg_size;
@@ -760,7 +758,6 @@ pub fn handle_http_push(
     let supplier: crate::request::SupplierFunc = Box::new(move || {
         let result = parse_request(
             &body,
-            content_encoding_snappy,
             max_size,
             content_length,
             is_rw2,
@@ -848,15 +845,8 @@ pub fn handle_http_push(
                 ),
                 None => (to_http_status(err.as_ref()), err.to_string()),
             };
+            let retry_attempt = header_str(headers, "retry-attempt");
             if code != 202 {
-                let retry_attempt = header_str(headers, "retry-attempt");
-                add_error_headers(
-                    response.headers_mut(),
-                    err.as_ref(),
-                    retry_attempt,
-                    code,
-                    &cfg.retry_cfg,
-                );
                 if let Some(logger) = logger {
                     let mut attrs = Vec::new();
                     if let Some(source_ips) = source_ips {
@@ -887,6 +877,13 @@ pub fn handle_http_push(
                     logger.log_values(LogLevel::Error, &kvs);
                 }
             }
+            add_error_headers(
+                response.headers_mut(),
+                err.as_ref(),
+                retry_attempt,
+                code,
+                &cfg.retry_cfg,
+            );
             let _ = source_ips;
             let mut error_response = go_http_error(code, &valid_utf8_message(&message));
             error_response
@@ -976,16 +973,30 @@ mod tests {
         assert!(!is_remote_write_2(&headers).unwrap_or(true));
         headers.insert(
             CONTENT_TYPE,
+            HeaderValue::from_static("application/x-protobuf;proto=io.prometheus.write.v2.Request"),
+        );
+        assert!(is_remote_write_2(&headers).unwrap_or(false));
+        // Go does not trim parameters: " proto" is not the "proto" key.
+        headers.insert(
+            CONTENT_TYPE,
             HeaderValue::from_static(
                 "application/x-protobuf; proto=io.prometheus.write.v2.Request",
             ),
         );
-        assert!(is_remote_write_2(&headers).unwrap_or(false));
+        assert_eq!(is_remote_write_2(&headers), Ok(false));
         headers.insert(
             CONTENT_TYPE,
-            HeaderValue::from_static("application/x-protobuf; proto=unknown"),
+            HeaderValue::from_static("application/x-protobuf;proto=unknown"),
         );
         assert!(is_remote_write_2(&headers).is_err());
+        headers.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/x-protobuf; foo"),
+        );
+        assert_eq!(
+            is_remote_write_2(&headers),
+            Err("as per https://www.rfc-editor.org/rfc/rfc9110#parameter expected parameters to be key-values, got  foo in application/x-protobuf; foo content-type".to_string())
+        );
     }
 
     #[test]

@@ -174,8 +174,8 @@ impl Serialize for TemplateAlert {
         st.serialize_field("status", &self.status)?;
         st.serialize_field("labels", &self.labels)?;
         st.serialize_field("annotations", &self.annotations)?;
-        st.serialize_field("startsAt", &self.starts_at.to_rfc3339())?;
-        st.serialize_field("endsAt", &self.ends_at.to_rfc3339())?;
+        st.serialize_field("startsAt", &crate::util::go_time_json(&self.starts_at))?;
+        st.serialize_field("endsAt", &crate::util::go_time_json(&self.ends_at))?;
         st.serialize_field("generatorURL", &self.generator_url)?;
         st.serialize_field("fingerprint", &self.fingerprint)?;
         st.end()
@@ -221,7 +221,13 @@ impl TemplateData {
                     labels: a.labels.clone(),
                     annotations: a.annotations.clone(),
                     starts_at: a.starts_at,
-                    ends_at: a.ends_at,
+                    // Go aggrGroup.flush clears EndsAt on every alert that
+                    // is still firing.
+                    ends_at: if resolved {
+                        a.ends_at
+                    } else {
+                        crate::util::go_zero_time()
+                    },
                     generator_url: a.generator_url.clone(),
                     fingerprint: a.fingerprint().to_string(),
                 }

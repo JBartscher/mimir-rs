@@ -193,6 +193,11 @@ pub fn duration_from_nanos(d: i64) -> prost_types::Duration {
 }
 
 pub fn duration_to_nanos(d: &prost_types::Duration) -> Option<i64> {
+    if d.nanos <= -1_000_000_000 || d.nanos >= 1_000_000_000
+        || (d.seconds > 0 && d.nanos < 0) || (d.seconds < 0 && d.nanos > 0)
+    {
+        return None;
+    }
     d.seconds
         .checked_mul(1_000_000_000)
         .and_then(|v| v.checked_add(i64::from(d.nanos)))
@@ -307,6 +312,9 @@ macro_rules! go_stdtime_message {
     (@encode $field:expr, msg, $tag:literal, $buf:expr) => {
         prost::encoding::message::encode($tag, &$field, $buf);
     };
+    (@encode $field:expr, duration, $tag:literal, $buf:expr) => {
+        prost::encoding::message::encode($tag, &$field, $buf);
+    };
     (@encode $field:expr, timestamp, $tag:literal, $buf:expr) => {
         prost::encoding::message::encode($tag, &$field, $buf);
     };
@@ -332,6 +340,13 @@ macro_rules! go_stdtime_message {
     (@merge $field:expr, msg, $wire:expr, $buf:expr, $ctx:expr) => {
         prost::encoding::message::merge($wire, &mut $field, $buf, $ctx)
     };
+    (@merge $field:expr, duration, $wire:expr, $buf:expr, $ctx:expr) => {{
+        let mut parts = prost_types::Duration::default();
+        prost::encoding::message::merge($wire, &mut parts, $buf, $ctx)?;
+        $field = $crate::well_known::GoDuration($crate::well_known::duration_to_nanos(&parts)
+            .ok_or_else(|| prost::DecodeError::new("invalid duration"))?);
+        Ok(())
+    }};
     (@merge $field:expr, timestamp, $wire:expr, $buf:expr, $ctx:expr) => {
         $crate::well_known::merge_go_stdtime($wire, &mut $field, $buf)
     };
@@ -356,6 +371,9 @@ macro_rules! go_stdtime_message {
         if $field != 0.0 { prost::encoding::double::encoded_len($tag, &$field) } else { 0 }
     };
     (@len $field:expr, msg, $tag:literal) => {
+        prost::encoding::message::encoded_len($tag, &$field)
+    };
+    (@len $field:expr, duration, $tag:literal) => {
         prost::encoding::message::encoded_len($tag, &$field)
     };
     (@len $field:expr, timestamp, $tag:literal) => {
@@ -435,6 +453,23 @@ mod tests {
 
         let alert = crate::rulerpb::AlertStateDesc::decode(&[][..]).unwrap();
         assert!(alert.active_at.is_go_zero(), "ruler stdtime stays non-nullable");
+    }
+
+    #[test]
+    fn vector_selector_validates_complete_offset() {
+        use crate::streamingpromqlpb::core::VectorSelectorDetails;
+        let mut duration = Vec::new();
+        prost::encoding::int32::encode(2, &-1, &mut duration);
+        prost::encoding::int64::encode(1, &1, &mut duration);
+        let decode = |bytes: &Vec<u8>| {
+            let mut wire = Vec::new();
+            prost::encoding::bytes::encode(3, bytes, &mut wire);
+            VectorSelectorDetails::decode(wire.as_slice())
+        };
+        assert!(decode(&duration).is_err());
+        // The final nanos field replaces the inconsistent intermediate value.
+        prost::encoding::int32::encode(2, &2, &mut duration);
+        assert_eq!(decode(&duration).unwrap().offset.0, 1_000_000_002);
     }
 
     #[test]
