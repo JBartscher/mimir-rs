@@ -175,6 +175,19 @@ mod fallback_tests {
     use crate::storegatewaypb::store_gateway_server::StoreGatewayServer;
 
     #[test]
+    fn validate_status_details_before_classifying_cancellation() {
+        let details = google_rpc::Status { code: 1, message: "embedded".into(), details: vec![] }.encode_to_vec();
+        let matched = tonic::Status::with_details(tonic::Code::Cancelled, "outer", details.clone().into());
+        assert!(is_canceled(Some(&matched)));
+        assert_eq!(error_to_status(Some(&matched)).unwrap().message, "embedded");
+        let mismatched = tonic::Status::with_details(tonic::Code::Unavailable, "outer", details.into());
+        assert!(!is_canceled(Some(&mismatched)));
+        let actual = error_to_status(Some(&mismatched)).unwrap();
+        assert_eq!(actual.code, tonic::Code::Internal as i32);
+        assert!(actual.message.contains("grpc-status-details-bin mismatch: grpc-status=Unavailable"));
+    }
+
+    #[test]
     fn unknown_methods_have_go_diagnostics() {
         fn check<S: tonic::server::NamedService>(name: &str) {
             let res = unknown_method::<S>(&format!("/{name}/Example%25")).into_http();
@@ -232,22 +245,37 @@ impl fmt::Display for RawRpcStatusError {
 
 impl StdError for RawRpcStatusError {}
 
+pub(crate) fn checked_rpc_status(code: i32, message: &str, details: &[u8]) -> google_rpc::Status {
+    if !details.is_empty() {
+        if let Ok(decoded) = google_rpc::Status::decode(details) {
+            if code == decoded.code {
+                return decoded;
+            }
+            let name = match code {
+                0 => "OK".to_string(),
+                1 => "Canceled".to_string(),
+                2..=16 => format!("{:?}", tonic::Code::from_i32(code)),
+                _ => format!("Code({code})"),
+            };
+            return google_rpc::Status {
+                code: tonic::Code::Internal as i32,
+                message: format!("grpc-status-details-bin mismatch: grpc-status={name}, grpc-message={message:?}, grpc-status-details-bin={decoded:?}"),
+                details: Vec::new(),
+            };
+        }
+    }
+    google_rpc::Status { code, message: message.to_string(), details: Vec::new() }
+}
+
 /// Extracts `google_rpc::Status` from an error chain if any error in the chain is a
 /// `tonic::Status` or `RawRpcStatusError`.
 pub fn error_to_status(err: Option<&(dyn StdError + 'static)>) -> Option<google_rpc::Status> {
     let mut cur = err;
     while let Some(e) = cur {
         if let Some(st) = e.downcast_ref::<tonic::Status>() {
-            if !st.details().is_empty() {
-                if let Ok(decoded) = google_rpc::Status::decode(st.details()) {
-                    return Some(decoded);
-                }
-            }
-            return Some(google_rpc::Status {
-                code: st.code() as i32,
-                message: st.message().to_string(),
-                details: Vec::new(),
-            });
+            let code = st.source().and_then(|e| e.downcast_ref::<RawRpcStatusError>())
+                .map_or(st.code() as i32, |raw| raw.status.code);
+            return Some(checked_rpc_status(code, st.message(), st.details()));
         }
         if let Some(raw) = e.downcast_ref::<RawRpcStatusError>() {
             return Some(raw.status.clone());
