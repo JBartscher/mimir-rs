@@ -15,7 +15,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use parking_lot::Mutex;
 
-use super::binary_writer::{build_v2_from_v1, write_index_header_file};
+use super::binary_writer::{build_v2_from_v1, write_binary};
 use super::encoding::{
     BucketDecbufFactory, BucketRead, Crc32Table, DecbufFactory, EncodingError,
     FilePoolDecbufFactory, FilePoolMetrics, IntoBucketRead,
@@ -38,6 +38,7 @@ use super::versions::{index_header_path, index_headers_on_disk, remove_index_hea
 pub const VALUE_SYMBOLS_CACHE_SIZE: usize = 1024;
 
 /// Go: StreamBinaryReaderMetrics.
+#[derive(Debug)]
 pub struct StreamBinaryReaderMetrics {
     pub file_pool: Arc<FilePoolMetrics>,
 }
@@ -225,7 +226,7 @@ impl StreamBinaryReader {
             let _ = file_pool_factory.close();
             let _ = remove_index_headers(&local_block_dir, &headers);
             let _ = fs::remove_file(&local_index_header_path);
-            write_binary_from_bucket(Arc::clone(&bkt), block_id, &local_block_dir, cfg.version)
+            write_binary(bkt.as_ref(), block_id, &local_block_dir, cfg.version)
                 .await
                 .map_err(|e| {
                     IndexHeaderError::InvalidData(format!("failed to write index header: {e}"))
@@ -431,11 +432,27 @@ impl StreamBinaryReader {
         prefix: &str,
         filter: Option<Arc<dyn LabelFilter>>,
     ) -> Result<Vec<PostingListOffset>> {
-        let offsets = self.label_values_offsets_sync(name, prefix, None)?;
-        Ok(match filter {
-            Some(filter) => filter_postings_ref(&offsets, filter.as_ref()),
-            None => offsets,
+        check_not_closed(&self.closed)?;
+        let table = Arc::clone(&self.postings_offset_table);
+        let (name, prefix) = (name.to_owned(), prefix.to_owned());
+        // Dropping the caller future closes the channel, including during a bucket read.
+        let (cancel_on_drop, rx) = tokio::sync::watch::channel(());
+        let result = tokio::task::spawn_blocking(move || {
+            super::encoding::bucket_bridge::SCAN_CANCEL.sync_scope(rx.clone(), || {
+                let cancelled = || rx.has_changed().is_err();
+                if cancelled() {
+                    return Err(IndexHeaderError::Canceled);
+                }
+                let matches = |value: &str| filter.as_ref().is_none_or(|f| f.matches(value));
+                table
+                    .label_values_offsets_with_context(&cancelled, &name, &prefix, Some(&matches))
+                    .map_err(index_error)
+            })
         })
+        .await
+        .map_err(|err| IndexHeaderError::Other(err.to_string()))?;
+        drop(cancel_on_drop);
+        result
     }
 
     pub fn label_values_offsets_sync(
@@ -528,29 +545,11 @@ impl super::header::Reader for StreamBinaryReader {
         prefix: &str,
         filter: Option<Arc<dyn LabelFilter>>,
     ) -> Result<Vec<PostingListOffset>> {
-        let offsets = self.label_values_offsets_with_context(&|| false, name, prefix, None)?;
-        Ok(match filter {
-            Some(filter) => filter_postings_ref(&offsets, filter.as_ref()),
-            None => offsets,
-        })
+        StreamBinaryReader::label_values_offsets(self, name, prefix, filter).await
     }
     async fn label_names(&self) -> Result<Vec<String>> {
         StreamBinaryReader::label_names(self).await
     }
-}
-
-fn filter_postings_ref(
-    offsets: &[PostingListOffset],
-    filter: &dyn LabelFilter,
-) -> Vec<PostingListOffset> {
-    let mut filtered = Vec::with_capacity(offsets.len());
-    for offset in offsets {
-        let keep = filter.matches(offset.label_value.as_str());
-        if keep {
-            filtered.push(offset.clone());
-        }
-    }
-    filtered
 }
 
 /// Go: cachedLabelNamesSymbolsReader.
@@ -829,7 +828,7 @@ async fn build_required_index_header(
             }
         }
     }
-    write_binary_from_bucket(bkt, block_id, local_block_dir, required_version)
+    write_binary(bkt.as_ref(), block_id, local_block_dir, required_version)
         .await
         .map(|_| ())
 }
@@ -857,61 +856,6 @@ fn usable_v1_header(
         return Some((header.path.clone(), toc));
     }
     None
-}
-
-async fn write_binary_from_bucket(
-    bkt: Arc<dyn BucketRead>,
-    block_id: ulid::Ulid,
-    block_dir: &Path,
-    version: i32,
-) -> Result<PathBuf> {
-    let object = format!("{block_id}/{INDEX_FILENAME}");
-    let attrs = bkt.attributes(&object).await.map_err(bucket_error)?;
-    let header = bkt.get_range(&object, 0, 5).await.map_err(bucket_error)?;
-    if header.len() != 5
-        || u32::from_be_bytes([header[0], header[1], header[2], header[3]])
-            != mimir_tsdb::index::MAGIC_INDEX
-    {
-        return Err(IndexHeaderError::InvalidData("invalid index magic".into()));
-    }
-    if header[4] as i32 != INDEX_FORMAT_V2 {
-        return Err(IndexHeaderError::UnsupportedIndexVersion(header[4] as i32));
-    }
-    let toc_offset = attrs
-        .size
-        .checked_sub(INDEX_TOC_LEN as u64)
-        .ok_or_else(|| IndexHeaderError::InvalidData("index too small".into()))?;
-    let toc_bytes = bkt
-        .get_range(&object, toc_offset, INDEX_TOC_LEN as u64)
-        .await
-        .map_err(bucket_error)?;
-    let toc = mimir_tsdb::index::IndexToc::parse(&toc_bytes)
-        .map_err(|e| IndexHeaderError::InvalidData(format!("parse index TOC: {e}")))?;
-    let symbols = bkt
-        .get_range(&object, toc.symbols, toc.series.saturating_sub(toc.symbols))
-        .await
-        .map_err(bucket_error)?;
-    let postings = if version == BINARY_FORMAT_V2 {
-        None
-    } else {
-        Some(
-            bkt.get_range(
-                &object,
-                toc.postings_table,
-                attrs.size.saturating_sub(toc.postings_table),
-            )
-            .await
-            .map_err(bucket_error)?,
-        )
-    };
-    write_index_header_file(
-        block_dir,
-        version,
-        INDEX_FORMAT_V2,
-        toc.label_indices_table,
-        &symbols,
-        postings.as_deref(),
-    )
 }
 
 fn bucket_error(err: crate::bucket::BucketError) -> IndexHeaderError {

@@ -473,6 +473,134 @@ async fn test_lazy_binary_reader_load_unload_race_condition() {
 }
 
 #[tokio::test]
+async fn dropping_buffered_cold_acquisition_releases_the_guard() {
+    let reader = mock_lazy_reader().await;
+    let mut acquire = Box::pin(reader.get_or_load_reader());
+    assert!(futures::poll!(&mut acquire).is_pending());
+    // Queue a second load behind the first without polling its response.
+    let second = reader.get_or_load_reader().await.unwrap();
+    assert_eq!(second.shared().refs(), 2);
+    drop(acquire);
+    assert_eq!(second.shared().refs(), 1);
+    drop(second);
+    tokio::time::timeout(Duration::from_secs(2), reader.unload_if_idle_since(0))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!reader.is_loaded());
+    reader.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn tenant_pools_use_one_delegated_gate_across_loads() {
+    use mimir_storage::indexheader::lazy_binary_reader::LazyGateDelegate;
+    use mimir_storage::indexheader::reader_pool::ReaderPoolRequest;
+    use mimir_storage::indexheader::{ReaderPool, ReaderPoolMetrics};
+    use tokio::sync::{Notify, Semaphore};
+
+    struct Gate(Arc<Semaphore>, Notify);
+    #[async_trait]
+    impl LazyGateDelegate for Gate {
+        async fn acquire(&self) -> Result<Box<dyn Send + Sync>, IndexHeaderError> {
+            self.1.notify_one();
+            Ok(Box::new(self.0.clone().acquire_owned().await.unwrap()))
+        }
+    }
+
+    let gate = Arc::new(Gate(Arc::new(Semaphore::new(1)), Notify::new()));
+    let cfg = Config {
+        lazy_loading_enabled: true,
+        ..v1_config()
+    };
+    let release = Arc::new(Notify::new());
+    let started = Arc::new(Notify::new());
+    let first_factory: Arc<dyn ReaderFactory> = {
+        let release = release.clone();
+        let started = started.clone();
+        Arc::new(move || {
+            let release = release.clone();
+            let started = started.clone();
+            async move {
+                started.notify_one();
+                release.notified().await;
+                Ok(Arc::new(TestReader::new(2)) as Arc<dyn Reader>)
+            }
+        })
+    };
+    let mut readers = Vec::new();
+    let mut pools = Vec::new();
+    for factory in [first_factory, lazy_factory(Arc::new(TestReader::new(2)))] {
+        let pool = ReaderPool::new_reader_pool(
+            &cfg,
+            LazyLoadingGate::with_delegate(gate.clone()),
+            Arc::new(ReaderPoolMetrics::default()),
+        );
+        let reader = pool
+            .new_binary_reader(ReaderPoolRequest::new(
+                cfg.clone(),
+                ulid::Ulid::new(),
+                factory,
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        readers.push(reader);
+        pools.push(pool);
+    }
+    let first = tokio::spawn({
+        let reader = readers[0].clone();
+        async move { reader.index_version().await }
+    });
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), gate.1.notified()).await.unwrap();
+    let second = tokio::spawn({
+        let reader = readers[1].clone();
+        async move { reader.index_version().await }
+    });
+    tokio::time::timeout(Duration::from_secs(2), gate.1.notified())
+        .await
+        .unwrap();
+    assert!(!second.is_finished());
+    release.notify_one();
+    assert_eq!(first.await.unwrap().unwrap(), 2);
+    assert_eq!(second.await.unwrap().unwrap(), 2);
+    assert_eq!(gate.0.available_permits(), 1);
+    for reader in readers {
+        reader.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn gate_queue_deadline_is_an_instance_limit_not_a_caller_deadline() {
+    let gate = LazyLoadingGate::new(1, Duration::from_secs(2));
+    let permit = gate.acquire().await.unwrap();
+    let reader = LazyBinaryReader::new_with_prepare(
+        v1_config(),
+        lazy_factory(Arc::new(TestReader::new(2))),
+        "",
+        ulid::Ulid::new(),
+        Arc::new(LazyBinaryReaderMetrics::new(None)),
+        None,
+        gate,
+        None,
+    )
+    .await
+    .unwrap();
+    let error = reader.index_version().await.unwrap_err();
+    assert_eq!(error, IndexHeaderError::GateTimeout);
+    assert_eq!(
+        error.to_string(),
+        "failed to wait for turn: timeout waiting for concurrency gate"
+    );
+    drop(permit);
+    assert_eq!(reader.index_version().await.unwrap(), 2);
+    reader.close().await.unwrap();
+}
+
+#[tokio::test]
 // Upstream: pkg/storage/indexheader/lazy_binary_reader_test.go::TestLazyBinaryReader_ShouldBlockMaxConcurrency
 async fn test_lazy_binary_reader_should_block_max_concurrency() {
     const NUM_READERS: usize = 20;

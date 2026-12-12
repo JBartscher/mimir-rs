@@ -150,11 +150,26 @@ fn shared_runtime() -> Result<&'static tokio::runtime::Runtime> {
     }
 }
 
+tokio::task_local! {
+    pub(crate) static SCAN_CANCEL: tokio::sync::watch::Receiver<()>;
+}
+
 pub(crate) fn block_on_bucket<T, F>(future: F) -> Result<T>
 where
     T: Send + 'static,
     F: Future<Output = std::result::Result<T, BucketError>> + Send + 'static,
 {
+    let cancellation = SCAN_CANCEL.try_with(Clone::clone).ok();
+    let future = async move {
+        match cancellation {
+            Some(mut rx) => tokio::select! {
+                biased;
+                _ = rx.changed() => Err(BucketError::Io(std::io::Error::from(std::io::ErrorKind::Interrupted))),
+                result = future => result,
+            },
+            None => future.await,
+        }
+    };
     let map = |r: std::result::Result<T, BucketError>| r.map_err(EncodingError::from);
     match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {

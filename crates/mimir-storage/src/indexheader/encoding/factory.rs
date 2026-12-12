@@ -365,23 +365,23 @@ impl BucketDecbufFactory {
         if let Some(length) = cache.get(&offset) {
             return Ok(*length);
         }
-        let meta_reader = BucketBufReader::with_buffer_size(
-            Arc::clone(&self.bkt),
-            self.object_path.clone(),
-            offset,
-            attrs.size as usize - offset,
-            4096,
-        );
-        let mut meta_reader = meta_reader;
-        let mut bytes = [0u8; NUM_LEN_BYTES];
-        match meta_reader.read_into(&mut bytes) {
-            Ok(()) => {
-                let length = u32::from_be_bytes(bytes) as usize;
-                cache.insert(offset, length);
-                Ok(length)
-            }
-            Err(e) => Err(e),
+        if attrs.size.saturating_sub(offset as u64) < NUM_LEN_BYTES as u64 {
+            return Err(EncodingError::InvalidSize);
         }
+        let bkt = Arc::clone(&self.bkt);
+        let path = self.object_path.clone();
+        let bytes = block_on_bucket(async move {
+            bkt.get_range(&path, offset as u64, NUM_LEN_BYTES as u64)
+                .await
+        })?;
+        let length = u32::from_be_bytes(
+            bytes
+                .as_ref()
+                .try_into()
+                .map_err(|_| EncodingError::InvalidSize)?,
+        ) as usize;
+        cache.insert(offset, length);
+        Ok(length)
     }
 }
 
