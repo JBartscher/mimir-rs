@@ -3734,13 +3734,6 @@ impl Ingester {
                 return Err(e);
             }
         };
-        if !self.cfg.active_series.active_series_metrics_enabled {
-            permit.finish(false);
-            return Err(IngesterError::Internal {
-                message: "error listing active series: active series tracker is not initialized"
-                    .to_string(),
-            });
-        }
 
         let (shard, matchers) = match remove_shard_from_matchers(matchers) {
             Ok(v) => v,
@@ -3853,12 +3846,6 @@ impl Ingester {
         let Some(db) = self.get_open_tsdb_for_query(user_id)? else {
             return Ok(Vec::new());
         };
-        if !self.cfg.active_series.active_series_metrics_enabled {
-            return Err(IngesterError::Internal {
-                message: "error listing active series: active series tracker is not initialized"
-                    .to_string(),
-            });
-        }
         let (shard, matchers) =
             remove_shard_from_matchers(matchers).map_err(|e| IngesterError::Internal {
                 message: format!("error listing active series: error removing shard matcher: {e}"),
