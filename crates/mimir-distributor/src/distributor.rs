@@ -685,6 +685,37 @@ pub struct DistributorMetrics {
     pub hash_collision_count: Option<Counter>,
 }
 
+/// Go's three `cortex_distributor_instance_limits` GaugeFuncs: the effective
+/// limits are read at scrape time.
+struct InstanceLimitsCollector {
+    gauge: GaugeVec,
+    default_limits: InstanceLimits,
+    limits_fn: Option<Arc<dyn Fn() -> InstanceLimits + Send + Sync>>,
+}
+
+impl prometheus::core::Collector for InstanceLimitsCollector {
+    fn desc(&self) -> Vec<&prometheus::core::Desc> {
+        self.gauge.desc()
+    }
+
+    fn collect(&self) -> Vec<prometheus::proto::MetricFamily> {
+        let limits = match &self.limits_fn {
+            Some(f) => effective_instance_limits(Some(&f())),
+            None => effective_instance_limits(Some(&self.default_limits)),
+        };
+        self.gauge
+            .with_label_values(&["max_inflight_push_requests"])
+            .set(limits.max_inflight_push_requests as f64);
+        self.gauge
+            .with_label_values(&["max_inflight_push_requests_bytes"])
+            .set(limits.max_inflight_push_requests_bytes as f64);
+        self.gauge
+            .with_label_values(&["max_ingestion_rate"])
+            .set(limits.max_ingestion_rate);
+        self.gauge.collect()
+    }
+}
+
 fn counter_vec(
     reg: Option<&Registry>,
     name: &str,
@@ -949,12 +980,14 @@ impl DistributorMetrics {
                 "cortex_distributor_ingestion_rate_samples_per_second",
                 "Current ingestion rate in samples/sec that distributor is using to limit access.",
             ),
-            instance_limits: gauge_vec(
-                reg,
-                "cortex_distributor_instance_limits",
-                "Instance limits used by this distributor.",
+            instance_limits: GaugeVec::new(
+                Opts::new(
+                    "cortex_distributor_instance_limits",
+                    "Instance limits used by this distributor.",
+                ),
                 &["limit"],
-            ),
+            )
+            .ok(),
             ingest_storage_enabled: gauge(
                 reg,
                 "cortex_distributor_ingest_storage_enabled",
@@ -1218,6 +1251,22 @@ impl DistributorBuilder {
             .ok()
             .flatten();
         let metrics = Arc::new(DistributorMetrics::new(reg));
+        if let Some(counter) = &metrics.rejected_requests {
+            for reason in [
+                REASON_DISTRIBUTOR_MAX_INGESTION_RATE,
+                REASON_DISTRIBUTOR_MAX_INFLIGHT_PUSH_REQUESTS,
+                REASON_DISTRIBUTOR_MAX_INFLIGHT_PUSH_REQUESTS_BYTES,
+            ] {
+                counter.with_label_values(&[reason]);
+            }
+        }
+        if let (Some(reg), Some(gauge)) = (reg, &metrics.instance_limits) {
+            let _ = reg.register(Box::new(InstanceLimitsCollector {
+                gauge: gauge.clone(),
+                default_limits: self.cfg.default_limits.clone(),
+                limits_fn: self.cfg.instance_limits_fn.clone(),
+            }));
+        }
         if let Some(gauge) = &metrics.ingest_storage_enabled {
             gauge.set(if self.cfg.ingest_storage_enabled {
                 1.0
