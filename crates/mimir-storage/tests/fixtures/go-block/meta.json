@@ -1,0 +1,19 @@
+{
+	"ulid": "01M9NRTF53HR6STC3YSR49DDNM",
+	"minTime": 1000,
+	"maxTime": 2001,
+	"stats": {
+		"numSamples": 2,
+		"numFloatSamples": 2,
+		"numSeries": 1,
+		"numChunks": 1
+	},
+	"compaction": {
+		"level": 1,
+		"sources": [
+			"01M9NRTF53HR6STC3YSR49DDNM"
+		]
+	},
+	"version": 1,
+	"out_of_order": false
+}

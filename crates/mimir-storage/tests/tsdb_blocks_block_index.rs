@@ -103,6 +103,67 @@ fn test_update_stats_counts_samples_by_encoding() {
     assert_eq!(4, stats.num_histogram_samples);
 }
 
+#[test]
+fn verify_go_block_and_query_rewritten_postings() {
+    // Generated with go-oracle write-tsdb-fixture: job="api", (1000, 1), (2000, 2).
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/go-block");
+    let mut meta = BlockMeta::read_from_dir(&dir).unwrap();
+    verify_block(&dir, meta.min_time, meta.max_time, true).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    rewrite(&dir, out.path(), &mut meta, |_| false).unwrap();
+    assert_eq!(meta.stats.num_samples, 2);
+    assert_eq!(meta.stats.num_series, 1);
+    let bytes = std::fs::read(out.path().join("index")).unwrap();
+    assert_eq!(bytes.as_slice(), include_bytes!("fixtures/go-block/index"));
+    let reader = mimir_tsdb::index::IndexReader::from_bytes(bytes).unwrap();
+    let all = reader.postings("", &[""]).unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(reader.postings("job", &["api"]).unwrap(), all);
+    let (labels, chunks) = reader.series(all[0]).unwrap();
+    assert_eq!(labels.iter().collect::<Vec<_>>(), [("job", "api")]);
+    assert_eq!((chunks[0].min_time, chunks[0].max_time), (1000, 2000));
+}
+
+#[test]
+fn split_stats_decode_gauge_histogram_counts() {
+    use mimir_tsdb::chunkenc::{
+        CounterResetHint, FloatHistogramStChunk, Histogram, HistogramStChunk,
+    };
+
+    let h = Histogram {
+        counter_reset_hint: CounterResetHint::GaugeType,
+        count: 1,
+        zero_count: 1,
+        ..Default::default()
+    };
+    let mut int_chunk = HistogramStChunk::new();
+    int_chunk
+        .appender()
+        .unwrap()
+        .append_histogram(None, 1000, 2000, &h, false)
+        .unwrap();
+    let mut float_chunk = FloatHistogramStChunk::new();
+    float_chunk
+        .appender()
+        .unwrap()
+        .append_float_histogram(None, 1000, 2000, &h.to_float(), false)
+        .unwrap();
+    let chunks = [
+        (ChunkEncoding::HistogramSt, int_chunk.into_bytes()),
+        (ChunkEncoding::FloatHistogramSt, float_chunk.into_bytes()),
+    ]
+    .map(|(encoding, data)| ChunkMeta {
+        ref_id: 0,
+        min_time: 2000,
+        max_time: 2000,
+        chunk: ChunkData::from_encoded(encoding, data).unwrap(),
+    });
+    let mut stats = BlockStats::default();
+    update_stats(&mut stats, 1, &chunks);
+    assert_eq!(stats.num_samples, 2);
+    assert_eq!(stats.num_histogram_samples, 2);
+}
+
 fn create_test_block(dir: &std::path::Path, id: Ulid) -> BlockMeta {
     let meta = BlockMeta {
         ulid: id,
