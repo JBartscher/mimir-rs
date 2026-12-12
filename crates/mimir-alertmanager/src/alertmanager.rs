@@ -781,6 +781,177 @@ mod runtime_tests {
         am.stop();
     }
 
+    // P0-7 / R11 / P1-14 / R12: go-swagger "multi" query binding, upstream
+    // 400 payloads and separate silencedBy / mutedBy.
+    #[tokio::test]
+    async fn v2_api_filters_bind_repeated_params_and_reject_invalid_ones() {
+        let raw = "route:\n  receiver: web\n  group_by: [alertname]\nreceivers:\n- name: web\n- name: other\n";
+        let config = AmConfig::load(raw).unwrap();
+        let am = Alertmanager::new(Config {
+            user: "rules-demo".into(),
+            raw_config: raw.into(),
+            config: config.clone(),
+            templates: Default::default(),
+        });
+        am.apply_config(&config, raw).unwrap();
+        let engine = am.api_engine().unwrap();
+        let (status, _) = api_call(
+            engine.clone(),
+            "POST",
+            "/api/v2/alerts",
+            r#"[{"labels":{"alertname":"DemoDirectCz","team":"demo"}},{"labels":{"alertname":"Other","team":"x"}}]"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let count = |body: &str| serde_json::from_str::<Vec<serde_json::Value>>(body).unwrap().len();
+
+        let (status, body) = api_call(
+            engine.clone(),
+            "GET",
+            "/api/v2/alerts?filter=alertname%3DDemoDirectCz&filter=team%3Ddemo",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(count(&body), 1);
+        let (_, body) = api_call(engine.clone(), "GET", "/api/v2/alerts?filter=team%3Ddemo", "").await;
+        assert_eq!(count(&body), 1);
+        let (_, body) = api_call(
+            engine.clone(),
+            "GET",
+            "/api/v2/alerts?filter=alertname%3DDemoDirectCz&filter=team%3Dx",
+            "",
+        )
+        .await;
+        assert_eq!(count(&body), 0);
+        let (_, body) = api_call(engine.clone(), "GET", "/api/v2/alerts?active=bogus", "").await;
+        assert_eq!(count(&body), 0, "swag.ConvertBool maps unknown strings to false");
+        let (_, body) = api_call(engine.clone(), "GET", "/api/v2/alerts?active=", "").await;
+        assert_eq!(count(&body), 2);
+
+        let (status, body) = api_call(
+            engine.clone(),
+            "GET",
+            "/api/v2/alerts/groups?filter=team%3Ddemo&filter=alertname%3DDemoDirectCz",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let groups: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["alerts"].as_array().unwrap().len(), 1);
+
+        for (uri, prefix) in [
+            ("/api/v2/alerts?filter=%7B", ""),
+            ("/api/v2/alerts/groups?filter=%7B", ""),
+            ("/api/v2/silences?filter=%7B", ""),
+            ("/api/v2/alerts?receiver=%28", "failed to parse receiver param: "),
+            ("/api/v2/alerts/groups?receiver=%28", "failed to parse receiver param: "),
+            (
+                "/api/v2/alerts?receiver_matchers=%7B",
+                "failed to parse receiver_matchers param: ",
+            ),
+            (
+                "/api/v2/receivers?receiver_matchers=%7B",
+                "failed to parse receiver_matchers param: ",
+            ),
+        ] {
+            let (status, body) = api_call(engine.clone(), "GET", uri, "").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+            assert!(body.ends_with('\n'), "{uri}: {body:?}");
+            let payload: String = serde_json::from_str(body.trim_end()).unwrap();
+            assert!(payload.starts_with(prefix), "{uri}: {payload}");
+            assert!(!payload.is_empty());
+        }
+
+        let (status, body) = api_call(
+            engine.clone(),
+            "GET",
+            "/api/v2/receivers?receiver_matchers=a%3Db&receiver_matchers=c%3Dd",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(count(&body), 0);
+
+        let now = Utc::now();
+        let silence = serde_json::json!({
+            "matchers": [{"name": "team", "value": "demo", "isRegex": false, "isEqual": true}],
+            "startsAt": now.to_rfc3339(),
+            "endsAt": (now + Duration::hours(1)).to_rfc3339(),
+            "createdBy": "test",
+            "comment": "mute",
+        });
+        let (_, body) =
+            api_call(engine.clone(), "POST", "/api/v2/silences", &silence.to_string()).await;
+        let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["silenceID"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (_, body) = api_call(engine.clone(), "GET", "/api/v2/alerts?filter=team%3Ddemo", "").await;
+        let alerts: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(alerts[0]["status"]["state"], "suppressed");
+        assert_eq!(alerts[0]["status"]["silencedBy"], serde_json::json!([id]));
+        assert_eq!(alerts[0]["status"]["mutedBy"], serde_json::json!([]));
+        let (_, body) = api_call(
+            engine.clone(),
+            "GET",
+            "/api/v2/silences?filter=team%3Ddemo&filter=team%3Ddemo",
+            "",
+        )
+        .await;
+        assert_eq!(count(&body), 1);
+
+        let (status, body) = api_call(
+            engine.clone(),
+            "GET",
+            "/api/v2/silence/00000000-0000-0000-0000-000000000000",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.is_empty());
+        am.stop();
+    }
+
+    #[test]
+    fn v2_query_pairs_follow_go_url_parse_query() {
+        use crate::api::v2::query_pairs;
+        assert_eq!(
+            query_pairs(Some("filter=a%3D%22b+c%22&filter=x&bad=%zz&semi=a;b&&k")),
+            vec![
+                ("filter".to_string(), "a=\"b c\"".to_string()),
+                ("filter".to_string(), "x".to_string()),
+                ("k".to_string(), String::new()),
+            ]
+        );
+        assert!(query_pairs(None).is_empty());
+    }
+
+    // Upstream: alertmanager pkg/labels/parse_test.go::TestMatchers (single
+    // matcher cases) and matcher/compat fallback semantics.
+    #[test]
+    fn classic_and_fallback_matcher_parsing() {
+        use crate::config::{parse_matcher_classic, parse_matcher_fallback, MatchType};
+        let m = parse_matcher_classic("foo=bar").unwrap();
+        assert_eq!((m.name.as_str(), m.value.as_str(), m.match_type), ("foo", "bar", MatchType::Equal));
+        let m = parse_matcher_classic(" foo =~ \"ba\\\"r\" ").unwrap();
+        assert_eq!((m.value.as_str(), m.match_type), ("ba\"r", MatchType::Regex));
+        let m = parse_matcher_classic(r#"foo="\n\x""#).unwrap();
+        assert_eq!(m.value, "\n\\x");
+        assert_eq!(
+            parse_matcher_classic("foo=\"bar").unwrap_err(),
+            "matcher value contains unescaped double quote: \"bar"
+        );
+        assert_eq!(parse_matcher_classic("1foo=bar").unwrap_err(), "bad matcher format: 1foo=bar");
+        assert_eq!(parse_matcher_fallback("alertname=DemoDirectCz").unwrap().value, "DemoDirectCz");
+        assert_eq!(parse_matcher_fallback("team=\"demo\"").unwrap().value, "demo");
+        assert_eq!(
+            parse_matcher_fallback("{a=\"b\"}").unwrap_err(),
+            "unexpected open or close brace: {a=\"b\"}"
+        );
+    }
+
     // Upstream: pkg/alertmanager/alertmanager_test.go::TestSilenceLimits
     #[test]
     fn test_silence_limits() {

@@ -197,6 +197,7 @@ pub struct Dispatcher {
     pub insight_log: Arc<parking_lot::Mutex<Vec<String>>>,
     stopped: Arc<AtomicBool>,
     notify: Arc<tokio::sync::Notify>,
+    group_mutes: parking_lot::RwLock<BTreeMap<String, Vec<String>>>,
 }
 impl Dispatcher {
     pub fn new(route: Route, intervener: crate::timeinterval::Intervener) -> Self {
@@ -221,7 +222,26 @@ impl Dispatcher {
             insight_log: Arc::new(parking_lot::Mutex::new(Vec::new())),
             stopped: Arc::new(AtomicBool::new(false)),
             notify: Arc::new(tokio::sync::Notify::new()),
+            group_mutes: parking_lot::RwLock::new(BTreeMap::new()),
         }
+    }
+    /// Go `GroupMarker.SetMuted`: the time intervals muting a group, as last
+    /// evaluated by its flush.
+    pub fn set_group_muted(&self, storage_key: &str, muted_by: Vec<String>) {
+        let mut mutes = self.group_mutes.write();
+        if muted_by.is_empty() {
+            mutes.remove(storage_key);
+        } else {
+            mutes.insert(storage_key.to_string(), muted_by);
+        }
+    }
+    /// Go `GroupMarker.Muted`.
+    pub fn group_muted_by(&self, storage_key: &str) -> Vec<String> {
+        self.group_mutes
+            .read()
+            .get(storage_key)
+            .cloned()
+            .unwrap_or_default()
     }
     pub fn with_default_receiver(mut self, receiver: &str) -> Self {
         self.route.opts.receiver = receiver.into();
@@ -439,6 +459,7 @@ impl Dispatcher {
         group.alerts.retain(|_, a| !a.resolved_at(now));
         if group.alerts.is_empty() {
             groups.remove(&storage_key);
+            self.group_mutes.write().remove(&storage_key);
         }
     }
 
@@ -466,12 +487,14 @@ impl Dispatcher {
         }
         if group.alerts.is_empty() {
             groups.remove(storage_key);
+            self.group_mutes.write().remove(storage_key);
         }
     }
     pub fn remove_destroyed(&self, now: DateTime<Utc>) -> usize {
         let mut groups = self.groups.write();
         let before = groups.len();
         groups.retain(|_, g| g.alerts.values().any(|a| !a.resolved_at(now)));
+        self.group_mutes.write().retain(|k, _| groups.contains_key(k));
         before - groups.len()
     }
     pub fn group_count(&self) -> usize {
@@ -1052,18 +1075,27 @@ impl DispatchWorker {
             (*self.template).clone(),
         ));
         ctx.notification_reason = "unknown".into();
-        let muted = self
-            .intervener
-            .mutes(&route_intervals.mute_time_intervals, now)
-            .map(|(m, _)| m)
-            .unwrap_or(false);
         let active = route_intervals.active_time_intervals.is_empty()
             || self
                 .intervener
                 .mutes(&route_intervals.active_time_intervals, now)
                 .map(|(m, _)| m)
                 .unwrap_or(false);
-        if muted || !active {
+        if !active {
+            self.dispatcher.set_group_muted(
+                &group.storage_key,
+                route_intervals.active_time_intervals.clone(),
+            );
+            return true;
+        }
+        let muted_by = self
+            .intervener
+            .mutes(&route_intervals.mute_time_intervals, now)
+            .map(|(_, names)| names)
+            .unwrap_or_default();
+        let muted = !muted_by.is_empty();
+        self.dispatcher.set_group_muted(&group.storage_key, muted_by);
+        if muted {
             return true;
         }
         let Some(integrations) = self.integrations.get(&route_receiver) else {
