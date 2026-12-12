@@ -14,7 +14,7 @@ use mimir_proto::ringpb::Desc;
 use parking_lot::Mutex;
 use prost::Message;
 use mimir_common::backoff::BackoffConfig;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tonic::{
@@ -74,6 +74,8 @@ struct Exchange {
     request: Bytes,
     token: Option<&'static str>,
     reply: Result<Vec<Bytes>, Status>,
+    /// Shut the connection down instead of replying: the client sees no gRPC status.
+    lose: bool,
 }
 impl Exchange {
     fn unary(path: &'static str, req: &'static [u8], reply: &'static [u8]) -> Self {
@@ -82,6 +84,13 @@ impl Exchange {
             request: req.into(),
             token: None,
             reply: Ok(vec![reply.into()]),
+            lose: false,
+        }
+    }
+    fn lost(path: &'static str, req: &'static [u8]) -> Self {
+        Self {
+            lose: true,
+            ..Self::unary(path, req, EMPTY)
         }
     }
     fn error(path: &'static str, req: &'static [u8], status: Status) -> Self {
@@ -99,6 +108,7 @@ impl Exchange {
                 .into_iter()
                 .map(|m| m.encode_to_vec().into())
                 .collect()),
+            lose: false,
         }
     }
     fn token(mut self, token: &'static str) -> Self {
@@ -111,8 +121,15 @@ impl Exchange {
 struct Script {
     steps: VecDeque<Exchange>,
     errors: Vec<String>,
+    conns: Vec<std::net::TcpStream>,
 }
 impl Script {
+    /// Keeps a handle on each accepted connection so a lost step can shut it down.
+    fn track(script: &Mutex<Self>, sock: TcpStream) -> std::io::Result<TcpStream> {
+        let sock = sock.into_std()?;
+        script.lock().conns.push(sock.try_clone()?);
+        TcpStream::from_std(sock)
+    }
     fn router(script: Arc<Mutex<Self>>) -> Router {
         Router::new().fallback(post(move |req: Request| {
             let script = Arc::clone(&script);
@@ -130,23 +147,36 @@ impl Script {
                                     req.into_inner().message().await?.ok_or_else(|| {
                                         Status::invalid_argument("missing request")
                                     })?;
-                                let mut state = script.lock();
-                                let Some(step) = state.steps.pop_front() else {
-                                    state.errors.push(format!("unexpected {path}"));
-                                    return Err(Status::unimplemented("unexpected RPC"));
-                                };
-                                if path != step.path
-                                    || step.request != request
-                                    || token.as_deref() != step.token.map(str::as_bytes)
-                                {
-                                    state.errors.push(format!(
+                                let reply = {
+                                    let mut state = script.lock();
+                                    let Some(step) = state.steps.pop_front() else {
+                                        state.errors.push(format!("unexpected {path}"));
+                                        return Err(Status::unimplemented("unexpected RPC"));
+                                    };
+                                    if path != step.path
+                                        || step.request != request
+                                        || token.as_deref() != step.token.map(str::as_bytes)
+                                    {
+                                        state.errors.push(format!(
                                         "expected {} {:?} token {:?}, got {} {:?} token {:?}",
                                         step.path, step.request, step.token, path, request, token
                                     ));
-                                    return Err(Status::invalid_argument("RPC mismatch"));
-                                }
+                                        return Err(Status::invalid_argument("RPC mismatch"));
+                                    }
+                                    if step.lose {
+                                        for conn in state.conns.drain(..) {
+                                            let _ = conn.shutdown(std::net::Shutdown::Both);
+                                        }
+                                        None
+                                    } else {
+                                        Some(step.reply)
+                                    }
+                                };
+                                let Some(reply) = reply else {
+                                    return std::future::pending().await;
+                                };
                                 Ok(tonic::Response::new(stream::iter(
-                                    step.reply?.into_iter().map(Ok),
+                                    reply?.into_iter().map(Ok),
                                 )))
                             }
                         }),
@@ -174,9 +204,13 @@ impl Peer {
             ..Default::default()
         }));
         let router = f(Script::router(script.clone()));
-        let incoming = stream::unfold(listener, |l| async {
-            let s = l.accept().await.map(|p| p.0);
-            Some((s, l))
+        let tracked = script.clone();
+        let incoming = stream::unfold(listener, move |l| {
+            let tracked = tracked.clone();
+            async move {
+                let s = l.accept().await.and_then(|p| Script::track(&tracked, p.0));
+                Some((s, l))
+            }
         });
         let server = tokio::spawn(async move {
             Server::builder()
@@ -797,6 +831,7 @@ async fn range_and_compacted_watch_recovery_accept_responses_over_64mib() {
         request: Bytes::from_static(KEY),
         token: None,
         reply: Ok(vec![range.clone()]),
+        lose: false,
     };
     let peer = Peer::tcp(vec![
         large_range(),
@@ -817,423 +852,5 @@ async fn range_and_compacted_watch_recovery_accept_responses_over_64mib() {
     peer.check();
 }
 
-/// Exponential backoff short enough that retry loops finish within a test.
-const FAST: BackoffConfig = BackoffConfig {
-    min_backoff: Duration::from_millis(10),
-    max_backoff: Duration::from_millis(40),
-    max_retries: 0,
-};
-
-fn native(kv: &mut EtcdKv) -> &mut Rpc {
-    match &mut kv.backend {
-        Backend::Native(rpc) => rpc,
-        Backend::Mock(_) => unreachable!(),
-    }
-}
-
-fn range_request() -> wire::RangeRequest {
-    wire::RangeRequest {
-        key: b"k".to_vec(),
-        ..Default::default()
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Abort {
-    /// Close the connection without sending response headers, trailers or GOAWAY.
-    Close,
-    /// Answer with RST_STREAM(CANCEL) before any headers and keep the connection usable.
-    Reset,
-}
-
-/// Completes the HTTP/2 handshake on its first `aborted_connections` connections and aborts
-/// every request it receives there, after recording its path. Later connections are served
-/// by a scripted peer.
-struct Flaky {
-    endpoint: String,
-    connections: Arc<AtomicUsize>,
-    aborted: Arc<Mutex<Vec<String>>>,
-    script: Arc<Mutex<Script>>,
-    tasks: [tokio::task::JoinHandle<()>; 2],
-}
-impl Flaky {
-    async fn new(aborted_connections: usize, abort: Abort, steps: Vec<Exchange>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let script = Arc::new(Mutex::new(Script {
-            steps: steps.into(),
-            ..Default::default()
-        }));
-        let router = Script::router(script.clone());
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let server = tokio::spawn(async move {
-            Server::builder()
-                .add_routes(router.into())
-                .serve_with_incoming(UnboundedReceiverStream::new(rx).map(Ok::<_, std::io::Error>))
-                .await
-                .unwrap();
-        });
-        let connections = Arc::new(AtomicUsize::new(0));
-        let aborted = Arc::new(Mutex::new(Vec::new()));
-        let (count, seen) = (connections.clone(), aborted.clone());
-        let acceptor = tokio::spawn(async move {
-            while let Ok((sock, _)) = listener.accept().await {
-                if count.fetch_add(1, Ordering::SeqCst) >= aborted_connections {
-                    let _ = tx.send(sock);
-                    continue;
-                }
-                let seen = seen.clone();
-                tokio::spawn(async move {
-                    let Ok(mut conn) = h2::server::handshake(sock).await else {
-                        return;
-                    };
-                    while let Some(Ok((req, mut respond))) = conn.accept().await {
-                        seen.lock().push(req.uri().path().to_owned());
-                        match abort {
-                            Abort::Close => return,
-                            Abort::Reset => respond.send_reset(h2::Reason::CANCEL),
-                        }
-                    }
-                });
-            }
-        });
-        Self {
-            endpoint,
-            connections,
-            aborted,
-            script,
-            tasks: [acceptor, server],
-        }
-    }
-    fn aborted(&self) -> Vec<String> {
-        self.aborted.lock().clone()
-    }
-    fn check(&self) {
-        let s = self.script.lock();
-        assert!(s.errors.is_empty(), "{:?}", s.errors);
-        assert!(s.steps.is_empty(), "{} unused requests", s.steps.len());
-    }
-}
-impl Drop for Flaky {
-    fn drop(&mut self) {
-        for task in &self.tasks {
-            task.abort();
-        }
-    }
-}
-
-fn cfg(endpoints: &[&str], dial_ms: i64) -> EtcdConfig {
-    EtcdConfig {
-        endpoints: endpoints.iter().map(|e| (*e).to_owned()).collect(),
-        dial_timeout: GoDuration::from_millis(dial_ms),
-        ..Default::default()
-    }
-}
-
-fn auth(cfg: EtcdConfig) -> EtcdConfig {
-    EtcdConfig {
-        username: "root".into(),
-        password: "pw".into(),
-        ..cfg
-    }
-}
-
-#[tokio::test]
-async fn stale_channel_invalidation_keeps_replacement() {
-    let peer = Peer::tcp(vec![]).await;
-    let rpc = Rpc::new(&peer.cfg()).unwrap();
-    let transport = &rpc.peers[0];
-    let (a, _) = transport.channel().await.unwrap();
-    assert_eq!(transport.channel().await.unwrap().0, a, "cached channel");
-    transport.invalidate_channel(a);
-    let (b, _) = transport.channel().await.unwrap();
-    assert_ne!(a, b);
-    // A late failure reported against channel a must not evict channel b.
-    transport.invalidate_channel(a);
-    assert_eq!(transport.channel().await.unwrap().0, b);
-    transport.invalidate_channel(b);
-    assert_ne!(transport.channel().await.unwrap().0, b);
-}
-
-#[tokio::test]
-async fn range_returns_wire_status_without_retry() {
-    for code in [Code::Unavailable, Code::Unknown, Code::Cancelled] {
-        let peer = Peer::tcp(vec![Exchange::error(
-            RANGE,
-            KEY,
-            Status::new(code, "etcdserver: from the wire"),
-        )])
-        .await;
-        let rpc = Rpc::new(&peer.cfg()).unwrap();
-        let err = timeout(
-            Duration::from_secs(2),
-            rpc.raw_unary::<_, wire::RangeResponse>(RANGE, &range_request(), &None),
-        )
-        .await
-        .unwrap_or_else(|_| panic!("{code:?} from etcd was retried"))
-        .expect_err("error status accepted");
-        assert_eq!(err.code(), code);
-        assert_eq!(err.message(), "etcdserver: from the wire");
-        // Exactly one Range: a repeat would be recorded as an unexpected RPC.
-        peer.check();
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn authentication_fails_over_when_connection_drops_after_dispatch() {
-    let flaky = Flaky::new(usize::MAX, Abort::Close, vec![]).await;
-    let good = Peer::tcp(vec![
-        Exchange::unary(AUTH, CREDS, TOKEN),
-        Exchange::unary(RANGE, KEY, EMPTY).token("one"),
-    ])
-    .await;
-    let kv = timeout(
-        Duration::from_secs(5),
-        EtcdKv::connect(
-            auth(cfg(&[&flaky.endpoint, &good.endpoint], 300)),
-            Arc::new(StringCodec),
-        ),
-    )
-    .await
-    .expect("startup hung")
-    .expect("startup failed instead of failing over");
-    assert!(kv.get("k").await.unwrap().is_none());
-    assert_eq!(flaky.aborted(), [AUTH]);
-    good.check();
-
-    let only = Flaky::new(usize::MAX, Abort::Close, vec![]).await;
-    let err = timeout(
-        Duration::from_secs(5),
-        EtcdKv::connect(auth(cfg(&[&only.endpoint], 300)), Arc::new(StringCodec)),
-    )
-    .await
-    .expect("startup hung")
-    .err()
-    .expect("authenticated against a dropping peer");
-    assert!(err.to_string().contains("DeadlineExceeded"), "{err}");
-    let aborted = only.aborted();
-    assert!(aborted.len() >= 2, "Authenticate was not retried: {aborted:?}");
-    assert!(aborted.iter().all(|p| p == AUTH), "{aborted:?}");
-}
-
-#[tokio::test]
-async fn dispatched_range_transport_retries_are_bounded() {
-    let flaky = Flaky::new(usize::MAX, Abort::Close, vec![]).await;
-    let mut rpc = Rpc::new(&cfg(&[&flaky.endpoint], 500)).unwrap();
-    rpc.max_dispatched = 3;
-    rpc.reconnect_backoff = FAST;
-    let err = timeout(
-        Duration::from_secs(10),
-        rpc.raw_unary::<_, wire::RangeResponse>(RANGE, &range_request(), &None),
-    )
-    .await
-    .expect("Range retried without bound")
-    .expect_err("dropped Range succeeded");
-    assert!(
-        std::error::Error::source(&*err).is_some(),
-        "expected the last transport error, got {err}"
-    );
-    assert_eq!(flaky.aborted(), [RANGE; 3]);
-    assert_eq!(flaky.connections.load(Ordering::SeqCst), 3);
-}
-
-#[tokio::test]
-async fn mutation_lost_after_dispatch_is_not_replayed() {
-    let flaky = Flaky::new(usize::MAX, Abort::Close, vec![]).await;
-    let fallback = Peer::tcp(vec![]).await;
-    let kv = EtcdKv::new(
-        cfg(&[&flaky.endpoint, &fallback.endpoint], 500),
-        Arc::new(StringCodec),
-    )
-    .unwrap();
-    timeout(Duration::from_secs(5), kv.delete("k"))
-        .await
-        .expect("delete hung")
-        .expect_err("lost Delete reported success");
-    timeout(Duration::from_secs(5), kv.compare_put("k", 0, b"v".to_vec()))
-        .await
-        .expect("txn hung")
-        .expect_err("lost Txn reported success");
-    assert_eq!(flaky.aborted(), [DELETE, TXN]);
-    // The fallback peer saw no request at all.
-    fallback.check();
-}
-
-#[tokio::test]
-async fn range_retries_after_connection_drops_with_request_in_flight() {
-    const VALUE: &[u8] = b"\x12\x06\x0a\x01k\x2a\x01v";
-    let flaky = Flaky::new(1, Abort::Close, vec![Exchange::unary(RANGE, KEY, VALUE)]).await;
-    let mut kv = EtcdKv::new(cfg(&[&flaky.endpoint], 500), Arc::new(StringCodec)).unwrap();
-    native(&mut kv).reconnect_backoff = FAST;
-    let value = timeout(LIMIT, kv.get("k"))
-        .await
-        .expect("range hung")
-        .expect("range failed instead of retrying")
-        .expect("missing key");
-    assert_eq!(*value.downcast::<String>().unwrap(), "v");
-    // Attempt 1 reached the aborting connection, attempt 2 a fresh one.
-    assert_eq!(flaky.aborted(), [RANGE]);
-    assert_eq!(flaky.connections.load(Ordering::SeqCst), 2);
-    flaky.check();
-
-    let flaky = Flaky::new(usize::MAX, Abort::Close, vec![]).await;
-    let good = Peer::tcp(vec![Exchange::unary(RANGE, KEY, EMPTY)]).await;
-    let kv = EtcdKv::new(
-        cfg(&[&flaky.endpoint, &good.endpoint], 500),
-        Arc::new(StringCodec),
-    )
-    .unwrap();
-    assert!(timeout(LIMIT, kv.get("k"))
-        .await
-        .expect("failover hung")
-        .expect("failover failed")
-        .is_none());
-    assert_eq!(flaky.aborted(), [RANGE]);
-    good.check();
-}
-
-#[tokio::test]
-async fn watch_reset_before_headers_reconnects_on_fresh_channel() {
-    let flaky = Flaky::new(
-        1,
-        Abort::Reset,
-        vec![Exchange::watch(
-            WATCH_K.to_vec(),
-            vec![watch_response(5, false, vec![event("k", Some(b"ok"), 5)])],
-        )],
-    )
-    .await;
-    let kv = EtcdKv::new(cfg(&[&flaky.endpoint], 500), Arc::new(StringCodec)).unwrap();
-    assert_eq!(read_watch(&kv, "k", 1).await, ["ok"]);
-    // The reset connection stays usable; only discarding the channel reaches connection 2.
-    assert_eq!(flaky.aborted(), [WATCH]);
-    assert!(flaky.connections.load(Ordering::SeqCst) >= 2);
-    flaky.check();
-}
-
-/// Caches a channel whose tower buffer worker is gone, so `ready()` fails on it locally.
-fn poison_cached_channel(rpc: &mut Rpc, idx: usize) {
-    rpc.peers[idx].clear_channel();
-    let rpc = &*rpc;
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            rt.block_on(rpc.peers[idx].channel()).unwrap();
-        })
-        .join()
-        .unwrap();
-    });
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn readiness_failure_on_cached_channel_reconnects() {
-    const VALUE: &[u8] = b"\x12\x06\x0a\x01k\x2a\x01v";
-    let peer = Peer::tcp(vec![
-        Exchange::unary(RANGE, KEY, VALUE),
-        Exchange::watch(
-            WATCH_K.to_vec(),
-            vec![watch_response(5, false, vec![event("k", Some(b"ok"), 5)])],
-        ),
-    ])
-    .await;
-    let mut kv = EtcdKv::new(peer.cfg(), Arc::new(StringCodec)).unwrap();
-    native(&mut kv).reconnect_backoff = FAST;
-
-    poison_cached_channel(native(&mut kv), 0);
-    let value = timeout(LIMIT, kv.get("k"))
-        .await
-        .expect("range hung")
-        .expect("readiness failure returned as an etcd response")
-        .expect("missing key");
-    assert_eq!(*value.downcast::<String>().unwrap(), "v");
-
-    poison_cached_channel(native(&mut kv), 0);
-    assert_eq!(read_watch(&kv, "k", 1).await, ["ok"]);
-    peer.check();
-}
-
-#[tokio::test]
-async fn dispatched_authentication_retries_are_bounded_before_the_deadline() {
-    let flaky = Flaky::new(usize::MAX, Abort::Close, vec![]).await;
-    let mut rpc = Rpc::new(&auth(cfg(&[&flaky.endpoint], 5000))).unwrap();
-    rpc.max_dispatched = 3;
-    let start = tokio::time::Instant::now();
-    let err = timeout(Duration::from_secs(3), rpc.authenticate(&None))
-        .await
-        .expect("Authenticate retried until the dial deadline")
-        .expect_err("dropped Authenticate succeeded");
-    assert!(start.elapsed() < Duration::from_secs(3));
-    assert_ne!(err.code(), Code::DeadlineExceeded, "{err}");
-    assert!(
-        std::error::Error::source(&*err).is_some(),
-        "expected the last transport error, got {err}"
-    );
-    assert_eq!(flaky.aborted(), [AUTH; 3]);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn range_wire_unavailable_at_dispatch_cap_is_not_sent_to_next_peer() {
-    // Peer 0 loses dispatch 1, peer 1 cannot be dispatched to in that sweep, and peer 0
-    // answers dispatch 2 with a wire Unavailable. Peer 1 would receive dispatch 3.
-    let flaky = Flaky::new(
-        1,
-        Abort::Close,
-        vec![Exchange::error(
-            RANGE,
-            KEY,
-            Status::unavailable("etcdserver: no leader"),
-        )],
-    )
-    .await;
-    let next = Peer::tcp(vec![]).await;
-    let mut rpc = Rpc::new(&cfg(&[&flaky.endpoint, &next.endpoint], 500)).unwrap();
-    rpc.max_dispatched = 2;
-    rpc.reconnect_backoff = FAST;
-    poison_cached_channel(&mut rpc, 1);
-    let err = timeout(
-        LIMIT,
-        rpc.raw_unary::<_, wire::RangeResponse>(RANGE, &range_request(), &None),
-    )
-    .await
-    .expect("range hung")
-    .expect_err("Range succeeded");
-    assert_eq!(err.code(), Code::Unavailable);
-    assert_eq!(err.message(), "etcdserver: no leader");
-    assert_eq!(flaky.aborted(), [RANGE]);
-    flaky.check();
-    next.check();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn authentication_ready_timeout_invalidates_channel_and_retries() {
-    use tower::{Service, ServiceExt};
-    let peer = Peer::tcp(vec![Exchange::unary(AUTH, CREDS, TOKEN)]).await;
-    let refused = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let refused_endpoint = format!("http://{}", refused.local_addr().unwrap());
-    drop(refused);
-    let rpc = Rpc::new(&auth(cfg(&[&peer.endpoint, &refused_endpoint], 300))).unwrap();
-
-    // A one-slot buffer whose only message waits forever for a connection: ready() never resolves.
-    let stuck = tonic::transport::Endpoint::from_static("http://127.0.0.1:1")
-        .buffer_size(1)
-        .connect_with_connector_lazy(tower::service_fn(|_: tonic::transport::Uri| {
-            std::future::pending::<
-                Result<hyper_util::rt::TokioIo<tokio::net::TcpStream>, std::io::Error>,
-            >()
-        }));
-    let mut holder = stuck.clone();
-    holder.ready().await.unwrap();
-    let _queued = holder.call(tonic::codegen::http::Request::new(tonic::body::empty_body()));
-    let hung = rpc.peers[0].install_channel(stuck);
-
-    timeout(Duration::from_secs(5), rpc.authenticate(&None))
-        .await
-        .expect("authenticate hung")
-        .expect("ready() timeout was returned as an etcd response");
-    assert_eq!(rpc.token().await.unwrap().to_str().unwrap(), "one");
-    assert_ne!(rpc.peers[0].channel().await.unwrap().0, hung);
-    peer.check();
-}
+#[path = "retry_tests.rs"]
+mod retry_tests;
