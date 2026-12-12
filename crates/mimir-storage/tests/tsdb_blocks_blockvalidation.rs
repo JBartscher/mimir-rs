@@ -349,7 +349,7 @@ fn make_chunk(samples: u64, min: i64, max: i64) -> ChunkMeta {
         ref_id: 0,
         min_time: min,
         max_time: max,
-        chunk: ChunkData::for_test(ChunkEncoding::Xor, samples),
+        chunk: ChunkData::for_test_with_range(ChunkEncoding::Xor, samples, min, max),
     }
 }
 

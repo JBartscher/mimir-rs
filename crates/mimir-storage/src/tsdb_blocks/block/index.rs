@@ -8,6 +8,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use mimir_tsdb::chunkenc::{EncodedChunk, Encoding};
+use mimir_tsdb::chunks_block::{BlockChunksWriter, DEFAULT_CHUNK_SEGMENT_SIZE};
 use mimir_tsdb::index::{IndexReader, IndexWriter};
 use mimir_tsdb::labels::Labels;
 use thiserror::Error;
@@ -227,6 +228,92 @@ impl ChunkData {
         })
     }
 
+    /// Builds a real chunk of `num_samples` samples evenly spaced over
+    /// `[min_time, max_time]`, decodable by deep block verification.
+    pub fn for_test_with_range(
+        encoding: ChunkEncoding,
+        num_samples: u64,
+        min_time: i64,
+        max_time: i64,
+    ) -> Self {
+        use mimir_tsdb::chunkenc::{
+            FloatHistogramChunk, FloatHistogramStChunk, Histogram, HistogramChunk,
+            HistogramStChunk, Xor2Chunk, XorChunk,
+        };
+        assert!(num_samples > 0 && max_time >= min_time);
+        let step = if num_samples > 1 {
+            (max_time - min_time) / (num_samples as i64 - 1)
+        } else {
+            0
+        };
+        let ts = |i: u64| {
+            if i + 1 == num_samples {
+                max_time
+            } else {
+                min_time + i as i64 * step
+            }
+        };
+        let h = |i: u64| Histogram {
+            count: i + 1,
+            zero_count: i + 1,
+            sum: i as f64,
+            ..Default::default()
+        };
+        let data = match encoding {
+            ChunkEncoding::Xor => {
+                let mut c = XorChunk::new();
+                let mut app = c.appender().unwrap();
+                for i in 0..num_samples {
+                    app.append(0, ts(i), i as f64).unwrap();
+                }
+                c.into_bytes()
+            }
+            ChunkEncoding::Xor2 => {
+                let mut c = Xor2Chunk::new();
+                let mut app = c.appender().unwrap();
+                for i in 0..num_samples {
+                    app.append(0, ts(i), i as f64).unwrap();
+                }
+                c.into_bytes()
+            }
+            ChunkEncoding::Histogram => {
+                let mut c = HistogramChunk::new();
+                let mut app = c.appender().unwrap();
+                for i in 0..num_samples {
+                    app.append_histogram(None, 0, ts(i), &h(i), false).unwrap();
+                }
+                c.into_bytes()
+            }
+            ChunkEncoding::HistogramSt => {
+                let mut c = HistogramStChunk::new();
+                let mut app = c.appender().unwrap();
+                for i in 0..num_samples {
+                    app.append_histogram(None, 0, ts(i), &h(i), false).unwrap();
+                }
+                c.into_bytes()
+            }
+            ChunkEncoding::FloatHistogram => {
+                let mut c = FloatHistogramChunk::new();
+                let mut app = c.appender().unwrap();
+                for i in 0..num_samples {
+                    app.append_float_histogram(None, 0, ts(i), &h(i).to_float(), false)
+                        .unwrap();
+                }
+                c.into_bytes()
+            }
+            ChunkEncoding::FloatHistogramSt => {
+                let mut c = FloatHistogramStChunk::new();
+                let mut app = c.appender().unwrap();
+                for i in 0..num_samples {
+                    app.append_float_histogram(None, 0, ts(i), &h(i).to_float(), false)
+                        .unwrap();
+                }
+                c.into_bytes()
+            }
+        };
+        Self::from_encoded(encoding, data).unwrap()
+    }
+
     /// Builds a minimal chunk payload whose first two bytes hold the sample count. This is
     /// sufficient for index/stat tests; actual sample payloads are only copied by rewrite.
     pub fn for_test(encoding: ChunkEncoding, num_samples: u64) -> Self {
@@ -386,14 +473,19 @@ pub fn gather_block_health_stats(
         }
 
         if let Some(all_chunks) = &chunks_data {
-            for chunk in &chunks {
+            for (i, chunk) in chunks.iter().enumerate() {
                 let raw = all_chunks
                     .iter()
                     .find(|c| c.ref_id == chunk.ref_id)
                     .ok_or_else(|| {
-                        BlockIndexError::Chunk(format!("chunk ref {} not found", chunk.ref_id))
+                        BlockIndexError::Chunk(format!(
+                            "verify chunk {i} of series {id}: failed to read chunk {}",
+                            chunk.ref_id
+                        ))
                     })?;
-                verify_chunk(raw)?;
+                verify_chunk(raw, chunk.min_time, chunk.max_time).map_err(|err| {
+                    BlockIndexError::Chunk(format!("verify chunk {i} of series {id}: {err}"))
+                })?;
             }
         }
 
@@ -492,18 +584,91 @@ fn read_chunks_dir(dir: &Path) -> Result<Vec<ChunkMeta>, BlockIndexError> {
     Ok(result)
 }
 
-fn verify_chunk(chunk: &ChunkMeta) -> Result<(), BlockIndexError> {
-    if chunk.chunk.data.is_empty() {
-        return Err(BlockIndexError::Chunk(format!(
-            "empty chunk {}",
-            chunk.ref_id
-        )));
+fn format_timestamp(ts: i64) -> String {
+    let t = if ts >= 0 {
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(ts as u64)
+    } else {
+        std::time::UNIX_EPOCH - std::time::Duration::from_millis(ts.unsigned_abs())
+    };
+    format!("{ts} ({})", mimir_common::logging::format_rfc3339_nano_utc(t))
+}
+
+fn for_each_sample_timestamp(
+    chunk: &EncodedChunk,
+    chunk_ref: u64,
+    mut f: impl FnMut(i64) -> Result<(), String>,
+) -> Result<(), String> {
+    macro_rules! drain {
+        ($it:expr, $map:expr) => {{
+            let mut it = $it;
+            loop {
+                match it.next_sample() {
+                    Ok(Some(s)) => f($map(s))?,
+                    Ok(None) => break,
+                    Err(err) => {
+                        return Err(format!(
+                            "failed to iterate over chunk samples, chunk {chunk_ref}: {err}"
+                        ))
+                    }
+                }
+            }
+        }};
     }
-    if chunk.chunk.num_samples == 0 {
-        return Err(BlockIndexError::Chunk(format!(
-            "no samples found in chunk {}",
-            chunk.ref_id
-        )));
+    match chunk {
+        EncodedChunk::Xor(c) => drain!(c.iter(), |(t, _): (i64, f64)| t),
+        EncodedChunk::Xor2(c) => drain!(c.iter(), |(t, _): (i64, f64)| t),
+        EncodedChunk::Histogram(c) => drain!(c.iter(), |t: i64| t),
+        EncodedChunk::HistogramSt(c) => drain!(c.iter(), |t: i64| t),
+        EncodedChunk::FloatHistogram(c) => drain!(c.iter(), |t: i64| t),
+        EncodedChunk::FloatHistogramSt(c) => drain!(c.iter(), |t: i64| t),
+    }
+    Ok(())
+}
+
+/// Ported from block.verifyChunks: decodes every sample and checks timestamps against the
+/// indexed chunk bounds.
+fn verify_chunk(chunk: &ChunkMeta, min_time: i64, max_time: i64) -> Result<(), String> {
+    let r = chunk.ref_id;
+    if chunk.chunk.data.is_empty() {
+        return Err(format!("empty chunk {r}"));
+    }
+    let encoding = Encoding::from_u8(chunk.chunk.encoding.as_u8())
+        .map_err(|err| format!("failed to read chunk {r}: {err}"))?;
+    let decoded = EncodedChunk::from_bytes(encoding, chunk.chunk.data.clone())
+        .map_err(|err| format!("failed to read chunk {r}: {err}"))?;
+
+    let mut samples = 0u64;
+    let mut prev_ts = -1i64;
+    for_each_sample_timestamp(&decoded, r, |ts| {
+        if samples == 0 {
+            if ts != min_time {
+                return Err(format!(
+                    "first sample doesn't match chunk MinTime, chunk: {r}, chunk MinTime: {}, sample timestamp: {}",
+                    format_timestamp(min_time),
+                    format_timestamp(ts)
+                ));
+            }
+        } else if ts <= prev_ts {
+            return Err(format!(
+                "out of order sample timestamps, chunk {r}, previous timestamp: {}, sample timestamp: {}",
+                format_timestamp(prev_ts),
+                format_timestamp(ts)
+            ));
+        }
+        samples += 1;
+        prev_ts = ts;
+        Ok(())
+    })?;
+
+    if samples == 0 {
+        return Err(format!("no samples found in chunk {r}"));
+    }
+    if prev_ts != max_time {
+        return Err(format!(
+            "last sample doesn't match chunk MaxTime, chunk: {r}, chunk MaxTime: {}, sample timestamp: {}",
+            format_timestamp(max_time),
+            format_timestamp(prev_ts)
+        ));
     }
     Ok(())
 }
@@ -551,7 +716,33 @@ pub fn write_block(
     }
     symbols.sort();
     symbols.dedup();
-    write_block_with_symbols(dir.as_ref(), meta, series, &symbols)
+    write_block_with_symbols(
+        dir.as_ref(),
+        meta,
+        series,
+        &symbols,
+        DEFAULT_CHUNK_SEGMENT_SIZE,
+    )
+}
+
+/// Like [write_block], but rotates chunk segment files at `segment_size` bytes
+/// (Go `chunks.NewWriterWithSegSize`).
+pub fn write_block_with_chunk_segment_size(
+    dir: impl AsRef<Path>,
+    meta: &BlockMeta,
+    series: &mut [SeriesEntry],
+    segment_size: usize,
+) -> Result<(), BlockIndexError> {
+    let mut symbols: Vec<String> = Vec::new();
+    for entry in series.iter() {
+        for (name, value) in &entry.labels {
+            symbols.push(name.clone());
+            symbols.push(value.clone());
+        }
+    }
+    symbols.sort();
+    symbols.dedup();
+    write_block_with_symbols(dir.as_ref(), meta, series, &symbols, segment_size)
 }
 
 fn write_block_with_symbols(
@@ -559,6 +750,7 @@ fn write_block_with_symbols(
     meta: &BlockMeta,
     series: &mut [SeriesEntry],
     symbols: &[String],
+    segment_size: usize,
 ) -> Result<(), BlockIndexError> {
     fs::create_dir_all(dir.join(CHUNKS_DIRNAME))?;
     for entry in series.iter() {
@@ -579,25 +771,32 @@ fn write_block_with_symbols(
     }
     series.sort_by(|a, b| a.labels.cmp(&b.labels));
 
-    // Write chunks segment and update refs.
-    let mut chunk_bytes = Vec::new();
-    chunk_bytes.extend_from_slice(&0x85BD_40DDu32.to_be_bytes());
-    chunk_bytes.push(1);
-    chunk_bytes.extend_from_slice(&[0, 0, 0]);
+    let chunk_err = |err: mimir_tsdb::chunks_block::BlockChunksError| {
+        BlockIndexError::Chunk(format!("write chunks: {err}"))
+    };
+    let mut chunk_writer =
+        BlockChunksWriter::with_segment_size(dir.join(CHUNKS_DIRNAME), segment_size)
+            .map_err(chunk_err)?;
     for entry in series.iter_mut() {
-        for chunk in &mut entry.chunks {
-            let offset = chunk_bytes.len();
-            let data = &chunk.chunk.data;
-            write_uvarint(&mut chunk_bytes, data.len() as u64);
-            let encoding_offset = chunk_bytes.len();
-            chunk_bytes.push(chunk.chunk.encoding.as_u8());
-            chunk_bytes.extend_from_slice(data);
-            let crc = crc32c::crc32c(&chunk_bytes[encoding_offset..]);
-            chunk_bytes.extend_from_slice(&crc.to_be_bytes());
-            chunk.ref_id = offset as u64;
+        let mut metas = Vec::with_capacity(entry.chunks.len());
+        for chunk in &entry.chunks {
+            let encoding = Encoding::from_u8(chunk.chunk.encoding.as_u8())
+                .map_err(|err| BlockIndexError::Chunk(err.to_string()))?;
+            let encoded = EncodedChunk::from_bytes(encoding, chunk.chunk.data.clone())
+                .map_err(|err| BlockIndexError::Chunk(err.to_string()))?;
+            metas.push(mimir_tsdb::chunks_block::ChunkMeta {
+                ref_id: 0,
+                min_time: chunk.min_time,
+                max_time: chunk.max_time,
+                chunk: Some(encoded),
+            });
+        }
+        chunk_writer.write_chunks(&mut metas).map_err(chunk_err)?;
+        for (chunk, written) in entry.chunks.iter_mut().zip(&metas) {
+            chunk.ref_id = written.ref_id;
         }
     }
-    fs::write(dir.join(CHUNKS_DIRNAME).join("000001"), &chunk_bytes)?;
+    chunk_writer.close().map_err(chunk_err)?;
 
     let mut writer = IndexWriter::new(dir.join(INDEX_FILENAME))?;
     for symbol in symbols {
@@ -621,14 +820,6 @@ fn write_block_with_symbols(
     writer.close()?;
     meta.write_to_dir(dir)?;
     Ok(())
-}
-
-fn write_uvarint(out: &mut Vec<u8>, mut value: u64) {
-    while value >= 0x80 {
-        out.push((value as u8) | 0x80);
-        value >>= 7;
-    }
-    out.push(value as u8);
 }
 
 /// Reads all series and raw chunk payloads from a block written by write_block or Go TSDB.
@@ -699,6 +890,7 @@ pub fn rewrite(
         meta,
         &mut kept_series,
         &reader.symbols()?,
+        DEFAULT_CHUNK_SEGMENT_SIZE,
     )
 }
 
