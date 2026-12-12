@@ -373,17 +373,21 @@ pub mod splitandcache {
         pub oldest_evaluation_time: i64,
     }
 
-    #[derive(Clone, PartialEq, prost::Message)]
+    #[derive(Clone, PartialEq)]
     pub struct TimeRangeSplitDetails {
-        #[prost(message, required, tag = "1")]
         pub split_interval: crate::well_known::GoDuration,
     }
+    crate::go_stdtime_message!(TimeRangeSplitDetails {
+        split_interval: duration = 1,
+    });
 
-    #[derive(Clone, PartialEq, prost::Message)]
+    #[derive(Clone, PartialEq)]
     pub struct CacheDetails {
-        #[prost(message, required, tag = "1")]
         pub split_interval: crate::well_known::GoDuration,
     }
+    crate::go_stdtime_message!(CacheDetails {
+        split_interval: duration = 1,
+    });
 }
 
 pub mod core {
@@ -542,53 +546,57 @@ pub mod core {
         pub expression_position: crate::streamingpromqlpb::core::PositionRange,
     }
 
-    #[derive(Clone, PartialEq, prost::Message)]
+    #[derive(Clone, PartialEq)]
     pub struct VectorSelectorDetails {
-        #[prost(message, repeated, tag = "1")]
         pub matchers: Vec<crate::streamingpromqlpb::core::LabelMatcher>,
-        #[prost(message, optional, tag = "2")]
         pub timestamp: Option<crate::well_known::GoTimestamp>,
-        #[prost(message, required, tag = "3")]
         pub offset: crate::well_known::GoDuration,
-        #[prost(message, required, tag = "4")]
         pub expression_position: crate::streamingpromqlpb::core::PositionRange,
-        #[prost(bool, tag = "5")]
         pub return_sample_timestamps: bool,
-        #[prost(bool, tag = "6")]
         pub skip_histogram_buckets: bool,
-        #[prost(bool, tag = "7")]
         pub smoothed: bool,
-        #[prost(bool, tag = "10")]
         pub return_sample_timestamps_preserve_histograms: bool,
-        #[prost(message, repeated, tag = "11")]
         pub subsets: Vec<crate::streamingpromqlpb::core::SubsetMatchers>,
     }
+    crate::go_stdtime_message!(VectorSelectorDetails {
+        matchers: rep = 1,
+        timestamp: opt = 2,
+        offset: duration = 3,
+        expression_position: msg = 4,
+        return_sample_timestamps: bool = 5,
+        skip_histogram_buckets: bool = 6,
+        smoothed: bool = 7,
+        return_sample_timestamps_preserve_histograms: bool = 10,
+        subsets: rep = 11,
+    });
 
-    #[derive(Clone, PartialEq, prost::Message)]
+    #[derive(Clone, PartialEq)]
     pub struct MatrixSelectorDetails {
-        #[prost(message, repeated, tag = "1")]
         pub matchers: Vec<crate::streamingpromqlpb::core::LabelMatcher>,
-        #[prost(message, optional, tag = "2")]
         pub timestamp: Option<crate::well_known::GoTimestamp>,
-        #[prost(message, required, tag = "3")]
         pub offset: crate::well_known::GoDuration,
-        #[prost(message, required, tag = "4")]
         pub range: crate::well_known::GoDuration,
-        #[prost(message, required, tag = "5")]
         pub expression_position: crate::streamingpromqlpb::core::PositionRange,
-        #[prost(bool, tag = "6")]
         pub skip_histogram_buckets: bool,
-        #[prost(bool, tag = "7")]
         pub smoothed: bool,
-        #[prost(bool, tag = "8")]
         pub anchored: bool,
-        #[prost(bool, tag = "9")]
         pub counter_aware: bool,
-        #[prost(message, repeated, tag = "12")]
         pub subsets: Vec<crate::streamingpromqlpb::core::SubsetMatchers>,
-        #[prost(bool, tag = "13")]
         pub anchored_resets_changes: bool,
     }
+    crate::go_stdtime_message!(MatrixSelectorDetails {
+        matchers: rep = 1,
+        timestamp: opt = 2,
+        offset: duration = 3,
+        range: duration = 4,
+        expression_position: msg = 5,
+        skip_histogram_buckets: bool = 6,
+        smoothed: bool = 7,
+        anchored: bool = 8,
+        counter_aware: bool = 9,
+        subsets: rep = 12,
+        anchored_resets_changes: bool = 13,
+    });
 
     #[derive(Clone, PartialEq, prost::Message)]
     pub struct SubsetMatchers {
@@ -610,9 +618,9 @@ pub mod core {
     }
     crate::go_stdtime_message!(SubqueryDetails {
         timestamp: opt = 1,
-        offset: msg = 2,
-        range: msg = 3,
-        step: msg = 4,
+        offset: duration = 2,
+        range: duration = 3,
+        step: duration = 4,
         expression_position: msg = 5,
     });
 
