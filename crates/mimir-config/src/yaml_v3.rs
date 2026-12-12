@@ -583,12 +583,15 @@ fn is_timestamp(s: &str) -> bool {
 /// `resolve(tag, in)`. `Err` carries a decode failure (`failf`).
 fn resolve(tag: &str, input: &str) -> Result<(String, Resolved), String> {
     let tag = short_tag(tag);
+    if tag == BINARY_TAG {
+        return Ok((tag, Resolved::Str(decode_binary_text(input)?)));
+    }
     if !matches!(tag.as_str(), "" | STR_TAG | BOOL_TAG | INT_TAG | FLOAT_TAG | NULL_TAG | TIMESTAMP_TAG) {
         return Ok((tag, Resolved::Str(input.to_string())));
     }
     let (rtag, out) = resolve_untyped(&tag, input);
     match tag.as_str() {
-        "" | STR_TAG | BINARY_TAG => Ok((rtag, out)),
+        "" | STR_TAG => Ok((rtag, out)),
         t if t == rtag => Ok((rtag, out)),
         FLOAT_TAG if rtag == INT_TAG => {
             let f = match out {
@@ -1082,7 +1085,7 @@ impl<'a> Decoder<'a> {
                 }
                 let node = self.doc.node(self.deref_alias(n));
                 if node.kind == Kind::Scalar && self.doc.short_tag_of(n) != NULL_TAG {
-                    crate::types::HumanBytes::parse_str(&node.value).map_err(Fail)?;
+                    crate::types::HumanBytes::parse_str(&scalar_text(node).map_err(Fail)?).map_err(Fail)?;
                 }
                 Ok(true)
             }
@@ -1094,7 +1097,7 @@ impl<'a> Decoder<'a> {
                 }
                 let node = self.doc.node(self.deref_alias(n));
                 if node.kind == Kind::Scalar && self.doc.short_tag_of(n) != NULL_TAG {
-                    crate::duration::parse_model_duration(&node.value).map_err(|e| Fail(e.to_string()))?;
+                    crate::duration::parse_model_duration(&scalar_text(node).map_err(Fail)?).map_err(|e| Fail(e.to_string()))?;
                 }
                 Ok(true)
             }
@@ -1188,15 +1191,7 @@ impl<'a> Decoder<'a> {
         let (tag, resolved) = if self.doc.indicated_string(n) {
             (STR_TAG.to_string(), Resolved::Str(node.value.clone()))
         } else {
-            let (tag, r) = resolve(&node.tag, &node.value).map_err(Fail)?;
-            if tag == BINARY_TAG {
-                use std::io::Read as _;
-                let _ = std::io::empty().read(&mut []);
-                if !is_base64(&node.value) {
-                    return Err(Fail("yaml: !!binary value contains invalid base64 data".to_string()));
-                }
-            }
-            (tag, r)
+            resolve(&node.tag, &node.value).map_err(Fail)?
         };
         if resolved == Resolved::Null {
             return Ok(false);
@@ -1359,7 +1354,7 @@ impl<'a> Decoder<'a> {
             }
             if self.unmarshal(k, key)? {
                 if let Some(m) = &merged {
-                    let kv = self.doc.node(self.deref_alias(k)).value.clone();
+                    let kv = scalar_text(self.doc.node(self.deref_alias(k))).map_err(Fail)?;
                     if m.contains(&kv) {
                         continue;
                     }
@@ -1391,7 +1386,7 @@ impl<'a> Decoder<'a> {
                 continue;
             }
             let kn = self.doc.node(self.deref_alias(k));
-            let sname = kn.value.clone();
+            let sname = scalar_text(kn).map_err(Fail)?;
             let line = self.doc.node(k).line;
             if let Some(m) = &merged {
                 if m.contains(&sname) {
@@ -1431,7 +1426,7 @@ impl<'a> Decoder<'a> {
         if self.merged_fields.is_none() {
             let mut set = HashSet::new();
             for pair in self.doc.node(parent).content.chunks(2) {
-                set.insert(self.doc.node(self.deref_alias(pair[0])).value.clone());
+                set.insert(scalar_text(self.doc.node(self.deref_alias(pair[0]))).map_err(Fail)?);
             }
             self.merged_fields = Some(set);
         }
@@ -1537,13 +1532,20 @@ impl<'a> Decoder<'a> {
     }
 }
 
-fn is_base64(s: &str) -> bool {
-    let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    clean.len().is_multiple_of(4)
-        && clean
-            .iter()
-            .enumerate()
-            .all(|(i, b)| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/' || (*b == b'=' && i >= clean.len() - 2))
+fn decode_binary_text(s: &str) -> Result<String, String> {
+    use base64::{alphabet, engine::general_purpose, Engine as _};
+    // Go StdEncoding (not Strict) ignores CR/LF and unused bits in the final quantum.
+    const ENGINE: general_purpose::GeneralPurpose = general_purpose::GeneralPurpose::new(
+        &alphabet::STANDARD,
+        general_purpose::PAD.with_decode_allow_trailing_bits(true),
+    );
+    let clean: Vec<u8> = s.bytes().filter(|b| !matches!(*b, b'\r' | b'\n')).collect();
+    let bytes = ENGINE.decode(clean).map_err(|_| "yaml: !!binary value contains invalid base64 data".to_owned())?;
+    String::from_utf8(bytes).map_err(|_| "yaml: !!binary value is not UTF-8 text".to_owned())
+}
+
+fn scalar_text(node: &Node) -> Result<String, String> {
+    if node.tag == BINARY_TAG { decode_binary_text(&node.value) } else { Ok(node.value.clone()) }
 }
 
 /// Reproduces `LoadConfig`'s decode of `(*mimir.ConfigWithCommon)(cfg)` with
@@ -1731,11 +1733,17 @@ fn doc_scalar_to_yaml(doc: &Document, t: &Types, n: usize, ty: usize) -> Result<
     let ty = deref_ptr(t, ty);
     let info = t.get(ty);
     let indicated = doc.indicated_string(n);
-    let (_tag, resolved) = if indicated {
+    let (tag, resolved) = if indicated {
         (STR_TAG.to_string(), Resolved::Str(node.value.clone()))
     } else {
         resolve(&node.tag, &node.value)?
     };
+    if let (BINARY_TAG, Resolved::Str(text)) = (tag.as_str(), &resolved) {
+        if info.kind == "bool" && is_yaml11_bool(text) {
+            return Ok(Value::Bool(is_yaml11_true(text)));
+        }
+        return Ok(Value::String(text.clone()));
+    }
     if resolved == Resolved::Null {
         return Ok(Value::Null);
     }
@@ -1861,7 +1869,7 @@ fn collect_merged_pairs_inner(
         } else {
             let kn = doc.node(doc_deref(doc, k));
             if kn.kind == Kind::Scalar {
-                explicit_set.insert(kn.value.clone());
+                explicit_set.insert(scalar_text(kn)?);
             }
             explicit_keys.push((k, v));
         }
@@ -1905,7 +1913,7 @@ fn collect_merged_pairs_inner(
             };
             for (mk, mv) in merged {
                 let mkn = doc.node(doc_deref(doc, mk));
-                if mkn.kind == Kind::Scalar && !explicit_set.insert(mkn.value.clone()) {
+                if mkn.kind == Kind::Scalar && !explicit_set.insert(scalar_text(mkn)?) {
                     continue;
                 }
                 explicit_keys.push((mk, mv));
@@ -2154,6 +2162,7 @@ fn generic_node_to_yaml_inner(
         return Ok(Value::Null);
     }
     match node.kind {
+        Kind::Scalar if node.tag == BINARY_TAG => decode_binary_text(&node.value).map(Value::String),
         Kind::Scalar => Ok(generic_scalar_to_yaml(doc, n)),
         Kind::Sequence => {
             let mut seq = Vec::with_capacity(node.content.len());
@@ -2223,7 +2232,7 @@ pub fn unmarshal_generic_map(input: &[u8]) -> Result<serde_yaml::Mapping, String
             continue;
         }
         let vv = generic_node_to_yaml(&doc, v, &mut budget)?;
-        out.insert(Value::String(kn.value.clone()), vv);
+        out.insert(Value::String(scalar_text(kn)?), vv);
     }
     Ok(out)
 }
@@ -2551,6 +2560,14 @@ mod tests {
 
     fn check(yaml: &str) -> Result<(), String> {
         check_config_document(yaml.as_bytes()).map(|_| ())
+    }
+
+    #[test]
+    fn binary_config_scalars_decode_to_text() {
+        let doc = check_config_document(b"memberlist: {node_name: !!binary bm9kZQ==}").unwrap().unwrap();
+        assert_eq!(doc_to_serde_value(&doc).unwrap()["memberlist"]["node_name"].as_str(), Some("node"));
+        assert_eq!(decode_binary_text("bm9k\r\nZS==").unwrap(), "node");
+        assert!(check("memberlist: {node_name: !!binary Zg=A}").unwrap_err().contains("invalid base64 data"));
     }
 
     #[test]
