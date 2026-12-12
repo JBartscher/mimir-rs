@@ -325,6 +325,14 @@ pub struct BlockMeta {
     pub thanos: ThanosMeta,
 }
 
+fn indented_json(value: &impl Serialize) -> Result<Vec<u8>, serde_json::Error> {
+    let mut bytes = Vec::new();
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(b"\t");
+    value.serialize(&mut serde_json::Serializer::with_formatter(&mut bytes, formatter))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
 impl BlockMeta {
     pub fn read_from_dir(dir: impl AsRef<Path>) -> Result<Self, ShipperError> {
         let bytes = fs::read(dir.as_ref().join(META_FILENAME))?;
@@ -345,16 +353,12 @@ impl BlockMeta {
 
     pub fn write_to_dir(&self, dir: impl AsRef<Path>) -> Result<(), ShipperError> {
         let path = dir.as_ref().join(META_FILENAME);
-        let mut encoded = serde_json::to_vec_pretty(self)?;
-        encoded.push(b'\n');
-        atomic_write_file(&path, &encoded)?;
+        atomic_write_file(&path, &self.encode_json_bytes()?)?;
         Ok(())
     }
 
     pub fn encode_json_bytes(&self) -> Result<Vec<u8>, ShipperError> {
-        let mut encoded = serde_json::to_vec_pretty(self)?;
-        encoded.push(b'\n');
-        Ok(encoded)
+        Ok(indented_json(self)?)
     }
 
     /// Returns true if the block was created from out-of-order samples
@@ -806,9 +810,7 @@ pub fn read_shipped_blocks(dir: &Path) -> Result<HashMap<Ulid, ModelTime>, Shipp
 
 pub fn write_shipper_meta_file(dir: &Path, meta: &ShipperMeta) -> Result<(), ShipperError> {
     let path = dir.join(SHIPPER_META_FILENAME);
-    let mut bytes = serde_json::to_vec_pretty(meta)?;
-    bytes.push(b'\n');
-    atomic_write_file(&path, &bytes)?;
+    atomic_write_file(&path, &indented_json(meta)?)?;
     Ok(())
 }
 
@@ -1411,6 +1413,27 @@ mod tests {
             !dir.path().join("kafka-offset.json.tmp").exists(),
             "orphan .tmp file must be removed on error"
         );
+    }
+
+    #[test]
+    fn shipper_files_use_go_encoder_indentation() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Ulid::from_parts(1, 2);
+        let meta = make_meta(id, 10, 20, 3);
+        meta.write_to_dir(dir.path()).unwrap();
+        let encoded = fs::read(dir.path().join(META_FILENAME)).unwrap();
+        assert_eq!(encoded, meta.encode_json_bytes().unwrap());
+        let text = String::from_utf8(encoded).unwrap();
+        assert!(text.contains("\n\t\"stats\": {\n\t\t\"numSamples\": 3\n\t},\n"));
+        assert!(text.ends_with("\n}\n"));
+
+        let meta = ShipperMeta {
+            version: SHIPPER_META_VERSION_1,
+            shipped: BTreeMap::from([(id, ModelTime::from_millis(1250))]),
+        };
+        write_shipper_meta_file(dir.path(), &meta).unwrap();
+        let text = fs::read_to_string(dir.path().join(SHIPPER_META_FILENAME)).unwrap();
+        assert_eq!(text, format!("{{\n\t\"version\": 1,\n\t\"shipped\": {{\n\t\t\"{id}\": 1.25\n\t}}\n}}\n"));
     }
 
     #[test]
