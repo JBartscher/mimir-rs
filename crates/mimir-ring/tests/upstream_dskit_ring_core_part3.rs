@@ -293,6 +293,23 @@ async fn test_replication_set_do() {
             .unwrap_err();
         assert_eq!(err.to_string(), "failed");
     }
+    // Two early failures must force both delayed spares before the delay expires.
+    {
+        let r = ReplicationSet {
+            instances: (0..5).map(|i| inst_addr_zone(&i.to_string(), "")).collect(),
+            max_errors: 2,
+            ..Default::default()
+        };
+        let (ctx, _cancel) = RingContext::background().with_timeout(Duration::from_secs(2));
+        let values = r.do_with_delay(&ctx, Duration::from_secs(60), |_, inst| async move {
+            if inst.addr == "0" || inst.addr == "1" {
+                Err(Arc::new(SimpleError("failed".into())) as BoxDynError)
+            } else {
+                Ok(inst.addr)
+            }
+        }).await.unwrap();
+        assert_eq!(values.len(), 3);
+    }
     // 5. context canceled
     {
         let r = ReplicationSet {
@@ -303,7 +320,7 @@ async fn test_replication_set_do() {
         let (ctx, cancel) = RingContext::background().with_cancel();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            cancel.cancel(None);
+            cancel.cancel(Some(Arc::new(SimpleError("querier shutting down".into()))));
         });
         let err = r
             .do_with_delay(&ctx, Duration::ZERO, |_, _| async {
@@ -313,6 +330,16 @@ async fn test_replication_set_do() {
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), "context canceled");
+    }
+    {
+        let r = ReplicationSet { instances: vec![InstanceDesc::default()], ..Default::default() };
+        let (ctx, _cancel) = RingContext::background().with_timeout_cause(
+            Duration::from_millis(5), Arc::new(SimpleError("query timed out".into())));
+        let err = r.do_with_delay(&ctx, Duration::ZERO, |ctx, _| async move {
+            ctx.done().await;
+            Ok(())
+        }).await.unwrap_err();
+        assert_eq!(err.downcast_ref::<ContextError>(), Some(&ContextError::DeadlineExceeded));
     }
     // 6. zone-aware scenarios
     for (name, instances, max_unavail, fail_zones, exp_len, exp_err) in [

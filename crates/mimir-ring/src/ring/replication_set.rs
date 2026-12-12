@@ -10,7 +10,7 @@ use std::time::Duration;
 use mimir_config::GoDuration;
 use mimir_proto::ringpb::{InstanceDesc, InstanceState};
 use parking_lot::Mutex;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, Semaphore};
 
 use super::replication_set_tracker::{
     BoxDynError, CancelCauseFunc, CancellationError, ContextError, DefaultContextTracker,
@@ -110,7 +110,7 @@ impl ReplicationSet {
 
         let (tx, mut rx) =
             mpsc::channel::<(usize, Result<T, BoxDynError>)>(self.instances.len().max(1));
-        let force_notify = Arc::new(Notify::new());
+        let force_start = Arc::new(Semaphore::new(0));
         let (child_ctx, cancel) = ctx.with_cancel();
         let f = Arc::new(f);
 
@@ -130,7 +130,7 @@ impl ReplicationSet {
             let ic = child_ctx.clone();
             let tx_c = tx.clone();
             let f_c = Arc::clone(&f);
-            let fn_c = Arc::clone(&force_notify);
+            let force_start = Arc::clone(&force_start);
             tokio::spawn(async move {
                 if !delay.is_zero()
                     && max_unavail_zones == 0
@@ -139,7 +139,7 @@ impl ReplicationSet {
                     tokio::select! {
                         biased;
                         _ = ic.done() => return,
-                        _ = fn_c.notified() => {}
+                        Ok(permit) = force_start.acquire() => permit.forget(),
                         _ = tokio::time::sleep(delay) => {}
                     }
                 }
@@ -154,7 +154,7 @@ impl ReplicationSet {
             tokio::select! {
                 biased;
                 _ = child_ctx.done() => {
-                    return Err(child_ctx.cause().unwrap_or_else(|| Arc::new(ContextError::Canceled)));
+                    return Err(Arc::new(child_ctx.err().unwrap_or(ContextError::Canceled)));
                 }
                 maybe_res = rx.recv() => {
                     let Some((idx, res)) = maybe_res else {
@@ -171,7 +171,7 @@ impl ReplicationSet {
                                 return Err(e);
                             }
                             if !delay.is_zero() && max_unavail_zones == 0 {
-                                force_notify.notify_one();
+                                force_start.add_permits(1);
                             }
                         }
                     }
