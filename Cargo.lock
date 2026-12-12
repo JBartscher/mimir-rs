@@ -2300,6 +2300,7 @@ dependencies = [
  "hyper-util",
  "mimir-common",
  "mimir-config",
+ "mimir-promql",
  "mimir-proto",
  "percent-encoding",
  "prometheus",

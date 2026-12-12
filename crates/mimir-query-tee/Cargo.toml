@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 mimir-common = { path = "../mimir-common" }
 mimir-config = { path = "../mimir-config" }
+mimir-promql = { path = "../mimir-promql" }
 mimir-proto = { path = "../mimir-proto" }
 axum = { workspace = true }
 bytes = { workspace = true }

@@ -35,77 +35,62 @@ impl Default for CodecQueryDecoder {
     }
 }
 
+const MAX_RESOLUTION_POINTS: i64 = 11000;
+
 impl QueryRequestDecoder for CodecQueryDecoder {
     fn decode_min_time(&self, req: &Request<Bytes>) -> Option<ModelTime> {
-        let form = request_form(req);
-        let get = |key: &str| form.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        use mimir_promql::parse::Parser as _;
         let path = req.uri().path();
         let is_range = path.ends_with("/api/v1/query_range");
-        let is_instant =
-            path.ends_with("/api/v1/query") || path.ends_with("/api/v1/query_exemplars");
+        let is_instant = !is_range && path.ends_with("/api/v1/query");
         if !is_range && !is_instant {
             return None;
         }
-        if is_range {
-            let start = parse_time_param(get("start")?)?;
-            let end = parse_time_param(get("end")?)?;
-            let step = parse_duration_ms(get("step")?)?;
-            if end.0 < start.0 || step <= 0 {
+        let form = request_form_post_first(req);
+        let get = |key: &str| {
+            form.iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("")
+        };
+        let (start, end, step) = if is_range {
+            let start = parse_time_param(get("start"))?;
+            let end = parse_time_param(get("end"))?;
+            if end.0 < start.0 {
                 return None;
             }
-            let range_ms = extract_range_ms(get("query").unwrap_or(""));
-            let lookback_ms = self.lookback_delta.as_millis() as i64;
-            let min = if range_ms > 0 {
-                start.0 - range_ms + 1
-            } else {
-                start.0 - lookback_ms + 1
-            };
-            Some(ModelTime(min))
+            let step = parse_duration_ms(get("step"))?;
+            if step <= 0 || (end.0 - start.0) / step > MAX_RESOLUTION_POINTS {
+                return None;
+            }
+            (start.0, end.0, step)
         } else {
-            let time = match get("time") {
-                Some(value) => parse_time_param(value)?,
-                None => ModelTime((self.now)().timestamp_millis()),
+            let raw = get("time");
+            let time = if raw.is_empty() {
+                (self.now)().timestamp_millis()
+            } else {
+                parse_time_param(raw)?.0
             };
-            Some(ModelTime(
-                time.0 - self.lookback_delta.as_millis() as i64 + 1,
-            ))
-        }
-    }
-}
-
-fn extract_range_ms(query: &str) -> i64 {
-    let bytes = query.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'[' {
-            let mut j = i + 1;
-            while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b'.') {
-                j += 1;
+            (time, time, 0)
+        };
+        let lookback_ns = if form.iter().any(|(k, _)| k == "lookback_delta") {
+            let lookback_ms = parse_duration_ms(get("lookback_delta"))?;
+            if lookback_ms <= 0 {
+                return None;
             }
-            if j > i + 1 {
-                let number: f64 = query[i + 1..j].parse().unwrap_or(0.0);
-                let unit_start = j;
-                while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
-                    j += 1;
-                }
-                let factor = match &query[unit_start..j] {
-                    "ms" => 1.0,
-                    "s" => 1000.0,
-                    "m" => 60_000.0,
-                    "h" => 3_600_000.0,
-                    "d" => 86_400_000.0,
-                    "w" => 604_800_000.0,
-                    "y" => 31_536_000_000.0,
-                    _ => 0.0,
-                };
-                if factor > 0.0 {
-                    return (number * factor) as i64;
-                }
-            }
+            lookback_ms.checked_mul(1_000_000)?
+        } else {
+            i64::try_from(self.lookback_delta.as_nanos()).ok()?
+        };
+        let (expr, parsed) = mimir_promql::promqlext::new_promql_parser().parse_expr(get("query"));
+        if parsed.is_err() {
+            return None;
         }
-        i += 1;
+        let expr = expr?;
+        let _ = step;
+        let (min, _) = crate::minmax::find_min_max_time(&expr, start, end, lookback_ns);
+        Some(ModelTime(min))
     }
-    0
 }
 
 fn request_form_post_first(req: &Request<Bytes>) -> Vec<(String, String)> {
@@ -134,41 +119,14 @@ fn request_form_post_first(req: &Request<Bytes>) -> Vec<(String, String)> {
     out
 }
 
-fn request_form(req: &Request<Bytes>) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    if let Some(query) = req.uri().query() {
-        for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
-            out.push((k.into_owned(), v.into_owned()));
-        }
-    }
-    let is_form = req
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.split(';')
-                .next()
-                .map(str::trim)
-                .is_some_and(|v| v.eq_ignore_ascii_case("application/x-www-form-urlencoded"))
-        });
-    if is_form && !req.body().is_empty() {
-        for (k, v) in url::form_urlencoded::parse(req.body()) {
-            out.push((k.into_owned(), v.into_owned()));
-        }
-    }
-    out
-}
-
 fn parse_time_param(value: &str) -> Option<ModelTime> {
     if let Ok(f) = value.parse::<f64>() {
         if !f.is_finite() {
             return None;
         }
         let secs = f.trunc();
-        let nanos = ((f - secs) * 1_000_000_000.0).round() as i64;
-        return Some(ModelTime(
-            (secs as i64).saturating_mul(1000) + nanos / 1_000_000,
-        ));
+        let frac_ms = (f.fract() * 1000.0).round() as i64;
+        return Some(ModelTime((secs as i64).saturating_mul(1000) + frac_ms));
     }
     DateTime::parse_from_rfc3339(value)
         .ok()
