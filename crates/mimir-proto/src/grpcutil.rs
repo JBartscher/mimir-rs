@@ -188,6 +188,17 @@ mod fallback_tests {
     }
 
     #[test]
+    fn raw_wire_status_survives_tonic_enum_mapping() {
+        for (raw_code, expected) in [(429, 429), (503, tonic::Code::Internal as i32)] {
+            let details = google_rpc::Status { code: 429, message: "rate limited".into(), details: vec![] };
+            let mut response = tonic::Status::with_details(tonic::Code::Unknown, "outer", details.encode_to_vec().into()).into_http();
+            response.headers_mut().insert(tonic::Status::GRPC_STATUS, raw_code.into());
+            let status = wire_error(response.headers()).unwrap();
+            assert_eq!(error_to_status_code(Some(&status)), expected);
+        }
+    }
+
+    #[test]
     fn unknown_methods_have_go_diagnostics() {
         fn check<S: tonic::server::NamedService>(name: &str) {
             let res = unknown_method::<S>(&format!("/{name}/Example%25")).into_http();
@@ -265,6 +276,35 @@ pub(crate) fn checked_rpc_status(code: i32, message: &str, details: &[u8]) -> go
         }
     }
     google_rpc::Status { code, message: message.to_string(), details: Vec::new() }
+}
+
+/// Recover numeric codes before tonic maps nonstandard grpc-status to Unknown.
+/// Handles trailers-only responses as well as trailers on a streaming body.
+pub fn wire_error(headers: &tonic::codegen::http::HeaderMap) -> Option<tonic::Status> {
+    let code = headers.get(tonic::Status::GRPC_STATUS)?.to_str().ok()?.parse::<i32>().ok()?;
+    let first_detail = headers.get(tonic::Status::GRPC_STATUS_DETAILS);
+    if first_detail.is_none() && (0..=16).contains(&code) {
+        return None;
+    }
+    // Decode the outer message separately; tonic assumes valid base64 in details.
+    let mut outer = headers.clone();
+    outer.remove(tonic::Status::GRPC_STATUS_DETAILS);
+    let outer = tonic::Status::from_header_map(&outer)?;
+    let metadata = MetadataMap::from_headers(headers.clone());
+    let mut details = metadata.get_all_bin("grpc-status-details-bin").iter();
+    let details = details.next().and_then(|v| v.to_bytes().ok()).filter(|_| details.next().is_none());
+    let checked = checked_rpc_status(code, outer.message(), details.as_deref().unwrap_or_default());
+    if checked.code == 0 {
+        return None;
+    }
+    let mut status = tonic::Status::with_details_and_metadata(
+        tonic::Code::from_i32(checked.code), checked.message.clone(),
+        checked.encode_to_vec().into(), outer.metadata().clone(),
+    );
+    if !(0..=16).contains(&checked.code) {
+        status.set_source(Arc::new(RawRpcStatusError { status: checked }));
+    }
+    Some(status)
 }
 
 /// Extracts `google_rpc::Status` from an error chain if any error in the chain is a
