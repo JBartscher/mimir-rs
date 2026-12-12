@@ -67,6 +67,8 @@ pub enum BucketError {
     #[error("unable to customise S3 SSE config for tenant {user}: {reason}")]
     TenantSse { user: String, reason: String },
     /// Thanos `objstore.ErrUploadOptionInvalid`.
+    #[error("upload option is not supported: {0}")]
+    UploadOptionNotSupported(u8),
     #[error("upload option is invalid: {0}")]
     UploadOptionInvalid(String),
 }
@@ -519,7 +521,11 @@ impl BucketClient {
 
     /// Returns a view of this bucket scoped under `<prefix>/` (matching `PrefixedBucketClient`).
     pub fn with_prefix(&self, prefix: impl AsRef<str>) -> Self {
-        let p = prefix.as_ref().trim_matches('/');
+        let p = if matches!(self.backend, Backend::Filesystem(_)) {
+            prefix.as_ref().trim_matches('/')
+        } else {
+            prefix.as_ref()
+        };
         if p.is_empty() {
             return self.clone();
         }
@@ -572,6 +578,12 @@ impl BucketClient {
     }
 
     fn full_name(&self, name: &str) -> String {
+        if !matches!(self.backend, Backend::Filesystem(_)) {
+            return match &self.prefix {
+                Some(prefix) => format!("{prefix}/{name}"),
+                None => name.to_owned(),
+            };
+        }
         let clean = name.trim_start_matches('/');
         match &self.prefix {
             Some(p) if !p.is_empty() => {
@@ -582,6 +594,13 @@ impl BucketClient {
                 }
             }
             _ => clean.to_string(),
+        }
+    }
+
+    fn empty_object_name(&self, name: &str) -> bool {
+        match &self.backend {
+            Backend::S3(_) => self.prefix.is_none() && name.trim().is_empty(),
+            _ => name.trim_start_matches('/').is_empty(),
         }
     }
 
@@ -634,7 +653,7 @@ impl BucketClient {
             s3::UploadSource::File { len, .. } => *len,
         };
         let result = async {
-            if name.trim_start_matches('/').is_empty() {
+            if self.empty_object_name(name) {
                 return Err(BucketError::InvalidPath(
                     name.to_string(),
                     "object name cannot be empty".to_string(),
@@ -692,7 +711,7 @@ impl BucketClient {
         let data = data.into();
         let len = data.len() as u64;
         let sse = self.tenant_sse_override()?;
-        if name.trim_start_matches('/').is_empty() {
+        if self.empty_object_name(name) {
             let timer = self.timer(metrics::OP_UPLOAD);
             let err = BucketError::InvalidPath(
                 name.to_string(),
@@ -725,9 +744,10 @@ impl BucketClient {
                         None => (None, None),
                         Some(UploadCondition::IfNotExists) => (None, Some("*".to_string())),
                         Some(UploadCondition::IfMatch(ObjectVersion::ETag(e))) => (Some(e), None),
-                        Some(UploadCondition::IfNotMatch(ObjectVersion::ETag(e))) => (None, Some(e)),
-                        Some(UploadCondition::IfMatch(ObjectVersion::Generation(_)))
-                        | Some(UploadCondition::IfNotMatch(ObjectVersion::Generation(_))) => {
+                        Some(UploadCondition::IfNotMatch(_)) => {
+                            return Err(BucketError::UploadOptionNotSupported(3));
+                        }
+                        Some(UploadCondition::IfMatch(ObjectVersion::Generation(_))) => {
                             return Err(BucketError::UploadOptionInvalid(
                                 "S3 conditional uploads require ETag object versions".into(),
                             ));
@@ -857,7 +877,7 @@ impl BucketClient {
         range: Option<(u64, Option<u64>)>,
     ) -> Result<Bytes, BucketError> {
         let timer = self.timer(op);
-        let result: Result<Bytes, BucketError> = if name.trim_start_matches('/').is_empty() {
+        let result: Result<Bytes, BucketError> = if self.empty_object_name(name) {
             Err(BucketError::InvalidPath(
                 name.to_string(),
                 "object name cannot be empty".to_string(),
@@ -954,7 +974,7 @@ impl BucketClient {
     /// Returns `true` if object `name` exists in the bucket.
     pub async fn exists(&self, name: &str) -> Result<bool, BucketError> {
         let timer = self.timer(metrics::OP_EXISTS);
-        let result = if name.trim_start_matches('/').is_empty() {
+        let result = if self.empty_object_name(name) {
             Err(BucketError::InvalidPath(
                 name.to_string(),
                 "object name cannot be empty".to_string(),
@@ -995,7 +1015,7 @@ impl BucketClient {
 
     async fn delete_op(&self, name: &str, strict: bool) -> Result<(), BucketError> {
         let timer = self.timer(metrics::OP_DELETE);
-        let result = if name.trim_start_matches('/').is_empty() {
+        let result = if self.empty_object_name(name) {
             Err(BucketError::InvalidPath(
                 name.to_string(),
                 "object name cannot be empty".to_string(),
@@ -1062,7 +1082,7 @@ impl BucketClient {
     /// Returns object metadata attributes (size and last modified unix seconds).
     pub async fn attributes(&self, name: &str) -> Result<ObjectAttributes, BucketError> {
         let timer = self.timer(metrics::OP_ATTRIBUTES);
-        let result = if name.trim_start_matches('/').is_empty() {
+        let result = if self.empty_object_name(name) {
             Err(BucketError::InvalidPath(
                 name.to_string(),
                 "object name cannot be empty".to_string(),
@@ -1513,7 +1533,7 @@ impl BucketClient {
 
         let mut total_bytes = 0u64;
         let result: Result<(), BucketError> = async {
-            if name.trim_start_matches('/').is_empty() {
+            if self.empty_object_name(name) {
                 return Err(BucketError::InvalidPath(
                     name.to_string(),
                     "object name cannot be empty".to_string(),

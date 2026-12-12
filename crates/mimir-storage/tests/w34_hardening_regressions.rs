@@ -799,15 +799,27 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
         ObjectUploadOptions {
             content_type: None,
             condition: Some(UploadCondition::IfMatch(ObjectVersion::ETag(
-                r#""e1""#.into(),
+                "e1".into(),
             ))),
         },
     )
     .await
     .unwrap();
 
+    let tenant = bkt.for_user("t");
+    tenant.upload("k", Bytes::from_static(b"A")).await.unwrap();
+    tenant.upload("/k", Bytes::from_static(b"B")).await.unwrap();
+    let err = bkt.upload_with_options("rejected", Bytes::from_static(b"X"), ObjectUploadOptions {
+        condition: Some(UploadCondition::IfNotMatch(ObjectVersion::ETag("old".into()))),
+        ..Default::default()
+    }).await.unwrap_err();
+    assert_eq!(err.to_string(), "upload option is not supported: 3");
+
     {
         let log = requests.lock();
+        assert!(log.iter().any(|(r, _)| r.starts_with("PUT /bkt/t/k ")));
+        assert!(log.iter().any(|(r, _)| r.starts_with("PUT /bkt/t//k ")));
+        assert!(!log.iter().any(|(r, _)| r.contains("rejected")));
         assert!(log
             .iter()
             .any(|(r, _)| r.starts_with("HEAD /bkt/exists.bin")));

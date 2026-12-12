@@ -618,7 +618,8 @@ impl PutOptions {
             h.insert("x-amz-storage-class", val);
         }
         if let Some(etag) = &self.if_match {
-            let val = HeaderValue::from_str(etag)
+            let rendered = if etag == "*" { etag.clone() } else { format!("\"{etag}\"") };
+            let val = HeaderValue::from_str(&rendered)
                 .map_err(|e| S3Error::Other(format!("invalid if_match header: {e}")))?;
             h.insert("if-match", val);
         }
