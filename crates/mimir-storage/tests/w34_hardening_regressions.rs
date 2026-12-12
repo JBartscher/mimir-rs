@@ -778,6 +778,8 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
     };
     let bkt = BucketClient::new_client(&cfg, "ingester", None).unwrap();
 
+    let attrs = bkt.attributes("exists.bin").await.unwrap();
+    assert_eq!(attrs.version, Some(ObjectVersion::ETag(b"e1".to_vec())));
     let empty = bkt.get_range("exists.bin", 0, 0).await.unwrap();
     assert!(empty.is_empty());
     let missing = bkt.get_range("missing.bin", 0, 0).await.unwrap_err();

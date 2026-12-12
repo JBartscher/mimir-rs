@@ -31,6 +31,7 @@ use thiserror::Error;
 
 pub mod azure;
 pub mod exthttp;
+mod filesystem;
 pub mod gcs;
 pub mod metrics;
 pub mod s3;
@@ -69,6 +70,8 @@ pub enum BucketError {
     /// Thanos `objstore.ErrUploadOptionInvalid`.
     #[error("upload option is not supported: {0}")]
     UploadOptionNotSupported(u8),
+    #[error("filesystem: upload condition not met")]
+    FsConditionNotMet,
     #[error("upload option is invalid: {0}")]
     UploadOptionInvalid(String),
 }
@@ -100,6 +103,8 @@ impl BucketError {
     /// Matching Thanos `objstore.Bucket.IsConditionNotMetErr`.
     pub fn is_condition_not_met(&self) -> bool {
         match self {
+            BucketError::FsConditionNotMet => true,
+            BucketError::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists => true,
             BucketError::S3(e) => e.is_condition_not_met(),
             BucketError::Store(
                 object_store::Error::Precondition { .. } | object_store::Error::AlreadyExists { .. },
@@ -181,7 +186,7 @@ impl Default for UploadDirOptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ObjectVersion {
     Generation(String),
-    ETag(String),
+    ETag(Vec<u8>),
 }
 
 /// Conditional upload constraint (Thanos `objstore.ObjectUploadOption`).
@@ -250,6 +255,8 @@ pub fn read_compartment_config(cfg: &BucketConfig, read_compartment_id: i32) -> 
 pub struct ObjectAttributes {
     pub size: u64,
     pub last_modified_unix_secs: i64,
+    pub last_modified_subsec_nanos: u32,
+    pub version: Option<ObjectVersion>,
 }
 
 /// Per-tenant configuration consumed by the bucket client (Mimir
@@ -297,8 +304,12 @@ impl LazyFilesystem {
     }
 
     async fn get_existing(&self) -> Result<Option<Arc<dyn ObjectStore>>, BucketError> {
+        Ok(self.existing_local().await?.map(|s| s as Arc<dyn ObjectStore>))
+    }
+
+    async fn existing_local(&self) -> Result<Option<Arc<LocalFileSystem>>, BucketError> {
         if let Some(store) = self.store.lock().as_ref().cloned() {
-            return Ok(Some(store as Arc<dyn ObjectStore>));
+            return Ok(Some(store));
         }
         match tokio::fs::metadata(&self.root).await {
             Ok(_) => {
@@ -307,24 +318,24 @@ impl LazyFilesystem {
                 let arc = Arc::new(fs);
                 let mut guard = self.store.lock();
                 let stored = guard.get_or_insert_with(|| Arc::clone(&arc));
-                Ok(Some(Arc::clone(stored) as Arc<dyn ObjectStore>))
+                Ok(Some(Arc::clone(stored)))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(BucketError::Io(e)),
         }
     }
 
-    async fn get_or_create(&self) -> Result<Arc<dyn ObjectStore>, BucketError> {
+    async fn get_or_create(&self) -> Result<Arc<LocalFileSystem>, BucketError> {
         tokio::fs::create_dir_all(&self.root).await?;
         if let Some(store) = self.store.lock().as_ref().cloned() {
-            return Ok(store as Arc<dyn ObjectStore>);
+            return Ok(store);
         }
         let fs = LocalFileSystem::new_with_prefix(&self.root)?
             .with_automatic_cleanup(true);
         let arc = Arc::new(fs);
         let mut guard = self.store.lock();
         let stored = guard.get_or_insert_with(|| Arc::clone(&arc));
-        Ok(Arc::clone(stored) as Arc<dyn ObjectStore>)
+        Ok(Arc::clone(stored))
     }
 }
 
@@ -671,12 +682,7 @@ impl BucketClient {
                 Backend::Filesystem(fs) => {
                     let path = self.object_path(name)?;
                     let store = fs.get_or_create().await?;
-                    store_upload(&store, &path, source)
-                        .await
-                        .map_err(|e| match e {
-                            BucketError::Store(se) => map_fs_store_error(se),
-                            other => other,
-                        })
+                    filesystem::upload(store.path_to_filesystem(&path)?, source, None).await
                 }
             }
         }
@@ -725,17 +731,18 @@ impl BucketClient {
         // Delegate directly to self.upload() on backends that don't support custom options so
         // OP_UPLOAD metrics are recorded once (not double-counted).
         match &self.backend {
-            Backend::Filesystem(_) => {
-                if opts.condition.is_some() {
-                    let timer = self.timer(metrics::OP_UPLOAD);
-                    if let Some(t) = timer {
-                        t.finish_upload(false, 0);
-                    }
-                    return Err(BucketError::UploadOptionInvalid(
-                        "conditional upload is not supported on filesystem".into(),
-                    ));
+            Backend::Filesystem(fs) => {
+                let timer = self.timer(metrics::OP_UPLOAD);
+                let result = async {
+                    filesystem::validate(&opts)?;
+                    let path = self.object_path(name)?;
+                    let store = fs.get_or_create().await?;
+                    filesystem::upload(store.path_to_filesystem(&path)?, s3::UploadSource::Bytes(data), opts.condition).await
+                }.await;
+                if let Some(t) = timer {
+                    t.finish_upload(result.is_ok(), if result.is_ok() { len } else { 0 });
                 }
-                return self.upload(name, data).await;
+                result
             }
             Backend::S3(b) => {
                 let timer = self.timer(metrics::OP_UPLOAD);
@@ -743,7 +750,7 @@ impl BucketClient {
                     let (if_match, if_none_match) = match opts.condition {
                         None => (None, None),
                         Some(UploadCondition::IfNotExists) => (None, Some("*".to_string())),
-                        Some(UploadCondition::IfMatch(ObjectVersion::ETag(e))) => (Some(e), None),
+                        Some(UploadCondition::IfMatch(ObjectVersion::ETag(e))) => (Some(text_etag(e)?), None),
                         Some(UploadCondition::IfNotMatch(_)) => {
                             return Err(BucketError::UploadOptionNotSupported(3));
                         }
@@ -811,7 +818,7 @@ impl BucketClient {
                             }
                             UploadCondition::IfMatch(ver) => {
                                 let (e_tag, version) = match ver {
-                                    ObjectVersion::ETag(e) => (Some(e), None),
+                                    ObjectVersion::ETag(e) => (Some(text_etag(e)?), None),
                                     ObjectVersion::Generation(g) => (None, Some(g)),
                                 };
                                 put_opts.mode = object_store::PutMode::Update(
@@ -1098,6 +1105,8 @@ impl BucketClient {
                 .map(|a| ObjectAttributes {
                     size: a.size.max(0) as u64,
                     last_modified_unix_secs: a.last_modified.timestamp(),
+                    last_modified_subsec_nanos: a.last_modified.timestamp_subsec_nanos(),
+                    version: (!a.etag.is_empty()).then(|| ObjectVersion::ETag(a.etag.into_bytes())),
                 })
                 .map_err(|e| {
                     if e.is_obj_not_found() {
@@ -1112,6 +1121,12 @@ impl BucketClient {
                     Ok(meta) => Ok(ObjectAttributes {
                         size: meta.size as u64,
                         last_modified_unix_secs: meta.last_modified.timestamp(),
+                        last_modified_subsec_nanos: meta.last_modified.timestamp_subsec_nanos(),
+                        version: match self.provider.as_str() {
+                            "GCS" => meta.version.map(ObjectVersion::Generation),
+                            "AZURE" => meta.e_tag.map(|s| ObjectVersion::ETag(s.into_bytes())),
+                            _ => None,
+                        },
                     }),
                     Err(object_store::Error::NotFound { .. }) => {
                         Err(BucketError::NotFound(name.to_string()))
@@ -1122,19 +1137,10 @@ impl BucketClient {
             .await,
             Backend::Filesystem(fs) => async {
                 let path = self.object_path(name)?;
-                let Some(store) = fs.get_existing().await? else {
-                    return Err(BucketError::NotFound(name.to_string()));
+                let Some(store) = fs.existing_local().await? else {
+                    return Err(BucketError::NotFound(name.to_owned()));
                 };
-                match store.head(&path).await {
-                    Ok(meta) => Ok(ObjectAttributes {
-                        size: meta.size as u64,
-                        last_modified_unix_secs: meta.last_modified.timestamp(),
-                    }),
-                    Err(object_store::Error::NotFound { .. }) => {
-                        Err(BucketError::NotFound(name.to_string()))
-                    }
-                    Err(e) => Err(map_fs_store_error(e)),
-                }
+                filesystem::attributes(store.path_to_filesystem(&path)?, name).await
             }
             .await,
             }
@@ -1729,6 +1735,10 @@ impl Drop for UploadAbortGuard {
             }
         }
     }
+}
+
+fn text_etag(bytes: Vec<u8>) -> Result<String, BucketError> {
+    String::from_utf8(bytes).map_err(|_| BucketError::UploadOptionInvalid("invalid HTTP ETag".into()))
 }
 
 fn map_fs_store_error(e: object_store::Error) -> BucketError {

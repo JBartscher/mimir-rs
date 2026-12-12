@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use prometheus::{CounterVec, Opts, Registry};
 use serde::{Deserialize, Serialize};
 
-use crate::bucket::{BucketClient, BucketError, ObjectAttributes, ObjectUploadOptions};
+use crate::bucket::{BucketClient, BucketError, ObjectAttributes, ObjectUploadOptions, ObjectVersion};
 use crate::tsdb_blocks::bucketcache::blake2b;
 use crate::tsdb_blocks::bucketcache::cache::{CacheError, CacheHandle};
 use crate::tsdb_blocks::bucketcache::caching_bucket_config::{
@@ -689,7 +689,8 @@ impl CachingBucket {
         if cache_options.skip_cache_store {
             return Ok(attrs);
         }
-        let cached = CachedAttributes::from(&attrs);
+        // Go's JSON string format cannot represent arbitrary filesystem checksum bytes.
+        let Some(cached) = CachedAttributes::from_attributes(&attrs) else { return Ok(attrs); };
         if let Ok(raw) = serde_json::to_vec(&cached) {
             if cfg
                 .operation
@@ -1078,16 +1079,32 @@ struct CachedAttributes {
     size: i64,
     #[serde(with = "go_time")]
     last_modified: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<CachedVersion>,
 }
 
-impl From<&ObjectAttributes> for CachedAttributes {
-    fn from(attrs: &ObjectAttributes) -> Self {
-        let last_modified = DateTime::<Utc>::from_timestamp(attrs.last_modified_unix_secs, 0)
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedVersion {
+    #[serde(rename = "Type")]
+    kind: u8,
+    #[serde(rename = "Value")]
+    value: String,
+}
+
+impl CachedAttributes {
+    fn from_attributes(attrs: &ObjectAttributes) -> Option<Self> {
+        let version = match attrs.version.as_ref() {
+            None => None,
+            Some(ObjectVersion::Generation(g)) => Some(CachedVersion { kind: 0, value: g.clone() }),
+            Some(ObjectVersion::ETag(e)) => Some(CachedVersion { kind: 1, value: std::str::from_utf8(e).ok()?.into() }),
+        };
+        let last_modified = DateTime::<Utc>::from_timestamp(attrs.last_modified_unix_secs, attrs.last_modified_subsec_nanos)
             .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
-        Self {
+        Some(Self {
             size: attrs.size as i64,
             last_modified,
-        }
+            version,
+        })
     }
 }
 
@@ -1096,6 +1113,12 @@ impl From<CachedAttributes> for ObjectAttributes {
         Self {
             size: attrs.size.max(0) as u64,
             last_modified_unix_secs: attrs.last_modified.timestamp(),
+            last_modified_subsec_nanos: attrs.last_modified.timestamp_subsec_nanos(),
+            version: attrs.version.and_then(|v| match v.kind {
+                0 => Some(ObjectVersion::Generation(v.value)),
+                1 => Some(ObjectVersion::ETag(v.value.into_bytes())),
+                _ => None,
+            }),
         }
     }
 }

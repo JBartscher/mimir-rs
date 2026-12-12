@@ -48,6 +48,8 @@ impl BucketRead for TrackingBucket {
         Ok(ObjectAttributes {
             size: self.data.len() as u64,
             last_modified_unix_secs: 0,
+            last_modified_subsec_nanos: 0,
+            version: None,
         })
     }
 
