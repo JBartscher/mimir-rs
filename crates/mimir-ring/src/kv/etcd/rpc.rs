@@ -42,6 +42,13 @@ fn grpc(channel: Channel, max_recv: usize) -> Grpc<Channel> {
         .max_decoding_message_size(max_recv)
 }
 
+/// True when tonic failed locally at the transport/TLS/HTTP2 layer before receiving a gRPC
+/// status from etcd (for example a TLS 1.3 post-handshake `certificate_required` alert).
+fn is_transport_error(s: &Status) -> bool {
+    std::error::Error::source(s).is_some()
+        && matches!(s.code(), Code::Unknown | Code::Cancelled | Code::Unavailable)
+}
+
 pub(super) fn stale_token(s: &Status) -> bool {
     s.code() == Code::Unauthenticated
         || (s.code() == Code::InvalidArgument
@@ -173,7 +180,12 @@ impl Rpc {
                         return Ok(resp);
                     }
                     Ok(Err((false, e))) => {
+                        peer.reset_channel().await;
                         tracing::warn!(path = AUTH, err = %e, "etcd connection failed");
+                    }
+                    Ok(Err((true, e))) if is_transport_error(&e) => {
+                        peer.reset_channel().await;
+                        tracing::warn!(path = AUTH, err = %e, "etcd transport error");
                     }
                     Ok(Err((true, e))) if e.code() == Code::Unavailable => {
                         response_error = Some(e);
@@ -267,6 +279,11 @@ impl Rpc {
                         self.current.store(idx, Ordering::Relaxed);
                         return Ok(resp);
                     }
+                    Ok(Err(e)) if repeatable && is_transport_error(&e) => {
+                        peer.reset_channel().await;
+                        tracing::warn!(path, err = %e, "etcd transport error");
+                        continue;
+                    }
                     Ok(Err(e)) if repeatable && e.code() == Code::Unavailable => {
                         response_error = Some(e)
                     }
@@ -320,9 +337,14 @@ impl Rpc {
                 .await
                 .map(tonic::Response::into_inner)
         };
-        tokio::time::timeout(self.request_timeout(), open)
+        let res = tokio::time::timeout(self.request_timeout(), open)
             .await
-            .map_err(|_| Status::deadline_exceeded("etcd watch open timed out"))?
-            .map_err(Box::new)
+            .map_err(|_| Status::deadline_exceeded("etcd watch open timed out"))?;
+        if let Err(ref e) = res {
+            if is_transport_error(e) {
+                self.peers[idx].reset_channel().await;
+            }
+        }
+        res.map_err(Box::new)
     }
 }

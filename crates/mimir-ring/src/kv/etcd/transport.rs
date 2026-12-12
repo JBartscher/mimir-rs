@@ -4,7 +4,7 @@ use std::{io, path::Path, sync::Arc, time::Duration};
 use hyper_util::rt::TokioIo;
 use mimir_config::ingester::EtcdConfig;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::OnceCell;
+use tokio::sync::Mutex;
 use tokio_rustls::{rustls, TlsConnector};
 use tonic::transport::{Channel, Endpoint, Uri};
 
@@ -23,7 +23,7 @@ pub(super) struct Peer {
     endpoint: Endpoint,
     target: Target,
     tls: Option<(TlsConnector, rustls::pki_types::ServerName<'static>)>,
-    channel: OnceCell<Channel>,
+    channel: Mutex<Option<Channel>>,
 }
 
 impl Peer {
@@ -139,53 +139,59 @@ impl Peer {
                     endpoint,
                     target,
                     tls,
-                    channel: OnceCell::new(),
+                    channel: Mutex::new(None),
                 })
             })
             .collect()
     }
 
     pub fn clear_channel(&mut self) {
-        self.channel.take();
+        *self.channel.get_mut() = None;
+    }
+
+    pub async fn reset_channel(&self) {
+        *self.channel.lock().await = None;
     }
 
     pub async fn channel(&self) -> Result<Channel, tonic::transport::Error> {
+        let mut guard = self.channel.lock().await;
+        if let Some(ch) = guard.as_ref() {
+            return Ok(ch.clone());
+        }
+        let target = self.target.clone();
+        let tls = self.tls.clone();
         let channel = self
-            .channel
-            .get_or_try_init(|| {
-                let target = self.target.clone();
-                let tls = self.tls.clone();
-                self.endpoint
-                    .connect_with_connector(tower::service_fn(move |_: Uri| {
-                        let target = target.clone();
-                        let tls = tls.clone();
-                        async move {
-                            let mut stream: Box<dyn Io> = match target {
-                                Target::Tcp(host, port) => {
-                                    let s = tokio::net::TcpStream::connect((host.as_str(), port))
-                                        .await?;
-                                    s.set_nodelay(true)?;
-                                    Box::new(s)
-                                }
-                                Target::Unix(path) => {
-                                    Box::new(tokio::net::UnixStream::connect(path).await?)
-                                }
-                            };
-                            if let Some((tls, name)) = tls {
-                                let secured = tls.connect(name, stream).await?;
-                                if secured.get_ref().1.alpn_protocol() != Some(b"h2") {
-                                    return Err(io::Error::new(
-                                        io::ErrorKind::InvalidData,
-                                        "etcd TLS connection did not negotiate h2",
-                                    ));
-                                }
-                                stream = Box::new(secured);
-                            }
-                            Ok::<_, io::Error>(TokioIo::new(stream))
+            .endpoint
+            .connect_with_connector(tower::service_fn(move |_: Uri| {
+                let target = target.clone();
+                let tls = tls.clone();
+                async move {
+                    let mut stream: Box<dyn Io> = match target {
+                        Target::Tcp(host, port) => {
+                            let s = tokio::net::TcpStream::connect((host.as_str(), port))
+                                .await?;
+                            s.set_nodelay(true)?;
+                            Box::new(s)
                         }
-                    }))
-            })
+                        Target::Unix(path) => {
+                            Box::new(tokio::net::UnixStream::connect(path).await?)
+                        }
+                    };
+                    if let Some((tls, name)) = tls {
+                        let secured = tls.connect(name, stream).await?;
+                        if secured.get_ref().1.alpn_protocol() != Some(b"h2") {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "etcd TLS connection did not negotiate h2",
+                            ));
+                        }
+                        stream = Box::new(secured);
+                    }
+                    Ok::<_, io::Error>(TokioIo::new(stream))
+                }
+            }))
             .await?;
-        Ok(channel.clone())
+        *guard = Some(channel.clone());
+        Ok(channel)
     }
 }

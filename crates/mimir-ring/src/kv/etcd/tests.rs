@@ -814,3 +814,47 @@ async fn range_and_compacted_watch_recovery_accept_responses_over_64mib() {
     assert_eq!(recovered[0].len(), size);
     peer.check();
 }
+
+#[tokio::test]
+async fn range_waits_and_fails_over_on_post_connect_transport_error() {
+    // Simulates a TLS 1.3 post-handshake rejection (e.g. certificate_required) or immediate
+    // peer close after TCP accept: tonic surfaces Code::Unknown ("transport error") with a
+    // local source error, which must stay in WaitForReady / fail over rather than failing startup.
+    let drop_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let drop_addr = drop_listener.local_addr().unwrap();
+    let drop_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = drop_listener.accept().await {
+            drop(stream);
+        }
+    });
+
+    // 1. Single failing peer: repeatable Range stays in WaitForReady instead of exiting with error.
+    let single_cfg = EtcdConfig {
+        endpoints: vec![format!("http://{drop_addr}")],
+        dial_timeout: GoDuration::from_millis(200),
+        ..Default::default()
+    };
+    let single_kv = EtcdKv::new(single_cfg, Arc::new(StringCodec)).unwrap();
+    let res = timeout(Duration::from_millis(350), single_kv.get("k")).await;
+    assert!(
+        res.is_err(),
+        "expected WaitForReady timeout on post-connect transport error, got {:?}",
+        res.map(|r| r.map(|v| v.is_some()))
+    );
+
+    // 2. Failing peer 0 + healthy peer 1: Range fails over cleanly to peer 1.
+    let good = Peer::tcp(vec![Exchange::unary(RANGE, KEY, EMPTY)]).await;
+    let failover_cfg = EtcdConfig {
+        endpoints: vec![format!("http://{drop_addr}"), good.endpoint.clone()],
+        dial_timeout: GoDuration::from_millis(200),
+        ..Default::default()
+    };
+    let failover_kv = EtcdKv::new(failover_cfg, Arc::new(StringCodec)).unwrap();
+    let val = timeout(LIMIT, failover_kv.get("k"))
+        .await
+        .expect("failover range hung")
+        .expect("failover range failed");
+    assert!(val.is_none());
+    good.check();
+    drop_task.abort();
+}
