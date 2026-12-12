@@ -382,29 +382,23 @@ impl MemcachedClient {
         config.validate()?;
 
         let selector = Arc::new(MemcachedJumpHashSelector::new());
-        let mut raw = MemcacheClient::new_sharded_from_selector(
+        let mut raw = MemcacheClient::unstarted(
             Arc::clone(&selector) as Arc<dyn ServerSelector>,
             config.free_list_shards,
         );
-        {
-            let raw_mut = Arc::get_mut(&mut raw).ok_or_else(|| {
-                CacheError::Other("memcache client unexpectedly shared".to_string())
-            })?;
-            raw_mut.timeout = config.timeout;
-            raw_mut.connect_timeout = config.connect_timeout;
-            raw_mut.min_idle_conns_headroom_percentage =
-                config.min_idle_connections_headroom_percentage;
-            raw_mut.max_idle_conns = config.max_idle_connections;
-            if config.tls_enabled {
-                let tls = config
+        raw.timeout = config.timeout;
+        raw.connect_timeout = config.connect_timeout;
+        raw.min_idle_conns_headroom_percentage = config.min_idle_connections_headroom_percentage;
+        raw.max_idle_conns = config.max_idle_connections;
+        if config.tls_enabled {
+            raw.tls_config = Some(
+                config
                     .tls
                     .get_tls_config()
-                    .map_err(|e| CacheError::Tls(e.to_string()))?;
-                raw_mut.tls_config = Some(tls);
-            }
+                    .map_err(|e| CacheError::Tls(e.to_string()))?,
+            );
         }
-
-        let client: Arc<dyn MemcachedClientBackend> = raw;
+        let client: Arc<dyn MemcachedClientBackend> = raw.start_idle_reaper();
         let registry = registry.map(|reg| {
             let base = MetricsRegistry::new(reg);
             base.wrap_with([(LABEL_CACHE_NAME, name.to_string())])
@@ -1549,4 +1543,23 @@ fn _assert_connect_timeout(_: ConnectTimeoutError) {}
 #[allow(dead_code)]
 fn _assert_default_timeout() -> Duration {
     DEFAULT_TIMEOUT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn configured_client_starts_with_a_literal_address() {
+        let config = MemcachedClientConfig {
+            addresses: "127.0.0.1:11211".into(),
+            ..Default::default()
+        };
+        let client = MemcachedClient::new_with_config(None, "index-cache", config).unwrap();
+        assert_eq!(
+            client.selector.pick_server("key").unwrap().as_string(),
+            "127.0.0.1:11211"
+        );
+        client.stop_client();
+    }
 }

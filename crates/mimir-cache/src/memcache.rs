@@ -482,13 +482,17 @@ impl Client {
         selector: Arc<dyn ServerSelector>,
         num_shards: usize,
     ) -> Arc<Self> {
+        Self::unstarted(selector, num_shards).start_idle_reaper()
+    }
+
+    pub(super) fn unstarted(selector: Arc<dyn ServerSelector>, num_shards: usize) -> Self {
         let num_shards = next_power_two(num_shards);
         let shards = (0..num_shards)
             .map(|_| FreeConnectionShard {
                 free: Mutex::new(HashMap::new()),
             })
             .collect();
-        let client = Arc::new(Self {
+        Self {
             timeout: Duration::ZERO,
             connect_timeout: Duration::ZERO,
             min_idle_conns_headroom_percentage: -1.0,
@@ -500,7 +504,11 @@ impl Client {
             shards,
             closed: Arc::new(AtomicBool::new(false)),
             close_once: Mutex::new(false),
-        });
+        }
+    }
+
+    pub(super) fn start_idle_reaper(self) -> Arc<Self> {
+        let client = Arc::new(self);
         let weak = Arc::downgrade(&client);
         tokio::spawn(async move {
             loop {
