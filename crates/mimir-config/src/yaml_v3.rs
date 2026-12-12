@@ -2429,10 +2429,7 @@ fn zero_null_fields_walk(t: &Types, val: &mut serde_yaml::Value, ty: usize, pres
                                 // Keep explicit null so runtime_config overlay clears base map
                                 // (distinguishing `null` from `{}` overlay).
                             }
-                            Some(fi)
-                                if fi.kind == "map"
-                                    || fi.name == "activeseriesmodel.CustomTrackersConfig"
-                                    || fi.name.starts_with("flagext.LimitsMap[") =>
+                            Some(fi) if fi.kind == "map" =>
                             {
                                 *v = Value::Mapping(Mapping::new());
                             }
@@ -2443,7 +2440,8 @@ fn zero_null_fields_walk(t: &Types, val: &mut serde_yaml::Value, ty: usize, pres
                             Some(fi) if fi.kind == "ptr" => {
                                 // Keep explicit YAML null so Option<T> zeroes to None.
                             }
-                            _ => {
+                            None => {} // Strict decoding must still see unknown fields.
+                            Some(_) => {
                                 map.remove(&k);
                             }
                         }
@@ -2475,6 +2473,39 @@ pub(crate) fn zero_null_fields_like_yaml_v3(core_val: &mut serde_yaml::Value) {
     if let Ok(t) = types() {
         zero_null_fields_walk(t, core_val, t.root, false);
     }
+}
+
+pub(crate) fn validate_runtime_map_nulls(root: &serde_yaml::Value) -> Result<(), String> {
+    fn walk(t: &Types, ty: usize, value: &serde_yaml::Value, path: &str) -> Result<(), String> {
+        let field = t.get(ty);
+        if value.is_null() {
+            return match field.kind.as_str() {
+                "ptr" | "map" | "slice" | "interface" => Ok(()),
+                _ => Err(format!("'{path}' cannot decode nil into {}", field.name)),
+            };
+        }
+        let field = t.get(deref_ptr(t, ty));
+        if let Some(map) = value.as_mapping() {
+            for (key, child) in map {
+                let Some(name) = key.as_str() else { continue };
+                if field.kind == "map" {
+                    if let Some(elem) = field.elem {
+                        walk(t, elem, child, &format!("{path}[{name}]"))?;
+                    }
+                } else if let Some(f) = field.fields.iter().find(|f| f.key == name) {
+                    let next = if path.is_empty() { name.to_owned() } else { format!("{path}.{name}") };
+                    walk(t, f.ty, child, &next)?;
+                }
+            }
+        } else if let (Some(items), Some(elem)) = (value.as_sequence(), field.elem) {
+            for (i, child) in items.iter().enumerate() {
+                walk(t, elem, child, &format!("{path}[{i}]"))?;
+            }
+        }
+        Ok(())
+    }
+    let t = types()?;
+    walk(t, t.runtime_config_values, root, "")
 }
 
 pub fn normalize_value_for_type(type_name: &str, val: &mut serde_yaml::Value) -> Result<(), String> {

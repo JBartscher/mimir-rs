@@ -1240,6 +1240,10 @@ fn test_time_formats() {
 // Upstream: github.com/grafana/dskit/flagext/url_test.go::TestURLValueYAML
 #[test]
 fn test_url_value_yaml() {
+    let mut relative = URLValue::default();
+    relative.set("/write/a%20b?raw=%ZZ").unwrap();
+    assert!(relative.set("/write/%ZZ").is_err());
+    assert_eq!(relative.to_string(), "/write/a%20b?raw=%ZZ");
     // Embedded URLValue
     {
         #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
