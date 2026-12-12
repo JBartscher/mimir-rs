@@ -203,12 +203,12 @@ pub trait Reader: Send + Sync {
         prefix: &str,
         filter: Option<Arc<dyn LabelFilter>>,
     ) -> Result<Vec<PostingListOffset>>;
-    async fn label_values_offsets_until(
+    async fn label_values_offsets_until<'cancel>(
         &self,
         name: &str,
         prefix: &str,
         filter: Option<Arc<dyn LabelFilter>>,
-        cancelled: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>,
+        cancelled: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'cancel>>,
     ) -> Result<Vec<PostingListOffset>> {
         tokio::select! {
             biased;
