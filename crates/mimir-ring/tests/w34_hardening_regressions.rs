@@ -3,21 +3,19 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::Engine as _;
 use bytes::Bytes;
 use mimir_common::services::{Service, ServiceContext};
-use mimir_config::{EtcdConfig, GoDuration, MemberlistConfig, RingConfig};
+use mimir_config::{GoDuration, MemberlistConfig, RingConfig};
 use mimir_proto::memberlistpb::KeyValuePair;
 use mimir_proto::prost::Message as _;
 use mimir_proto::ringpb::{
     Desc, InstanceDesc, InstanceState, PartitionDesc, PartitionRingDesc, PartitionState,
     PartitionTokenScheme,
 };
-use mimir_ring::kv::etcd::EtcdKv;
 use mimir_ring::kv::memberlist::client::{KvOptions, MemberlistDelegate, MemberlistKv};
 use mimir_ring::kv::memberlist::security::{
     encrypt_overhead, parse_cidrs, try_encrypt_overhead,
@@ -40,8 +38,7 @@ use mimir_ring::ring::ticker::new_disableable_ticker;
 use mimir_ring::ring::replication_strategy::DefaultReplicationStrategy;
 use mimir_ring::ring::{Ring, RingSettings};
 use mimir_ring::token_gen::{SpreadMinimizingTokenGenerator, TokenGenerator};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 
 fn make_kv_with_opts(mut cfg: MemberlistConfig, opts: KvOptions) -> Arc<MemberlistKv> {
     if cfg.bind_addr.is_empty() {
@@ -501,93 +498,6 @@ fn w34_ring_update_ring_state_and_partition_ring_token_dedup() {
     assert_eq!(pr.partition_by_token().get(&1000), Some(&1));
     assert_eq!(pr.partition_by_token().get(&2000), Some(&1));
     assert_eq!(pr.partition_by_token().get(&3000), Some(&2));
-}
-
-#[tokio::test]
-async fn w34_etcd_watch_64mib_cap_and_multi_line_cursor_drain() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let watch_calls = Arc::new(AtomicUsize::new(0));
-    let wc = Arc::clone(&watch_calls);
-
-    tokio::spawn(async move {
-        while let Ok((mut sock, _)) = listener.accept().await {
-            let wc = Arc::clone(&wc);
-            tokio::spawn(async move {
-                let mut req = [0u8; 4096];
-                let _ = sock.read(&mut req).await;
-                let call = wc.fetch_add(1, Ordering::SeqCst);
-                let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
-                let _ = sock.write_all(hdr.as_bytes()).await;
-
-                if call == 0 {
-                    // First connection: send > 64 MiB without any newline to trigger line buffer cap & reset.
-                    let big = vec![b'x'; 1024 * 1024];
-                    let chunk_hdr = format!("{:x}\r\n", big.len());
-                    for _ in 0..66 {
-                        if sock.write_all(chunk_hdr.as_bytes()).await.is_err() {
-                            return;
-                        }
-                        if sock.write_all(&big).await.is_err() {
-                            return;
-                        }
-                        if sock.write_all(b"\r\n").await.is_err() {
-                            return;
-                        }
-                    }
-                } else {
-                    // Reconnect: send 2 JSON events in a single chunk (including an empty line).
-                    let b64 = base64::engine::general_purpose::STANDARD;
-                    let k = b64.encode(b"k1");
-                    let v1 = b64.encode(b"v1");
-                    let v2 = b64.encode(b"v2");
-                    let body = format!(
-                        "{{\"result\":{{\"header\":{{\"revision\":\"2\"}},\"events\":[{{\"type\":\"PUT\",\"kv\":{{\"key\":\"{k}\",\"value\":\"{v1}\",\"mod_revision\":\"2\"}}}}]}}}}\n\n{{\"result\":{{\"header\":{{\"revision\":\"3\"}},\"events\":[{{\"type\":\"PUT\",\"kv\":{{\"key\":\"{k}\",\"value\":\"{v2}\",\"mod_revision\":\"3\"}}}}]}}}}\n"
-                    );
-                    let chunk = format!("{:x}\r\n{body}\r\n0\r\n\r\n", body.len());
-                    let _ = sock.write_all(chunk.as_bytes()).await;
-                }
-                let _ = sock.shutdown().await;
-            });
-        }
-    });
-
-    let kv = EtcdKv::new(
-        EtcdConfig {
-            endpoints: vec![format!("http://{addr}")],
-            dial_timeout: GoDuration::from_secs(5),
-            ..Default::default()
-        },
-        Arc::new(StringCodec),
-    )
-    .unwrap();
-
-    let ctx = ServiceContext::background();
-    let seen = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
-    let seen_cb = Arc::clone(&seen);
-    let ctx_watch = ctx.clone();
-
-    let h = tokio::spawn(async move {
-        kv.watch_key(
-            "k1",
-            ctx_watch,
-            Box::new(move |any| {
-                if let Some(s) = any.downcast_ref::<String>() {
-                    seen_cb.lock().push(s.clone());
-                    return seen_cb.lock().len() < 2;
-                }
-                true
-            }),
-        )
-        .await;
-    });
-
-    tokio::time::timeout(Duration::from_secs(15), h)
-        .await
-        .expect("etcd watch must reset oversized line and recover on reconnect")
-        .unwrap();
-    assert_eq!(*seen.lock(), vec!["v1".to_string(), "v2".to_string()]);
-    assert!(watch_calls.load(Ordering::SeqCst) >= 2);
 }
 
 #[tokio::test]

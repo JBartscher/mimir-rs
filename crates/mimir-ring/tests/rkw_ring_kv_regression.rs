@@ -426,7 +426,7 @@ async fn rkw06_tcp_transport_closes_half_open_peer_within_timeout() {
 }
 
 // ============================================================================
-// RKW-07: EtcdKv max_retries == 0 and Unary Request Timeout Failover
+// RKW-07: EtcdKv max_retries == 0. Native RPC failover is in kv/etcd/tests.rs.
 // ============================================================================
 
 #[tokio::test]
@@ -455,61 +455,4 @@ async fn rkw07_etcd_max_retries_zero_performs_zero_cas_attempts() {
     assert!(matches!(err, KvError::CasFailed { .. }), "got: {err:?}");
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     srv.abort();
-}
-
-#[tokio::test]
-async fn rkw07_etcd_unary_request_times_out_on_blackholed_endpoint_and_fails_over() {
-    // Endpoint 0: accepts TCP connections and never sends any HTTP response (blackhole).
-    let blackhole = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let blackhole_addr = blackhole.local_addr().unwrap();
-    let blackhole_task = tokio::spawn(async move {
-        let mut held = Vec::new();
-        while let Ok((sock, _)) = blackhole.accept().await {
-            held.push(sock);
-        }
-    });
-
-    // Endpoint 1: responds with valid etcd RangeResponse JSON for key "k" -> "ok".
-    let good = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let good_addr = good.local_addr().unwrap();
-    let good_task = tokio::spawn(async move {
-        use base64::Engine as _;
-        let key_b64 = base64::engine::general_purpose::STANDARD.encode(b"k");
-        let val_b64 = base64::engine::general_purpose::STANDARD.encode(b"ok");
-        let body = format!(r#"{{"kvs":[{{"key":"{key_b64}","value":"{val_b64}","version":"1"}}]}}"#);
-        while let Ok((mut sock, _)) = good.accept().await {
-            let body = body.clone();
-            tokio::spawn(async move {
-                let mut req_buf = [0u8; 4096];
-                let _ = sock.read(&mut req_buf).await;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-                let _ = sock.shutdown().await;
-            });
-        }
-    });
-
-    let cfg = EtcdConfig {
-        endpoints: vec![
-            format!("http://{blackhole_addr}"),
-            format!("http://{good_addr}"),
-        ],
-        dial_timeout: GoDuration::from_millis(150),
-        max_retries: 2,
-        ..Default::default()
-    };
-    let kv = EtcdKv::new(cfg, Arc::new(StringCodec)).unwrap();
-    let got = tokio::time::timeout(Duration::from_secs(3), kv.get("k"))
-        .await
-        .expect("EtcdKv::get must fail over from blackholed endpoint within bounded timeout")
-        .unwrap()
-        .unwrap();
-    assert_eq!(got.downcast_ref::<String>().map(String::as_str), Some("ok"));
-
-    blackhole_task.abort();
-    good_task.abort();
 }
