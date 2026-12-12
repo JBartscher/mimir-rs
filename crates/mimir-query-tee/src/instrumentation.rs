@@ -132,10 +132,49 @@ fn pprof_response(path: &str) -> Response {
 /// passwords, which must not leak on the metrics listener, so URL passwords are replaced with
 /// `xxxxx` (Go `url.URL.Redacted`).
 pub fn redacted_cmdline(args: impl IntoIterator<Item = String>) -> String {
-    args.into_iter()
-        .map(|arg| redact_url_passwords(&arg))
+    let mut out = Vec::new();
+    let mut next_is_endpoints = false;
+    for arg in args {
+        if next_is_endpoints {
+            next_is_endpoints = false;
+            out.push(redact_endpoints_list(&arg));
+            continue;
+        }
+        if arg == "-backend.endpoints" || arg == "--backend.endpoints" {
+            next_is_endpoints = true;
+            out.push(arg);
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("-backend.endpoints=") {
+            out.push(format!("-backend.endpoints={}", redact_endpoints_list(val)));
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--backend.endpoints=") {
+            out.push(format!("--backend.endpoints={}", redact_endpoints_list(val)));
+            continue;
+        }
+        out.push(redact_url_passwords(&arg));
+    }
+    out.join("\0")
+}
+
+fn redact_endpoints_list(list: &str) -> String {
+    list.split(',')
+        .map(redact_single_endpoint)
         .collect::<Vec<_>>()
-        .join("\0")
+        .join(",")
+}
+
+fn redact_single_endpoint(entry: &str) -> String {
+    let trimmed = entry.trim();
+    if let Ok(mut parsed) = url::Url::parse(trimmed) {
+        if parsed.password().is_some() {
+            let _ = parsed.set_password(Some("xxxxx"));
+            return parsed.into();
+        }
+        return entry.to_string();
+    }
+    redact_url_passwords(entry)
 }
 
 /// Replaces the password of every `scheme://user:password@host` occurrence in `s`.
@@ -146,7 +185,7 @@ pub fn redact_url_passwords(s: &str) -> String {
         let (head, tail) = rest.split_at(i + 3);
         out.push_str(head);
         let authority_end = tail
-            .find(|c: char| matches!(c, '/' | '?' | '#' | ',' | ';') || c.is_whitespace())
+            .find(|c: char| matches!(c, '/' | '?' | '#' | ',') || c.is_whitespace())
             .unwrap_or(tail.len());
         let authority = &tail[..authority_end];
         match authority.rfind('@') {
@@ -199,13 +238,21 @@ mod tests {
             ("http://a:9090/path?x=http://c:d@e", "http://a:9090/path?x=http://c:xxxxx@e"),
             ("http://u:p%40ss@h:1", "http://u:xxxxx@h:1"),
             ("http://u:pa@ss@h", "http://u:xxxxx@h"),
+            ("http://u:semi;colon@h:80/p", "http://u:xxxxx@h:80/p"),
         ];
         for (input, want) in cases {
             assert_eq!(redact_url_passwords(input), want, "{input}");
         }
         let body = redacted_cmdline(
-            ["query-tee", "-backend.endpoints", "http://u:topsecret@h"].map(String::from),
+            ["query-tee", "-backend.endpoints", "http://u:top;secret@h:8080/p,https://b:p;w@h2"].map(String::from),
         );
-        assert_eq!(body, "query-tee\0-backend.endpoints\0http://u:xxxxx@h");
+        assert_eq!(body, "query-tee\0-backend.endpoints\0http://u:xxxxx@h:8080/p,https://b:xxxxx@h2/");
+        assert!(!body.contains("top;secret"));
+        assert!(!body.contains("p;w"));
+        let eq_body = redacted_cmdline(
+            ["query-tee", "--backend.endpoints=http://u:a;b;c@h:8080/x"].map(String::from),
+        );
+        assert_eq!(eq_body, "query-tee\0--backend.endpoints=http://u:xxxxx@h:8080/x");
+        assert!(!eq_body.contains("a;b;c"));
     }
 }
