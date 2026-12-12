@@ -60,15 +60,6 @@ pub(super) fn stale_token(s: &Status) -> bool {
             ))
 }
 
-/// Why an attempt on one peer produced no response.
-enum Failure {
-    /// Dial or readiness failed, so nothing was sent; carries the generation of the channel
-    /// to drop when one was acquired.
-    Undispatched(Option<u64>, String),
-    /// The request was handed to the transport; etcd may or may not have received it.
-    Dispatched(u64, Status),
-}
-
 pub(super) struct Rpc {
     pub peers: Vec<Peer>,
     pub current: AtomicUsize,
@@ -115,6 +106,16 @@ impl Rpc {
     }
 
     pub async fn authenticate(&self, previous: &Token) -> Result<(), Box<Status>> {
+        self.authenticate_budgeted(previous, &mut 0).await
+    }
+
+    /// `dispatched` counts the requests already handed to the transport by the caller's RPC,
+    /// so one call never sends more than `max_dispatched`, refreshes included.
+    async fn authenticate_budgeted(
+        &self,
+        previous: &Token,
+        dispatched: &mut u32,
+    ) -> Result<(), Box<Status>> {
         let mut token = self.token.write().await;
         if !self.has_credentials() || token.as_ref() != previous.as_ref() {
             return Ok(());
@@ -124,10 +125,10 @@ impl Rpc {
             password: self.password.clone(),
         };
         let result = if self.dial.is_zero() {
-            self.raw_unary::<_, AuthenticateResponse>(AUTH, &req, &None)
+            self.dispatch::<_, AuthenticateResponse>(AUTH, &req, &None, dispatched)
                 .await
         } else {
-            self.authenticate_with_failover(&req).await
+            self.authenticate_with_failover(&req, dispatched).await
         };
         *token = match result {
             Ok(resp) if !resp.token.is_empty() => {
@@ -156,6 +157,7 @@ impl Rpc {
     async fn authenticate_with_failover(
         &self,
         req: &AuthenticateRequest,
+        dispatched: &mut u32,
     ) -> Result<AuthenticateResponse, Box<Status>> {
         let deadline_exceeded =
             || Box::new(Status::deadline_exceeded("etcd authenticate: context deadline exceeded"));
@@ -173,46 +175,63 @@ impl Rpc {
                 }
                 let idx = (first + offset) % self.peers.len();
                 let peer = &self.peers[idx];
-                let attempt = async {
-                    let (generation, chan) = peer
-                        .channel()
-                        .await
-                        .map_err(|e| Failure::Undispatched(None, e.to_string()))?;
-                    let mut client = grpc(chan, UNARY_MAX_RECV);
-                    client
-                        .ready()
-                        .await
-                        .map_err(|e| Failure::Undispatched(Some(generation), e.to_string()))?;
-                    client
-                        .unary(
-                            request(req.clone(), &None),
-                            PathAndQuery::from_static(AUTH),
-                            ProstCodec::default(),
-                        )
-                        .await
-                        .map(tonic::Response::into_inner)
-                        .map_err(|e| Failure::Dispatched(generation, e))
-                };
-                match tokio::time::timeout_at((now + self.dial).min(deadline), attempt).await {
+                let peer_deadline = (now + self.dial).min(deadline);
+                let (generation, chan) =
+                    match tokio::time::timeout_at(peer_deadline, peer.channel()).await {
+                        Ok(Ok(ch)) => ch,
+                        Ok(Err(e)) => {
+                            tracing::warn!(path = AUTH, err = %e, "etcd connection failed");
+                            continue;
+                        }
+                        Err(_) => {
+                            tracing::warn!(path = AUTH, "etcd connection timed out");
+                            continue;
+                        }
+                    };
+                let mut client = grpc(chan, UNARY_MAX_RECV);
+                match tokio::time::timeout_at(peer_deadline, client.ready()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        peer.invalidate_channel(generation);
+                        tracing::warn!(path = AUTH, err = %e, "etcd connection not ready");
+                        continue;
+                    }
+                    Err(_) => {
+                        peer.invalidate_channel(generation);
+                        tracing::warn!(path = AUTH, "etcd connection not ready in time");
+                        continue;
+                    }
+                }
+                *dispatched += 1;
+                let exhausted = *dispatched >= self.max_dispatched;
+                let call = client.unary(
+                    request(req.clone(), &None),
+                    PathAndQuery::from_static(AUTH),
+                    ProstCodec::default(),
+                );
+                match tokio::time::timeout_at(peer_deadline, call).await {
                     Ok(Ok(resp)) => {
                         self.current.store(idx, Ordering::Relaxed);
-                        return Ok(resp);
+                        return Ok(resp.into_inner());
                     }
-                    Ok(Err(Failure::Undispatched(generation, e))) => {
-                        if let Some(generation) = generation {
-                            peer.invalidate_channel(generation);
-                        }
-                        tracing::warn!(path = AUTH, err = %e, "etcd connection failed");
-                    }
-                    Ok(Err(Failure::Dispatched(generation, e))) if is_transport_error(&e) => {
+                    Ok(Err(e)) if is_transport_error(&e) => {
                         peer.invalidate_channel(generation);
+                        if exhausted {
+                            return Err(e.into());
+                        }
                         tracing::warn!(path = AUTH, err = %e, "etcd transport error");
                     }
-                    Ok(Err(Failure::Dispatched(_, e))) if e.code() == Code::Unavailable => {
+                    Ok(Err(e)) if e.code() == Code::Unavailable => {
+                        if exhausted {
+                            return Err(e.into());
+                        }
                         response_error = Some(e);
                     }
-                    Ok(Err(Failure::Dispatched(_, e))) => return Err(e.into()),
+                    Ok(Err(e)) => return Err(e.into()),
                     Err(_) => {
+                        if exhausted {
+                            return Err(deadline_exceeded());
+                        }
                         response_error = Some(*deadline_exceeded());
                     }
                 }
@@ -221,8 +240,8 @@ impl Rpc {
                 return Err(e.into());
             }
             // Every peer either failed before dispatch (wait for one, as WaitForReady does) or
-            // lost a dispatched Authenticate without a status. Authenticate is repeatable, and the
-            // dial deadline bounds these retries.
+            // lost a dispatched Authenticate without a status. Authenticate is repeatable; the
+            // dial deadline and the dispatch budget bound these retries.
             let retry = tokio::time::Instant::now() + Duration::from_millis(25);
             if retry >= deadline {
                 tokio::time::sleep_until(deadline).await;
@@ -238,19 +257,29 @@ impl Rpc {
         A: Message + Default + 'static,
     {
         let token = self.token().await;
-        let result = self.raw_unary(path, body, &token).await;
-        let result = match result {
-            Err(s) if self.has_credentials() && stale_token(&s) => {
-                self.authenticate(&token)
+        let mut dispatched = 0;
+        let result = match self.dispatch(path, body, &token, &mut dispatched).await {
+            Err(s)
+                if self.has_credentials()
+                    && stale_token(&s)
+                    && dispatched < self.max_dispatched =>
+            {
+                self.authenticate_budgeted(&token, &mut dispatched)
                     .await
                     .map_err(|e| KvError::Other(e.to_string()))?;
-                self.raw_unary(path, body, &self.token().await).await
+                if dispatched < self.max_dispatched {
+                    self.dispatch(path, body, &self.token().await, &mut dispatched)
+                        .await
+                } else {
+                    Err(s)
+                }
             }
             res => res,
         };
         result.map_err(|e| KvError::Other(format!("etcd {path}: {e}")))
     }
 
+    #[cfg(test)]
     pub(super) async fn raw_unary<Q, A>(
         &self,
         path: &'static str,
@@ -261,9 +290,24 @@ impl Rpc {
         Q: Message + Default + Clone + 'static,
         A: Message + Default + 'static,
     {
+        self.dispatch(path, body, token, &mut 0).await
+    }
+
+    /// Callers guarantee `*dispatched < max_dispatched`; every request handed to the transport
+    /// is charged before its outcome is known.
+    async fn dispatch<Q, A>(
+        &self,
+        path: &'static str,
+        body: &Q,
+        token: &Token,
+        dispatched: &mut u32,
+    ) -> Result<A, Box<Status>>
+    where
+        Q: Message + Default + Clone + 'static,
+        A: Message + Default + 'static,
+    {
         let mut backoff = Backoff::new(self.reconnect_backoff);
         let repeatable = path == RANGE || path == AUTH;
-        let mut dispatched = 0;
         loop {
             let first = self.current.load(Ordering::Relaxed);
             let mut response_error = None;
@@ -294,6 +338,8 @@ impl Rpc {
                         continue;
                     }
                 }
+                *dispatched += 1;
+                let exhausted = *dispatched >= self.max_dispatched;
                 let call = client.unary(
                     request(body.clone(), token),
                     PathAndQuery::from_static(path),
@@ -306,21 +352,23 @@ impl Rpc {
                     }
                     Ok(Err(e)) if is_transport_error(&e) => {
                         peer.invalidate_channel(generation);
-                        dispatched += 1;
                         // etcd may have applied a mutation whose response was lost: never replay
                         // it. Repeatable RPCs retry like client/v3's retry interceptor, bounded.
-                        if !repeatable || dispatched >= self.max_dispatched {
+                        if !repeatable || exhausted {
                             return Err(e.into());
                         }
                         tracing::warn!(path, err = %e, "etcd transport error");
                     }
                     Ok(Err(e)) if repeatable && e.code() == Code::Unavailable => {
-                        response_error = Some(e)
+                        if exhausted {
+                            return Err(e.into());
+                        }
+                        response_error = Some(e);
                     }
                     Ok(Err(e)) => return Err(e.into()),
                     Err(_) => {
                         let e = Status::deadline_exceeded("etcd request timed out");
-                        if !repeatable {
+                        if !repeatable || exhausted {
                             return Err(e.into());
                         }
                         response_error = Some(e);

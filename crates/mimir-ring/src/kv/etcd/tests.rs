@@ -1112,8 +1112,8 @@ async fn watch_reset_before_headers_reconnects_on_fresh_channel() {
 }
 
 /// Caches a channel whose tower buffer worker is gone, so `ready()` fails on it locally.
-fn poison_cached_channel(rpc: &mut Rpc) {
-    rpc.peers[0].clear_channel();
+fn poison_cached_channel(rpc: &mut Rpc, idx: usize) {
+    rpc.peers[idx].clear_channel();
     let rpc = &*rpc;
     std::thread::scope(|s| {
         s.spawn(|| {
@@ -1121,7 +1121,7 @@ fn poison_cached_channel(rpc: &mut Rpc) {
                 .enable_all()
                 .build()
                 .unwrap();
-            rt.block_on(rpc.peers[0].channel()).unwrap();
+            rt.block_on(rpc.peers[idx].channel()).unwrap();
         })
         .join()
         .unwrap();
@@ -1142,7 +1142,7 @@ async fn readiness_failure_on_cached_channel_reconnects() {
     let mut kv = EtcdKv::new(peer.cfg(), Arc::new(StringCodec)).unwrap();
     native(&mut kv).reconnect_backoff = FAST;
 
-    poison_cached_channel(native(&mut kv));
+    poison_cached_channel(native(&mut kv), 0);
     let value = timeout(LIMIT, kv.get("k"))
         .await
         .expect("range hung")
@@ -1150,7 +1150,90 @@ async fn readiness_failure_on_cached_channel_reconnects() {
         .expect("missing key");
     assert_eq!(*value.downcast::<String>().unwrap(), "v");
 
-    poison_cached_channel(native(&mut kv));
+    poison_cached_channel(native(&mut kv), 0);
     assert_eq!(read_watch(&kv, "k", 1).await, ["ok"]);
+    peer.check();
+}
+
+#[tokio::test]
+async fn dispatched_authentication_retries_are_bounded_before_the_deadline() {
+    let flaky = Flaky::new(usize::MAX, Abort::Close, vec![]).await;
+    let mut rpc = Rpc::new(&auth(cfg(&[&flaky.endpoint], 5000))).unwrap();
+    rpc.max_dispatched = 3;
+    let start = tokio::time::Instant::now();
+    let err = timeout(Duration::from_secs(3), rpc.authenticate(&None))
+        .await
+        .expect("Authenticate retried until the dial deadline")
+        .expect_err("dropped Authenticate succeeded");
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert_ne!(err.code(), Code::DeadlineExceeded, "{err}");
+    assert!(
+        std::error::Error::source(&*err).is_some(),
+        "expected the last transport error, got {err}"
+    );
+    assert_eq!(flaky.aborted(), [AUTH; 3]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn range_wire_unavailable_at_dispatch_cap_is_not_sent_to_next_peer() {
+    // Peer 0 loses dispatch 1, peer 1 cannot be dispatched to in that sweep, and peer 0
+    // answers dispatch 2 with a wire Unavailable. Peer 1 would receive dispatch 3.
+    let flaky = Flaky::new(
+        1,
+        Abort::Close,
+        vec![Exchange::error(
+            RANGE,
+            KEY,
+            Status::unavailable("etcdserver: no leader"),
+        )],
+    )
+    .await;
+    let next = Peer::tcp(vec![]).await;
+    let mut rpc = Rpc::new(&cfg(&[&flaky.endpoint, &next.endpoint], 500)).unwrap();
+    rpc.max_dispatched = 2;
+    rpc.reconnect_backoff = FAST;
+    poison_cached_channel(&mut rpc, 1);
+    let err = timeout(
+        LIMIT,
+        rpc.raw_unary::<_, wire::RangeResponse>(RANGE, &range_request(), &None),
+    )
+    .await
+    .expect("range hung")
+    .expect_err("Range succeeded");
+    assert_eq!(err.code(), Code::Unavailable);
+    assert_eq!(err.message(), "etcdserver: no leader");
+    assert_eq!(flaky.aborted(), [RANGE]);
+    flaky.check();
+    next.check();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn authentication_ready_timeout_invalidates_channel_and_retries() {
+    use tower::{Service, ServiceExt};
+    let peer = Peer::tcp(vec![Exchange::unary(AUTH, CREDS, TOKEN)]).await;
+    let refused = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let refused_endpoint = format!("http://{}", refused.local_addr().unwrap());
+    drop(refused);
+    let rpc = Rpc::new(&auth(cfg(&[&peer.endpoint, &refused_endpoint], 300))).unwrap();
+
+    // A one-slot buffer whose only message waits forever for a connection: ready() never resolves.
+    let stuck = tonic::transport::Endpoint::from_static("http://127.0.0.1:1")
+        .buffer_size(1)
+        .connect_with_connector_lazy(tower::service_fn(|_: tonic::transport::Uri| {
+            std::future::pending::<
+                Result<hyper_util::rt::TokioIo<tokio::net::TcpStream>, std::io::Error>,
+            >()
+        }));
+    let mut holder = stuck.clone();
+    holder.ready().await.unwrap();
+    let _queued = holder.call(tonic::codegen::http::Request::new(tonic::body::empty_body()));
+    let hung = rpc.peers[0].install_channel(stuck);
+
+    timeout(Duration::from_secs(5), rpc.authenticate(&None))
+        .await
+        .expect("authenticate hung")
+        .expect("ready() timeout was returned as an etcd response");
+    assert_eq!(rpc.token().await.unwrap().to_str().unwrap(), "one");
+    assert_ne!(rpc.peers[0].channel().await.unwrap().0, hung);
     peer.check();
 }

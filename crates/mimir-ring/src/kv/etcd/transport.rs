@@ -156,6 +156,14 @@ impl Peer {
         self.channel.get_mut().channel = None;
     }
 
+    #[cfg(test)]
+    pub fn install_channel(&self, channel: Channel) -> u64 {
+        let mut slot = self.channel.lock();
+        slot.generation += 1;
+        slot.channel = Some(channel);
+        slot.generation
+    }
+
     /// Drops the cached channel only if it is still the one handed out as `generation`, so a
     /// late failure on an old channel cannot evict its replacement.
     pub fn invalidate_channel(&self, generation: u64) {
