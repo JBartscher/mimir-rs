@@ -17,7 +17,7 @@ use mimir_proto::client::buffering_client::{
     BufferingIngesterClient, FastReleasingSlabPool, TrackedPool, WrappedRequest,
 };
 use mimir_proto::client::compat::{
-    from_label_names_request, from_query_request, to_label_names_request, to_query_request,
+    from_label_names_request, from_query_request, to_label_names_request, to_label_values_request, to_query_request,
     LabelHints, PromLabelMatcher, PromMatchType,
 };
 use mimir_proto::client::custom::{chunk_from_meta, ChunkMeta, MimirChunkEncoding, TsdbChunkEncoding};
@@ -482,6 +482,17 @@ fn test_query_request() {
     for (a, b) in matchers.iter().zip(have_matchers.iter()) {
         assert_eq!(a.to_string(), b.to_string());
     }
+}
+
+#[test]
+fn label_values_forwards_validated_re2_matcher_verbatim() {
+    let matcher = PromLabelMatcher::from_validated(PromMatchType::MatchRegexp, "job", r"\Qapi.prod\E");
+    let req = to_label_values_request("instance", 0, 10, None, &[matcher]).unwrap();
+    let matchers = req.matchers.unwrap().matchers;
+    assert_eq!(matchers.len(), 1);
+    assert_eq!(matchers[0].r#type, mimir_proto::ingesterpb::MatchType::RegexMatch as i32);
+    assert_eq!(matchers[0].name, "job");
+    assert_eq!(matchers[0].value, r"\Qapi.prod\E");
 }
 
 // Upstream: pkg/ingester/client/compat_test.go::TestLabelNamesRequest
