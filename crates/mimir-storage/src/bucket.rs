@@ -532,11 +532,10 @@ impl BucketClient {
 
     /// Returns a view of this bucket scoped under `<prefix>/` (matching `PrefixedBucketClient`).
     pub fn with_prefix(&self, prefix: impl AsRef<str>) -> Self {
-        let p = if matches!(self.backend, Backend::Filesystem(_)) {
-            prefix.as_ref().trim_matches('/')
-        } else {
-            prefix.as_ref()
-        };
+        self.scoped(prefix.as_ref().trim_matches('/'))
+    }
+
+    fn scoped(&self, p: &str) -> Self {
         if p.is_empty() {
             return self.clone();
         }
@@ -553,10 +552,10 @@ impl BucketClient {
     /// Returns a tenant-scoped bucket client under `<user_id>/` (matching `NewUserBucketClient`
     /// without a tenant config provider).
     pub fn for_user(&self, user_id: &str) -> Self {
-        if user_id.is_empty() {
-            self.clone()
-        } else {
+        if matches!(self.backend, Backend::Filesystem(_)) {
             self.with_prefix(user_id)
+        } else {
+            self.scoped(user_id)
         }
     }
 
