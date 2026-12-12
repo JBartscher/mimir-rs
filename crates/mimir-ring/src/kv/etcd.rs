@@ -288,7 +288,7 @@ impl EtcdKv {
                         }
                     }
                 },
-                Err(e) => Some(e),
+                Err(e) => Some(*e),
             };
             if let Some(status) = status {
                 if rpc.has_credentials() && rpc::stale_token(&status) {

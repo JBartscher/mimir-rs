@@ -83,7 +83,7 @@ impl Rpc {
         self.token.read().await.clone()
     }
 
-    pub async fn authenticate(&self, previous: &Token) -> Result<(), Status> {
+    pub async fn authenticate(&self, previous: &Token) -> Result<(), Box<Status>> {
         let mut token = self.token.write().await;
         if !self.has_credentials() || token.as_ref() != previous.as_ref() {
             return Ok(());
@@ -109,7 +109,7 @@ impl Rpc {
                 value.set_sensitive(true);
                 Some(value)
             }
-            Ok(_) => return Err(Status::unauthenticated("empty etcd auth token")),
+            Ok(_) => return Err(Status::unauthenticated("empty etcd auth token").into()),
             Err(e)
                 if e.code() == Code::FailedPrecondition
                     && e.message() == "etcdserver: authentication is not enabled" =>
@@ -145,7 +145,7 @@ impl Rpc {
         path: &'static str,
         body: &Q,
         token: &Token,
-    ) -> Result<A, Status>
+    ) -> Result<A, Box<Status>>
     where
         Q: Message + Default + Clone + 'static,
         A: Message + Default + 'static,
@@ -194,18 +194,18 @@ impl Rpc {
                     Ok(Err(e)) if repeatable && e.code() == Code::Unavailable => {
                         response_error = Some(e)
                     }
-                    Ok(Err(e)) => return Err(e),
+                    Ok(Err(e)) => return Err(e.into()),
                     Err(_) => {
                         let e = Status::deadline_exceeded("etcd request timed out");
                         if !repeatable {
-                            return Err(e);
+                            return Err(e.into());
                         }
                         response_error = Some(e);
                     }
                 }
             }
             if let Some(e) = response_error {
-                return Err(e);
+                return Err(e.into());
             }
             // No request was sent: match WaitForReady, including for mutating RPCs.
             backoff.wait().await;
@@ -217,7 +217,7 @@ impl Rpc {
         idx: usize,
         create: WatchCreateRequest,
         token: &Token,
-    ) -> Result<Streaming<WatchResponse>, Status> {
+    ) -> Result<Streaming<WatchResponse>, Box<Status>> {
         let open = async {
             let mut client = grpc(
                 self.peers[idx]
@@ -246,5 +246,6 @@ impl Rpc {
         tokio::time::timeout(self.request_timeout(), open)
             .await
             .map_err(|_| Status::deadline_exceeded("etcd watch open timed out"))?
+            .map_err(Box::new)
     }
 }
