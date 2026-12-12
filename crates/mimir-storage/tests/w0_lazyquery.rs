@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
 use mimir_proto::cortexpb::MetricMetadata;
 use mimir_storage::lazyquery::{
-    copy_params, Annotations, Context, LabelHints, LabelMatcher, LazyQuerier, LazySeriesSet,
-    MetricMetadataFetcher, Querier, SearchParams, SearchQuerier, SearchResult, SearchResultSet,
-    SelectHints, VecSearchResultSet,
+    copy_params, new_lazy_querier, Annotations, Context, LabelHints, LabelMatcher, LazyQuerier,
+    LazySeriesSet, MetricMetadataFetcher, Querier, SearchParams, SearchQuerier, SearchResult,
+    SearchResultSet, SelectHints, VecSearchResultSet,
 };
 use mimir_storage::series::{labels_to_series_set, Labels, SeriesSet};
 use mimir_tsdb::matcher::{LabelMatcher as TsdbLabelMatcher, MatchType};
@@ -32,6 +33,14 @@ struct PassThroughSearchQuerier {
 }
 
 impl Querier for PassThroughSearchQuerier {
+    fn as_search_querier(&self) -> Option<&dyn SearchQuerier> {
+        Some(self)
+    }
+
+    fn as_metadata_fetcher(&self) -> Option<&dyn MetricMetadataFetcher> {
+        Some(self)
+    }
+
     fn select(
         &self,
         _ctx: &Context,
@@ -97,10 +106,13 @@ impl MetricMetadataFetcher for PassThroughSearchQuerier {
     fn fetch_metric_metadata(
         &self,
         _ctx: &Context,
-        _names: &[String],
+        names: &[String],
         _matcher_sets: &[Vec<LabelMatcher>],
     ) -> Result<BTreeMap<String, MetricMetadata>, String> {
-        Ok(BTreeMap::new())
+        Ok(names
+            .iter()
+            .map(|name| (name.clone(), MetricMetadata::default()))
+            .collect())
     }
 }
 
@@ -108,6 +120,7 @@ impl MetricMetadataFetcher for PassThroughSearchQuerier {
 struct NonSearcherQuerier {
     selected: AtomicUsize,
     hints_seen: Mutex<Option<SelectHints>>,
+    started: Option<mpsc::Sender<mpsc::Sender<()>>>,
 }
 
 impl Querier for NonSearcherQuerier {
@@ -120,6 +133,12 @@ impl Querier for NonSearcherQuerier {
     ) -> Box<dyn SeriesSet> {
         self.selected.fetch_add(1, Ordering::SeqCst);
         *self.hints_seen.lock().unwrap() = hints.cloned();
+        if let Some(started) = &self.started {
+            let (resume, wait) = mpsc::channel();
+            if started.send(resume).is_ok() {
+                let _ = wait.recv();
+            }
+        }
         empty_set()
     }
 
@@ -145,14 +164,6 @@ impl Querier for NonSearcherQuerier {
     fn close(&self) -> Result<(), String> {
         Ok(())
     }
-}
-
-fn lazy_plain(inner: NonSearcherQuerier) -> LazyQuerier {
-    LazyQuerier::from_plain_querier(inner)
-}
-
-fn lazy_search(inner: PassThroughSearchQuerier) -> LazyQuerier {
-    LazyQuerier::from_search_querier(inner)
 }
 
 // Upstream: pkg/storage/lazyquery/lazyquery_test.go::TestCopyParamsDeepCopy
@@ -192,7 +203,7 @@ fn test_lazy_querier_search_label_names_passes_through() {
         }],
         ..PassThroughSearchQuerier::default()
     };
-    let lq = lazy_search(inner);
+    let lq = new_lazy_querier(inner);
     let mut rs = lq.search_label_names(&Context::background(), None, None, &[]);
     let mut got = Vec::new();
     while rs.next() {
@@ -214,7 +225,7 @@ fn test_lazy_querier_search_label_values_passes_through_label_name() {
         }],
         ..PassThroughSearchQuerier::default()
     };
-    let lq = lazy_search(inner);
+    let lq = new_lazy_querier(inner);
     let mut rs = lq.search_label_values(&Context::background(), "env", None, None, &[]);
     let mut got = Vec::new();
     while rs.next() {
@@ -228,7 +239,7 @@ fn test_lazy_querier_search_label_values_passes_through_label_name() {
 // Upstream: pkg/storage/lazyquery/lazyquery_test.go::TestLazyQuerier_SearchLabelNames_WrappedWithoutSearchReturnsErr
 #[test]
 fn test_lazy_querier_search_label_names_wrapped_without_search_returns_err() {
-    let lq = lazy_plain(NonSearcherQuerier::default());
+    let lq = new_lazy_querier(NonSearcherQuerier::default());
     let mut rs = lq.search_label_names(&Context::background(), None, None, &[]);
     assert!(!rs.next());
     assert!(rs.err().is_some());
@@ -238,7 +249,7 @@ fn test_lazy_querier_search_label_names_wrapped_without_search_returns_err() {
 // Upstream: pkg/storage/lazyquery/lazyquery_test.go::TestLazyQuerier_SearchLabelValues_WrappedWithoutSearchReturnsErr
 #[test]
 fn test_lazy_querier_search_label_values_wrapped_without_search_returns_err() {
-    let lq = lazy_plain(NonSearcherQuerier::default());
+    let lq = new_lazy_querier(NonSearcherQuerier::default());
     let mut rs = lq.search_label_values(&Context::background(), "env", None, None, &[]);
     assert!(!rs.next());
     assert!(rs.err().is_some());
@@ -256,9 +267,41 @@ fn test_lazy_querier_search_label_names_close_before_next_is_safe() {
         }],
         ..PassThroughSearchQuerier::default()
     };
-    let lq = lazy_search(inner);
+    let lq = new_lazy_querier(inner);
     let mut rs = lq.search_label_names(&Context::background(), None, None, &[]);
     assert!(rs.close().is_ok());
+}
+
+#[test]
+fn lazy_querier_dispatches_metadata_only_when_supported() {
+    let ctx = Context::background();
+    let names = ["up".to_string()];
+    let capable = new_lazy_querier(PassThroughSearchQuerier::default());
+    let metadata = capable.fetch_metric_metadata(&ctx, &names, &[]).unwrap();
+    assert!(metadata.contains_key("up"));
+    let plain = new_lazy_querier(NonSearcherQuerier::default());
+    assert_eq!(
+        plain.fetch_metric_metadata(&ctx, &names, &[]).unwrap_err(),
+        "wrapped querier does not support metric metadata fetch"
+    );
+}
+
+#[test]
+fn lazy_selects_overlap_before_either_result_is_consumed() {
+    let (started, calls) = mpsc::channel();
+    let lq = new_lazy_querier(NonSearcherQuerier {
+        started: Some(started),
+        ..Default::default()
+    });
+    let ctx = Context::background();
+    let mut first = lq.select(&ctx, false, None, &[]);
+    let mut second = lq.select(&ctx, false, None, &[]);
+    let first_release = calls.recv_timeout(Duration::from_secs(5)).unwrap();
+    let second_release = calls.recv_timeout(Duration::from_secs(5)).unwrap();
+    first_release.send(()).unwrap();
+    second_release.send(()).unwrap();
+    assert!(!first.next());
+    assert!(!second.next());
 }
 
 #[test]
@@ -338,16 +381,31 @@ fn lazy_queryable_wraps_querier() {
     struct Q;
     impl mimir_storage::lazyquery::Queryable for Q {
         fn querier(&self, _mint: i64, _maxt: i64) -> Result<Box<dyn Querier>, String> {
-            Ok(Box::new(NonSearcherQuerier::default()))
+            Ok(Box::new(PassThroughSearchQuerier {
+                search_values_results: vec![SearchResult {
+                    value: "prod".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }))
         }
     }
-    let lazy = LazyQuerier::from_plain_querier(NonSearcherQuerier::default());
-    let _ = lazy;
     let queryable = mimir_storage::lazyquery::new_lazy_queryable(Arc::new(Q));
     let querier = queryable.querier(0, 1).unwrap();
-    let _ = querier
-        .label_names(&Context::background(), None, &[])
+    let ctx = Context::background();
+    let mut values =
+        querier
+            .as_search_querier()
+            .unwrap()
+            .search_label_values(&ctx, "env", None, None, &[]);
+    assert!(values.next());
+    assert_eq!(values.at().value, "prod");
+    let metadata = querier
+        .as_metadata_fetcher()
+        .unwrap()
+        .fetch_metric_metadata(&ctx, &["up".into()], &[])
         .unwrap();
+    assert!(metadata.contains_key("up"));
 }
 
 #[test]
