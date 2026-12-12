@@ -2012,15 +2012,7 @@ pub fn load_templates(
 }
 
 pub fn validate_template_filename(filename: &str) -> Result<(), String> {
-    let path = Path::new(filename);
-    if path.file_name().and_then(|s| s.to_str()) != Some(filename)
-        || path.parent().is_some_and(|p| !p.as_os_str().is_empty())
-    {
-        return Err(format!(
-            "invalid template name {filename:?}: the template name cannot contain any path"
-        ));
-    }
-    Ok(())
+    crate::api::validate_template_filename(filename)
 }
 
 pub fn safe_template_filepath(dir: &Path, template_name: &str) -> Result<PathBuf, String> {
