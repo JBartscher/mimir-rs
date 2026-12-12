@@ -253,7 +253,7 @@ pub struct MimirConfig {
     pub extra_sections: BTreeMap<String, Value>,
 
     #[serde(skip)]
-    extra_cli_flag_values: BTreeMap<String, String>,
+    pub(crate) extra_cli_flag_values: BTreeMap<String, String>,
     #[serde(skip)]
     deprecated_flags_used: Vec<String>,
 }
@@ -515,11 +515,7 @@ impl MimirConfig {
         self.common
             .register_flags_into(f, move |t| &get(t).common, move |t| &mut get_mut(t).common);
 
-        register_extra_flags(
-            f,
-            move |t| &get(t).extra_cli_flag_values,
-            move |t| &mut get_mut(t).extra_cli_flag_values,
-        );
+        register_extra_flags(f, get, get_mut);
 
         // Deprecated flag registered unconditionally by pkg/usagetracker/tracker.go.
         f.register_raw(
@@ -967,6 +963,10 @@ impl MimirConfig {
 
     /// Validates the full configuration, matching `pkg/mimir/mimir.go:Config.Validate`.
     pub fn validate(&mut self) -> Result<(), ConfigError> {
+        self.validate_for_action(true)
+    }
+
+    fn validate_for_action(&mut self, starts_services: bool) -> Result<(), ConfigError> {
         if self.server.enable_open_metrics_text_created_samples && !self.server.register_instrumentation {
             return Err(ConfigError::Validation(
                 "server.enable-open-metrics-text-created-samples can only be used if server.register-instrumentation is set to true".to_string(),
@@ -979,7 +979,7 @@ impl MimirConfig {
         self.ingest_storage
             .validate()
             .map_err(wrap_validation("invalid ingest storage config"))?;
-        if self.ingest_storage.enabled {
+        if starts_services && self.ingest_storage.enabled {
             self.ingest_storage
                 .kafka
                 .validate_mimir_rs_support()
@@ -1142,9 +1142,11 @@ impl MimirConfig {
                     ),
                 ));
             }
-            return Err(ConfigError::Validation(
-                "vault integration (-vault.enabled) is not supported by mimir-rs".to_string(),
-            ));
+            if starts_services {
+                return Err(ConfigError::Validation(
+                    "vault integration (-vault.enabled) is not supported by mimir-rs".to_string(),
+                ));
+            }
         }
 
         Ok(())
@@ -2087,7 +2089,8 @@ fn parse_cli_and_load_config_inner(
     }
 
     MimirConfig::inherit_common_flag_values(&mut state, &mut fs)?;
-    let validation_error = match state.cfg.validate() {
+    let starts_services = !state.cfg.print_config && !state.main_flags.print_modules;
+    let validation_error = match state.cfg.validate_for_action(starts_services) {
         Ok(()) => None,
         Err(err) if test_mode => Some(err.to_string()),
         Err(err) => return Err(err),
@@ -2242,7 +2245,8 @@ fn limits_field_exportability(name: &str) -> Option<bool> {
         | "otel_label_name_underscore_sanitization"
         | "otel_label_name_preserve_multiple_underscores"
         | "ingestion_partitions_tenant_shard_size"
-        | "ingestion_partitions_tenant_write_shard_size" => Some(true),
+        | "ingestion_partitions_tenant_write_shard_size"
+        | "name_validation_scheme" => Some(true),
         "ha_cluster_label"
         | "ha_replica_label"
         | "drop_labels"
@@ -2273,8 +2277,7 @@ fn limits_field_exportability(name: &str) -> Option<bool> {
         | "otel_metric_suffixes_enabled"
         | "promote_otel_resource_attributes"
         | "otel_translation_strategy"
-        | "ingest_storage_read_consistency"
-        | "name_validation_scheme" => Some(false),
+        | "ingest_storage_read_consistency" => Some(false),
         _ => None,
     }
 }

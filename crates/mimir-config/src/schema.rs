@@ -2425,17 +2425,78 @@ pub fn validate_yaml_block(
 /// Registers all CLI flags belonging to the non-ingester Mimir blocks in `FlagSet<T>`.
 pub fn register_extra_flags<T: 'static>(
     f: &mut FlagSet<T>,
-    get: impl Fn(&T) -> &BTreeMap<String, String> + Copy + 'static,
-    get_mut: impl Fn(&mut T) -> &mut BTreeMap<String, String> + Copy + 'static,
+    get: impl Fn(&T) -> &crate::MimirConfig + Copy + 'static,
+    get_mut: impl Fn(&mut T) -> &mut crate::MimirConfig + Copy + 'static,
 ) {
     fn walk<T: 'static>(
         block: &SchemaBlock,
         f: &mut FlagSet<T>,
-        get: impl Fn(&T) -> &BTreeMap<String, String> + Copy + 'static,
-        get_mut: impl Fn(&mut T) -> &mut BTreeMap<String, String> + Copy + 'static,
+        get: impl Fn(&T) -> &crate::MimirConfig + Copy + 'static,
+        get_mut: impl Fn(&mut T) -> &mut crate::MimirConfig + Copy + 'static,
+        parents: &mut Vec<&'static str>,
     ) {
+        parents.push(block.name);
         for field in block.fields {
             if field.flag.is_empty() {
+                continue;
+            }
+            if field.kind == FieldKind::StringList
+                && matches!(field.name, "endpoints" | "instance_interface_names")
+            {
+                // flagext.StringSlice.Set appends a single literal item to the live slice.
+                // Keep it in the typed section used by both renderers, not the scalar CLI map.
+                let top = parents[0];
+                let path: Vec<_> = parents[1..].iter().copied().chain([field.name]).collect();
+                let read_path = path.clone();
+                let default = if field.name == "instance_interface_names" {
+                    mimir_common::netutil::default_instance_interface_names()
+                } else {
+                    Vec::new()
+                };
+                let read_default = default.clone();
+                f.register_raw(
+                    field.flag, false, "value", field.default_str, field.usage,
+                    move |t, s| {
+                        let mut node = get_mut(t).extra_sections.entry(top.to_owned()).or_default();
+                        for key in &path {
+                            if node.is_null() {
+                                *node = Value::Mapping(Default::default());
+                            }
+                            let map = node.as_mapping_mut().ok_or_else(|| {
+                                ConfigError::Yaml(format!("{top}: expected YAML mapping"))
+                            })?;
+                            let entry = map.entry(Value::String((*key).to_owned()));
+                            node = if *key == field.name {
+                                entry.or_insert_with(|| Value::Sequence(
+                                    default.iter().cloned().map(Value::String).collect()
+                                ))
+                            } else {
+                                entry.or_insert(Value::Null)
+                            };
+                        }
+                        if node.is_null() {
+                            *node = Value::Sequence(Vec::new());
+                        }
+                        node.as_sequence_mut().ok_or_else(|| {
+                            ConfigError::Yaml(format!("{}: expected YAML sequence", field.name))
+                        })?.push(Value::String(s.to_owned()));
+                        Ok(())
+                    },
+                    move |t| {
+                        let node = read_path.iter().fold(get(t).extra_sections.get(top), |v, k| {
+                            v.and_then(|n| n.get(*k))
+                        });
+                        let items = match node {
+                            Some(Value::Sequence(seq)) => seq.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
+                            Some(_) => String::new(),
+                            None => read_default.join(" "),
+                        };
+                        format!("[{items}]")
+                    },
+                );
+                if field.name == "instance_interface_names" {
+                    f.set_usage_default(field.flag, "string", crate::ingester::PRIVATE_NETWORK_INTERFACES_DOC_DEFAULT);
+                }
                 continue;
             }
             let flag_name = field.flag.to_string();
@@ -2505,32 +2566,25 @@ pub fn register_extra_flags<T: 'static>(
                             }
                         }
                     }
-                    get_mut(t).insert(name_for_set.clone(), s.to_string());
+                    get_mut(t).extra_cli_flag_values.insert(name_for_set.clone(), s.to_string());
                     Ok(())
                 },
                 move |t| {
-                    get(t)
+                    get(t).extra_cli_flag_values
                         .get(&name_for_get)
                         .cloned()
                         .unwrap_or_else(|| def_for_get.clone())
                 },
             );
-            if field.name == "instance_interface_names" {
-                // `*flagext.StringSlice` with `doc:"default=[<private network interfaces>]"`.
-                f.set_usage_default(
-                    field.flag,
-                    "string",
-                    crate::ingester::PRIVATE_NETWORK_INTERFACES_DOC_DEFAULT,
-                );
-            }
         }
         for sub in block.blocks {
-            walk(sub, f, get, get_mut);
+            walk(sub, f, get, get_mut, parents);
         }
+        parents.pop();
     }
 
     for block in EXTRA_TOP_BLOCKS.iter().chain(HIDDEN_TOP_BLOCKS.iter()) {
-        walk(block, f, get, get_mut);
+        walk(block, f, get, get_mut, &mut Vec::new());
     }
 
 
@@ -2603,10 +2657,10 @@ pub fn register_extra_flags<T: 'static>(
                     }
                     _ => {}
                 }
-                get_mut(t).insert(name_s.clone(), s.to_string());
+                get_mut(t).extra_cli_flag_values.insert(name_s.clone(), s.to_string());
                 Ok(())
             },
-            move |t| get(t).get(&name_get).cloned().unwrap_or_default(),
+            move |t| get(t).extra_cli_flag_values.get(&name_get).cloned().unwrap_or_default(),
         );
     }
 }
