@@ -1026,42 +1026,6 @@ fn is_soft_error(err: &HeadError) -> bool {
     }
 }
 
-#[cfg(test)]
-mod soft_error_tests {
-    use super::*;
-    use mimir_tsdb::chunkenc::{HistogramErrorKind, HistogramValidationError};
-
-    #[test]
-    fn soft_errors_are_matched_by_type_not_text() {
-        for soft in [
-            HeadError::OutOfBounds,
-            HeadError::OutOfOrderSample,
-            HeadError::TooOldSample,
-            HeadError::DuplicateSampleForTimestamp,
-            HeadError::DuplicateSampleWithDetails("duplicate sample for timestamp".into()),
-            HeadError::MaxSeriesPerUser,
-            HeadError::MaxSeriesPerMetric,
-            HeadError::MaxInMemorySeriesReached,
-            HeadError::HistogramValidation(HistogramValidationError::sentinel(
-                HistogramErrorKind::CountMismatch,
-            )),
-        ] {
-            assert!(is_soft_error(&soft), "{soft}");
-        }
-        for hard in [
-            HeadError::Repair("corrupted histogram chunk out of bounds".into()),
-            HeadError::InvalidOption("histogram too old".into()),
-            HeadError::Closed,
-            HeadError::StNewerThanSample,
-            HeadError::HistogramValidation(HistogramValidationError::sentinel(
-                HistogramErrorKind::InvalidSchema,
-            )),
-        ] {
-            assert!(!is_soft_error(&hard), "{hard}");
-        }
-    }
-}
-
 fn unix_seconds_now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1178,3 +1142,39 @@ pub fn make_shipper(
 fn _assert_send_sync<T: Send + Sync>() {}
 #[allow(dead_code)]
 fn _assert_block_meta_compaction_used(_: &BlockMetaCompaction, _: &BlocksStorageConfig) {}
+
+#[cfg(test)]
+mod soft_error_tests {
+    use super::*;
+    use mimir_tsdb::chunkenc::{HistogramErrorKind, HistogramValidationError};
+
+    #[test]
+    fn soft_errors_are_matched_by_type_not_text() {
+        for soft in [
+            HeadError::OutOfBounds,
+            HeadError::OutOfOrderSample,
+            HeadError::TooOldSample,
+            HeadError::DuplicateSampleForTimestamp,
+            HeadError::DuplicateSampleWithDetails("duplicate sample for timestamp".into()),
+            HeadError::MaxSeriesPerUser,
+            HeadError::MaxSeriesPerMetric,
+            HeadError::MaxInMemorySeriesReached,
+            HeadError::HistogramValidation(HistogramValidationError::sentinel(
+                HistogramErrorKind::CountMismatch,
+            )),
+        ] {
+            assert!(is_soft_error(&soft), "{soft}");
+        }
+        for hard in [
+            HeadError::Repair("corrupted histogram chunk out of bounds".into()),
+            HeadError::InvalidOption("histogram too old".into()),
+            HeadError::Closed,
+            HeadError::StNewerThanSample,
+            HeadError::HistogramValidation(HistogramValidationError::sentinel(
+                HistogramErrorKind::InvalidSchema,
+            )),
+        ] {
+            assert!(!is_soft_error(&hard), "{hard}");
+        }
+    }
+}
