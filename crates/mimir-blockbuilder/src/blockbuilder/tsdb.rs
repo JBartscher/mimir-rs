@@ -997,14 +997,69 @@ impl TsdbBuilder {
     }
 }
 
+/// Go `softErrProcessor.ProcessErr(err) || errors.Is(err, errMaxInMemorySeriesReached)`,
+/// matched on the typed head error (the histogram callback is
+/// `globalerror.MapNativeHistogramErr`).
 fn is_soft_error(err: &HeadError) -> bool {
-    let msg = err.to_string();
-    msg.contains("out of order")
-        || msg.contains("duplicate sample")
-        || msg.contains("too old")
-        || msg.contains("out of bounds")
-        || msg.contains("histogram")
-        || msg.contains("in-memory series limit")
+    use mimir_tsdb::chunkenc::HistogramErrorKind as K;
+    match err {
+        HeadError::OutOfBounds
+        | HeadError::OutOfOrderSample
+        | HeadError::TooOldSample
+        | HeadError::DuplicateSampleForTimestamp
+        | HeadError::DuplicateSampleWithDetails(_)
+        | HeadError::MaxSeriesPerUser
+        | HeadError::MaxSeriesPerMetric
+        | HeadError::MaxInMemorySeriesReached => true,
+        HeadError::HistogramValidation(e) => matches!(
+            e.kind,
+            K::CountMismatch
+                | K::CountNotBigEnough
+                | K::NegativeBucketCount
+                | K::SpanNegativeOffset
+                | K::SpansBucketsMismatch
+                | K::CustomBucketsMismatch
+                | K::CustomBucketsInvalid
+                | K::CustomBucketsInfinite
+        ),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod soft_error_tests {
+    use super::*;
+    use mimir_tsdb::chunkenc::{HistogramErrorKind, HistogramValidationError};
+
+    #[test]
+    fn soft_errors_are_matched_by_type_not_text() {
+        for soft in [
+            HeadError::OutOfBounds,
+            HeadError::OutOfOrderSample,
+            HeadError::TooOldSample,
+            HeadError::DuplicateSampleForTimestamp,
+            HeadError::DuplicateSampleWithDetails("duplicate sample for timestamp".into()),
+            HeadError::MaxSeriesPerUser,
+            HeadError::MaxSeriesPerMetric,
+            HeadError::MaxInMemorySeriesReached,
+            HeadError::HistogramValidation(HistogramValidationError::sentinel(
+                HistogramErrorKind::CountMismatch,
+            )),
+        ] {
+            assert!(is_soft_error(&soft), "{soft}");
+        }
+        for hard in [
+            HeadError::Repair("corrupted histogram chunk out of bounds".into()),
+            HeadError::InvalidOption("histogram too old".into()),
+            HeadError::Closed,
+            HeadError::StNewerThanSample,
+            HeadError::HistogramValidation(HistogramValidationError::sentinel(
+                HistogramErrorKind::InvalidSchema,
+            )),
+        ] {
+            assert!(!is_soft_error(&hard), "{hard}");
+        }
+    }
 }
 
 fn unix_seconds_now() -> f64 {
