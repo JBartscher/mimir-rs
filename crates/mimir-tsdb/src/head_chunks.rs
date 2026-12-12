@@ -414,6 +414,9 @@ impl HeadChunksWriter {
     /// Completes a pending rollback first: a snapshot taken while `snap.seq` awaits truncation
     /// would record no active file, and a rollback to it could not truncate that segment again.
     pub(crate) fn take_snapshot(&mut self) -> Result<HeadChunksSnapshot, HeadChunksError> {
+        if self.closed || self.close_attempted {
+            return Err(HeadChunksError::Closed);
+        }
         self.ensure_no_pending_rollback()?;
         Ok(HeadChunksSnapshot {
             seq: self.seq,
@@ -3460,8 +3463,11 @@ mod tests {
         let keys = record_keys(dir.path());
         assert_eq!(keys, [(10, 1000, 1000), (10, 2000, 2000), (11, 4000, 4000)]);
 
+        assert!(matches!(w.take_snapshot(), Err(HeadChunksError::Closed)));
+        assert_eq!(fs::read(&seg1).unwrap(), seg1_bytes, "take_snapshot after failed close must not touch segment 1");
+
         drop(w);
-        assert!(fs::read(&seg1).unwrap() == seg1_bytes, "dropping the old writer must not touch segment 1");
+        assert_eq!(fs::read(&seg1).unwrap(), seg1_bytes, "dropping the old writer must not touch segment 1");
         let got: Vec<_> = reader
             .collect_all_chunks()
             .unwrap()
