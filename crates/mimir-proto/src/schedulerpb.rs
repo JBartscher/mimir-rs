@@ -448,7 +448,7 @@ pub mod scheduler_for_querier_client {
 
     #[derive(Debug, Clone)]
     pub struct SchedulerForQuerierClient<T> {
-        inner: tonic::client::Grpc<T>,
+        inner: tonic::client::Grpc<crate::scheduler_transport::CheckedTransport<T>>,
     }
 
     impl SchedulerForQuerierClient<tonic::transport::Channel> {
@@ -470,12 +470,12 @@ pub mod scheduler_for_querier_client {
         <T::ResponseBody as Body>::Error: Into<StdError> + std::marker::Send,
     {
         pub fn new(inner: T) -> Self {
-            let inner = tonic::client::Grpc::new(inner);
+            let inner = tonic::client::Grpc::new(crate::scheduler_transport::CheckedTransport(inner));
             Self { inner }
         }
 
         pub fn with_origin(inner: T, origin: Uri) -> Self {
-            let inner = tonic::client::Grpc::with_origin(inner, origin);
+            let inner = tonic::client::Grpc::with_origin(crate::scheduler_transport::CheckedTransport(inner), origin);
             Self { inner }
         }
 
@@ -507,7 +507,7 @@ pub mod scheduler_for_querier_client {
             tonic::Status,
         > {
             self.inner.ready().await.map_err(|e| {
-                tonic::Status::unknown(format!("Service was not ready: {}", e.into()))
+                tonic::Status::unknown(format!("Service was not ready: {e}"))
             })?;
             let codec = tonic::codec::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
@@ -529,7 +529,7 @@ pub mod scheduler_for_querier_client {
             tonic::Status,
         > {
             self.inner.ready().await.map_err(|e| {
-                tonic::Status::unknown(format!("Service was not ready: {}", e.into()))
+                tonic::Status::unknown(format!("Service was not ready: {e}"))
             })?;
             let codec = tonic::codec::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
@@ -771,7 +771,7 @@ pub mod scheduler_for_frontend_client {
 
     #[derive(Debug, Clone)]
     pub struct SchedulerForFrontendClient<T> {
-        inner: tonic::client::Grpc<T>,
+        inner: tonic::client::Grpc<crate::scheduler_transport::CheckedTransport<T>>,
     }
 
     impl SchedulerForFrontendClient<tonic::transport::Channel> {
@@ -793,12 +793,12 @@ pub mod scheduler_for_frontend_client {
         <T::ResponseBody as Body>::Error: Into<StdError> + std::marker::Send,
     {
         pub fn new(inner: T) -> Self {
-            let inner = tonic::client::Grpc::new(inner);
+            let inner = tonic::client::Grpc::new(crate::scheduler_transport::CheckedTransport(inner));
             Self { inner }
         }
 
         pub fn with_origin(inner: T, origin: Uri) -> Self {
-            let inner = tonic::client::Grpc::with_origin(inner, origin);
+            let inner = tonic::client::Grpc::with_origin(crate::scheduler_transport::CheckedTransport(inner), origin);
             Self { inner }
         }
 
@@ -830,7 +830,7 @@ pub mod scheduler_for_frontend_client {
             tonic::Status,
         > {
             self.inner.ready().await.map_err(|e| {
-                tonic::Status::unknown(format!("Service was not ready: {}", e.into()))
+                tonic::Status::unknown(format!("Service was not ready: {e}"))
             })?;
             let codec = tonic::codec::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
