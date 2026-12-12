@@ -224,24 +224,8 @@ impl Proxy {
         for route in routes {
             let comparator = if compare_responses {
                 route.response_comparator.clone().map(|comparator_fn| {
-                    let opts = crate::comparator::SampleComparisonOptions {
-                        tolerance: self.cfg.value_comparison_tolerance,
-                        use_relative_error: self.cfg.use_relative_error,
-                        skip_recent_samples: self
-                            .cfg
-                            .skip_recent_samples
-                            .as_std()
-                            .unwrap_or_default(),
-                        skip_samples_before: self
-                            .cfg
-                            .skip_samples_before
-                            .0
-                            .map(|t| crate::comparator::ModelTime(t.timestamp_millis()))
-                            .unwrap_or_default(),
-                        require_exact_error_match: self.cfg.require_exact_error_match,
-                    };
                     let _ = comparator_fn;
-                    Arc::new(SamplesComparator::new(opts))
+                    Arc::new(SamplesComparator::new(self.cfg.sample_comparison_options()))
                         as Arc<dyn crate::config::ResponsesComparator>
                 })
             } else {
@@ -535,19 +519,7 @@ impl Http for QueryTeeHttpGrpc {
             }));
         };
         let comparator = if self.compare_responses {
-            let opts = crate::comparator::SampleComparisonOptions {
-                tolerance: self.cfg.value_comparison_tolerance,
-                use_relative_error: self.cfg.use_relative_error,
-                skip_recent_samples: self.cfg.skip_recent_samples.as_std().unwrap_or_default(),
-                skip_samples_before: self
-                    .cfg
-                    .skip_samples_before
-                    .0
-                    .map(|t| crate::comparator::ModelTime(t.timestamp_millis()))
-                    .unwrap_or_default(),
-                require_exact_error_match: self.cfg.require_exact_error_match,
-            };
-            Some(Arc::new(SamplesComparator::new(opts))
+            Some(Arc::new(SamplesComparator::new(self.cfg.sample_comparison_options()))
                 as Arc<dyn crate::config::ResponsesComparator>)
         } else {
             None
