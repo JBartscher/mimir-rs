@@ -342,7 +342,7 @@ impl Silences {
         self.snapshot(&mut v)?;
         Ok(v)
     }
-    pub fn load_snapshot<R: Read>(&mut self, r: R) -> Result<()> {
+    pub fn load_snapshot<R: Read>(&self, r: R) -> Result<()> {
         let entries = decode_state(r)?;
         let mut inner = self.inner.write();
         let mut index = BTreeMap::new();
@@ -803,7 +803,7 @@ mod tests {
         s.set_at(sil("", now, now + chrono::Duration::hours(1)), now)
             .unwrap();
         let b = s.marshal_binary().unwrap();
-        let mut s2 = Silences::new(Duration::from_secs(3600));
+        let s2 = Silences::new(Duration::from_secs(3600));
         s2.load_snapshot(b.as_slice()).unwrap();
         assert_eq!(s2.len(), 1);
     }
@@ -822,7 +822,7 @@ mod tests {
             .set_at(sil("", now, now + chrono::Duration::hours(1)), now)
             .unwrap();
         let b = s.marshal_binary().unwrap();
-        let mut s2 = Silences::new(Duration::from_secs(3600));
+        let s2 = Silences::new(Duration::from_secs(3600));
         s2.load_snapshot(b.as_slice()).unwrap();
         assert_eq!(s2.get(&id).unwrap().id, id);
     }

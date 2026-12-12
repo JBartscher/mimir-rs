@@ -72,6 +72,39 @@ pub struct Alertmanager {
     reload_mu: parking_lot::Mutex<()>,
     stop_mu: parking_lot::Mutex<()>,
     stopped: AtomicBool,
+    tenant_data_dir: Option<std::path::PathBuf>,
+    maintenance: parking_lot::Mutex<Option<Maintenance>>,
+}
+
+struct Maintenance {
+    stop: Arc<tokio::sync::Notify>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// Go `maintenancePeriod`.
+pub const MAINTENANCE_PERIOD: Duration = Duration::from_secs(15 * 60);
+/// Go `notificationLogSnapshot`.
+pub const NOTIFICATION_LOG_SNAPSHOT: &str = "notifications";
+/// Go `silencesSnapshot`.
+pub const SILENCES_SNAPSHOT: &str = "silences";
+
+/// Go `openReplace` + `replaceFile.Close`: write `<file>.<rand hex>`, then
+/// rename it over `file`.
+fn replace_file(
+    path: &std::path::Path,
+    write: impl FnOnce(&mut std::fs::File) -> Result<u64, String>,
+) -> Result<u64, String> {
+    let tmp = std::path::PathBuf::from(format!(
+        "{}.{:x}",
+        path.display(),
+        rand::random::<u64>() >> 1
+    ));
+    let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    let size = write(&mut file)?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    drop(file);
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    Ok(size)
 }
 
 impl Alertmanager {
@@ -111,7 +144,105 @@ impl Alertmanager {
             reload_mu: parking_lot::Mutex::new(()),
             stop_mu: parking_lot::Mutex::new(()),
             stopped: AtomicBool::new(false),
+            tenant_data_dir: None,
+            maintenance: parking_lot::Mutex::new(None),
         }
+    }
+
+    /// Go `nflog.New` / `silence.New` with `SnapshotFile` under the tenant data
+    /// directory: load an existing snapshot; a missing file is not an error.
+    pub fn set_tenant_data_dir(&mut self, dir: std::path::PathBuf) -> Result<(), String> {
+        let nflog_file = dir.join(NOTIFICATION_LOG_SNAPSHOT);
+        match std::fs::File::open(&nflog_file) {
+            Ok(f) => self
+                .notification_log
+                .write()
+                .load_snapshot(std::io::BufReader::new(f))
+                .map_err(|e| format!("failed to create notification log: {e}"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("failed to create notification log: {e}")),
+        }
+        let silences_file = dir.join(SILENCES_SNAPSHOT);
+        match std::fs::File::open(&silences_file) {
+            Ok(f) => self
+                .silences
+                .load_snapshot(std::io::BufReader::new(f))
+                .map_err(|e| format!("failed to create silences: {e}"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("failed to create silences: {e}")),
+        }
+        self.tenant_data_dir = Some(dir);
+        Ok(())
+    }
+
+    /// One Go `Log.Maintenance` / `Silences.Maintenance` pass for both: GC,
+    /// then snapshot to the tenant data directory. Returns the snapshot sizes.
+    pub fn run_maintenance(&self) -> (Result<u64, String>, Result<u64, String>) {
+        let dir = self.tenant_data_dir.clone();
+        let nflog = (|| {
+            let log = self.notification_log.read();
+            log.gc().map_err(|e| e.to_string())?;
+            match &dir {
+                Some(dir) => replace_file(&dir.join(NOTIFICATION_LOG_SNAPSHOT), |f| {
+                    log.snapshot(f).map_err(|e| e.to_string())
+                }),
+                None => Ok(0),
+            }
+        })();
+        let silences = (|| {
+            self.silences.gc().map_err(|e| e.to_string())?;
+            match &dir {
+                Some(dir) => replace_file(&dir.join(SILENCES_SNAPSHOT), |f| {
+                    self.silences.snapshot(f).map_err(|e| e.to_string())
+                }),
+                None => Ok(0),
+            }
+        })();
+        (nflog, silences)
+    }
+
+    /// Run maintenance every `period` and once more on stop (Go runs the
+    /// shutdown snapshot when a snapshot file is configured).
+    pub fn start_maintenance(self: &Arc<Self>, period: Duration) {
+        if period.is_zero() {
+            return;
+        }
+        let mut slot = self.maintenance.lock();
+        if slot.is_some() || self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        let stop = Arc::new(tokio::sync::Notify::new());
+        let weak = Arc::downgrade(self);
+        let stopped = stop.clone();
+        let task = self.runtime().handle().spawn(async move {
+            let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            loop {
+                tokio::select! {
+                    _ = ticker.tick() => {}
+                    _ = stopped.notified() => break,
+                }
+                let Some(am) = weak.upgrade() else { return };
+                let (nflog, silences) = am.run_maintenance();
+                if let Err(e) = nflog {
+                    tracing::error!(user = %am.user(), component = "nflog", err = %e, "Running maintenance failed");
+                }
+                if let Err(e) = silences {
+                    tracing::error!(user = %am.user(), component = "silences", err = %e, "Running maintenance failed");
+                }
+            }
+            let Some(am) = weak.upgrade() else { return };
+            if am.tenant_data_dir.is_none() {
+                return;
+            }
+            let (nflog, silences) = am.run_maintenance();
+            if let Err(e) = nflog {
+                tracing::error!(user = %am.user(), component = "nflog", err = %e, "Creating shutdown snapshot failed");
+            }
+            if let Err(e) = silences {
+                tracing::error!(user = %am.user(), component = "silences", err = %e, "Creating shutdown snapshot failed");
+            }
+        });
+        *slot = Some(Maintenance { stop, task });
     }
 
     pub fn user(&self) -> String {
@@ -352,6 +483,9 @@ impl Alertmanager {
         if let Some(worker) = self.dispatch_worker.read().clone() {
             worker.stop();
         }
+        if let Some(m) = self.maintenance.lock().as_ref() {
+            m.stop.notify_one();
+        }
         let persister = self.state_persister();
         let state = self.replicated_state();
         if persister.is_none() && state.is_none() {
@@ -375,6 +509,14 @@ impl Alertmanager {
         self.stop();
         if let Some(worker) = self.dispatch_worker.read().clone() {
             worker.wait_stopped();
+        }
+        if let Some(m) = self.maintenance.lock().take() {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            self.runtime().handle().spawn(async move {
+                let _ = m.task.await;
+                let _ = done_tx.send(());
+            });
+            let _ = done_rx.recv();
         }
         if let Some(persister) = self.state_persister() {
             let service = persister.service();
@@ -968,6 +1110,84 @@ mod runtime_tests {
         assert_eq!(
             parse_matcher_fallback("{a=\"b\"}").unwrap_err(),
             "unexpected open or close brace: {a=\"b\"}"
+        );
+    }
+
+    // Go nflog/silences Maintenance: GC plus snapshot files under the tenant
+    // data dir, loaded again by the next instance.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn maintenance_snapshots_and_reloads_local_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let retained = || {
+            Alertmanager::with_retention(
+                alertmanager().config_snapshot(),
+                std::time::Duration::from_secs(3600),
+            )
+        };
+        let mut am = retained();
+        am.set_tenant_data_dir(dir.path().to_path_buf()).unwrap();
+        let mut active = silence(
+            vec![matcher("alertname", "A")],
+            now - Duration::minutes(1),
+            now + Duration::hours(1),
+        );
+        am.silences.set_mut(&mut active).unwrap();
+        let receiver = crate::nflog::Receiver {
+            group_name: "prod".into(),
+            integration: "webhook".into(),
+            idx: 0,
+        };
+        am.notification_log
+            .read()
+            .log_at(
+                receiver.clone(),
+                "{}:{}",
+                vec![1],
+                vec![],
+                None,
+                std::time::Duration::from_secs(3600),
+                now,
+            )
+            .unwrap();
+        let (nflog, silences) = am.run_maintenance();
+        assert!(nflog.unwrap() > 0);
+        assert!(silences.unwrap() > 0);
+        assert!(dir.path().join("notifications").exists());
+        assert!(dir.path().join("silences").exists());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n != "notifications" && n != "silences")
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+
+        let mut reloaded = retained();
+        reloaded.set_tenant_data_dir(dir.path().to_path_buf()).unwrap();
+        assert!(reloaded.silences.get(&active.id).is_some());
+        assert!(reloaded
+            .notification_log
+            .read()
+            .query(&receiver, "{}:{}")
+            .is_ok());
+
+        std::fs::write(dir.path().join("silences"), b"\xff\xff\xff").unwrap();
+        let mut corrupt = alertmanager();
+        assert!(corrupt
+            .set_tenant_data_dir(dir.path().to_path_buf())
+            .unwrap_err()
+            .starts_with("failed to create silences: "));
+
+        let am = Arc::new(am);
+        am.start_maintenance(MAINTENANCE_PERIOD);
+        std::fs::remove_file(dir.path().join("silences")).unwrap();
+        let stopper = am.clone();
+        tokio::task::spawn_blocking(move || stopper.stop_and_wait())
+            .await
+            .unwrap();
+        assert!(
+            dir.path().join("silences").exists(),
+            "stop runs the shutdown snapshot"
         );
     }
 

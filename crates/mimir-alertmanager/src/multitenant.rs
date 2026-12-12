@@ -706,6 +706,7 @@ impl MultitenantAlertmanager {
             templates: templates.clone(),
         };
         let mut new_am = Alertmanager::with_retention(config, self.cfg.retention);
+        new_am.set_tenant_data_dir(self.get_tenant_directory(&cfg.user))?;
         new_am.external_url = self.cfg.external_url.clone();
         new_am.set_receiver_firewall_provider(firewall);
         new_am.set_runtime(self.service_runtime());
@@ -739,6 +740,7 @@ impl MultitenantAlertmanager {
                 cfg.user
             ));
         }
+        new_am.start_maintenance(crate::alertmanager::MAINTENANCE_PERIOD);
         {
             let _tenants = self.tenants_mu.lock();
             if !self.stopping() {
