@@ -2562,7 +2562,7 @@ impl SeriesState {
                         use_xor2,
                         use_histogram_st,
                     )?;
-                    let snap = writer.take_snapshot();
+                    let snap = writer.take_snapshot()?;
                     let mut staged_refs: SmallVec<[ChunkDiskMapperRef; 4]> = SmallVec::new();
                     let mut staged_pending: SmallVec<[PendingOooMmap; 4]> = SmallVec::new();
                     for cc in cut_chunks {
@@ -5410,6 +5410,12 @@ impl Head {
         // positioned-read handle it already holds, without opening a new descriptor. Only a mapped
         // snap.seq is pinned, in case its shortened file cannot be remapped.
         let mut guard = self.chunk_reader.write();
+        #[cfg(test)]
+        MMAP_ROLLBACK_TEST_HOOK.with(|h| {
+            if let Some(hook) = h.borrow().as_ref() {
+                hook();
+            }
+        });
         let pin = match *guard {
             Some(ref mut reader) => {
                 reader.drop_segments_from(snap.seq + 1);
@@ -5417,12 +5423,6 @@ impl Head {
             }
             None => None,
         };
-        #[cfg(test)]
-        MMAP_ROLLBACK_TEST_HOOK.with(|h| {
-            if let Some(hook) = h.borrow().as_ref() {
-                hook();
-            }
-        });
         let seq = snap.seq;
         writer.rollback_snapshot(snap);
         if self
@@ -9134,7 +9134,7 @@ impl Head {
         {
             return Ok(false);
         }
-        let snap = writer.take_snapshot();
+        let snap = writer.take_snapshot()?;
         let mut new_refs: SmallVec<[(usize, ChunkDiskMapperRef); 4]> = SmallVec::new();
         for (idx, p) in ooo.ooo_pending_mmapped.iter().enumerate() {
             if wm.is_discarded(p.mc.ref_id, p.write_epoch) {
@@ -9350,7 +9350,7 @@ impl Head {
                 return Ok(None);
             };
             writer.flush()?;
-            let snap = writer.take_snapshot();
+            let snap = writer.take_snapshot()?;
 
             for (entry, sealed) in staged {
                 let mut mmapped = Vec::with_capacity(sealed.len());
@@ -9828,7 +9828,7 @@ impl Head {
                             if !cut_chunks.is_empty() {
                                 let mut writer_guard = self.chunk_writer.lock();
                                 if let Some(ref mut writer) = *writer_guard {
-                                    let snap = writer.take_snapshot();
+                                    let snap = writer.take_snapshot()?;
                                     let mut staged_pending: SmallVec<[PendingOooMmap; 4]> =
                                         SmallVec::new();
                                     for cc in cut_chunks {
@@ -10406,7 +10406,7 @@ impl Head {
                         if !cut_chunks.is_empty() {
                             let mut writer_guard = self.chunk_writer.lock();
                             if let Some(ref mut writer) = *writer_guard {
-                                let snap = writer.take_snapshot();
+                                let snap = writer.take_snapshot()?;
                                 let mut staged_pending: SmallVec<[PendingOooMmap; 4]> =
                                     SmallVec::new();
                                 for cc in cut_chunks {
@@ -20823,8 +20823,9 @@ mod tests {
         let before = [float_samples(&head, a), float_samples(&head, b)];
 
         // After batch B, refresh maps segment 1 with the last mmap slot and fails on segment 2.
-        // Rollback shortens segment 1 to batch A's end; from then on no descriptor can be opened,
-        // so neither remapping segment 1 nor pinning a new handle on it can succeed.
+        // Descriptors run out once rollback starts, before pin_segment: segment 1 can be neither
+        // pinned through a fresh handle nor remapped, so only the handle the failed two-phase
+        // refresh left in place can keep batch A readable.
         crate::head_chunks::MMAP_CALLS_LEFT_FOR_TEST.with(|c| c.set(Some(1)));
         MMAP_ROLLBACK_TEST_HOOK.with(|h| {
             *h.borrow_mut() = Some(Box::new(|| {
