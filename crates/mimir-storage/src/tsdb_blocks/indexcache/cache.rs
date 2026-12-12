@@ -866,11 +866,34 @@ pub fn NewIndexCache(
             Ok(cache)
         }
         super::config::BackendMemcached => {
-            let mut cfg = cfg;
-            cfg.validate()?;
-            Err(IndexCacheError::new(
-                "memcached index cache client is not available in this crate",
-            ))
+            cfg.memcached.validate()?;
+            super::memcached::new_cache(
+                mimir_cache::MemcachedClientConfig {
+                    addresses: cfg.memcached.addresses.join(","),
+                    ..Default::default()
+                },
+                registry,
+            )
+        }
+        _ => Err(IndexCacheError::new(ERR_UNSUPPORTED_INDEX_CACHE_BACKEND)),
+    }
+}
+
+/// Constructs the gateway cache without discarding any Memcached client settings.
+pub fn new_index_cache_from_config(
+    cfg: &mimir_config::IndexCacheConfig,
+    registry: Option<&Registry>,
+) -> Result<Arc<dyn IndexCache>, IndexCacheError> {
+    match cfg.backend.as_str() {
+        super::config::BackendMemcached => super::memcached::new_cache(
+            mimir_cache::MemcachedClientConfig::from_mimir_config(&cfg.memcached),
+            registry,
+        ),
+        super::config::BackendInMemory => {
+            let mut config =
+                super::config::InMemoryIndexCacheConfig::new(cfg.inmemory.max_size_bytes, 0);
+            config.validate()?;
+            Ok(InMemoryIndexCache::new_with_config(config, registry)?)
         }
         _ => Err(IndexCacheError::new(ERR_UNSUPPORTED_INDEX_CACHE_BACKEND)),
     }
