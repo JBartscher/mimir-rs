@@ -60,6 +60,8 @@ pub const INSTANCE_INGESTION_RATE_TICK_INTERVAL: Duration = Duration::from_secs(
 pub const INGESTION_RATE_LIMIT_CLEANUP_INTERVAL: Duration = Duration::from_secs(3600);
 pub const INGESTION_RATE_LIMIT_STALENESS_DURATION: Duration = Duration::from_secs(24 * 3600);
 pub const ARTIFICIAL_DELAY_JITTER: f64 = 0.10;
+pub const REMOTE_WRITE_VERSION_1: &str = "1.0";
+pub const REMOTE_WRITE_VERSION_2: &str = "2.0";
 pub const WRITE_REQUEST_SLAB_POOL_SIZE: usize = 512 * 1024;
 pub const DECOMPRESSION_EST_MULTIPLIER: i64 = 8;
 
@@ -607,6 +609,10 @@ pub struct RequestState {
     /// RW2 counts, populated only once the request has passed the
     /// distributor's admission checks (limits middleware).
     pub write_response_stats: Option<WriteResponseStats>,
+    /// Go `WriteRequest.unmarshalFromRW2`, reported as the `version` label.
+    pub unmarshal_from_rw2: bool,
+    /// Go `Request.artificialDelay`; `None` is Go's -1 (no delay configured).
+    pub artificial_delay: Option<Duration>,
 }
 
 struct InflightRequestGuard<'a> {
@@ -1045,7 +1051,8 @@ impl DistributorMetrics {
             let _ = counter.remove_label_values(&[user]);
         }
         if let Some(counter) = &self.incoming_requests {
-            let _ = counter.remove_label_values(&[user, "1.0"]);
+            let _ = counter.remove_label_values(&[user, REMOTE_WRITE_VERSION_1]);
+            let _ = counter.remove_label_values(&[user, REMOTE_WRITE_VERSION_2]);
         }
         if let Some(counter) = &self.deduped_samples {
             let _ = counter.remove_label_values(&[user, ""]);
@@ -1668,7 +1675,16 @@ impl Distributor {
         user_id: &str,
         req: WriteRequest,
     ) -> (Result<WriteResponse, ErrorWithStatus>, RequestState) {
-        let mut state = RequestState::default();
+        self.push_request_with_initial_state(user_id, req, RequestState::default())
+            .await
+    }
+
+    pub async fn push_request_with_initial_state(
+        &self,
+        user_id: &str,
+        req: WriteRequest,
+        mut state: RequestState,
+    ) -> (Result<WriteResponse, ErrorWithStatus>, RequestState) {
         let result = self.push_with_state(user_id, req, &mut state).await;
         if result.is_ok() {
             self.finish_push_request(&state);
@@ -1686,7 +1702,7 @@ impl Distributor {
         let result = self.push_with_state_inner(user_id, req, state).await;
         // Go's outerMaybeDelayMiddleware wraps the whole middleware chain,
         // including early-limit and error returns.
-        self.finish_artificial_delay(user_id, started).await;
+        state.artificial_delay = self.finish_artificial_delay(user_id, started).await;
         result
     }
 
@@ -1732,7 +1748,7 @@ impl Distributor {
         &self,
         user_id: &str,
         mut req: WriteRequest,
-        _state: &mut RequestState,
+        state: &mut RequestState,
     ) -> Result<WriteResponse, ErrorWithStatus> {
         let now_ms = self.now_ms();
         let incoming_samples: usize = req
@@ -1742,7 +1758,16 @@ impl Distributor {
             .sum();
         let incoming_exemplars: usize = req.timeseries.iter().map(|ts| ts.exemplars.len()).sum();
         let incoming_metadata = req.metadata.len();
-        DistributorMetrics::inc(&self.metrics.incoming_requests, &[user_id, "1.0"], 1.0);
+        let protocol_version = if state.unmarshal_from_rw2 {
+            REMOTE_WRITE_VERSION_2
+        } else {
+            REMOTE_WRITE_VERSION_1
+        };
+        DistributorMetrics::inc(
+            &self.metrics.incoming_requests,
+            &[user_id, protocol_version],
+            1.0,
+        );
         DistributorMetrics::inc(
             &self.metrics.incoming_samples,
             &[user_id],
@@ -1955,16 +1980,19 @@ impl Distributor {
         }
     }
 
-    async fn finish_artificial_delay(&self, user_id: &str, started: std::time::Instant) {
-        let Some(delay) = self.artificial_delay(user_id) else {
-            return;
-        };
+    async fn finish_artificial_delay(
+        &self,
+        user_id: &str,
+        started: std::time::Instant,
+    ) -> Option<Duration> {
+        let delay = self.artificial_delay(user_id)?;
         let remaining = delay.saturating_sub(started.elapsed());
         if remaining.is_zero() {
-            return;
+            return Some(Duration::ZERO);
         }
         let jittered = duration_with_jitter(remaining, ARTIFICIAL_DELAY_JITTER);
         (self.async_sleep)(jittered).await;
+        Some(jittered)
     }
 
     fn apply_push_middlewares(
