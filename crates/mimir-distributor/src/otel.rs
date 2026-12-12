@@ -609,7 +609,7 @@ fn parse_exponential_point_json(
         time_unix_nano: json_u64(obj, "timeUnixNano", "time_unix_nano"),
         count: json_u64(obj, "count", "count"),
         sum: obj.get("sum").map(json_value_f64),
-        scale: json_u64(obj, "scale", "scale") as i32,
+        scale: json_i64(obj, "scale", "scale") as i32,
         zero_count: json_u64(obj, "zeroCount", "zero_count"),
         positive: obj.get("positive").map(parse_buckets_json).transpose()?,
         negative: obj.get("negative").map(parse_buckets_json).transpose()?,
@@ -633,7 +633,7 @@ fn parse_buckets_json(value: &JsonValue) -> Result<otlp::Buckets, String> {
         .as_object()
         .ok_or_else(|| "buckets must be an object".to_string())?;
     Ok(otlp::Buckets {
-        offset: json_u64(obj, "offset", "offset") as i32,
+        offset: json_i64(obj, "offset", "offset") as i32,
         bucket_counts: json_array(obj, "bucketCounts", "bucket_counts")
             .into_iter()
             .map(json_value_u64)
@@ -807,6 +807,13 @@ fn json_u64(obj: &JsonMap<String, JsonValue>, camel: &str, snake: &str) -> u64 {
     obj.get(camel)
         .or_else(|| obj.get(snake))
         .map(json_value_u64)
+        .unwrap_or(0)
+}
+
+fn json_i64(obj: &JsonMap<String, JsonValue>, camel: &str, snake: &str) -> i64 {
+    obj.get(camel)
+        .or_else(|| obj.get(snake))
+        .map(json_value_i64)
         .unwrap_or(0)
 }
 
@@ -1103,14 +1110,14 @@ pub struct OtlpLimits {
 impl Default for OtlpLimits {
     fn default() -> Self {
         Self {
-            suffixes_enabled: true,
+            suffixes_enabled: false,
             created_timestamp_zero_ingestion_enabled: false,
             promote_resource_attributes: Vec::new(),
             keep_identifying_resource_attributes: false,
             convert_histograms_to_nhcb: false,
             promote_scope_metadata: false,
             native_delta_ingestion: false,
-            translation_strategy: TranslationStrategy::UnderscoreEscapingWithSuffixes,
+            translation_strategy: TranslationStrategy::UnderscoreEscapingWithoutSuffixes,
             name_validation_scheme: NameValidationScheme::Legacy,
             label_name_underscore_sanitization: true,
             label_name_preserve_multiple_underscores: true,
@@ -3283,7 +3290,7 @@ pub fn marshal_export_response(
             root.insert("partialSuccess".to_string(), JsonValue::Object(obj));
         }
         (
-            serde_json::to_vec(&root).unwrap_or_else(|_| b"{}".to_vec()),
+            go_json_html_escape(serde_json::to_vec(&root).unwrap_or_else(|_| b"{}".to_vec())),
             true,
         )
     } else {
@@ -3294,11 +3301,15 @@ pub fn marshal_export_response(
 pub fn marshal_status(content_type: Option<&str>, status: &google_rpc::Status) -> (Vec<u8>, bool) {
     if content_type == Some(JSON_CONTENT_TYPE) {
         let mut root = JsonMap::new();
-        root.insert("code".to_string(), JsonValue::from(status.code));
-        root.insert(
-            "message".to_string(),
-            JsonValue::String(status.message.clone()),
-        );
+        if status.code != 0 {
+            root.insert("code".to_string(), JsonValue::from(status.code));
+        }
+        if !status.message.is_empty() {
+            root.insert(
+                "message".to_string(),
+                JsonValue::String(status.message.clone()),
+            );
+        }
         if !status.details.is_empty() {
             root.insert(
                 "details".to_string(),
@@ -3323,12 +3334,29 @@ pub fn marshal_status(content_type: Option<&str>, status: &google_rpc::Status) -
             );
         }
         (
-            serde_json::to_vec(&root).unwrap_or_else(|_| b"{}".to_vec()),
+            go_json_html_escape(serde_json::to_vec(&root).unwrap_or_else(|_| b"{}".to_vec())),
             true,
         )
     } else {
         (status.encode_to_vec(), false)
     }
+}
+
+/// Go `encoding/json` escapes `<`, `>`, `&`, U+2028 and U+2029 inside strings.
+fn go_json_html_escape(encoded: Vec<u8>) -> Vec<u8> {
+    let text = String::from_utf8_lossy(&encoded);
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c => out.push(c),
+        }
+    }
+    out.into_bytes()
 }
 
 pub fn write_error_response(
@@ -3703,7 +3731,7 @@ where
             return response;
         }
         if let Some(otlp_err) = converter.err() {
-            return write_error_response(response_content_type.as_deref(), 400, 3, &otlp_err);
+            return write_error_response(response_content_type.as_deref(), 400, 400, &otlp_err);
         }
         let mut response =
             write_success_response(response_content_type.as_deref(), 0, String::new());
@@ -3749,194 +3777,6 @@ pub struct InfluxPoint {
     pub tags: Vec<(String, String)>,
     pub fields: Vec<(String, f64)>,
     pub timestamp_ns: i64,
-}
-
-fn replace_invalid_influx_chars(value: &str) -> String {
-    let mut result: String = value
-        .bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b == b'_' {
-                b as char
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if result.starts_with(|c: char| c.is_ascii_digit()) {
-        result.insert(0, '_');
-    }
-    result
-}
-
-fn split_unescaped(input: &str, delimiter: char) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0usize;
-    let mut escaped = false;
-    for (i, c) in input.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if c == '\\' {
-            escaped = true;
-            continue;
-        }
-        if c == delimiter {
-            parts.push(&input[start..i]);
-            start = i + c.len_utf8();
-        }
-    }
-    parts.push(&input[start..]);
-    parts
-}
-
-fn unescape_influx(input: &str) -> String {
-    let mut result = String::with_capacity(input.len());
-    let mut chars = input.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some(next) => result.push(next),
-                None => result.push('\\'),
-            }
-        } else {
-            result.push(c);
-        }
-    }
-    result
-}
-
-fn parse_influx_timestamp(raw: &str, precision: &str) -> Result<i64, String> {
-    let value = raw
-        .parse::<i64>()
-        .map_err(|_| format!("unable to parse timestamp: {raw}"))?;
-    let nanos = match precision {
-        "ns" => value,
-        "u" | "us" | "µ" => value
-            .checked_mul(1_000)
-            .ok_or_else(|| "timestamp overflow".to_string())?,
-        "ms" => value
-            .checked_mul(1_000_000)
-            .ok_or_else(|| "timestamp overflow".to_string())?,
-        "s" => value
-            .checked_mul(1_000_000_000)
-            .ok_or_else(|| "timestamp overflow".to_string())?,
-        "m" => value
-            .checked_mul(60_000_000_000)
-            .ok_or_else(|| "timestamp overflow".to_string())?,
-        "h" => value
-            .checked_mul(3_600_000_000_000)
-            .ok_or_else(|| "timestamp overflow".to_string())?,
-        _ => return Err(format!("precision supplied is not valid: {precision}")),
-    };
-    Ok(nanos)
-}
-
-pub fn parse_influx_line_protocol(
-    body: &str,
-    precision: &str,
-    now_ns: i64,
-) -> Result<Vec<PreallocTimeseries>, String> {
-    let precision = if precision.is_empty() {
-        "ns"
-    } else {
-        precision
-    };
-    if !matches!(precision, "ns" | "u" | "us" | "µ" | "ms" | "s" | "m" | "h") {
-        return Err(format!("precision supplied is not valid: {precision}"));
-    }
-    let mut series = Vec::new();
-    for raw_line in body.lines() {
-        let line = raw_line.trim_end_matches('\r');
-        if line.trim().is_empty() {
-            continue;
-        }
-        let first_space = line
-            .find(' ')
-            .ok_or_else(|| "unable to parse: missing fields".to_string())?;
-        let measurement_and_tags = &line[..first_space];
-        let rest = line[first_space + 1..].trim_start();
-        let mut field_split = rest.rsplitn(2, ' ');
-        let last = field_split.next().unwrap_or_default();
-        let fields_part = field_split.next();
-        let (fields_part, timestamp) = match fields_part {
-            Some(fields) if !fields.is_empty() => {
-                (fields, parse_influx_timestamp(last.trim(), precision)?)
-            }
-            _ => (rest, now_ns),
-        };
-        let mut measurement_parts = split_unescaped(measurement_and_tags, ',');
-        if measurement_parts.is_empty() {
-            return Err("unable to parse: missing measurement".to_string());
-        }
-        let measurement = unescape_influx(measurement_parts.remove(0));
-        let mut tags = Vec::new();
-        for tag in measurement_parts {
-            let kv = split_unescaped(tag, '=');
-            if kv.len() != 2 {
-                return Err("unable to parse: invalid tag".to_string());
-            }
-            tags.push((unescape_influx(kv[0]), unescape_influx(kv[1])));
-        }
-        let mut fields = Vec::new();
-        for field in split_unescaped(fields_part, ',') {
-            let kv = split_unescaped(field, '=');
-            if kv.len() != 2 {
-                return Err("unable to parse: missing field value".to_string());
-            }
-            let key = unescape_influx(kv[0]);
-            let raw_value = kv[1];
-            let value = if let Some(raw) = raw_value.strip_suffix('i') {
-                raw.parse::<i64>()
-                    .map(|v| v as f64)
-                    .map_err(|_| format!("unable to parse field value: {raw_value}"))?
-            } else {
-                match raw_value {
-                    "t" | "T" | "true" | "True" | "TRUE" => 1.0,
-                    "f" | "F" | "false" | "False" | "FALSE" => 0.0,
-                    _ => raw_value
-                        .parse::<f64>()
-                        .map_err(|_| format!("unable to parse field value: {raw_value}"))?,
-                }
-            };
-            fields.push((key, value));
-        }
-        if fields.is_empty() {
-            return Err("unable to parse: missing field value".to_string());
-        }
-        for (field, value) in fields {
-            let mut metric_name = replace_invalid_influx_chars(&measurement);
-            if field != "value" {
-                metric_name.push('_');
-                metric_name.push_str(&replace_invalid_influx_chars(&field));
-            }
-            let mut labels = vec![
-                cortexpb::LabelPair::from_strs("__name__", metric_name),
-                cortexpb::LabelPair::from_strs("__proxy_source__", "influx"),
-            ];
-            for (key, value) in &tags {
-                if key == "__name__" || key == "__proxy_source__" {
-                    continue;
-                }
-                labels.push(cortexpb::LabelPair::from_strs(
-                    replace_invalid_influx_chars(key),
-                    value.clone(),
-                ));
-            }
-            labels.sort_by(|a, b| a.name.cmp(&b.name));
-            let mut pool = PoolTimeSeries::new();
-            pool.labels = labels
-                .iter()
-                .map(mimir_proto::compat::LabelAdapter::from)
-                .collect();
-            pool.samples.push(cortexpb::Sample {
-                value,
-                timestamp_ms: timestamp / 1_000_000,
-            });
-            series.push(PreallocTimeseries::from_timeseries(pool));
-        }
-    }
-    Ok(series)
 }
 
 pub fn timeseries_to_influx_request(timeseries: &[cortexpb::TimeSeries]) -> String {
@@ -3995,65 +3835,38 @@ where
                 .unwrap_or_else(|_| Response::new(Vec::new()));
         }
         let query = request.uri().query().unwrap_or("");
-        let precision = query
-            .split('&')
-            .find_map(|part| part.strip_prefix("precision="))
-            .unwrap_or("ns");
+        let precision = crate::influxpush::query_parameter(query, "precision").unwrap_or_default();
         let encoding = request
             .headers()
             .get(CONTENT_ENCODING)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        let decoded = match decompress_influx(request.body(), encoding, config.max_recv_msg_size) {
-            Ok(decoded) => decoded,
-            Err(err) => {
-                let mut response = Response::new(Vec::new());
-                *response.status_mut() =
-                    StatusCode::from_u16(400).unwrap_or(StatusCode::BAD_REQUEST);
-                let _ = err;
-                return response;
-            }
-        };
-        if decoded.len() > config.max_recv_msg_size && config.max_recv_msg_size > 0 {
+        let (timeseries, bytes_read, parsed) = crate::influxpush::parse_influx_line_reader(
+            std::io::Cursor::new(request.body().clone()),
+            &precision,
+            encoding,
+            config.max_recv_msg_size,
+        );
+        // Go wraps every parse error, including the read limit, in
+        // httpgrpc.Error(400), so the 413 branch in InfluxHandler never fires.
+        if parsed.is_err() {
+            let mut req = OtlpPushRequest {
+                content_length: request.body().len() as i64,
+                uncompressed_body_size: 0,
+                ..OtlpPushRequest::default()
+            };
+            let _ = push(&mut req);
             return Response::builder()
-                .status(413)
+                .status(400)
                 .body(Vec::new())
                 .unwrap_or_else(|_| Response::new(Vec::new()));
         }
-        let body = match String::from_utf8(decoded.clone()) {
-            Ok(body) => body,
-            Err(err) => {
-                let mut response = Response::new(Vec::new());
-                *response.status_mut() =
-                    StatusCode::from_u16(400).unwrap_or(StatusCode::BAD_REQUEST);
-                let _ = err;
-                return response;
-            }
-        };
-        let now_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as i64)
-            .unwrap_or(0);
-        let timeseries = match parse_influx_line_protocol(&body, precision, now_ns) {
-            Ok(series) => series,
-            Err(err) => {
-                let mut req = OtlpPushRequest {
-                    content_length: request.body().len() as i64,
-                    uncompressed_body_size: 0,
-                    ..OtlpPushRequest::default()
-                };
-                let _ = push(&mut req);
-                let _ = err;
-                let mut response = Response::new(Vec::new());
-                *response.status_mut() =
-                    StatusCode::from_u16(400).unwrap_or(StatusCode::BAD_REQUEST);
-                return response;
-            }
-        };
+        let decoded_len = bytes_read;
+
         let mut push_req = OtlpPushRequest {
             timeseries,
             content_length: request.body().len() as i64,
-            uncompressed_body_size: decoded.len(),
+            uncompressed_body_size: decoded_len,
             ..OtlpPushRequest::default()
         };
         match push(&mut push_req) {
@@ -4093,27 +3906,6 @@ where
             }
         }
     }
-}
-
-fn decompress_influx(data: &[u8], encoding: &str, max: usize) -> Result<Vec<u8>, String> {
-    if encoding.is_empty() {
-        if data.len() > max && max > 0 {
-            return Err("read limit exceeded".to_string());
-        }
-        return Ok(data.to_vec());
-    }
-    if encoding != "gzip" && encoding != "x-gzip" {
-        return Err(format!("unsupported content encoding: {encoding}"));
-    }
-    let mut decoder = MultiGzDecoder::new(data);
-    let mut out = Vec::new();
-    decoder
-        .read_to_end(&mut out)
-        .map_err(|e| format!("gzip compression error: {e}"))?;
-    if out.len() > max && max > 0 {
-        return Err("read limit exceeded".to_string());
-    }
-    Ok(out)
 }
 
 fn add_success_headers(headers: &mut http::HeaderMap, delay_ms: f64) {
