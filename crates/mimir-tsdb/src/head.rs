@@ -532,6 +532,23 @@ fn write_stringlabel_to_uninit(
     pos + len
 }
 
+/// Series and cloned sealed chunk payload bytes per `mmap_head_chunks` write batch. The originals
+/// stay readable in RAM until their batch is written and exposed as mmapped, so these bound the
+/// duplicate bytes held at once; a series whose backlog exceeds the byte cap is split across batches,
+/// and a single chunk larger than the byte cap is written alone.
+const MMAP_HEAD_CHUNKS_BATCH_SERIES: usize = 32_768;
+const MMAP_HEAD_CHUNKS_BATCH_BYTES: usize = 16 << 20;
+
+#[cfg(test)]
+thread_local! {
+    static MMAP_ROLLBACK_TEST_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+    static MMAP_BATCH_BYTES_TEST_LOG: std::cell::RefCell<Option<Vec<Vec<usize>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+type StagedSealedChunks = (Arc<SeriesEntry>, Vec<(i64, i64, EncodedChunk)>);
+
 #[derive(Clone, Debug)]
 struct MemChunk {
     chunk: EncodedChunk,
@@ -1515,7 +1532,13 @@ impl SeriesState {
         if let Some(prev_chunk) = self.take_active_chunk() {
             let prev_min = self.active_min_time;
             let prev_max = self.active_max_time();
-            self.cold_mut().extra_head_chunks.push(MemChunk {
+            let sealed = &mut self.cold_mut().extra_head_chunks;
+            // A series holds one sealed chunk until the next mmap pass; default Vec growth would
+            // reserve four slots (192 B) for it at every chunk cut.
+            if sealed.capacity() == 0 {
+                sealed.reserve_exact(1);
+            }
+            sealed.push(MemChunk {
                 chunk: prev_chunk,
                 min_time: prev_min,
                 max_time: prev_max,
@@ -2539,7 +2562,7 @@ impl SeriesState {
                         use_xor2,
                         use_histogram_st,
                     )?;
-                    let snap = writer.take_snapshot();
+                    let snap = writer.take_snapshot()?;
                     let mut staged_refs: SmallVec<[ChunkDiskMapperRef; 4]> = SmallVec::new();
                     let mut staged_pending: SmallVec<[PendingOooMmap; 4]> = SmallVec::new();
                     for cc in cut_chunks {
@@ -2600,15 +2623,22 @@ impl SeriesState {
         Ok((inserted, chunk_created, mmap_refs, write_epoch))
     }
 
-    fn clone_compacted_sealed_head_chunks(&mut self) -> Vec<(i64, i64, EncodedChunk)> {
+    /// Compacts and clones, in order, the longest prefix of at most `max_chunks` sealed head chunks
+    /// whose payload fits in `byte_budget` (the first chunk is taken regardless if `take_first`).
+    /// Returns the clones, their payload bytes, and how many of the `max_chunks` were left behind.
+    fn clone_compacted_sealed_head_chunks(
+        &mut self,
+        max_chunks: usize,
+        byte_budget: usize,
+        take_first: bool,
+    ) -> (Vec<(i64, i64, EncodedChunk)>, usize, usize) {
         let Some(ref mut cold) = self.cold else {
-            return Vec::new();
+            return (Vec::new(), 0, 0);
         };
-        if cold.extra_head_chunks.is_empty() {
-            return Vec::new();
-        }
-        let mut out = Vec::with_capacity(cold.extra_head_chunks.len());
-        for mc in &mut cold.extra_head_chunks {
+        let avail = cold.extra_head_chunks.len().min(max_chunks);
+        let mut out = Vec::new();
+        let mut bytes = 0usize;
+        for mc in cold.extra_head_chunks.iter_mut().take(avail) {
             match mc.chunk {
                 EncodedChunk::Xor(ref mut c) => c.compact(),
                 EncodedChunk::Xor2(ref mut c) => c.compact(),
@@ -2617,9 +2647,15 @@ impl SeriesState {
                 EncodedChunk::FloatHistogram(ref mut c) => c.compact(),
                 EncodedChunk::FloatHistogramSt(ref mut c) => c.compact(),
             }
+            let len = mc.chunk.as_bytes().len();
+            if bytes + len > byte_budget && !(take_first && out.is_empty()) {
+                break;
+            }
+            bytes += len;
             out.push((mc.min_time, mc.max_time, mc.chunk.clone()));
         }
-        out
+        let left = avail - out.len();
+        (out, bytes, left)
     }
 
     fn promote_sealed_head_chunks(&mut self, mmapped: Vec<MmappedChunk>) {
@@ -5345,11 +5381,18 @@ impl Head {
         active_seq: Option<usize>,
     ) -> Result<(), HeadChunksError> {
         let mut guard = self.chunk_reader.write();
-        match *guard {
-            Some(ref mut reader) => reader.refresh_in_place_with_active(active_seq),
+        self.refresh_chunk_reader_locked(&mut guard, active_seq)
+    }
+
+    fn refresh_chunk_reader_locked(
+        &self,
+        reader: &mut Option<HeadChunksReader>,
+        active_seq: Option<usize>,
+    ) -> Result<(), HeadChunksError> {
+        match *reader {
+            Some(ref mut r) => r.refresh_in_place_with_active(active_seq),
             None => {
-                let reader = HeadChunksReader::open_no_repair_with_active(&self.chunks_dir, active_seq)?;
-                *guard = Some(reader);
+                *reader = Some(HeadChunksReader::open_no_repair_with_active(&self.chunks_dir, active_seq)?);
                 Ok(())
             }
         }
@@ -5360,16 +5403,36 @@ impl Head {
         writer: &mut HeadChunksWriter,
         snap: crate::head_chunks::HeadChunksSnapshot,
     ) {
-        // Drop snap.seq itself as well as all subsequent segments before rollback_snapshot
-        // truncates snap.seq via set_len, so no live Mmap can ever hit SIGBUS.
+        // Earlier batches of the same mmap pass may have published refs into snap.seq. Holding
+        // chunk_reader.write() from dropping the later segments through truncation and remap keeps
+        // reads out while rollback_snapshot truncates it. A failed refresh leaves the reader as it
+        // was, so an active snap.seq keeps serving its refs (all below snap.offset) through the
+        // positioned-read handle it already holds, without opening a new descriptor. Only a mapped
+        // snap.seq is pinned, in case its shortened file cannot be remapped.
+        let mut guard = self.chunk_reader.write();
+        #[cfg(test)]
+        MMAP_ROLLBACK_TEST_HOOK.with(|h| {
+            if let Some(hook) = h.borrow().as_ref() {
+                hook();
+            }
+        });
+        let pin = match *guard {
+            Some(ref mut reader) => {
+                reader.drop_segments_from(snap.seq + 1);
+                reader.pin_segment(snap.seq)
+            }
+            None => None,
+        };
+        let seq = snap.seq;
+        writer.rollback_snapshot(snap);
+        if self
+            .refresh_chunk_reader_locked(&mut guard, writer.active_file_seq())
+            .is_err()
         {
-            let mut guard = self.chunk_reader.write();
             if let Some(ref mut reader) = *guard {
-                reader.drop_segments_from(snap.seq.max(1));
+                reader.keep_segment_readable(seq, pin);
             }
         }
-        writer.rollback_snapshot(snap);
-        let _ = self.refresh_chunk_reader_with_active(writer.active_file_seq());
     }
 
     /// Returns `(num_symbols, arena_bytes)` for the Head's interned symbol table.
@@ -9071,7 +9134,7 @@ impl Head {
         {
             return Ok(false);
         }
-        let snap = writer.take_snapshot();
+        let snap = writer.take_snapshot()?;
         let mut new_refs: SmallVec<[(usize, ChunkDiskMapperRef); 4]> = SmallVec::new();
         for (idx, p) in ooo.ooo_pending_mmapped.iter().enumerate() {
             if wm.is_discarded(p.mc.ref_id, p.write_epoch) {
@@ -9173,93 +9236,163 @@ impl Head {
     }
 
     fn mmap_head_chunks_inner(&self, update_mmap_metrics: bool) -> Result<usize, HeadChunksError> {
+        self.mmap_head_chunks_batched(
+            update_mmap_metrics,
+            MMAP_HEAD_CHUNKS_BATCH_SERIES,
+            MMAP_HEAD_CHUNKS_BATCH_BYTES,
+        )
+    }
+
+    fn mmap_head_chunks_batched(
+        &self,
+        update_mmap_metrics: bool,
+        batch_series: usize,
+        batch_bytes: usize,
+    ) -> Result<usize, HeadChunksError> {
         let _mmap_guard = self.mmap_mtx.lock();
+        let batch_series = batch_series.max(1);
+        let batch_bytes = batch_bytes.max(1);
         let mut count = 0usize;
         let mut max_mmapped_chunks = 0usize;
+        let mut res = Ok(());
         // Stage 1: Compact and collect sealed head chunks under `entry.inner` ONLY (without
         // holding `chunk_writer`), preserving lock order and keeping `chunk_writer` contention
-        // strictly bounded to disk I/O.
-        type StagedSealedChunks = (Arc<SeriesEntry>, Vec<(i64, i64, EncodedChunk)>);
+        // strictly bounded to disk I/O. Each full batch is written before staging the next one.
         let mut staged: Vec<StagedSealedChunks> = Vec::new();
+        let mut staged_bytes = 0usize;
         let mut entries = Vec::with_capacity(256);
-        for stripe in &self.series.stripes {
+        'stripes: for stripe in &self.series.stripes {
             entries.clear();
             StripeSeries::collect_stripe_into(stripe, &mut entries);
             for entry in entries.drain(..) {
-                let mut st = entry.inner.lock();
-                if st.head_chunks_len() > 1 {
-                    let sealed = st.clone_compacted_sealed_head_chunks();
-                    drop(st);
+                // Bounded by the sealed chunks seen at the first look, so concurrent cuts cannot
+                // keep a split series looping.
+                let mut sealed_left = usize::MAX;
+                while sealed_left > 0 {
+                    let (sealed, bytes, left) = {
+                        let mut st = entry.inner.lock();
+                        if st.head_chunks_len() <= 1 {
+                            break;
+                        }
+                        st.clone_compacted_sealed_head_chunks(
+                            sealed_left,
+                            batch_bytes.saturating_sub(staged_bytes),
+                            staged.is_empty(),
+                        )
+                    };
+                    sealed_left = left;
                     if !sealed.is_empty() {
-                        staged.push((entry, sealed));
+                        staged_bytes += bytes;
+                        staged.push((Arc::clone(&entry), sealed));
+                    }
+                    if left == 0 && staged.len() < batch_series && staged_bytes < batch_bytes {
+                        break;
+                    }
+                    staged_bytes = 0;
+                    match self.mmap_staged_chunks(std::mem::take(&mut staged)) {
+                        Ok(Some((c, m))) => {
+                            count += c;
+                            max_mmapped_chunks = max_mmapped_chunks.max(m);
+                        }
+                        Ok(None) => break 'stripes,
+                        Err(e) => {
+                            res = Err(e);
+                            break 'stripes;
+                        }
                     }
                 }
             }
         }
-
-        if !staged.is_empty() {
-            // Stage 2: Hold `chunk_writer` continuously across flush -> take_snapshot ->
-            // write all staged chunks -> flush -> refresh_chunk_reader so concurrent OOO
-            // appenders cannot interleave writes inside the rollback snapshot window.
-            let mut pending: Vec<(Arc<SeriesEntry>, Vec<MmappedChunk>)> =
-                Vec::with_capacity(staged.len());
-            {
-                let mut writer_guard = self.chunk_writer.lock();
-                let Some(ref mut writer) = *writer_guard else {
-                    return Ok(0);
-                };
-                writer.flush()?;
-                let snap = writer.take_snapshot();
-
-                for (entry, sealed) in staged {
-                    let mut mmapped = Vec::with_capacity(sealed.len());
-                    for (mint, maxt, chunk) in sealed {
-                        let r = match writer.write_chunk(entry.ref_id, mint, maxt, &chunk, false) {
-                            Ok(r) => r,
-                            Err(e) => {
-                                self.rollback_chunk_writer(writer, snap);
-                                return Err(e);
-                            }
-                        };
-                        mmapped.push(MmappedChunk {
-                            ref_id: r,
-                            min_time: mint,
-                            max_time: maxt,
-                            num_samples: chunk.num_samples() as u16,
-                            encoding: chunk.encoding(),
-                        });
-                    }
-                    count += mmapped.len();
-                    max_mmapped_chunks = max_mmapped_chunks.max(mmapped.len());
-                    pending.push((entry, mmapped));
+        if res.is_ok() && !staged.is_empty() {
+            match self.mmap_staged_chunks(staged) {
+                Ok(Some((c, m))) => {
+                    count += c;
+                    max_mmapped_chunks = max_mmapped_chunks.max(m);
                 }
-
-                if let Err(e) = writer.flush() {
-                    self.rollback_chunk_writer(writer, snap);
-                    return Err(e);
-                }
-                // Refresh chunk_reader BEFORE releasing chunk_writer and BEFORE exposing
-                // mmapped_chunks on series state (lock order: chunk_writer -> chunk_reader.write).
-                if let Err(e) = self.refresh_chunk_reader_with_active(writer.active_file_seq()) {
-                    self.rollback_chunk_writer(writer, snap);
-                    return Err(e);
-                }
-            }
-
-            // Stage 3: Expose newly mmapped chunks on each series.
-            for (entry, mmapped) in pending {
-                let mut st = entry.inner.lock();
-                st.promote_sealed_head_chunks(mmapped);
+                Ok(None) => {}
+                Err(e) => res = Err(e),
             }
         }
         // Go `mmapHeadChunks` only updates these on live runs, not during Head::open WAL replay.
+        // Batches written before a failing batch stay mmapped, so they are counted.
         if update_mmap_metrics {
             self.metrics
                 .head_chunks_max_mmapped
                 .set(max_mmapped_chunks as f64);
             self.metrics.mmap_chunks_total.inc_by(count as f64);
         }
-        Ok(count)
+        res.map(|()| count)
+    }
+
+    /// Stages 2 and 3 of [`Self::mmap_head_chunks_batched`] for one batch. Returns
+    /// `(chunks_written, max_chunks_per_series)`, or `None` when the chunk writer is gone.
+    fn mmap_staged_chunks(
+        &self,
+        staged: Vec<StagedSealedChunks>,
+    ) -> Result<Option<(usize, usize)>, HeadChunksError> {
+        #[cfg(test)]
+        MMAP_BATCH_BYTES_TEST_LOG.with(|l| {
+            if let Some(log) = l.borrow_mut().as_mut() {
+                assert!(!staged.is_empty(), "empty mmap batch after {} batches", log.len());
+                log.push(staged.iter().flat_map(|(_, s)| s).map(|(_, _, c)| c.as_bytes().len()).collect());
+            }
+        });
+        let mut count = 0usize;
+        let mut max_mmapped_chunks = 0usize;
+        // Stage 2: Hold `chunk_writer` continuously across flush -> take_snapshot ->
+        // write all staged chunks -> flush -> refresh_chunk_reader so concurrent OOO
+        // appenders cannot interleave writes inside the rollback snapshot window.
+        let mut pending: Vec<(Arc<SeriesEntry>, Vec<MmappedChunk>)> =
+            Vec::with_capacity(staged.len());
+        {
+            let mut writer_guard = self.chunk_writer.lock();
+            let Some(ref mut writer) = *writer_guard else {
+                return Ok(None);
+            };
+            writer.flush()?;
+            let snap = writer.take_snapshot()?;
+
+            for (entry, sealed) in staged {
+                let mut mmapped = Vec::with_capacity(sealed.len());
+                for (mint, maxt, chunk) in sealed {
+                    let r = match writer.write_chunk(entry.ref_id, mint, maxt, &chunk, false) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            self.rollback_chunk_writer(writer, snap);
+                            return Err(e);
+                        }
+                    };
+                    mmapped.push(MmappedChunk {
+                        ref_id: r,
+                        min_time: mint,
+                        max_time: maxt,
+                        num_samples: chunk.num_samples() as u16,
+                        encoding: chunk.encoding(),
+                    });
+                }
+                count += mmapped.len();
+                max_mmapped_chunks = max_mmapped_chunks.max(mmapped.len());
+                pending.push((entry, mmapped));
+            }
+
+            if let Err(e) = writer.flush() {
+                self.rollback_chunk_writer(writer, snap);
+                return Err(e);
+            }
+            // Refresh chunk_reader BEFORE releasing chunk_writer and BEFORE exposing
+            // mmapped_chunks on series state (lock order: chunk_writer -> chunk_reader.write).
+            if let Err(e) = self.refresh_chunk_reader_with_active(writer.active_file_seq()) {
+                self.rollback_chunk_writer(writer, snap);
+                return Err(e);
+            }
+        }
+
+        // Stage 3: Expose newly mmapped chunks on each series.
+        for (entry, mmapped) in pending {
+            let mut st = entry.inner.lock();
+            st.promote_sealed_head_chunks(mmapped);
+        }
+        Ok(Some((count, max_mmapped_chunks)))
     }
 
     /// Collects lightweight `(ref_id, Labels)` candidates for streaming head compaction over `[mint, maxt_inclusive]`.
@@ -9695,7 +9828,7 @@ impl Head {
                             if !cut_chunks.is_empty() {
                                 let mut writer_guard = self.chunk_writer.lock();
                                 if let Some(ref mut writer) = *writer_guard {
-                                    let snap = writer.take_snapshot();
+                                    let snap = writer.take_snapshot()?;
                                     let mut staged_pending: SmallVec<[PendingOooMmap; 4]> =
                                         SmallVec::new();
                                     for cc in cut_chunks {
@@ -10273,7 +10406,7 @@ impl Head {
                         if !cut_chunks.is_empty() {
                             let mut writer_guard = self.chunk_writer.lock();
                             if let Some(ref mut writer) = *writer_guard {
-                                let snap = writer.take_snapshot();
+                                let snap = writer.take_snapshot()?;
                                 let mut staged_pending: SmallVec<[PendingOooMmap; 4]> =
                                     SmallVec::new();
                                 for cc in cut_chunks {
@@ -10776,7 +10909,7 @@ impl Head {
             // calling `h.chunkDiskMapper.Truncate`.
             return Ok(());
         };
-        let active_seq = wr.has_active_file().then(|| wr.current_seq());
+        let active_seq = wr.active_file_seq();
         if wr.cur_file_has_chunks() {
             wr.cut_file_on_next_chunk();
         }
@@ -20213,6 +20346,607 @@ mod tests {
         let mut on_disk = 0usize;
         reader.iterate_all_chunks(|_| { on_disk += 1; Ok(()) }).unwrap();
         assert_eq!(on_disk, mmapped_count, "no duplicate chunks may be written on retry");
+        head.close().unwrap();
+    }
+
+    fn mmap_batch_fixture(dir: &std::path::Path, series: usize) -> (Head, Vec<u64>) {
+        let opts = HeadOptions {
+            chunk_range_ms: 10_000,
+            samples_per_chunk: 4,
+            head_chunks_write_buffer_size: 1024 * 1024,
+            ..HeadOptions::default()
+        };
+        let head = Head::open(dir, opts, i64::MIN).unwrap();
+        let mut refs = Vec::with_capacity(series);
+        for s in 0..series {
+            let job = format!("job-{s}");
+            let pairs = [("__name__", "mmap_batch_metric"), ("job", job.as_str())];
+            let mut r = None;
+            for i in 0..10i64 {
+                let mut app = head.appender();
+                r = Some(app.append_float(r, &pairs, 1_000 + i * 100, (s as f64) * 100.0 + i as f64).unwrap());
+                app.commit().unwrap();
+            }
+            refs.push(r.unwrap());
+        }
+        (head, refs)
+    }
+
+    fn sealed_chunks(head: &Head, ref_id: u64) -> usize {
+        let entry = head.series.get_by_id(ref_id).unwrap();
+        let st = entry.inner.lock();
+        st.head_chunks_len() - 1
+    }
+
+    fn float_samples(head: &Head, ref_id: u64) -> Vec<(i64, u64)> {
+        let (_, chks, _) = head.series_chunks(ref_id, i64::MIN, i64::MAX).unwrap().unwrap();
+        chks.iter()
+            .flat_map(|c| crate::compact::decode_chunk_samples(c.chunk.as_ref().unwrap()).unwrap())
+            .map(|s| match s.value {
+                crate::compact::SampleValue::Float(v) => (s.t, v.to_bits()),
+                _ => panic!("unexpected non-float sample"),
+            })
+            .collect()
+    }
+
+    fn chunks_on_disk(dir: &std::path::Path) -> usize {
+        let reader = crate::head_chunks::HeadChunksReader::open(dir.join("chunks_head")).unwrap();
+        let mut n = 0usize;
+        reader.iterate_all_chunks(|_| { n += 1; Ok(()) }).unwrap();
+        n
+    }
+
+    #[test]
+    fn mmap_head_chunks_in_batches_writes_each_sealed_chunk_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (head, refs) = mmap_batch_fixture(dir.path(), 7);
+        let expected: usize = refs.iter().map(|&r| sealed_chunks(&head, r)).sum();
+        assert!(expected >= refs.len());
+        let before: Vec<_> = refs.iter().map(|&r| float_samples(&head, r)).collect();
+
+        assert_eq!(head.mmap_head_chunks_batched(true, 3, MMAP_HEAD_CHUNKS_BATCH_BYTES).unwrap(), expected);
+        for (&r, samples) in refs.iter().zip(&before) {
+            {
+                let entry = head.series.get_by_id(r).unwrap();
+                let st = entry.inner.lock();
+                assert_eq!(st.head_chunks_len(), 1);
+                assert!(!st.mmapped().is_empty());
+            }
+            assert_eq!(&float_samples(&head, r), samples);
+        }
+        assert_eq!(chunks_on_disk(dir.path()), expected);
+        assert_eq!(head.mmap_head_chunks_batched(true, 3, MMAP_HEAD_CHUNKS_BATCH_BYTES).unwrap(), 0);
+        head.close().unwrap();
+    }
+
+    #[test]
+    fn mmap_head_chunks_failed_batch_keeps_earlier_batches_and_retries_the_rest_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (head, refs) = mmap_batch_fixture(dir.path(), 3);
+        let expected: usize = refs.iter().map(|&r| sealed_chunks(&head, r)).sum();
+        let before: Vec<_> = refs.iter().map(|&r| float_samples(&head, r)).collect();
+
+        // Batches of one series: the first batch flush passes, the second one fails.
+        let data_writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        {
+            let data_writes = Arc::clone(&data_writes);
+            let mut cw = head.chunk_writer.lock();
+            cw.as_mut().unwrap().set_write_fault_hook(Some(Arc::new(move |len| {
+                if len > crate::head_chunks::HEAD_CHUNK_FILE_HEADER_SIZE
+                    && data_writes.fetch_add(1, Ordering::SeqCst) >= 1
+                {
+                    crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
+                } else {
+                    crate::head_chunks::WriteFaultAction::PassThrough
+                }
+            })));
+        }
+        assert!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).is_err());
+
+        let promoted: Vec<u64> = refs.iter().copied().filter(|&r| sealed_chunks(&head, r) == 0).collect();
+        assert_eq!(promoted.len(), 1, "exactly the first batch must stay mmapped");
+        let first_batch = expected - refs.iter().map(|&r| sealed_chunks(&head, r)).sum::<usize>();
+        for (&r, samples) in refs.iter().zip(&before) {
+            assert_eq!(&float_samples(&head, r), samples);
+        }
+
+        {
+            let mut cw = head.chunk_writer.lock();
+            cw.as_mut().unwrap().set_write_fault_hook(None);
+        }
+        assert_eq!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).unwrap(), expected - first_batch);
+        assert_eq!(chunks_on_disk(dir.path()), expected, "no sealed chunk may be written twice");
+        for (&r, samples) in refs.iter().zip(&before) {
+            assert_eq!(sealed_chunks(&head, r), 0);
+            assert_eq!(&float_samples(&head, r), samples);
+        }
+        head.close().unwrap();
+    }
+
+    fn try_float_samples(head: &Head, ref_id: u64) -> Result<Vec<(i64, u64)>, String> {
+        let (_, chks, _) = head
+            .series_chunks(ref_id, i64::MIN, i64::MAX)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("series {ref_id} not found"))?;
+        let mut out = Vec::new();
+        for c in &chks {
+            let samples = crate::compact::decode_chunk_samples(c.chunk.as_ref().ok_or("chunk without data")?)
+                .map_err(|e| e.to_string())?;
+            for s in samples {
+                match s.value {
+                    crate::compact::SampleValue::Float(v) => out.push((s.t, v.to_bits())),
+                    _ => return Err("unexpected non-float sample".to_string()),
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn mmap_head_chunks_rollback_keeps_earlier_batch_readable_for_concurrent_queries() {
+        let dir = tempfile::tempdir().unwrap();
+        let (head, refs) = mmap_batch_fixture(dir.path(), 3);
+        let before: Vec<_> = refs.iter().map(|&r| float_samples(&head, r)).collect();
+
+        // Batches of one series: batch A publishes into the active segment, batch B fails on flush
+        // and rolls back that same segment.
+        let data_writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        {
+            let data_writes = Arc::clone(&data_writes);
+            let mut cw = head.chunk_writer.lock();
+            cw.as_mut().unwrap().set_write_fault_hook(Some(Arc::new(move |len| {
+                if len > crate::head_chunks::HEAD_CHUNK_FILE_HEADER_SIZE
+                    && data_writes.fetch_add(1, Ordering::SeqCst) >= 1
+                {
+                    crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
+                } else {
+                    crate::head_chunks::WriteFaultAction::PassThrough
+                }
+            })));
+        }
+
+        // With batches of one series, batch A is the first series the pass collects.
+        let first = head
+            .series
+            .stripes
+            .iter()
+            .find_map(|s| {
+                let mut v = Vec::new();
+                StripeSeries::collect_stripe_into(s, &mut v);
+                v.first().map(|e| e.ref_id)
+            })
+            .unwrap();
+        let first_samples = before[refs.iter().position(|&r| r == first).unwrap()].clone();
+
+        // Under the rollback, wait until a query of batch A's series is in flight, then give it
+        // time to reach the reader lock before rollback proceeds.
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let finished = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let overlapped = Arc::new(AtomicBool::new(false));
+        let done = AtomicBool::new(false);
+        {
+            let (started, finished, overlapped) =
+                (Arc::clone(&started), Arc::clone(&finished), Arc::clone(&overlapped));
+            MMAP_ROLLBACK_TEST_HOOK.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move || {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while started.load(Ordering::SeqCst) == finished.load(Ordering::SeqCst)
+                        && std::time::Instant::now() < deadline
+                    {
+                        std::thread::yield_now();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    overlapped.store(
+                        started.load(Ordering::SeqCst) > finished.load(Ordering::SeqCst),
+                        Ordering::SeqCst,
+                    );
+                }))
+            });
+        }
+
+        let (res, reads) = std::thread::scope(|s| {
+            let reader = s.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    let got = try_float_samples(&head, first);
+                    finished.fetch_add(1, Ordering::SeqCst);
+                    match got {
+                        Ok(got) if got == first_samples => {}
+                        Ok(_) => return Err(format!("series {first}: samples changed during rollback")),
+                        Err(e) => return Err(format!("series {first}: read failed during rollback: {e}")),
+                    }
+                }
+                Ok(())
+            });
+            let res = head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES);
+            done.store(true, Ordering::SeqCst);
+            (res, reader.join().unwrap())
+        });
+        MMAP_ROLLBACK_TEST_HOOK.with(|h| *h.borrow_mut() = None);
+
+        assert!(res.is_err());
+        reads.unwrap();
+        assert!(overlapped.load(Ordering::SeqCst), "no read overlapped the rollback");
+        assert_eq!(sealed_chunks(&head, first), 0, "batch A must stay mmapped");
+        let promoted = refs.iter().filter(|&&r| sealed_chunks(&head, r) == 0).count();
+        assert_eq!(promoted, 1, "only batch A may be mmapped");
+        for (&r, samples) in refs.iter().zip(&before) {
+            assert_eq!(&float_samples(&head, r), samples);
+        }
+        {
+            let mut cw = head.chunk_writer.lock();
+            cw.as_mut().unwrap().set_write_fault_hook(None);
+        }
+        head.close().unwrap();
+    }
+
+    #[test]
+    fn mmap_head_chunks_byte_budget_splits_large_sealed_backlogs() {
+        const BUDGET: usize = 1024;
+        let dir = tempfile::tempdir().unwrap();
+        let opts = HeadOptions {
+            chunk_range_ms: 10_000,
+            samples_per_chunk: 4,
+            head_chunks_write_buffer_size: 1024 * 1024,
+            ..HeadOptions::default()
+        };
+        let head = Head::open(dir.path(), opts, i64::MIN).unwrap();
+        let jobs: Vec<String> = (0..3).map(|s| format!("job-{s}")).collect();
+        let mut refs: Vec<Option<u64>> = vec![None; jobs.len()];
+        for i in 0..2_000i64 {
+            let mut app = head.appender();
+            for (s, job) in jobs.iter().enumerate() {
+                let pairs = [("__name__", "mmap_budget_metric"), ("job", job.as_str())];
+                let v = (s * 10_000) as f64 + (i * i) as f64;
+                refs[s] = Some(app.append_float(refs[s], &pairs, 1_000 + i * 100, v).unwrap());
+            }
+            app.commit().unwrap();
+        }
+        let refs: Vec<u64> = refs.into_iter().map(Option::unwrap).collect();
+
+        let mut expected_chunks = 0usize;
+        let mut expected_bytes = 0usize;
+        let mut max_chunk_bytes = 0usize;
+        for &r in &refs {
+            let entry = head.series.get_by_id(r).unwrap();
+            let st = entry.inner.lock();
+            let cold = st.cold.as_ref().unwrap();
+            expected_chunks += cold.extra_head_chunks.len();
+            for mc in &cold.extra_head_chunks {
+                let len = mc.chunk.as_bytes().len();
+                expected_bytes += len;
+                max_chunk_bytes = max_chunk_bytes.max(len);
+            }
+        }
+        assert!(expected_bytes > 4 * BUDGET * refs.len(), "each series backlog must span several batches");
+        assert!(max_chunk_bytes <= BUDGET);
+        let before: Vec<_> = refs.iter().map(|&r| float_samples(&head, r)).collect();
+
+        MMAP_BATCH_BYTES_TEST_LOG.with(|l| *l.borrow_mut() = Some(Vec::new()));
+        let res = head.mmap_head_chunks_batched(true, MMAP_HEAD_CHUNKS_BATCH_SERIES, BUDGET);
+        let batches: Vec<usize> = MMAP_BATCH_BYTES_TEST_LOG
+            .with(|l| l.borrow_mut().take())
+            .unwrap()
+            .iter()
+            .map(|b| b.iter().sum())
+            .collect();
+
+        assert_eq!(res.unwrap(), expected_chunks);
+        assert!(batches.len() > refs.len() * 4, "series must be split across batches: {batches:?}");
+        assert!(batches.iter().all(|&b| b > 0 && b <= BUDGET), "batch over budget: {batches:?}");
+        assert_eq!(batches.iter().sum::<usize>(), expected_bytes, "every chunk cloned exactly once");
+        assert_eq!(chunks_on_disk(dir.path()), expected_chunks);
+        for (&r, samples) in refs.iter().zip(&before) {
+            assert_eq!(sealed_chunks(&head, r), 0);
+            assert_eq!(&float_samples(&head, r), samples);
+        }
+        head.close().unwrap();
+    }
+
+    fn mmap_collection_order(head: &Head) -> Vec<u64> {
+        let mut out = Vec::new();
+        let mut v = Vec::new();
+        for s in &head.series.stripes {
+            v.clear();
+            StripeSeries::collect_stripe_into(s, &mut v);
+            out.extend(v.iter().map(|e| e.ref_id));
+        }
+        out
+    }
+
+    fn sealed_payload_lens(head: &Head, ref_id: u64) -> Vec<usize> {
+        let entry = head.series.get_by_id(ref_id).unwrap();
+        let st = entry.inner.lock();
+        st.cold
+            .as_ref()
+            .map(|c| c.extra_head_chunks.iter().map(|mc| mc.chunk.as_bytes().len()).collect())
+            .unwrap_or_default()
+    }
+
+    fn head_chunk_record_len(payload: usize) -> usize {
+        let mut uv = [0u8; crate::head_chunks::MAX_CHUNK_LENGTH_FIELD_SIZE];
+        crate::head_chunks::SERIES_REF_SIZE
+            + 2 * crate::head_chunks::MINT_MAXT_SIZE
+            + crate::head_chunks::CHUNK_ENCODING_SIZE
+            + crate::encoding::put_uvarint(&mut uv, payload as u64)
+            + payload
+            + crate::head_chunks::CRC_SIZE
+    }
+
+    fn unique_chunk_records_after_close(dir: &std::path::Path) -> (usize, usize) {
+        let reader = crate::head_chunks::HeadChunksReader::open(dir.join("chunks_head")).unwrap();
+        let mut keys: Vec<_> = reader
+            .collect_all_chunks()
+            .unwrap()
+            .iter()
+            .map(|r| (r.series_ref, r.mint, r.maxt))
+            .collect();
+        let total = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        (total, keys.len())
+    }
+
+    #[test]
+    fn mmap_head_chunks_failed_segment_cut_truncates_records_flushed_into_the_closed_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        let (head, _) = mmap_batch_fixture(dir.path(), 2);
+        let order = mmap_collection_order(&head);
+        let (a, b) = (order[0], order[1]);
+        let a_lens = sealed_payload_lens(&head, a);
+        let b_lens = sealed_payload_lens(&head, b);
+        assert!(!a_lens.is_empty() && b_lens.len() >= 2, "A: {a_lens:?}, B: {b_lens:?}");
+        let before = [float_samples(&head, a), float_samples(&head, b)];
+
+        // Segment 1 fits batch A plus B's first record exactly. B's second record cuts segment 2:
+        // the cut flushes and closes segment 1, then the segment 2 header write fails.
+        let segment = crate::head_chunks::HEAD_CHUNK_FILE_HEADER_SIZE
+            + a_lens.iter().map(|&l| head_chunk_record_len(l)).sum::<usize>()
+            + head_chunk_record_len(b_lens[0]);
+        let headers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        {
+            let headers = Arc::clone(&headers);
+            let mut cw = head.chunk_writer.lock();
+            let w = cw.as_mut().unwrap();
+            assert!(!w.has_active_file());
+            w.set_max_file_size_for_test(segment);
+            w.set_write_fault_hook(Some(Arc::new(move |len| {
+                if len == crate::head_chunks::HEAD_CHUNK_FILE_HEADER_SIZE
+                    && headers.fetch_add(1, Ordering::SeqCst) >= 1
+                {
+                    crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
+                } else {
+                    crate::head_chunks::WriteFaultAction::PassThrough
+                }
+            })));
+        }
+        // The rollback cannot reopen segment 1 for writing, so B's first record stays on disk.
+        crate::head_chunks::DENY_WRITABLE_REOPEN_FOR_TEST.with(|c| c.set(true));
+        assert!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).is_err());
+        assert_eq!(headers.load(Ordering::SeqCst), 2, "the segment 2 header must be the failed write");
+        assert_eq!(sealed_chunks(&head, a), 0, "batch A must stay mmapped");
+        assert_eq!(sealed_chunks(&head, b), b_lens.len(), "batch B must stay in memory");
+        let seg1 = dir.path().join("chunks_head").join("000001");
+        let b_tail = segment - head_chunk_record_len(b_lens[0])..segment;
+        let tail_is_zero = || std::fs::read(&seg1).unwrap()[b_tail.clone()].iter().all(|&x| x == 0);
+        assert!(!dir.path().join("chunks_head").join("000002").exists());
+        assert!(!tail_is_zero(), "B's first record must still be on disk");
+        assert_eq!(float_samples(&head, a), before[0]);
+        assert_eq!(float_samples(&head, b), before[1]);
+
+        {
+            let mut cw = head.chunk_writer.lock();
+            cw.as_mut().unwrap().set_write_fault_hook(None);
+        }
+        // While segment 1 still holds B's record, the retry must be refused.
+        assert!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).is_err());
+        assert!(!tail_is_zero(), "B's first record must still be on disk");
+        assert!(!dir.path().join("chunks_head").join("000002").exists());
+        assert_eq!(sealed_chunks(&head, b), b_lens.len(), "batch B must stay in memory");
+        assert_eq!(float_samples(&head, a), before[0]);
+        assert_eq!(float_samples(&head, b), before[1]);
+
+        crate::head_chunks::DENY_WRITABLE_REOPEN_FOR_TEST.with(|c| c.set(false));
+        {
+            let mut cw = head.chunk_writer.lock();
+            cw.as_mut().unwrap().flush().unwrap();
+        }
+        assert!(tail_is_zero(), "B's first record must be truncated from segment 1");
+        assert_eq!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).unwrap(), b_lens.len());
+        assert_eq!(float_samples(&head, a), before[0]);
+        assert_eq!(float_samples(&head, b), before[1]);
+        head.close().unwrap();
+
+        let expected = a_lens.len() + b_lens.len();
+        assert_eq!(unique_chunk_records_after_close(dir.path()), (expected, expected), "no record may be written twice");
+        let opts = HeadOptions {
+            chunk_range_ms: 10_000,
+            samples_per_chunk: 4,
+            head_chunks_write_buffer_size: 1024 * 1024,
+            ..HeadOptions::default()
+        };
+        let head = Head::open(dir.path(), opts, i64::MIN).unwrap();
+        assert_eq!(float_samples(&head, a), before[0]);
+        assert_eq!(float_samples(&head, b), before[1]);
+        head.close().unwrap();
+    }
+
+    #[test]
+    fn mmap_head_chunks_failed_remap_on_rollback_keeps_earlier_batch_readable() {
+        const SEGMENT: usize = 1 << 20;
+        let dir = tempfile::tempdir().unwrap();
+        let opts = HeadOptions {
+            chunk_range_ms: 1 << 40,
+            max_head_chunk_file_size: SEGMENT,
+            head_chunks_write_buffer_size: 1 << 20,
+            ..HeadOptions::default()
+        };
+        let head = Head::open(dir.path(), opts, i64::MIN).unwrap();
+        let jobs = ["job-0", "job-1"];
+        let mut refs = [None, None];
+        let mut t = 1_000i64;
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut append_round = |head: &Head, refs: &mut [Option<u64>; 2], which: &[usize]| {
+            let mut app = head.appender();
+            for _ in 0..1_000 {
+                t += 1_000;
+                for &s in which {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    let v = f64::from_bits((x >> 12) | 0x3FF0_0000_0000_0000);
+                    let pairs = [("__name__", "mmap_remap_metric"), ("job", jobs[s])];
+                    refs[s] = Some(app.append_float(refs[s], &pairs, t, v).unwrap());
+                }
+            }
+            app.commit().unwrap();
+        };
+        append_round(&head, &mut refs, &[0, 1]);
+        let order = mmap_collection_order(&head);
+        let pos = |r: u64| refs.iter().position(|&x| x == Some(r)).unwrap();
+        let (ia, ib) = (pos(order[0]), pos(order[1]));
+        let payload = |head: &Head, r: Option<u64>| sealed_payload_lens(head, r.unwrap()).iter().sum::<usize>();
+        // A must outgrow the 128 KiB preallocation so rollback shortens segment 1 below its
+        // mapping; B must run through segment 2 into segment 3.
+        while payload(&head, refs[ia]) < 192 << 10 {
+            append_round(&head, &mut refs, &[ia, ib]);
+        }
+        while payload(&head, refs[ib]) < 2 * SEGMENT + (64 << 10) {
+            append_round(&head, &mut refs, &[ib]);
+        }
+        let (a, b) = (refs[ia].unwrap(), refs[ib].unwrap());
+        let a_lens = sealed_payload_lens(&head, a);
+        let b_lens = sealed_payload_lens(&head, b);
+        let a_end = crate::head_chunks::HEAD_CHUNK_FILE_HEADER_SIZE
+            + a_lens.iter().map(|&l| head_chunk_record_len(l)).sum::<usize>();
+        assert!(a_end < SEGMENT / 2);
+        let before = [float_samples(&head, a), float_samples(&head, b)];
+
+        // After batch B, refresh maps segment 1 with the last mmap slot and fails on segment 2.
+        // Descriptors run out once rollback starts, before pin_segment: segment 1 can be neither
+        // pinned through a fresh handle nor remapped, so only the handle the failed two-phase
+        // refresh left in place can keep batch A readable.
+        crate::head_chunks::MMAP_CALLS_LEFT_FOR_TEST.with(|c| c.set(Some(1)));
+        MMAP_ROLLBACK_TEST_HOOK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(|| {
+                crate::head_chunks::DENY_READ_OPENS_FOR_TEST.with(|c| c.set(true));
+            }))
+        });
+        let res = head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES);
+        MMAP_ROLLBACK_TEST_HOOK.with(|h| *h.borrow_mut() = None);
+        let denied = crate::head_chunks::DENY_READ_OPENS_FOR_TEST.with(|c| c.get());
+        let left = crate::head_chunks::MMAP_CALLS_LEFT_FOR_TEST.with(|c| c.get());
+        assert!(res.is_err());
+        assert!(denied, "the rollback must have run");
+        assert_eq!(left, Some(0), "segment 1 must take the last mmap slot");
+        assert_eq!(sealed_chunks(&head, a), 0, "batch A must stay mmapped");
+        assert_eq!(sealed_chunks(&head, b), b_lens.len(), "batch B must stay in memory");
+        let chunks_dir = dir.path().join("chunks_head");
+        assert_eq!(std::fs::metadata(chunks_dir.join("000001")).unwrap().len(), a_end as u64);
+        assert!(!chunks_dir.join("000002").exists());
+        {
+            let guard = head.chunk_reader.read();
+            let r = guard.as_ref().unwrap();
+            assert!(r.has_file(1), "segment 1 must stay readable without a successful refresh");
+            assert_eq!(r.positioned_read_seq(), Some(1), "A must be served by its retained pread handle");
+            assert!(!r.is_mapped(1), "segment 1 must not be served by an overlong mapping");
+            assert_eq!(r.file_count(), 1);
+        }
+        assert_eq!(try_float_samples(&head, a).unwrap(), before[0]);
+        assert_eq!(float_samples(&head, b), before[1]);
+
+        crate::head_chunks::DENY_READ_OPENS_FOR_TEST.with(|c| c.set(false));
+        crate::head_chunks::MMAP_CALLS_LEFT_FOR_TEST.with(|c| c.set(None));
+        assert_eq!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).unwrap(), b_lens.len());
+        assert_eq!(float_samples(&head, a), before[0]);
+        assert_eq!(float_samples(&head, b), before[1]);
+        head.close().unwrap();
+        let expected = a_lens.len() + b_lens.len();
+        assert_eq!(unique_chunk_records_after_close(dir.path()), (expected, expected));
+    }
+
+    #[test]
+    fn mmap_head_chunks_byte_budget_writes_an_oversized_chunk_alone() {
+        const BUDGET: usize = 256;
+        let dir = tempfile::tempdir().unwrap();
+        let opts = HeadOptions {
+            chunk_range_ms: 1 << 40,
+            head_chunks_write_buffer_size: 1 << 20,
+            ..HeadOptions::default()
+        };
+        let head = Head::open(dir.path(), opts, i64::MIN).unwrap();
+        let pairs = [("__name__", "mmap_oversized_metric")];
+        let mut r = None;
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        // Blocks of constant samples give chunks well below the budget, blocks of random ones
+        // give chunks above it.
+        for i in 0..4_000i64 {
+            let v = if (i / 360) % 2 == 0 {
+                1.0
+            } else {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                f64::from_bits((x >> 12) | 0x3FF0_0000_0000_0000)
+            };
+            let mut app = head.appender();
+            r = Some(app.append_float(r, &pairs, 1_000 + i * 1_000, v).unwrap());
+            app.commit().unwrap();
+        }
+        let r = r.unwrap();
+        let sizes = sealed_payload_lens(&head, r);
+        assert!(
+            sizes.windows(2).any(|w| w[0] <= BUDGET && w[1] > BUDGET),
+            "need an oversized chunk behind one that fits: {sizes:?}"
+        );
+        assert!(sizes.windows(2).any(|w| w[0] + w[1] <= BUDGET), "need chunks sharing a batch: {sizes:?}");
+        let before = float_samples(&head, r);
+
+        MMAP_BATCH_BYTES_TEST_LOG.with(|l| *l.borrow_mut() = Some(Vec::new()));
+        let res = head.mmap_head_chunks_batched(true, MMAP_HEAD_CHUNKS_BATCH_SERIES, BUDGET);
+        let batches = MMAP_BATCH_BYTES_TEST_LOG.with(|l| l.borrow_mut().take()).unwrap();
+
+        assert_eq!(res.unwrap(), sizes.len());
+        assert_eq!(batches.concat(), sizes, "every chunk written once, in order");
+        for b in &batches {
+            assert!(b.len() == 1 || b.iter().sum::<usize>() <= BUDGET, "oversized chunk shared a batch: {batches:?}");
+        }
+        for w in batches.windows(2) {
+            assert!(w[0].iter().sum::<usize>() + w[1][0] > BUDGET, "batch closed early: {batches:?}");
+        }
+        assert!(batches.iter().any(|b| b.len() == 1 && b[0] > BUDGET));
+        assert!(batches.iter().any(|b| b.len() > 1));
+        assert_eq!(chunks_on_disk(dir.path()), sizes.len());
+        assert_eq!(sealed_chunks(&head, r), 0);
+        assert_eq!(float_samples(&head, r), before);
+        head.close().unwrap();
+    }
+
+    #[test]
+    fn chunk_cut_reserves_a_single_sealed_chunk_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = HeadOptions {
+            chunk_range_ms: 10_000,
+            samples_per_chunk: 4,
+            ..HeadOptions::default()
+        };
+        let head = Head::open(dir.path(), opts, i64::MIN).unwrap();
+        let pairs = [("__name__", "cut_capacity_metric")];
+        let mut r = None;
+        for i in 0..100i64 {
+            let mut app = head.appender();
+            r = Some(app.append_float(r, &pairs, 1_000 + i * 100, i as f64).unwrap());
+            app.commit().unwrap();
+            if sealed_chunks(&head, r.unwrap()) == 1 {
+                break;
+            }
+        }
+        let entry = head.series.get_by_id(r.unwrap()).unwrap();
+        let st = entry.inner.lock();
+        let cold = st.cold.as_ref().expect("a cut must move the old chunk to the cold state");
+        assert_eq!(cold.extra_head_chunks.len(), 1);
+        assert_eq!(cold.extra_head_chunks.capacity(), 1);
+        drop(st);
         head.close().unwrap();
     }
 

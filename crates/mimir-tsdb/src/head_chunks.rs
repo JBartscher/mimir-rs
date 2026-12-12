@@ -259,7 +259,20 @@ pub struct HeadChunksWriter {
     /// Indexed by `epoch as usize` for `epoch < self.discard_epoch`.
     flushed_up_to_by_epoch: smallvec::SmallVec<[ChunkDiskMapperRef; 4]>,
     closed: bool,
+    /// Set once `close` runs: the directory lock may be released right after, so `Drop` must not
+    /// touch segments by path and writes are refused.
+    close_attempted: bool,
     fault_hook: Option<WriteFaultHook>,
+    /// A rollback that could not truncate records flushed past `snap.offset` out of `snap.seq`.
+    /// Writes are rejected until the truncation completes, so a retry cannot write them twice.
+    pending_rollback: Option<PendingRollback>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PendingRollback {
+    snap: HeadChunksSnapshot,
+    /// Keep writing into `snap.seq` at `snap.offset` once truncated.
+    resume: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -366,7 +379,9 @@ impl HeadChunksWriter {
             last_flushed_ref: ChunkDiskMapperRef(0),
             flushed_up_to_by_epoch: smallvec::SmallVec::new(),
             closed: false,
+            close_attempted: false,
             fault_hook: None,
+            pending_rollback: None,
         })
     }
 
@@ -396,8 +411,14 @@ impl HeadChunksWriter {
         }
     }
 
-    pub(crate) fn take_snapshot(&self) -> HeadChunksSnapshot {
-        HeadChunksSnapshot {
+    /// Completes a pending rollback first: a snapshot taken while `snap.seq` awaits truncation
+    /// would record no active file, and a rollback to it could not truncate that segment again.
+    pub(crate) fn take_snapshot(&mut self) -> Result<HeadChunksSnapshot, HeadChunksError> {
+        if self.closed || self.close_attempted {
+            return Err(HeadChunksError::Closed);
+        }
+        self.ensure_no_pending_rollback()?;
+        Ok(HeadChunksSnapshot {
             seq: self.seq,
             offset: self.offset,
             file_offset: self.file_offset,
@@ -407,7 +428,7 @@ impl HeadChunksWriter {
             discard_epoch: self.discard_epoch,
             last_written_ref: self.last_written_ref,
             last_flushed_ref: self.last_flushed_ref,
-        }
+        })
     }
 
     pub(crate) fn rollback_snapshot(&mut self, snap: HeadChunksSnapshot) {
@@ -427,15 +448,9 @@ impl HeadChunksWriter {
                 && snap.seq > 0
                 && snap.offset >= HEAD_CHUNK_FILE_HEADER_SIZE
             {
-                let snap_path = head_chunk_file_path(&self.dir, snap.seq);
-                if let Ok(f) = OpenOptions::new().write(true).open(&snap_path) {
-                    let saved_pos = snap.offset as u64;
-                    let rollback_len = saved_pos.max(prealloc_len);
-                    let _ = f.set_len(saved_pos);
-                    if rollback_len > saved_pos {
-                        let _ = f.set_len(rollback_len);
-                    }
-                    let _ = f.sync_all();
+                if let Err(e) = self.reopen_truncated(&snap, prealloc_len) {
+                    tracing::error!(err = %e, seq = snap.seq, "failed to truncate head chunk file on rollback");
+                    self.pending_rollback = Some(PendingRollback { snap, resume: false });
                 }
             }
             self.seq = snap.seq;
@@ -463,7 +478,21 @@ impl HeadChunksWriter {
             self.last_written_ref = snap.last_written_ref;
         } else if self.file_offset >= snap.offset {
             let prealloc_len = self.prealloc_len_u64();
-            if let Some(ref mut file) = self.cur_file {
+            if self.cur_file.is_none()
+                && snap.had_active_file
+                && snap.seq > 0
+                && snap.offset >= HEAD_CHUNK_FILE_HEADER_SIZE
+            {
+                // A cut closed snap.seq after flushing records written since the snapshot, then
+                // failed before advancing seq: truncate snap.seq and keep writing there.
+                match self.reopen_truncated(&snap, prealloc_len) {
+                    Ok(f) => self.cur_file = Some(f),
+                    Err(e) => {
+                        tracing::error!(err = %e, seq = snap.seq, "failed to truncate head chunk file on rollback");
+                        self.pending_rollback = Some(PendingRollback { snap, resume: true });
+                    }
+                }
+            } else if let Some(ref mut file) = self.cur_file {
                 let saved_pos = snap.offset as u64;
                 let rollback_len = if saved_pos >= HEAD_CHUNK_FILE_HEADER_SIZE as u64 {
                     saved_pos.max(prealloc_len)
@@ -498,6 +527,58 @@ impl HeadChunksWriter {
             self.offset = self.file_offset;
             self.last_written_ref = self.last_flushed_ref;
         }
+    }
+
+    /// Truncates `snap.seq` back to `snap.offset` (keeping the preallocated length) and returns
+    /// it opened for writing at that offset.
+    fn reopen_truncated(&self, snap: &HeadChunksSnapshot, prealloc_len: u64) -> io::Result<File> {
+        #[cfg(test)]
+        if DENY_WRITABLE_REOPEN_FOR_TEST.with(std::cell::Cell::get) {
+            return Err(io::Error::from_raw_os_error(libc::EMFILE));
+        }
+        let mut f = OpenOptions::new()
+            .write(true)
+            .open(head_chunk_file_path(&self.dir, snap.seq))?;
+        let saved_pos = snap.offset as u64;
+        f.set_len(saved_pos)?;
+        let rollback_len = saved_pos.max(prealloc_len);
+        if rollback_len > saved_pos {
+            f.set_len(rollback_len)?;
+        }
+        f.sync_all()?;
+        f.seek(SeekFrom::Start(saved_pos))?;
+        Ok(f)
+    }
+
+    #[inline]
+    fn ensure_no_pending_rollback(&mut self) -> Result<(), HeadChunksError> {
+        if self.pending_rollback.is_some() {
+            self.complete_pending_rollback()?;
+        }
+        Ok(())
+    }
+
+    #[cold]
+    fn complete_pending_rollback(&mut self) -> Result<(), HeadChunksError> {
+        let Some(p) = self.pending_rollback else {
+            return Ok(());
+        };
+        match self.reopen_truncated(&p.snap, self.prealloc_len_u64()) {
+            Ok(f) => {
+                if p.resume {
+                    self.cur_file = Some(f);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(HeadChunksError::Io(e)),
+        }
+        self.pending_rollback = None;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_max_file_size_for_test(&mut self, max_file_size: usize) {
+        self.max_file_size = max_file_size;
     }
 
     /// Installs or clears a write fault-injection hook (used by durability tests).
@@ -582,9 +663,10 @@ impl HeadChunksWriter {
     }
 
     pub fn cut_new_file(&mut self) -> Result<(), HeadChunksError> {
-        if self.closed {
+        if self.closed || self.close_attempted {
             return Err(HeadChunksError::Closed);
         }
+        self.ensure_no_pending_rollback()?;
         self.finalize_current()?;
         let next_seq = self.seq + 1;
         let path = head_chunk_file_path(&self.dir, next_seq);
@@ -672,9 +754,10 @@ impl HeadChunksWriter {
         data: &[u8],
         is_ooo: bool,
     ) -> Result<ChunkDiskMapperRef, HeadChunksError> {
-        if self.closed {
+        if self.closed || self.close_attempted {
             return Err(HeadChunksError::Closed);
         }
+        self.ensure_no_pending_rollback()?;
 
         let mut meta_buf = [0u8; MAX_HEAD_CHUNK_META_SIZE];
         meta_buf[0..8].copy_from_slice(&series_ref.to_be_bytes());
@@ -758,6 +841,10 @@ impl HeadChunksWriter {
     }
 
     pub fn flush(&mut self) -> Result<(), HeadChunksError> {
+        if self.close_attempted && !self.closed {
+            return Err(HeadChunksError::Closed);
+        }
+        self.ensure_no_pending_rollback()?;
         self.flush_write_buf()
     }
 
@@ -791,8 +878,14 @@ impl HeadChunksWriter {
         self.seq
     }
 
+    /// The segment readers must keep on positioned reads: the open one, or one still awaiting
+    /// rollback truncation.
     pub fn active_file_seq(&self) -> Option<usize> {
-        self.cur_file.as_ref().map(|_| self.seq)
+        match (&self.cur_file, self.pending_rollback) {
+            (Some(_), _) => Some(self.seq),
+            (None, Some(p)) => Some(p.snap.seq),
+            (None, None) => None,
+        }
     }
 
     /// Ensures sequence numbering never regresses below `min_seq` across startup/truncation
@@ -815,6 +908,8 @@ impl HeadChunksWriter {
         if self.closed {
             return Ok(());
         }
+        self.close_attempted = true;
+        self.ensure_no_pending_rollback()?;
         self.finalize_current()?;
         self.closed = true;
         Ok(())
@@ -823,7 +918,9 @@ impl HeadChunksWriter {
 
 impl Drop for HeadChunksWriter {
     fn drop(&mut self) {
-        let _ = self.close_inner();
+        if !self.close_attempted {
+            let _ = self.close_inner();
+        }
     }
 }
 
@@ -836,6 +933,8 @@ struct ActiveReadFile {
 
 impl ActiveReadFile {
     fn open_read_only(path: &Path) -> io::Result<Self> {
+        #[cfg(test)]
+        deny_read_open_for_test()?;
         let file = OpenOptions::new().read(true).open(path)?;
         Ok(Self {
             #[cfg(unix)]
@@ -879,6 +978,34 @@ impl ActiveReadFile {
         }
         Ok(total)
     }
+}
+
+/// Positioned-read handle on one segment, see [`HeadChunksReader::pin_segment`].
+pub(crate) struct PinnedSegment {
+    seq: usize,
+    file: ActiveReadFile,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Successful `map_and_validate_file` calls left on this thread before each further one fails
+    /// like an exhausted `vm.max_map_count`; `None` disables the cap.
+    pub(crate) static MMAP_CALLS_LEFT_FOR_TEST: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+    /// Fails every read-only segment open on this thread like an exhausted descriptor table.
+    pub(crate) static DENY_READ_OPENS_FOR_TEST: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+    /// Fails every writable rollback reopen on this thread like an exhausted descriptor table.
+    pub(crate) static DENY_WRITABLE_REOPEN_FOR_TEST: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn deny_read_open_for_test() -> io::Result<()> {
+    if DENY_READ_OPENS_FOR_TEST.with(std::cell::Cell::get) {
+        return Err(io::Error::from_raw_os_error(libc::EMFILE));
+    }
+    Ok(())
 }
 
 /// Memory-mapped reader for Prometheus `chunks_head/000001`, ... files.
@@ -980,6 +1107,17 @@ impl HeadChunksReader {
     }
 
     fn map_and_validate_file(path: &Path) -> Result<Mmap, HeadChunksError> {
+        #[cfg(test)]
+        MMAP_CALLS_LEFT_FOR_TEST.with(|left| match left.get() {
+            Some(0) => Err(io::Error::new(io::ErrorKind::OutOfMemory, "injected mmap failure")),
+            Some(n) => {
+                left.set(Some(n - 1));
+                Ok(())
+            }
+            None => Ok(()),
+        })?;
+        #[cfg(test)]
+        deny_read_open_for_test()?;
         let file = File::open(path)?;
         // SAFETY: files are opened read-only for mmap inspection of persisted head chunks.
         let mmap = unsafe { MmapOptions::new().map(&file)? };
@@ -1027,28 +1165,18 @@ impl HeadChunksReader {
         let paths = list_chunk_files(&self.dir)?;
         let prev_tail_seq = self.files.keys().next_back().copied();
 
-        let stale_seqs: Vec<usize> = self
-            .files
-            .keys()
-            .copied()
-            .filter(|seq| !paths.contains_key(seq) || active_seq == Some(*seq))
-            .collect();
-        for seq in stale_seqs {
-            self.files.remove(&seq);
+        // Handles on files gone from disk go now. Everything else is staged and committed only
+        // once every segment opened and validated, so a refresh failing on EMFILE, ENOMEM or
+        // `vm.max_map_count` leaves the existing handles serving every published ref.
+        self.files.retain(|seq, _| paths.contains_key(seq));
+        if self.active_file.as_ref().is_some_and(|(s, _)| !paths.contains_key(s)) {
+            self.active_file = None;
         }
 
-        // Only drop `self.active_file` early if the file no longer exists on disk; if it was
-        // newly sealed (`active_seq != Some(cur_active_seq)` but still in `paths`), keep
-        // `self.active_file` intact until `map_and_validate_file` succeeds so an `ENOMEM` /
-        // `vm.max_map_count` error never leaves the sealed segment unreadable.
-        if let Some((cur_active_seq, _)) = self.active_file {
-            if !paths.contains_key(&cur_active_seq) {
-                self.active_file = None;
-            }
-        }
-
+        let mut staged_maps = Vec::new();
+        let mut staged_active = None;
         let mut prev_seq: Option<usize> = None;
-        for (seq, path) in paths {
+        for (&seq, path) in &paths {
             if let Some(prev) = prev_seq {
                 if seq != prev + 1 {
                     return Err(HeadChunksError::NonSequentialFiles { prev, next: seq });
@@ -1057,36 +1185,28 @@ impl HeadChunksReader {
             prev_seq = Some(seq);
 
             if active_seq == Some(seq) {
-                if self.active_file.as_ref().is_some_and(|(s, _)| *s == seq) {
-                    continue;
+                if !self.active_file.as_ref().is_some_and(|(s, _)| *s == seq) {
+                    staged_active = Some((seq, Self::validate_active_file(path)?));
                 }
-                let arf = Self::validate_active_file(&path)?;
-                self.active_file = Some((seq, arf));
                 continue;
             }
 
             if let Some(existing) = self.files.get(&seq) {
-                if prev_tail_seq == Some(seq) {
-                    let disk_len = fs::metadata(&path)?.len() as usize;
-                    if disk_len != existing.len() {
-                        let mmap = Self::map_and_validate_file(&path)?;
-                        self.files.insert(seq, mmap);
-                    }
+                if prev_tail_seq != Some(seq) || fs::metadata(path)?.len() as usize == existing.len() {
+                    continue;
                 }
-                continue;
             }
-
-            let mmap = Self::map_and_validate_file(&path)?;
-            self.files.insert(seq, mmap);
-            if self.active_file.as_ref().is_some_and(|(s, _)| *s == seq) {
-                self.active_file = None;
-            }
+            staged_maps.push((seq, Self::map_and_validate_file(path)?));
         }
 
-        if let Some((cur_active_seq, _)) = self.active_file {
-            if active_seq != Some(cur_active_seq) {
-                self.active_file = None;
-            }
+        if let Some(seq) = active_seq {
+            self.files.remove(&seq);
+        }
+        self.files.extend(staged_maps);
+        if staged_active.is_some() {
+            self.active_file = staged_active;
+        } else if self.active_file.as_ref().is_some_and(|(s, _)| Some(*s) != active_seq) {
+            self.active_file = None;
         }
 
         Ok(())
@@ -1111,6 +1231,48 @@ impl HeadChunksReader {
         {
             self.active_file = None;
         }
+    }
+
+    /// Opens a positioned-read handle on a mapped `seq` before a rollback truncates it, so the
+    /// refs that survive the rollback stay readable even if the segment cannot be remapped
+    /// afterwards. A `seq` already on positioned reads keeps its handle and needs no new one.
+    pub(crate) fn pin_segment(&self, seq: usize) -> Option<PinnedSegment> {
+        if !self.files.contains_key(&seq) || self.active_file.is_some() {
+            return None;
+        }
+        Self::validate_active_file(&head_chunk_file_path(&self.dir, seq))
+            .ok()
+            .map(|file| PinnedSegment { seq, file })
+    }
+
+    /// Called after a refresh failed following a rollback of `seq`. A mapping longer than the
+    /// file (or one that cannot be stat'ed) is dropped so no access faults past its end, and if
+    /// `seq` is then neither mapped nor held as the active file, `pin` takes the free
+    /// positioned-read slot. A later successful refresh maps `seq` and releases it.
+    pub(crate) fn keep_segment_readable(&mut self, seq: usize, pin: Option<PinnedSegment>) {
+        if let Some(mmap) = self.files.get(&seq) {
+            let disk_len = fs::metadata(head_chunk_file_path(&self.dir, seq)).map(|m| m.len() as usize);
+            if matches!(disk_len, Ok(len) if len >= mmap.len()) {
+                return;
+            }
+            self.files.remove(&seq);
+        }
+        if self.active_file.is_some() {
+            return;
+        }
+        if let Some(pin) = pin.filter(|p| p.seq == seq) {
+            self.active_file = Some((pin.seq, pin.file));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn positioned_read_seq(&self) -> Option<usize> {
+        self.active_file.as_ref().map(|(s, _)| *s)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_mapped(&self, seq: usize) -> bool {
+        self.files.contains_key(&seq)
     }
 
     #[inline]
@@ -3065,7 +3227,7 @@ mod tests {
         // Subcase A: snap.seq == 0 -> cut_new_file & flush in seq 1..2 -> flush error -> rollback.
         let dir0 = tempfile::tempdir().unwrap();
         let mut wb = HeadChunksWriter::with_options(dir0.path(), 80, 128).unwrap();
-        let sb = wb.take_snapshot();
+        let sb = wb.take_snapshot().unwrap();
         assert_eq!(sb.seq, 0);
         let rb1 = wb.write_chunk(10, 1000, 1000, &encoded, false).unwrap();
         let rb2 = wb.write_chunk(10, 2000, 2000, &encoded, false).unwrap();
@@ -3108,7 +3270,7 @@ mod tests {
         let mut w1 = HeadChunksWriter::with_options(dir1.path(), 80, 4096).unwrap();
         let c1 = w1.write_chunk(10, 1000, 1000, &encoded, false).unwrap();
         assert_eq!(c1.unpack().0, 1);
-        let snap1 = w1.take_snapshot();
+        let snap1 = w1.take_snapshot().unwrap();
         assert_eq!(snap1.seq, 1);
         assert!(snap1.write_buf_len > 0);
 
@@ -3160,7 +3322,7 @@ mod tests {
 
         let mut w = HeadChunksWriter::with_options(dir.path(), 4096, 64).unwrap();
         let c1 = w.write_chunk(10, 1000, 1000, &encoded, false).unwrap();
-        let snap = w.take_snapshot();
+        let snap = w.take_snapshot().unwrap();
         assert_eq!(snap.seq, 1);
         assert!(snap.write_buf_len > 0);
         assert_eq!(snap.last_flushed_ref, ChunkDiskMapperRef(0));
@@ -3199,6 +3361,122 @@ mod tests {
         assert_eq!(all[1].mint, 4000);
         assert_eq!(reader.chunk(c1).unwrap(), encoded);
         assert_eq!(reader.chunk(c_after).unwrap(), encoded);
+    }
+
+    fn one_sample_chunk() -> EncodedChunk {
+        let mut xc = XorChunk::new();
+        xc.appender().unwrap().append(0, 1000, 1.0).unwrap();
+        EncodedChunk::Xor(xc)
+    }
+
+    fn fail_segment_headers(w: &mut HeadChunksWriter) {
+        w.set_write_fault_hook(Some(Arc::new(|len| {
+            if len == HEAD_CHUNK_FILE_HEADER_SIZE {
+                WriteFaultAction::Error(io::ErrorKind::StorageFull)
+            } else {
+                WriteFaultAction::PassThrough
+            }
+        })));
+    }
+
+    /// Segment 1 holds a flushed record at mint 1000. A batch writes mint 2000, then cuts for mint
+    /// 3000: the cut flushes 2000 into segment 1 and the segment 2 header fails. The rollback
+    /// cannot reopen segment 1, so truncating 2000 out of it stays pending with no active file.
+    fn writer_with_pending_rollback(dir: &Path, encoded: &EncodedChunk) -> (HeadChunksWriter, HeadChunksSnapshot) {
+        let mut w = HeadChunksWriter::with_options(dir, MAX_HEAD_CHUNK_FILE_SIZE, 4096).unwrap();
+        w.write_chunk(10, 1000, 1000, encoded, false).unwrap();
+        w.flush().unwrap();
+        fail_segment_headers(&mut w);
+        let snap = w.take_snapshot().unwrap();
+        w.write_chunk(10, 2000, 2000, encoded, false).unwrap();
+        w.cut_file_on_next_chunk();
+        DENY_WRITABLE_REOPEN_FOR_TEST.with(|c| c.set(true));
+        assert!(w.write_chunk(10, 3000, 3000, encoded, false).is_err());
+        w.rollback_snapshot(snap);
+        assert!(w.pending_rollback.is_some());
+        assert!(!w.has_active_file());
+        (w, snap)
+    }
+
+    fn record_keys(dir: &Path) -> Vec<(u64, i64, i64)> {
+        HeadChunksReader::open(dir)
+            .unwrap()
+            .collect_all_chunks()
+            .unwrap()
+            .iter()
+            .map(|r| (r.series_ref, r.mint, r.maxt))
+            .collect()
+    }
+
+    #[test]
+    fn take_snapshot_completes_pending_rollback_so_a_failed_retry_cannot_duplicate_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let encoded = one_sample_chunk();
+        let (mut w, first) = writer_with_pending_rollback(dir.path(), &encoded);
+
+        assert!(w.take_snapshot().is_err(), "no snapshot may be taken over a pending rollback");
+        assert!(w.pending_rollback.is_some());
+        DENY_WRITABLE_REOPEN_FOR_TEST.with(|c| c.set(false));
+
+        // The retry fails the same way; its rollback must truncate segment 1 again.
+        let snap = w.take_snapshot().unwrap();
+        assert!(w.pending_rollback.is_none());
+        assert!(snap.had_active_file);
+        assert_eq!((snap.seq, snap.offset), (first.seq, first.offset));
+        let retried = w.write_chunk(10, 2000, 2000, &encoded, false).unwrap();
+        assert_eq!(retried.unpack(), (1, first.offset as u32));
+        w.cut_file_on_next_chunk();
+        assert!(w.write_chunk(10, 3000, 3000, &encoded, false).is_err());
+        w.rollback_snapshot(snap);
+        assert!(w.pending_rollback.is_none());
+        assert!(w.has_active_file());
+
+        w.set_write_fault_hook(None);
+        let c2 = w.write_chunk(10, 2000, 2000, &encoded, false).unwrap();
+        let c3 = w.write_chunk(10, 3000, 3000, &encoded, false).unwrap();
+        assert_eq!(c2.unpack(), (1, first.offset as u32));
+        assert_eq!(c3.unpack().0, 1);
+        w.close().unwrap();
+        assert_eq!(
+            record_keys(dir.path()),
+            [(10, 1000, 1000), (10, 2000, 2000), (10, 3000, 3000)],
+            "no record may be written twice"
+        );
+    }
+
+    #[test]
+    fn drop_after_failed_close_leaves_segments_to_the_next_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let encoded = one_sample_chunk();
+        let (mut w, _) = writer_with_pending_rollback(dir.path(), &encoded);
+        assert!(w.close_mut().is_err());
+        DENY_WRITABLE_REOPEN_FOR_TEST.with(|c| c.set(false));
+
+        // The directory lock is gone: the next owner keeps segment 1 as it found it and appends.
+        let mut next = HeadChunksWriter::open(dir.path()).unwrap();
+        let r = next.write_chunk(11, 4000, 4000, &encoded, false).unwrap();
+        assert_eq!(r.unpack().0, 2);
+        next.flush().unwrap();
+        let reader = HeadChunksReader::open(dir.path()).unwrap();
+        let seg1 = head_chunk_file_path(dir.path(), 1);
+        let seg1_bytes = fs::read(&seg1).unwrap();
+        let keys = record_keys(dir.path());
+        assert_eq!(keys, [(10, 1000, 1000), (10, 2000, 2000), (11, 4000, 4000)]);
+
+        assert!(matches!(w.take_snapshot(), Err(HeadChunksError::Closed)));
+        assert_eq!(fs::read(&seg1).unwrap(), seg1_bytes, "take_snapshot after failed close must not touch segment 1");
+
+        drop(w);
+        assert_eq!(fs::read(&seg1).unwrap(), seg1_bytes, "dropping the old writer must not touch segment 1");
+        let got: Vec<_> = reader
+            .collect_all_chunks()
+            .unwrap()
+            .iter()
+            .map(|r| (r.series_ref, r.mint, r.maxt))
+            .collect();
+        assert_eq!(got, keys);
+        next.close().unwrap();
+        assert_eq!(record_keys(dir.path()), keys);
     }
 
     #[test]
