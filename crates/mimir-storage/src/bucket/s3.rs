@@ -657,12 +657,6 @@ impl S3Bucket {
         let http = transport::HttpTransport::new(&cfg.http)?;
         let endpoint = s3utils::get_endpoint_url(&cfg.endpoint, !cfg.insecure)
             .map_err(|e| format!("initialize s3 client: {e}"))?;
-        if s3utils::is_amazon_endpoint(&endpoint.hostname) && is_s3_express_bucket(&cfg.bucket_name) {
-            return Err(format!(
-                "S3 Express directory bucket {:?} is not supported by mimir-rs",
-                cfg.bucket_name
-            ));
-        }
         let creds = credentials::new_credentials(
             &credentials::CredentialsConfig {
                 aws_sdk_auth: cfg.native_aws_auth_enabled,
@@ -1362,8 +1356,13 @@ impl S3Bucket {
 
 /// minio-go `IsS3ExpressBucket`.
 fn is_s3_express_bucket(name: &str) -> bool {
-    let parts: Vec<&str> = name.split("--").collect();
-    parts.len() == 3 && parts[2] == "x-s3"
+    static PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]--[a-z0-9]{3,7}-az[1-6]--x-s3$").expect("constant regex")
+    });
+    if name.len() > 63 || !PATTERN.is_match(name) { return false; }
+    let Some((base, _)) = name.rsplit_once("--").and_then(|(s, _)| s.rsplit_once("--")) else { return false; };
+    !["..", "--", ".-", "-."].iter().any(|s| base.contains(s))
+        && !(base.split('.').count() == 4 && base.split('.').all(|s| s.bytes().all(|b| b.is_ascii_digit())))
 }
 
 /// `GetObjectOptions.SetRange`.
