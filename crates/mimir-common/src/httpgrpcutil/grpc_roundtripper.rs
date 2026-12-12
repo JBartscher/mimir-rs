@@ -122,12 +122,64 @@ pub struct HttpRequestParts {
     pub body: Vec<u8>,
 }
 
+/// Response body owned by the caller. A supplied reader is closed exactly once.
+#[derive(Default)]
+pub struct ResponseBody {
+    inner: Option<Box<dyn ReadCloser + Send>>,
+}
+
+impl std::fmt::Debug for ResponseBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResponseBody").finish_non_exhaustive()
+    }
+}
+
+impl Read for ResponseBody {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.inner.as_mut() {
+            Some(body) => body.read(buf),
+            None => Ok(0),
+        }
+    }
+}
+
+impl ReadCloser for ResponseBody {
+    fn close(&mut self) -> io::Result<()> {
+        match self.inner.take() {
+            Some(mut body) => body.close(),
+            None => Ok(()),
+        }
+    }
+
+    fn as_buffer(&self) -> Option<&dyn Buffer> {
+        self.inner.as_ref()?.as_buffer()
+    }
+}
+
+impl Drop for ResponseBody {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+impl Buffer for io::Cursor<bytes::Bytes> {
+    fn bytes(&self) -> &[u8] {
+        self.get_ref()
+    }
+}
+
+impl ReadCloser for io::Cursor<bytes::Bytes> {
+    fn as_buffer(&self) -> Option<&dyn Buffer> {
+        Some(self)
+    }
+}
+
 /// HTTP response representation returned by the adapter.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct HttpRoundTripResponse {
     pub status_code: i32,
     pub headers: hyper::HeaderMap,
-    pub body: Vec<u8>,
+    pub body: ResponseBody,
     pub content_length: i64,
 }
 
@@ -266,9 +318,12 @@ impl GrpcRoundTripperAdapter {
             req.url = path.to_string();
         }
 
-        let response = self
-            .round_tripper
-            .round_trip_grpc(&Context::background(), &req);
+        let ctx = request
+            .extensions()
+            .get::<Context>()
+            .cloned()
+            .unwrap_or_default();
+        let response = self.round_tripper.round_trip_grpc(&ctx, &req);
         let (resp, body) = match response {
             Ok(values) => values,
             Err(err) => {
@@ -282,18 +337,17 @@ impl GrpcRoundTripperAdapter {
             }
         };
 
-        let mut http_resp = HttpRoundTripResponse {
+        let mut headers = hyper::HeaderMap::new();
+        to_header(&resp.headers, &mut headers);
+        let content_length = content_length(&resp, &headers);
+        Ok(HttpRoundTripResponse {
             status_code: resp.code,
-            headers: hyper::HeaderMap::new(),
-            body: match body {
-                Some(mut body) => read_all(body.as_mut())?,
-                None => resp.body.to_vec(),
+            headers,
+            body: ResponseBody {
+                inner: Some(body.unwrap_or_else(|| Box::new(io::Cursor::new(resp.body)))),
             },
-            content_length: -1,
-        };
-        to_header(&resp.headers, &mut http_resp.headers);
-        set_content_length(&resp, &mut http_resp);
-        Ok(http_resp)
+            content_length,
+        })
     }
 }
 
@@ -372,6 +426,75 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn round_trip_uses_request_context_and_buffer_fallback() {
+        struct Client;
+        impl HttpGrpcClient for Client {
+            fn handle(&self, ctx: &Context, _: &HttpRequest) -> Result<HttpResponse, BoxError> {
+                assert_eq!(ctx.typed_value::<Client, u32>("id"), Some(&42));
+                Ok(HttpResponse {
+                    body: "buffer".into(),
+                    ..Default::default()
+                })
+            }
+        }
+        let mut req = hyper::Request::new(Vec::new());
+        req.extensions_mut()
+            .insert(Context::background().with_typed_value::<Client, _>("id", 42u32));
+        let adapter = adapt_http_grpc_client_to_http_round_tripper(Client);
+        let mut resp = adapter.round_trip(&req).unwrap();
+        assert_eq!(resp.content_length, 6);
+        assert_eq!(read_all(&mut resp.body).unwrap(), b"buffer");
+    }
+
+    #[test]
+    fn stream_read_errors_reach_caller_and_drop_closes_reader() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        struct Reader(Arc<AtomicUsize>);
+        impl Read for Reader {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("late error"))
+            }
+        }
+        impl ReadCloser for Reader {
+            fn close(&mut self) -> io::Result<()> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        struct Streaming(Arc<AtomicUsize>);
+        impl GrpcRoundTripper for Streaming {
+            fn round_trip_grpc(
+                &self,
+                _: &Context,
+                _: &HttpRequest,
+            ) -> Result<(HttpResponse, Option<Box<dyn ReadCloser + Send>>), BoxError> {
+                Ok((
+                    HttpResponse::default(),
+                    Some(Box::new(Reader(self.0.clone()))),
+                ))
+            }
+        }
+
+        let closes = Arc::new(AtomicUsize::new(0));
+        let adapter = GrpcRoundTripperAdapter::new(Box::new(Streaming(closes.clone())));
+        for explicit_close in [false, true] {
+            let mut resp = adapter
+                .round_trip(&hyper::Request::new(Vec::new()))
+                .unwrap();
+            assert_eq!(
+                resp.body.read(&mut [0u8]).unwrap_err().to_string(),
+                "late error"
+            );
+            if explicit_close {
+                resp.body.close().unwrap();
+            }
+        }
+        assert_eq!(closes.load(Ordering::SeqCst), 2);
+    }
 
     // Upstream: pkg/util/httpgrpcutil/grpc_roundtripper_test.go::TestSetContentLength
     #[test]

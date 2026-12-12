@@ -19,7 +19,7 @@ pub struct VariableTickerStop {
 impl VariableTickerStop {
     pub fn stop(&self) {
         if !self.stopped.swap(true, Ordering::AcqRel) {
-            self.notify.notify_waiters();
+            self.notify.notify_one();
         }
     }
 }
@@ -43,9 +43,15 @@ pub fn new_variable_ticker(durations: &[Duration]) -> (VariableTickerStop, mpsc:
 
     let durs = durations.to_vec();
     tokio::spawn(async move {
-        let mut idx = 0usize;
-        let mut current = durs[0];
-        let mut next_tick = tokio::time::Instant::now() + current;
+        let (first, remaining) = durs.split_at(1);
+        let variable = !remaining.is_empty();
+        let mut remaining = remaining.iter();
+        let interval = |period| {
+            let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            ticker
+        };
+        let mut ticker = interval(first[0]);
 
         loop {
             if stopped.load(Ordering::Acquire) {
@@ -56,22 +62,50 @@ pub fn new_variable_ticker(durations: &[Duration]) -> (VariableTickerStop, mpsc:
                 _ = notify.notified() => {
                     return;
                 }
-                _ = tokio::time::sleep_until(next_tick) => {
-                    if stopped.load(Ordering::Acquire) {
+                ts = ticker.tick() => {
+                    if let Some(&period) = remaining.next() {
+                        ticker = interval(period);
+                    }
+                    if variable {
+                        tokio::select! {
+                            biased;
+                            _ = notify.notified() => return,
+                            result = tx.send(ts.into_std()) => {
+                                if result.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    } else if let Err(mpsc::error::TrySendError::Closed(_)) = tx.try_send(ts.into_std()) {
                         return;
                     }
-                    let ts = Instant::now();
-                    if idx + 1 < durs.len() {
-                        idx += 1;
-                        current = durs[idx];
-                    }
-                    next_tick += current;
-                    // Non-blocking send matching Go's select { case ticks <- ts: case <-stopped: return }
-                    let _ = tx.try_send(ts);
                 }
             }
         }
     });
 
     (stop_handle, rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn slow_receiver_keeps_second_variable_tick() {
+        let (stop, mut rx) = new_variable_ticker(&[
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+            Duration::from_secs(60),
+        ]);
+        // Leave the first tick in the one-slot channel while the second is due.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let first = rx.recv().await.unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(second > first);
+        stop.stop();
+    }
 }
