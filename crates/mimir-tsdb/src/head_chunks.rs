@@ -1113,6 +1113,18 @@ impl HeadChunksReader {
         }
     }
 
+    /// Drops the mapping of `seq` if the file is now shorter than the mapping (or cannot be
+    /// stat'ed), so no access can fault past its end.
+    pub(crate) fn drop_mapping_if_truncated(&mut self, seq: usize) {
+        let Some(mmap) = self.files.get(&seq) else {
+            return;
+        };
+        let disk_len = fs::metadata(head_chunk_file_path(&self.dir, seq)).map(|m| m.len() as usize);
+        if !matches!(disk_len, Ok(len) if len >= mmap.len()) {
+            self.files.remove(&seq);
+        }
+    }
+
     #[inline]
     pub fn file_count(&self) -> usize {
         self.files.len() + usize::from(self.active_file.is_some())
