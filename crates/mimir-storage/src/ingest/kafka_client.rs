@@ -165,7 +165,7 @@ pub enum KafkaClientError {
     Io(#[from] std::io::Error),
     #[error("protocol decode/encode error: {0}")]
     Protocol(#[from] anyhow::Error),
-    #[error("kafka broker error: {0:?}")]
+    #[error("{}", super::kerr::message(*.0))]
     Broker(ResponseError),
     #[error("connection closed")]
     ConnectionClosed,

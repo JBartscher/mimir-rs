@@ -1309,9 +1309,7 @@ fn test_produce_results_err() {
             },
         ];
         let err = produce_results_err(&results).unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("failed to write to partitions [1, 2]"), "{msg}");
-        assert!(msg.contains("test error"), "{msg}");
+        assert_eq!(err.to_string(), "failed to write to partitions [1 2]: test error");
     }
 
     // Deduplicate partition IDs

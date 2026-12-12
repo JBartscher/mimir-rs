@@ -39,9 +39,9 @@ pub enum ProducerError {
     Canceled,
     #[error("Kafka record Timestamp must not be set by the caller; it is reserved for the Kafka client to track produce time")]
     TimestampSet,
-    #[error("maximum buffered bytes reached")]
+    #[error("the maximum amount of records are buffered, cannot buffer more")]
     MaxBuffered,
-    #[error("record delivery timeout exceeded")]
+    #[error("records have timed out before they were able to be produced")]
     RecordTimeout,
     #[error("message too large")]
     MessageTooLarge,
@@ -52,8 +52,19 @@ pub enum ProducerError {
     },
     #[error("client closed")]
     Closed,
-    #[error("kafka error: {0}")]
+    #[error("{}", super::kerr::message(*.0))]
+    Broker(ResponseError),
+    #[error("{0}")]
     Other(String),
+}
+
+impl From<KafkaClientError> for ProducerError {
+    fn from(err: KafkaClientError) -> Self {
+        match err {
+            KafkaClientError::Broker(response) => Self::Broker(response),
+            err => Self::Other(err.to_string()),
+        }
+    }
 }
 
 impl ProducerError {
@@ -421,8 +432,7 @@ impl KafkaWriterClient {
                 let _ = tx.send(res);
             }),
         );
-        rx.await
-            .unwrap_or_else(|_| Err(ProducerError::Other("producer closed".to_string())))
+        rx.await.unwrap_or(Err(ProducerError::Closed))
     }
 
     fn record_buf_bytes(r: &WriterRecord) -> i64 {
@@ -831,7 +841,7 @@ impl KafkaWriterClient {
                 Ok(Err(KafkaClientError::Broker(ResponseError::UnknownTopicOrPartition))) => {
                     // During live Kafka partition expansion, broker metadata propagation can take
                     // longer than 200ms; refresh metadata and retry up to min(write_timeout, 2s).
-                    last_err = Some(ProducerError::Other("unknown topic or partition".to_string()));
+                    last_err = Some(ProducerError::Broker(ResponseError::UnknownTopicOrPartition));
                     let unknown_limit = self.write_timeout.min(Duration::from_secs(2));
                     if earliest_enqueue.elapsed() >= unknown_limit {
                         break;
@@ -866,7 +876,7 @@ impl KafkaWriterClient {
                         | KafkaClientError::NoSeedBrokers
                         | KafkaClientError::Protocol(_) => false,
                     };
-                    last_err = Some(ProducerError::Other(e.to_string()));
+                    last_err = Some(e.into());
                     if !retriable {
                         break;
                     }
@@ -883,7 +893,7 @@ impl KafkaWriterClient {
                 || earliest_enqueue.elapsed() >= self.write_timeout
             {
                 if earliest_enqueue.elapsed() >= self.write_timeout
-                    && !matches!(last_err, Some(ProducerError::Other(ref m)) if m == "unknown topic or partition")
+                    && !matches!(last_err, Some(ProducerError::Broker(ResponseError::UnknownTopicOrPartition)))
                 {
                     last_err = Some(ProducerError::RecordTimeout);
                     self.drain_partition_with_err(topic, partition, ProducerError::RecordTimeout);
@@ -892,7 +902,7 @@ impl KafkaWriterClient {
             }
             let remaining = self.write_timeout.saturating_sub(earliest_enqueue.elapsed());
             if remaining.is_zero() {
-                if !matches!(last_err, Some(ProducerError::Other(ref m)) if m == "unknown topic or partition") {
+                if !matches!(last_err, Some(ProducerError::Broker(ResponseError::UnknownTopicOrPartition))) {
                     last_err = Some(ProducerError::RecordTimeout);
                     self.drain_partition_with_err(topic, partition, ProducerError::RecordTimeout);
                 }

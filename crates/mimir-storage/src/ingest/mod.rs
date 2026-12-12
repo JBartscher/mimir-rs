@@ -10,6 +10,7 @@ pub mod fetcher;
 pub mod fixture_generator;
 pub mod heap_merger;
 pub mod kafka_client;
+mod kerr;
 pub mod kgo_client_ext;
 pub mod kgo_config;
 pub mod kgo_consumer;
