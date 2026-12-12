@@ -305,8 +305,22 @@ struct ValueUpdate {
 
 const MAX_HANDOFF_BYTES: usize = 64 * 1024 * 1024;
 const MAX_COMPOUND_PARTS: usize = 256;
-const MAX_KEY_WORKERS: usize = 4096;
 const MAX_CONCURRENT_STREAM_TASKS: usize = 256;
+const MAX_UPDATE_RUNNERS: usize = 16;
+const MAX_QUEUED_UPDATE_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Default)]
+struct UpdateWorkers {
+    // None is a registered, idle key. Some means either scheduled or in flight.
+    keys: HashMap<String, Option<VecDeque<ValueUpdate>>>,
+    ready: VecDeque<String>,
+    running: usize,
+    queued_bytes: usize,
+}
+
+fn update_cost(key: &str, update: &ValueUpdate) -> usize {
+    std::mem::size_of::<ValueUpdate>() + 2 * key.len() + update.value.len()
+}
 
 /// memberlist `msgHandoff`.
 struct Handoff {
@@ -521,7 +535,7 @@ pub struct MemberlistKv {
     watchers: Mutex<HashMap<String, Vec<WatcherEntry>>>,
     prefix_watchers: Mutex<HashMap<String, Vec<PrefixWatcherEntry>>>,
     key_notifications: Mutex<HashSet<String>>,
-    workers: Mutex<HashMap<String, mpsc::Sender<ValueUpdate>>>,
+    workers: Mutex<UpdateWorkers>,
     history: Mutex<MessageHistory>,
     pub(crate) local_broadcasts: Arc<TransmitLimitedQueue>,
     pub(crate) gossip_broadcasts: Arc<TransmitLimitedQueue>,
@@ -760,7 +774,7 @@ impl MemberlistKv {
                 watchers: Mutex::new(HashMap::new()),
                 prefix_watchers: Mutex::new(HashMap::new()),
                 key_notifications: Mutex::new(HashSet::new()),
-                workers: Mutex::new(HashMap::new()),
+                workers: Mutex::new(UpdateWorkers::default()),
                 history: Mutex::new(MessageHistory::default()),
                 local_broadcasts: Arc::new(TransmitLimitedQueue::new(retransmit_mult, members_fn(me.clone()))),
                 gossip_broadcasts: Arc::new(TransmitLimitedQueue::new(retransmit_mult, members_fn(me.clone()))),
@@ -2186,9 +2200,8 @@ impl MemberlistKv {
                 max_attempts = num_attempts,
                 err = err.as_deref().unwrap_or(""),
             );
-            let delay = boff.next_delay();
             tokio::select! {
-                _ = tokio::time::sleep(delay) => {}
+                _ = boff.wait() => {}
                 _ = ctx.canceled() => { canceled = true; }
             }
             if canceled {
@@ -2308,9 +2321,8 @@ impl MemberlistKv {
             if last.1.is_none() {
                 return last;
             }
-            let delay = boff.next_delay();
             tokio::select! {
-                _ = tokio::time::sleep(delay) => {}
+                _ = boff.wait() => {}
                 _ = ctx.canceled() => break,
             }
         }
@@ -2336,7 +2348,7 @@ impl MemberlistKv {
     }
 
     pub fn num_key_workers(&self) -> usize {
-        self.workers.lock().len()
+        self.workers.lock().keys.len()
     }
 
     pub fn local_state_cache_len(&self) -> usize {
@@ -2719,7 +2731,6 @@ impl MemberlistKv {
             });
         }
 
-        let had_curr = curr.is_some();
         let (curr_version, curr_deleted, curr_update) = match curr {
             Some(c) => (c.version, c.deleted, c.update_time),
             None => (0, false, None),
@@ -2766,43 +2777,10 @@ impl MemberlistKv {
             }
             if let Some(ref mut ch) = change {
                 ch.remove_tombstones(limit);
-                if ch.merge_content().is_empty() && curr_deleted == new_deleted {
-                    if !had_curr {
-                        return Ok((None, 0, curr_deleted, curr_update));
+                if ch.merge_content().is_empty() {
+                    if let Some(curr) = store.get_mut(key) {
+                        curr.value = result;
                     }
-                    let changed_live = store.get(key).is_none_or(|c| {
-                        let mut c_live = c.value.clone_mergeable();
-                        c_live.remove_tombstones(None);
-                        let mut r_live = result.clone_mergeable();
-                        r_live.remove_tombstones(None);
-                        !c_live.eq_mergeable(r_live.as_ref())
-                    });
-                    if changed_live {
-                        let new_version = curr_version + 1;
-                        store.insert(
-                            key.to_string(),
-                            ValueDesc {
-                                value: result,
-                                version: new_version,
-                                codec_id: codec_id.to_string(),
-                                deleted: new_deleted,
-                                update_time: new_updated,
-                            },
-                        );
-                        return Ok((None, new_version, new_deleted, new_updated));
-                    }
-                    // Result equals curr (no net state change); keep curr_version and
-                    // return new_version = 0 (errNoChangeDetected).
-                    store.insert(
-                        key.to_string(),
-                        ValueDesc {
-                            value: result,
-                            version: curr_version,
-                            codec_id: codec_id.to_string(),
-                            deleted: curr_deleted,
-                            update_time: curr_update,
-                        },
-                    );
                     return Ok((None, 0, curr_deleted, curr_update));
                 }
             }
@@ -2982,7 +2960,9 @@ impl MemberlistKv {
         }
         let mut workers = self.workers.lock();
         for k in &removed {
-            workers.remove(k);
+            if workers.keys.get(k).is_some_and(Option::is_none) {
+                workers.keys.remove(k);
+            }
         }
     }
 
@@ -3191,87 +3171,102 @@ impl MemberlistKv {
         }
     }
 
-    /// dskit `enqueueKeyUpdate`.
+    /// dskit `enqueueKeyUpdate`, multiplexed over a bounded set of runners.
     fn enqueue_key_update(&self, key: &str, update: ValueUpdate) -> bool {
+        let Some(kv) = self.self_arc() else { return false };
         let mut workers = self.workers.lock();
-        let tx = match workers.get(key) {
-            Some(tx) if !tx.is_closed() => tx.clone(),
-            _ => {
-                if !workers.contains_key(key) && workers.len() >= MAX_KEY_WORKERS {
-                    workers.retain(|_, existing| !existing.is_closed());
-                    if workers.len() >= MAX_KEY_WORKERS {
-                        return false;
-                    }
-                }
-                let cap = self.cfg.processed_messages_queue_size.max(1) as usize;
-                let (tx, rx) = mpsc::channel(cap);
-                if let Some(kv) = self.self_arc() {
-                    let key = key.to_string();
-                    let tx2 = tx.clone();
-                    tokio::spawn(async move { kv.process_value_update(rx, tx2, key).await });
-                }
-                workers.insert(key.to_string(), tx.clone());
-                tx
+        let cost = update_cost(key, &update);
+        if self.shutdown_ctx.is_canceled() || cost > MAX_QUEUED_UPDATE_BYTES - workers.queued_bytes {
+            return false;
+        }
+        let slot = workers.keys.entry(key.to_owned()).or_default();
+        let idle = slot.is_none();
+        let queue = slot.get_or_insert_with(VecDeque::new);
+        if queue.len() >= self.cfg.processed_messages_queue_size.max(1) as usize {
+            return false;
+        }
+        queue.push_back(update);
+        workers.queued_bytes += cost;
+        if idle {
+            workers.ready.push_back(key.to_owned());
+            if workers.running < MAX_UPDATE_RUNNERS {
+                workers.running += 1;
+                tokio::spawn(async move { kv.run_key_updates().await });
             }
-        };
-        tx.try_send(update).is_ok()
+        }
+        true
     }
 
-    /// dskit `processValueUpdate`.
-    async fn process_value_update(
-        self: Arc<Self>,
-        mut rx: mpsc::Receiver<ValueUpdate>,
-        tx: mpsc::Sender<ValueUpdate>,
-        key: String,
-    ) {
+    async fn run_key_updates(&self) {
         loop {
-            let update = tokio::select! {
-                u = rx.recv() => match u { Some(u) => u, None => return },
-                _ = self.shutdown_ctx.canceled() => return,
+            let (key, update) = {
+                let mut w = self.workers.lock();
+                if self.shutdown_ctx.is_canceled() {
+                    w.keys.clear();
+                    w.ready.clear();
+                    w.queued_bytes = 0;
+                }
+                let Some(key) = w.ready.pop_front() else {
+                    w.running -= 1;
+                    return;
+                };
+                let Some(update) = w.keys.get_mut(&key).and_then(Option::as_mut).and_then(VecDeque::pop_front) else {
+                    continue;
+                };
+                w.queued_bytes -= update_cost(&key, &update);
+                (key, update)
             };
-            let res = self.merge_bytes_value_for_key(
-                &key,
-                &update.value,
-                update.codec.as_ref(),
-                update.deleted,
-                update.update_time,
-            );
-            let (changes, version, deleted, updated) = match &res {
-                Ok((c, v, d, u)) => (c.as_ref().map(|c| c.merge_content()).unwrap_or_default(), *v, *d, *u),
-                Err(_) => (Vec::new(), 0, false, None),
-            };
-            self.add_received_message(HistoryMessage {
-                id: 0,
-                time: SystemTime::now(),
-                size: update.message_size,
-                pair: KeyValuePair {
-                    key: key.clone(),
-                    value: update.value.clone(),
-                    codec: update.codec.codec_id().to_string(),
-                    deleted,
-                    update_time_millis: update_time_millis(updated),
-                },
-                version,
-                changes,
-            });
-            match res {
-                Err(err) => error!(key, %err, "failed to store received value"),
-                Ok((change, version, deleted, updated)) => {
-                    if version > 0 {
-                        self.notify_watchers(&key);
-                        if let Some(ch) = change {
-                            self.broadcast_new_value(&key, ch.as_ref(), version, update.codec.as_ref(), false, deleted, updated);
-                        }
+            self.process_value_update(&key, update);
+            {
+                let mut w = self.workers.lock();
+                if let Some(slot) = w.keys.get_mut(&key) {
+                    if slot.as_ref().is_some_and(|q| !q.is_empty()) {
+                        w.ready.push_back(key);
+                    } else if self.store.lock().contains_key(&key) {
+                        *slot = None;
+                    } else {
+                        w.keys.remove(&key);
                     }
                 }
             }
-            if version == 0 && !self.store.lock().contains_key(&key) {
-                // dskit tryDeregisterKeyWorker.
-                let mut workers = self.workers.lock();
-                let same = workers.get(&key).is_some_and(|w| w.same_channel(&tx));
-                if same && tx.capacity() == tx.max_capacity() {
-                    workers.remove(&key);
-                    return;
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn process_value_update(&self, key: &str, update: ValueUpdate) {
+        let res = self.merge_bytes_value_for_key(
+            key,
+            &update.value,
+            update.codec.as_ref(),
+            update.deleted,
+            update.update_time,
+        );
+        let (changes, version, deleted, updated) = match &res {
+            Ok((c, v, d, u)) => (c.as_ref().map(|c| c.merge_content()).unwrap_or_default(), *v, *d, *u),
+            Err(_) => (Vec::new(), 0, false, None),
+        };
+        self.add_received_message(HistoryMessage {
+            id: 0,
+            time: SystemTime::now(),
+            size: update.message_size,
+            pair: KeyValuePair {
+                key: key.to_owned(),
+                value: update.value.clone(),
+                codec: update.codec.codec_id().to_string(),
+                deleted,
+                update_time_millis: update_time_millis(updated),
+            },
+            version,
+            changes,
+        });
+        match res {
+            Err(err) => error!(key, %err, "failed to store received value"),
+            Ok((change, version, deleted, updated)) => {
+                if version > 0 {
+                    self.notify_watchers(key);
+                    if let Some(ch) = change {
+                        self.broadcast_new_value(key, ch.as_ref(), version, update.codec.as_ref(), false, deleted, updated);
+                    }
                 }
             }
         }

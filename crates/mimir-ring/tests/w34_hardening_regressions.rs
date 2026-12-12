@@ -150,7 +150,7 @@ async fn w34_memberlist_handoff_64mib_byte_ceiling() {
 }
 
 #[tokio::test]
-async fn w34_memberlist_key_workers_capped_at_4096_and_node_meta_truncated() {
+async fn w34_memberlist_node_meta_truncated() {
     struct OversizedMetaDelegate;
     impl MemberlistDelegate for OversizedMetaDelegate {
         fn node_meta(&self, _limit: usize) -> Vec<u8> {
@@ -177,23 +177,34 @@ async fn w34_memberlist_key_workers_capped_at_4096_and_node_meta_truncated() {
     // Oversized node_meta must truncate cleanly instead of panicking.
     let meta = kv.current_node_meta_for_test().unwrap();
     assert_eq!(meta.len(), META_MAX_SIZE);
+}
 
-    // Enqueue 4096 distinct keys -> succeeds; 4097th -> rejected (false); existing key -> still true.
-    let codec: Arc<dyn Codec> = Arc::new(StringCodec);
-    for i in 0..4096 {
-        assert!(
-            kv.enqueue_key_update_for_test(&format!("k-{i}"), Bytes::from_static(b"v"), Arc::clone(&codec), false),
-            "key {i} within 4096 cap must succeed"
-        );
+#[tokio::test]
+async fn memberlist_delivers_updates_past_4096_live_ha_keys_in_order() {
+    use mimir_ring::kv::ha_replica::{replica_desc_codec, ReplicaDesc};
+
+    let cfg = MemberlistConfig { processed_messages_queue_size: 2, ..Default::default() };
+    let kv = make_kv_with_opts(cfg, KvOptions::default());
+    let codec = replica_desc_codec();
+    let encode = |received_at| Bytes::from(codec.encode(&ReplicaDesc {
+        replica: "a".into(), received_at, ..Default::default()
+    }).unwrap());
+    let value = encode(1);
+    for i in 0..=4096 {
+        assert!(kv.enqueue_key_update_for_test(&format!("tenant/{i}"), value.clone(), Arc::clone(&codec), false));
     }
-    assert!(
-        !kv.enqueue_key_update_for_test("k-4096", Bytes::from_static(b"v"), Arc::clone(&codec), false),
-        "4097th distinct key worker must be rejected"
-    );
-    assert!(
-        kv.enqueue_key_update_for_test("k-0", Bytes::from_static(b"v2"), Arc::clone(&codec), false),
-        "existing key worker must remain usable"
-    );
+    let key = "tenant/4096";
+    assert!(kv.enqueue_key_update_for_test(key, encode(2), Arc::clone(&codec), false));
+    assert!(!kv.enqueue_key_update_for_test(key, encode(3), codec, false));
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some((desc, 2)) = kv.get_value(key) {
+                assert_eq!(desc.downcast_ref::<ReplicaDesc>().unwrap().received_at, 2);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("4097th key was not processed in FIFO order");
 }
 
 #[tokio::test]

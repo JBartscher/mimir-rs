@@ -48,6 +48,18 @@
     }
 
     #[tokio::test]
+    async fn final_failed_join_does_not_sleep() {
+        let mut cfg = local_cfg("join-backoff");
+        cfg.min_join_backoff = mimir_config::GoDuration::from_secs(60);
+        cfg.max_join_backoff = cfg.min_join_backoff;
+        let kv = MemberlistKv::new(cfg, vec![], "", None, KvOptions::default()).unwrap();
+        let ctx = ServiceContext::background();
+        let result = tokio::time::timeout(Duration::from_secs(2),
+            kv.join_members_with_retries(&ctx, &[], 1, "test")).await.unwrap();
+        assert_eq!(result.unwrap_err(), "found no nodes to join");
+    }
+
+    #[tokio::test]
     async fn test_dropped_watchers_are_unregistered() {
         let cfg = MemberlistConfig {
             bind_addr: vec!["127.0.0.1".to_string()],
@@ -103,7 +115,7 @@
     }
 
     #[tokio::test]
-    async fn test_merge_stores_result_and_notifies_watchers_when_change_tombstones_expire() {
+    async fn test_expired_left_updates_state_and_cache_without_notifying_watchers() {
         use crate::ring::model::ring_desc_codec;
         use mimir_config::GoDuration;
         use mimir_proto::ringpb::{Desc, InstanceDesc, InstanceState};
@@ -145,30 +157,10 @@
             .await
             .unwrap();
 
-        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<String>>();
-        let ctx = ServiceContext::background();
-        let ctx_w = ctx.clone();
-        let c_w = Arc::clone(&client);
-        let watcher = tokio::spawn(async move {
-            c_w.watch_key(
-                "ring",
-                ctx_w,
-                Box::new(move |any| {
-                    if let Ok(d) = any.downcast::<Desc>() {
-                        let ids: Vec<String> = d.ingesters.keys().cloned().collect();
-                        let _ = tx.send(ids);
-                    }
-                    true
-                }),
-            )
-            .await;
-        });
-
-        let initial = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(initial, vec!["ingester-1".to_string()]);
+        let before = kv.local_state(false);
+        let version = kv.get_value("ring").unwrap().1;
+        kv.send_key_notifications();
+        let watcher = kv.add_test_key_watcher("ring");
 
         // Simulate incoming gossip marking ingester-1 as LEFT with an expired timestamp (old_ts + 1 < now - 60s).
         let mut incoming = Desc::default();
@@ -183,21 +175,17 @@
             },
         );
         let encoded = codec.encode(&incoming).unwrap();
-        let (ch, new_ver, _, _) = kv
-            .merge_bytes_value_for_key("ring", &encoded, codec.as_ref(), false, None)
-            .unwrap();
-        assert!(ch.is_none(), "expired tombstone should not be re-gossiped");
-        assert!(new_ver > 0, "deleting a live entry via expired tombstone must bump version so watchers are notified");
-        kv.notify_watchers("ring");
-
-        let updated = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(
-            updated.is_empty(),
-            "ingester-1 must be removed from store & local watchers, got {updated:?}"
-        );
+        let pair = KeyValuePair {
+            key: "ring".into(), codec: codec.codec_id().into(), value: encoded.into(),
+            ..Default::default()
+        }.encode_to_vec();
+        let mut snapshot = (pair.len() as u32).to_be_bytes().to_vec();
+        snapshot.extend_from_slice(&pair);
+        kv.merge_remote_state(&snapshot, false);
+        kv.send_key_notifications();
+        assert!(futures::FutureExt::now_or_never(watcher.notified()).is_none());
+        assert_eq!(kv.get_value("ring").unwrap().1, version);
+        assert_ne!(kv.local_state(false), before);
 
         let cur = kv
             .get_value("ring")
@@ -206,9 +194,7 @@
             .downcast::<Desc>()
             .unwrap();
         assert!(cur.ingesters.is_empty());
-
-        ctx.cancel();
-        watcher.await.unwrap();
+        kv.remove_test_key_watcher("ring", &watcher);
         kv.shutdown().await;
     }
 
@@ -528,9 +514,8 @@
         assert!(desc_after.ingesters.contains_key("ing-1"));
         assert!(!desc_after.ingesters.contains_key("expired-ghost"));
 
-        // 2b. CAS that deletes an existing live entry via expired tombstone DOES change curr,
-        // so it strips the entry and bumps version (without re-gossiping expired tombstones).
-        client
+        // The store is stripped in place, but there is no retained change for CAS.
+        let err = client
             .cas(
                 "ring",
                 Box::new(move |cur| {
@@ -543,9 +528,10 @@
                 }),
             )
             .await
-            .unwrap();
+            .unwrap_err();
+        assert!(err.to_string().contains("no change detected"));
         let (val_deleted, ver_deleted) = kv.get_value("ring").unwrap();
-        assert!(ver_deleted > ver_before, "version must bump when live entry is removed");
+        assert_eq!(ver_deleted, ver_before);
         let desc_deleted = val_deleted.downcast::<Desc>().unwrap();
         assert!(desc_deleted.ingesters.is_empty(), "expired tombstone must be stripped locally");
 
