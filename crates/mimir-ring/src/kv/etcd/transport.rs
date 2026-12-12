@@ -70,8 +70,10 @@ impl Peer {
                         })?;
                     (
                         Target::Unix(path.into()),
+                        name.split_once(':')
+                            .map_or(name, |(host, _)| host)
+                            .to_owned(),
                         name.to_owned(),
-                        "localhost".to_owned(),
                     )
                 } else {
                     let uri: Uri = if address.contains("://") {
@@ -95,7 +97,14 @@ impl Peer {
                         .trim_end_matches(']')
                         .to_owned();
                     (
-                        Target::Tcp(host.clone(), authority.port_u16().unwrap_or(443)),
+                        Target::Tcp(
+                            host.clone(),
+                            authority.port_u16().ok_or_else(|| {
+                                KvError::InvalidConfig(
+                                    "etcd TCP endpoint requires a numeric port".into(),
+                                )
+                            })?,
+                        ),
                         host,
                         authority.to_string(),
                     )
@@ -163,7 +172,14 @@ impl Peer {
                                 }
                             };
                             if let Some((tls, name)) = tls {
-                                stream = Box::new(tls.connect(name, stream).await?);
+                                let secured = tls.connect(name, stream).await?;
+                                if secured.get_ref().1.alpn_protocol() != Some(b"h2") {
+                                    return Err(io::Error::new(
+                                        io::ErrorKind::InvalidData,
+                                        "etcd TLS connection did not negotiate h2",
+                                    ));
+                                }
+                                stream = Box::new(secured);
                             }
                             Ok::<_, io::Error>(TokioIo::new(stream))
                         }

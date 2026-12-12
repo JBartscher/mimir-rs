@@ -37,6 +37,13 @@ fn grpc(channel: Channel) -> Grpc<Channel> {
         .max_decoding_message_size(64 * 1024 * 1024)
 }
 
+fn can_fail_over(status: &Status) -> bool {
+    matches!(
+        status.code(),
+        Code::Unavailable | Code::DeadlineExceeded | Code::Cancelled | Code::Unknown
+    ) || (status.code() == Code::Internal && status.message() == "Unexpected EOF decoding stream.")
+}
+
 pub(super) fn stale_token(s: &Status) -> bool {
     s.code() == Code::Unauthenticated
         || (s.code() == Code::InvalidArgument
@@ -194,18 +201,7 @@ impl Rpc {
                         self.current.store(idx, Ordering::Relaxed);
                         return Ok(resp);
                     }
-                    Err(e)
-                        if repeatable
-                            && matches!(
-                                e.code(),
-                                Code::Unavailable
-                                    | Code::DeadlineExceeded
-                                    | Code::Cancelled
-                                    | Code::Unknown
-                            ) =>
-                    {
-                        response_error = Some(e)
-                    }
+                    Err(e) if repeatable && can_fail_over(&e) => response_error = Some(e),
                     Err(e) => return Err(e),
                 }
             }
