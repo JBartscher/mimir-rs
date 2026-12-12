@@ -268,6 +268,57 @@ fn test_unmarshal_sample_histogram_pair() {
     assert_eq!(shp, expected);
 }
 
+#[test]
+fn histogram_buckets_at_zero_threshold() {
+    for zero_count in [0.0, 1.0] {
+        let h = PromFloatHistogram {
+            zero_threshold: 0.75,
+            zero_count,
+            positive_spans: vec![PromSpan { offset: 0, length: 1 }],
+            negative_spans: vec![PromSpan { offset: 0, length: 1 }],
+            positive_buckets: vec![1.0],
+            negative_buckets: vec![1.0],
+            ..Default::default()
+        };
+        let buckets = from_float_histogram_to_prom_histogram(&h).buckets;
+        assert_eq!(buckets.len(), if zero_count == 0.0 { 2 } else { 3 });
+        assert_eq!((buckets[0].lower, buckets[0].upper), (-1.0, -0.75));
+        let last = buckets.last().unwrap();
+        assert_eq!((last.lower, last.upper), (0.75, 1.0));
+    }
+}
+
+#[test]
+fn histogram_precomputed_boundary_bits() {
+    for (schema, offset) in [(1, 1), (2, 2)] {
+        let h = PromFloatHistogram {
+            schema,
+            positive_spans: vec![PromSpan { offset, length: 1 }],
+            positive_buckets: vec![1.0],
+            ..Default::default()
+        };
+        assert_eq!(from_float_histogram_to_prom_histogram(&h).buckets[0].upper.to_bits(), 0x3ff6_a09e_667f_3bcc);
+    }
+}
+
+#[test]
+fn histogram_pair_decimal_milliseconds() {
+    for (token, expected) in [("1.001", 1001), ("-0.0019", -1), ("10000000000000.123", 10_000_000_000_000_123), ("2.5", 2500)] {
+        let json = format!(r#"[{token},{{"count":"0","sum":"0","buckets":[]}}]"#);
+        assert_eq!(unmarshal_sample_histogram_pair_json(json.as_bytes()).unwrap().timestamp, expected);
+    }
+}
+
+#[test]
+fn histogram_pair_empty_buckets() {
+    for suffix in ["", r#","buckets":null"#, r#","buckets":[]"#] {
+        let json = format!(r#"[1,{{"count":"0","sum":"0"{suffix}}}]"#);
+        let pair = unmarshal_sample_histogram_pair_json(json.as_bytes()).unwrap();
+        assert!(pair.histogram.unwrap().buckets.is_empty());
+    }
+    assert!(unmarshal_sample_histogram_pair_json(br#"[1,{"count":"0","sum":"0","buckets":{}}]"#).is_err());
+}
+
 // Upstream: pkg/mimirpb/compat_test.go::TestMetricMetadataToMetricTypeToMetricType
 #[test]
 fn test_metric_metadata_to_metric_type_to_metric_type() {
