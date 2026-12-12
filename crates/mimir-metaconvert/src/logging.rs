@@ -16,6 +16,7 @@ pub struct ConvertLogger {
     min_level: LogLevel,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     context: Vec<(String, String)>,
+    production: bool,
 }
 
 impl ConvertLogger {
@@ -25,7 +26,14 @@ impl ConvertLogger {
             min_level,
             writer: Arc::new(Mutex::new(writer)),
             context: Vec::new(),
+            production: false,
         }
+    }
+
+    /// Adds the `ts` (UTC RFC3339Nano) and `caller` fields util_log.InitLogger attaches in production.
+    pub fn with_timestamp_and_caller(mut self) -> Self {
+        self.production = true;
+        self
     }
 
     pub fn with_fields(&self, kvs: &[(&str, &str)]) -> Self {
@@ -39,6 +47,7 @@ impl ConvertLogger {
             min_level: self.min_level,
             writer: Arc::clone(&self.writer),
             context,
+            production: self.production,
         }
     }
 }
@@ -58,6 +67,12 @@ impl Logger for ConvertLogger {
             Vec::with_capacity(2 + self.context.len() + kvs.len());
         // level.Warn/Info/Error use go-kit's WithPrefix, so the level key comes first; the
         // tenant context is appended by the nested log.With call.
+        let ts = mimir_common::logging::format_rfc3339_nano_utc(std::time::SystemTime::now());
+        let caller = format!("main.go:{}", caller_line(kvs));
+        if self.production {
+            all.push(("ts", LogValue::Str(ts.as_str().into())));
+            all.push(("caller", LogValue::Str(caller.as_str().into())));
+        }
         all.push(("level", level_v));
         for (k, v) in &self.context {
             all.push((k.as_str(), LogValue::Str(v.as_str().into())));
@@ -74,6 +89,27 @@ impl Logger for ConvertLogger {
                 let _ = writer.write_all(line.as_bytes());
             }
         }
+    }
+}
+
+/// Line of the level.X(logger).Log call in cmd/metaconvert/main.go that emits each message.
+fn caller_line(kvs: &[(&str, LogValue<'_>)]) -> u32 {
+    let msg = kvs
+        .iter()
+        .find(|(k, _)| *k == "msg")
+        .and_then(|(_, v)| match v {
+            LogValue::Str(s) => Some(s.as_ref()),
+            _ => None,
+        })
+        .unwrap_or("");
+    match msg {
+        "failed to download meta.json file for block" => 102,
+        "removing unknown label" => 125,
+        "no changes required" => 131,
+        "changes required, not uploading back due to dry run" => 136,
+        "changes required, uploading meta.json file" => 141,
+        "meta.json file uploaded successfully" => 147,
+        _ => 0,
     }
 }
 
