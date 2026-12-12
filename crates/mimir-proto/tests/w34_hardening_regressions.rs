@@ -269,13 +269,14 @@ fn w34_rw2_unpacked_and_split_packed_label_refs_and_odd_checks() {
         Some(DecodeError::OddNumberOfLabelRefs)
     );
 
-    // Split packed chunks [1, 2, 3] + [4] and exemplar [5] + [6, 7, 8] decode cleanly.
+    // Multiple packed fields are valid when each contains whole label pairs.
     let mut ts2 = Vec::new();
     let mut p1 = Vec::new();
-    for r in [1u64, 2, 3] {
+    for r in [1u64, 2] {
         encode_varint(r, &mut p1);
     }
     let mut p2 = Vec::new();
+    encode_varint(3, &mut p2);
     encode_varint(4, &mut p2);
     push_bytes_field(&mut ts2, 1, &p1);
     push_bytes_field(&mut ts2, 1, &p2);
@@ -284,8 +285,9 @@ fn w34_rw2_unpacked_and_split_packed_label_refs_and_odd_checks() {
     let mut ex2 = Vec::new();
     let mut ep1 = Vec::new();
     encode_varint(5, &mut ep1);
+    encode_varint(6, &mut ep1);
     let mut ep2 = Vec::new();
-    for r in [6u64, 7, 8] {
+    for r in [7u64, 8] {
         encode_varint(r, &mut ep2);
     }
     push_bytes_field(&mut ex2, 1, &ep1);
@@ -325,7 +327,7 @@ fn w34_rw2_unpacked_and_split_packed_label_refs_and_odd_checks() {
     }
     assert_eq!(streamed, 1);
 
-    // Odd total across split packed + unpacked -> OddNumberOfLabelRefs AFTER loop.
+    // The first odd packed occurrence fails independently of later fields.
     let mut odd_wire = Vec::new();
     push_bytes_field(&mut odd_wire, 4, b"");
     push_bytes_field(&mut odd_wire, 4, b"a");
@@ -358,10 +360,7 @@ fn w34_rw2_unpacked_and_split_packed_label_refs_and_odd_checks() {
 }
 
 #[test]
-fn w34_rw2_metadata_before_label_refs_and_symbols_after_timeseries() {
-    // MetadataRW2 (field 5) BEFORE labels_refs (field 1) inside TimeSeriesRW2,
-    // AND symbols_rw2 (field 4) AFTER timeseries_rw2 (field 5) at top level,
-    // in both RW2 and KafkaV2 modes.
+fn w34_rw2_metadata_uses_preceding_labels() {
     let mut ts = Vec::new();
     push_bytes_field(&mut ts, 5, &encode_meta_rw2(1, 66, 67)); // counter metadata FIRST!
     push_bytes_field(&mut ts, 2, &encode_sample(5.0, 1000));
@@ -379,13 +378,9 @@ fn w34_rw2_metadata_before_label_refs_and_symbols_after_timeseries() {
 
     let mut scratch = WriteRequestScratch::new();
     let dec = decode_write_request(&kv2_wire, DecodeOptions::kafka_v2(), &mut scratch)
-        .expect("metadata before label_refs and symbols after timeseries must decode in kafka_v2");
+        .expect("metadata before label_refs must decode in kafka_v2");
     assert_eq!(dec.timeseries_len(), 1);
-    let metas: Vec<_> = dec.metadata().collect();
-    assert_eq!(metas.len(), 1);
-    assert_eq!(metas[0].metric_family_name, "http_requests_total");
-    assert_eq!(metas[0].help, "total requests");
-    assert_eq!(metas[0].unit, "requests");
+    assert_eq!(dec.metadata().count(), 0);
 
     let mut resolved = Rw2ResolvedScratch::new();
     let mut label_bytes = Vec::new();
@@ -403,21 +398,19 @@ fn w34_rw2_metadata_before_label_refs_and_symbols_after_timeseries() {
             &mut meta_out,
             |s| got_names.push(s.encoded_labels.to_vec()),
         )
-        .expect("streaming metadata before label_refs and symbols after timeseries must decode");
+        .expect("streaming metadata before label_refs must decode");
         assert_eq!(got_names.len(), 1);
-        assert_eq!(meta_out.len(), 1);
-        assert_eq!(meta_out[0].metric_family_name, "http_requests_total");
-        assert_eq!(meta_out[0].help, "total requests");
-        assert_eq!(meta_out[0].unit, "requests");
+        assert!(meta_out.is_empty());
+        assert_eq!(samples.len(), 1);
     }
 
-    // Verify RW2 custom/standard normalization with metadata before labels_refs too (_bucket stripped).
+    // With labels first, the histogram metadata has a name to normalize.
     let mut ts_hist = Vec::new();
-    push_bytes_field(&mut ts_hist, 5, &encode_meta_rw2(3, 3, 0)); // Histogram
     let mut p_hist = Vec::new();
     encode_varint(1, &mut p_hist);
     encode_varint(2, &mut p_hist);
     push_bytes_field(&mut ts_hist, 1, &p_hist);
+    push_bytes_field(&mut ts_hist, 5, &encode_meta_rw2(3, 3, 0)); // Histogram
 
     let mut rw2_wire = Vec::new();
     push_bytes_field(&mut rw2_wire, 4, b""); // 0
@@ -439,7 +432,7 @@ fn w34_rw2_metadata_before_label_refs_and_symbols_after_timeseries() {
         &mut meta_out,
         |_| {},
     )
-    .expect("RW2 metadata before label_refs must normalize metric family name");
+    .expect("RW2 metadata after label_refs must normalize metric family name");
     assert_eq!(meta_out.len(), 1);
     assert_eq!(meta_out[0].metric_family_name, "lat");
     assert!(V2_RECORD_SYMBOL_OFFSET as usize >= V2_COMMON_SYMBOLS_LIST.len());
