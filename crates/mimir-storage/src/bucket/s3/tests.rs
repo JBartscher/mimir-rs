@@ -672,6 +672,26 @@ async fn test_sse_bucket_client_upload_should_inject_custom_sse_config() {
 }
 
 #[tokio::test]
+async fn bucket_index_put_applies_tenant_kms_settings() {
+    use crate::tsdb_blocks::bucketindex::{write_index_with_config, Index};
+
+    let fake = FakeS3::start("us-east-1").await;
+    let s3 = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+    let root = BucketClient::from_backend(crate::bucket::Backend::S3(Arc::new(s3)), "test-bucket".into(), "S3");
+    let provider = Arc::new(MockTenantConfigProvider {
+        sse_type: Mutex::new(SSE_KMS.into()),
+        key_id: Mutex::new("tenant-key".into()),
+        ctx: Mutex::new(r#"{"department":"storage"}"#.into()),
+    });
+    write_index_with_config(&root, "tenant", provider, &Index::default()).await.unwrap();
+    let req = fake.seen().last().unwrap().clone();
+    assert_eq!(req.target, "/test-bucket/tenant/bucket-index.json.gz");
+    assert_eq!(req.h("x-amz-server-side-encryption"), "aws:kms");
+    assert_eq!(req.h("x-amz-server-side-encryption-aws-kms-key-id"), "tenant-key");
+    assert_eq!(req.h("x-amz-server-side-encryption-context"), base64::engine::general_purpose::STANDARD.encode(r#"{"department":"storage"}"#));
+}
+
+#[tokio::test]
 async fn bucket_sse_storage_class_and_md5_headers() {
     let fake = FakeS3::start("us-east-1").await;
     let mut c = s3_cfg(&fake.endpoint, "us-east-1");

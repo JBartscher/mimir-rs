@@ -10,6 +10,8 @@ use bytes::Bytes;
 use flate2::read::GzDecoder;
 use flate2::Compression;
 
+use crate::bucket::{BucketClient, TenantConfigProvider};
+
 use super::index::{Index, INDEX_COMPRESSED_FILENAME, INDEX_FILENAME};
 use super::{BucketIndexError, BucketIndexStore, IntoBucketIndexStore};
 
@@ -83,6 +85,17 @@ pub async fn write_index(
     write_index_with_bucket(bkt.into_bucket_index_store(), user_id, idx).await
 }
 
+/// Writes the index using the tenant's encryption settings.
+pub async fn write_index_with_config(
+    bkt: &BucketClient,
+    user_id: &str,
+    provider: Arc<dyn TenantConfigProvider>,
+    idx: &Index,
+) -> Result<(), BucketIndexError> {
+    let user_bkt = bkt.for_user_with_config(user_id, provider);
+    upload_index(&user_bkt, idx).await
+}
+
 /// Bucket-injectable variant of write_index.
 pub async fn write_index_with_bucket(
     bkt: Arc<dyn BucketIndexStore>,
@@ -90,7 +103,13 @@ pub async fn write_index_with_bucket(
     idx: &Index,
 ) -> Result<(), BucketIndexError> {
     let user_bkt = bkt.for_user(user_id);
+    upload_index(user_bkt.as_ref(), idx).await
+}
 
+async fn upload_index(
+    user_bkt: &dyn BucketIndexStore,
+    idx: &Index,
+) -> Result<(), BucketIndexError> {
     let content = serde_json::to_vec(idx)
         .map_err(|err| BucketIndexError::Json(format!("marshal bucket index: {err}")))?;
 
