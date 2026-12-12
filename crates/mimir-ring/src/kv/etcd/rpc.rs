@@ -37,13 +37,6 @@ fn grpc(channel: Channel) -> Grpc<Channel> {
         .max_decoding_message_size(64 * 1024 * 1024)
 }
 
-fn can_fail_over(status: &Status) -> bool {
-    matches!(
-        status.code(),
-        Code::Unavailable | Code::DeadlineExceeded | Code::Cancelled | Code::Unknown
-    ) || (status.code() == Code::Internal && status.message() == "Unexpected EOF decoding stream.")
-}
-
 pub(super) fn stale_token(s: &Status) -> bool {
     s.code() == Code::Unauthenticated
         || (s.code() == Code::InvalidArgument
@@ -193,16 +186,22 @@ impl Rpc {
                         .await
                         .map(tonic::Response::into_inner)
                 };
-                match tokio::time::timeout(timeout, call)
-                    .await
-                    .unwrap_or_else(|_| Err(Status::deadline_exceeded("etcd request timed out")))
-                {
-                    Ok(resp) => {
+                match tokio::time::timeout(timeout, call).await {
+                    Ok(Ok(resp)) => {
                         self.current.store(idx, Ordering::Relaxed);
                         return Ok(resp);
                     }
-                    Err(e) if repeatable && can_fail_over(&e) => response_error = Some(e),
-                    Err(e) => return Err(e),
+                    Ok(Err(e)) if repeatable && e.code() == Code::Unavailable => {
+                        response_error = Some(e)
+                    }
+                    Ok(Err(e)) => return Err(e),
+                    Err(_) => {
+                        let e = Status::deadline_exceeded("etcd request timed out");
+                        if !repeatable {
+                            return Err(e);
+                        }
+                        response_error = Some(e);
+                    }
                 }
             }
             if let Some(e) = response_error {
