@@ -54,8 +54,11 @@ Grafana dskit
 Prometheus  (as vendored by Mimir from the https://github.com/grafana/mimir-prometheus fork)
   https://github.com/prometheus/prometheus
   The XOR float chunk and bit-stream code translated in
-  crates/mimir-tsdb/src/chunkenc/{xor,bstream}.rs derives from go-tsz and is
-  licensed under BSD-2-Clause; see "BSD 2-Clause License" below.
+  crates/mimir-tsdb/src/chunkenc/{xor,bstream}.rs has go-tsz-derived portions
+  that remain under Damian Gryski's copyright and the BSD-2-Clause license;
+  see "BSD 2-Clause License" below. Prometheus's subsequent modifications to
+  those portions are licensed under Apache-2.0 and are attributed to
+  Prometheus here.
   NOTICE:
     The Prometheus systems and service monitoring server
     Copyright 2012-2015 The Prometheus Authors
