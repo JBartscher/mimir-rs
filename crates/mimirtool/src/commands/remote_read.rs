@@ -917,6 +917,9 @@ pub struct RemoteReadSeries {
     pub labels: Labels,
     pub samples: Vec<RemoteReadSample>,
     pub chunks: Vec<(i64, i64, Vec<u8>, i32)>,
+    /// Inclusive query window applied to chunk samples, like Prometheus' `chunkedSeriesIterator`.
+    pub mint: i64,
+    pub maxt: i64,
 }
 
 impl RemoteReadSeries {
@@ -925,7 +928,15 @@ impl RemoteReadSeries {
             labels,
             samples: Vec::new(),
             chunks: Vec::new(),
+            mint: i64::MIN,
+            maxt: i64::MAX,
         }
+    }
+
+    pub fn with_time_range(mut self, mint: i64, maxt: i64) -> Self {
+        self.mint = mint;
+        self.maxt = maxt;
+        self
     }
 
     pub fn add_sample(&mut self, timestamp: i64, value: f64) {
@@ -966,7 +977,7 @@ impl RemoteReadSeries {
 
     pub fn iter_values(&self) -> Result<Vec<RemoteReadSample>> {
         let mut out = self.samples.clone();
-        for (min_time, max_time, data, encoding) in &self.chunks {
+        for (_, _, data, encoding) in &self.chunks {
             let encoding = match encoding {
                 1 => Encoding::Xor,
                 2 => Encoding::Histogram,
@@ -979,7 +990,7 @@ impl RemoteReadSeries {
             let chunk = EncodedChunk::from_bytes(encoding, data.clone())
                 .map_err(|err| anyhow!("decode chunk: {err}"))?;
             for sample in decode_chunk_samples(&chunk).map_err(|err| anyhow!("{err}"))? {
-                if sample.t < *min_time || sample.t > *max_time {
+                if sample.t < self.mint || sample.t > self.maxt {
                     continue;
                 }
                 let value = match sample.value {
@@ -1000,35 +1011,83 @@ impl RemoteReadSeries {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+/// A source of series that is pulled one at a time, so a streamed response never has to be
+/// held in memory as a whole.
+trait SeriesStream: Send {
+    fn next_series(&mut self) -> Result<Option<RemoteReadSeries>>;
+}
+
+#[derive(Default)]
 pub struct SeriesSet {
-    pub series: Vec<RemoteReadSeries>,
-    pub index: usize,
-    pub err: Option<String>,
+    buffered: std::collections::VecDeque<RemoteReadSeries>,
+    stream: Option<Box<dyn SeriesStream>>,
+    current: Option<RemoteReadSeries>,
+    err: Option<String>,
+}
+
+impl std::fmt::Debug for SeriesSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SeriesSet")
+            .field("buffered", &self.buffered.len())
+            .field("streaming", &self.stream.is_some())
+            .field("err", &self.err)
+            .finish()
+    }
 }
 
 impl SeriesSet {
     pub fn new(series: Vec<RemoteReadSeries>) -> Self {
         Self {
-            series,
-            index: 0,
+            buffered: series.into(),
+            stream: None,
+            current: None,
+            err: None,
+        }
+    }
+
+    fn streaming(stream: Box<dyn SeriesStream>) -> Self {
+        Self {
+            buffered: Default::default(),
+            stream: Some(stream),
+            current: None,
             err: None,
         }
     }
 
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> bool {
-        if self.index >= self.series.len() {
+        if self.err.is_some() {
             return false;
         }
-        self.index += 1;
-        true
+        if let Some(series) = self.buffered.pop_front() {
+            self.current = Some(series);
+            return true;
+        }
+        let Some(stream) = self.stream.as_mut() else {
+            self.current = None;
+            return false;
+        };
+        match stream.next_series() {
+            Ok(Some(series)) => {
+                self.current = Some(series);
+                true
+            }
+            Ok(None) => {
+                self.stream = None;
+                self.current = None;
+                false
+            }
+            Err(err) => {
+                self.stream = None;
+                self.current = None;
+                self.err = Some(err.to_string());
+                false
+            }
+        }
     }
 
     pub fn at(&self) -> Option<&RemoteReadSeries> {
-        self.index
-            .checked_sub(1)
-            .and_then(|index| self.series.get(index))
+        self.current.as_ref()
     }
 
     pub fn err(&self) -> Option<&str> {
@@ -1097,6 +1156,7 @@ impl RemoteReadCommand {
             let path = Url::parse(&self.remote_read_path).context("parse remote read path")?;
             address.join(path.as_str())?
         };
+        let http = self.http_client()?;
         self.logger.info(
             "created remote read client",
             &[("endpoint", redacted_url(&url))],
@@ -1114,7 +1174,37 @@ impl RemoteReadCommand {
             read_size_limit: self.read_size_limit,
             use_chunks: self.use_chunks,
             logger: self.logger.clone(),
+            http,
         })
+    }
+
+    /// Mirrors the `config_util.TLSConfig{CAFile, CertFile, KeyFile, InsecureSkipVerify}` that
+    /// `remote.NewReadClient` receives; the client is built once and shared by every read.
+    fn http_client(&self) -> Result<reqwest::blocking::Client> {
+        let mut builder = reqwest::blocking::Client::builder()
+            .timeout(effective_timeout(self.read_timeout))
+            .http1_only()
+            .no_proxy();
+        if !self.tls_cert_path.is_empty() && self.tls_key_path.is_empty() {
+            return Err(anyhow!(
+                "exactly one of key or key_file must be configured when a client certificate is configured"
+            ));
+        }
+        if !self.tls_key_path.is_empty() && self.tls_cert_path.is_empty() {
+            return Err(anyhow!(
+                "exactly one of cert or cert_file must be configured when a client key is configured"
+            ));
+        }
+        let tls = crate::client::tls_config::TlsConfig {
+            ca_path: self.tls_ca_path.clone(),
+            cert_path: self.tls_cert_path.clone(),
+            key_path: self.tls_key_path.clone(),
+            insecure_skip_verify: self.tls_insecure_skip_verify,
+        };
+        if let Some(resolved) = tls.get_tls_config()? {
+            builder = builder.use_preconfigured_tls((*resolved.config).clone());
+        }
+        Ok(builder.build()?)
     }
 
     pub fn parse_args_and_prepare_client(&self) -> Result<(QueryFn, DateTime<Utc>, DateTime<Utc>)> {
@@ -1221,20 +1311,32 @@ impl RemoteReadCommand {
     }
 
     pub fn dump(&self) -> Result<Vec<(Labels, i64, RemoteReadValue)>> {
+        let mut out = Vec::new();
+        self.dump_each(&mut |labels, timestamp, value| {
+            out.push((labels.clone(), timestamp, value.clone()));
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// Hands every sample to `emit` as its series arrives instead of collecting the result.
+    pub fn dump_each(
+        &self,
+        emit: &mut dyn FnMut(&Labels, i64, &RemoteReadValue) -> Result<()>,
+    ) -> Result<()> {
         let (query, _, _) = self.prepare()?;
         let mut series = query()?;
-        let mut out = Vec::new();
         while series.next() {
             if let Some(series) = series.at() {
                 for sample in series.iter_values()? {
-                    out.push((series.labels.clone(), sample.timestamp, sample.value));
+                    emit(&series.labels, sample.timestamp, &sample.value)?;
                 }
             }
         }
         if let Some(err) = series.err() {
             return Err(anyhow!(err.to_string()));
         }
-        Ok(out)
+        Ok(())
     }
 
     pub fn stats(&self) -> Result<String> {
@@ -1373,6 +1475,7 @@ pub struct RemoteReadClient {
     pub read_size_limit: u64,
     pub use_chunks: bool,
     pub logger: Logger,
+    http: reqwest::blocking::Client,
 }
 
 impl RemoteReadClient {
@@ -1402,12 +1505,8 @@ impl RemoteReadClient {
             },
         };
         let body = encode_raw_snappy(&encode_to_vec(&request));
-        let client = reqwest::blocking::Client::builder()
-            .timeout(effective_timeout(self.timeout))
-            .http1_only()
-            .no_proxy()
-            .build()?;
-        let mut builder = client
+        let mut builder = self
+            .http
             .post(&self.url)
             .header("Content-Encoding", "snappy")
             .header("Accept-Encoding", "snappy")
@@ -1444,11 +1543,18 @@ impl RemoteReadClient {
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default()
             .to_string();
-        let bytes = response.bytes()?;
         if content_type.starts_with(SAMPLES_CONTENT_TYPE) {
+            let bytes = response.bytes()?;
             self.decode_samples_response(&bytes, selectors.len())
         } else if content_type.starts_with(CHUNKED_CONTENT_TYPE) {
-            self.decode_chunked_response(&bytes, selectors.len())
+            let mint = from.timestamp_millis();
+            let maxt = to.timestamp_millis();
+            Ok(SeriesSet::streaming(Box::new(ChunkedSeriesStream::new(
+                Box::new(response),
+                self.read_size_limit,
+                mint,
+                maxt,
+            ))))
         } else {
             Err(anyhow!("unsupported content type: {content_type}"))
         }
@@ -1463,8 +1569,9 @@ impl RemoteReadClient {
                 response.results.len()
             ));
         }
-        let mut series = Vec::new();
+        let mut results = Vec::with_capacity(response.results.len());
         for result in response.results {
+            let mut series = Vec::with_capacity(result.timeseries.len());
             for ts in result.timeseries {
                 let mut item = RemoteReadSeries::new(labels_from_prompb(&ts.labels));
                 for sample in ts.samples {
@@ -1483,62 +1590,147 @@ impl RemoteReadClient {
                 }
                 series.push(item);
             }
+            results.push(series);
         }
-        Ok(SeriesSet::new(series))
+        Ok(SeriesSet::new(combine_query_results(results)))
+    }
+}
+
+/// Ports `combineQueryResults(results, sortSeries=true)`: every result is sorted by label set,
+/// then several results are merged with `storage.NewMergeSeriesSet(..., ChainedSeriesMerge)`,
+/// so equal label sets become one series with one sample per timestamp.
+fn combine_query_results(mut results: Vec<Vec<RemoteReadSeries>>) -> Vec<RemoteReadSeries> {
+    for series in &mut results {
+        series.sort_by(|a, b| a.labels.iter().cmp(b.labels.iter()));
+    }
+    if results.len() <= 1 {
+        return results.pop().unwrap_or_default();
+    }
+    let mut sets: Vec<std::collections::VecDeque<RemoteReadSeries>> =
+        results.into_iter().map(Into::into).collect();
+    let mut merged = Vec::new();
+    loop {
+        let mut smallest: Option<Labels> = None;
+        for set in &sets {
+            if let Some(head) = set.front() {
+                let lesser = smallest
+                    .as_ref()
+                    .is_none_or(|current| head.labels.iter().cmp(current.iter()).is_lt());
+                if lesser {
+                    smallest = Some(head.labels.clone());
+                }
+            }
+        }
+        let Some(smallest) = smallest else {
+            break;
+        };
+        let mut combined: Option<RemoteReadSeries> = None;
+        for set in &mut sets {
+            if set.front().is_some_and(|head| head.labels == smallest) {
+                let series = set.pop_front().expect("front checked");
+                match combined.as_mut() {
+                    None => combined = Some(series),
+                    Some(target) => target.samples.extend(series.samples),
+                }
+            }
+        }
+        if let Some(mut series) = combined {
+            series.samples.sort_by_key(|sample| sample.timestamp);
+            series.samples.dedup_by_key(|sample| sample.timestamp);
+            merged.push(series);
+        }
+    }
+    merged
+}
+
+/// Reads `prometheus.ChunkedReadResponse` frames straight from the HTTP body: the frame size
+/// limit is enforced before a payload is allocated and only the active series is retained.
+struct ChunkedSeriesStream {
+    reader: std::io::BufReader<Box<dyn std::io::Read + Send>>,
+    read_size_limit: u64,
+    mint: i64,
+    maxt: i64,
+    frame: std::collections::VecDeque<ChunkedSeries>,
+}
+
+impl ChunkedSeriesStream {
+    fn new(
+        reader: Box<dyn std::io::Read + Send>,
+        read_size_limit: u64,
+        mint: i64,
+        maxt: i64,
+    ) -> Self {
+        Self {
+            reader: std::io::BufReader::new(reader),
+            read_size_limit,
+            mint,
+            maxt,
+            frame: Default::default(),
+        }
     }
 
-    fn decode_chunked_response(&self, bytes: &[u8], _query_count: usize) -> Result<SeriesSet> {
-        let mut remaining = bytes;
-        let mut current: Option<RemoteReadSeries> = None;
-        let mut series = Vec::new();
-        while !remaining.is_empty() {
-            let (size, used) = read_uvarint(remaining)?;
-            remaining = &remaining[used..];
-            if size > self.read_size_limit {
-                return Err(anyhow!(
-                    "chunkedReader: message size exceeded the limit {} bytes; got: {} bytes",
-                    self.read_size_limit,
-                    size
-                ));
-            }
-            if remaining.len() < 4 + size as usize {
-                return Err(anyhow!("chunkedReader: unexpected EOF"));
-            }
-            let expected_crc =
-                u32::from_be_bytes([remaining[0], remaining[1], remaining[2], remaining[3]]);
-            let payload = &remaining[4..4 + size as usize];
-            let actual_crc = crc32c::crc32c(payload);
-            if actual_crc != expected_crc {
-                return Err(anyhow!("chunkedReader: corrupted frame; checksum mismatch"));
-            }
-            remaining = &remaining[4 + size as usize..];
-            let response: ChunkedReadResponse =
-                decode_from_slice(payload).map_err(|err| anyhow!(err))?;
-            for chunked_series in response.chunked_series {
-                let labels = labels_from_prompb(&chunked_series.labels);
-                if current.as_ref().is_none_or(|item| item.labels != labels) {
-                    if let Some(item) = current.take() {
-                        series.push(item);
-                    }
-                    current = Some(RemoteReadSeries::new(labels));
-                }
-                if let Some(item) = current.as_mut() {
-                    for chunk in chunked_series.chunks {
-                        item.add_chunk(
-                            chunk.min_time_ms,
-                            chunk.max_time_ms,
-                            chunk.data,
-                            chunk.r#type,
-                        );
-                    }
-                }
-            }
+    fn next_frame(&mut self) -> Result<Option<ChunkedReadResponse>> {
+        let Some(size) = read_uvarint(&mut self.reader)? else {
+            return Ok(None);
+        };
+        if size > self.read_size_limit {
+            return Err(anyhow!(
+                "chunkedReader: message size exceeded the limit {} bytes; got: {} bytes",
+                self.read_size_limit,
+                size
+            ));
         }
-        if let Some(item) = current.take() {
-            series.push(item);
+        let mut crc = [0u8; 4];
+        read_frame_bytes(&mut self.reader, &mut crc)?;
+        let mut payload = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(&mut self.reader, size), &mut payload)
+            .map_err(|err| anyhow!("chunkedReader: {err}"))?;
+        if payload.len() as u64 != size {
+            return Err(anyhow!("chunkedReader: unexpected EOF"));
         }
-        Ok(SeriesSet::new(series))
+        if crc32c::crc32c(&payload) != u32::from_be_bytes(crc) {
+            return Err(anyhow!("chunkedReader: corrupted frame; checksum mismatch"));
+        }
+        decode_from_slice(&payload)
+            .map(Some)
+            .map_err(|err| anyhow!(err))
     }
+}
+
+impl SeriesStream for ChunkedSeriesStream {
+    /// Like `chunkedSeriesSet`, every `ChunkedSeries` is its own series, even when consecutive
+    /// frames carry the same label set.
+    fn next_series(&mut self) -> Result<Option<RemoteReadSeries>> {
+        loop {
+            if let Some(chunked) = self.frame.pop_front() {
+                let mut item = RemoteReadSeries::new(labels_from_prompb(&chunked.labels))
+                    .with_time_range(self.mint, self.maxt);
+                for chunk in chunked.chunks {
+                    item.add_chunk(
+                        chunk.min_time_ms,
+                        chunk.max_time_ms,
+                        chunk.data,
+                        chunk.r#type,
+                    );
+                }
+                return Ok(Some(item));
+            }
+            match self.next_frame()? {
+                Some(response) => self.frame.extend(response.chunked_series),
+                None => return Ok(None),
+            }
+        }
+    }
+}
+
+fn read_frame_bytes(reader: &mut impl std::io::Read, buf: &mut [u8]) -> Result<()> {
+    reader.read_exact(buf).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::UnexpectedEof {
+            anyhow!("chunkedReader: unexpected EOF")
+        } else {
+            anyhow!("chunkedReader: {err}")
+        }
+    })
 }
 
 fn prompb_histogram_to_histogram(histogram: &prompb::Histogram) -> Histogram {
@@ -1774,16 +1966,28 @@ fn redacted_url(url: &Url) -> String {
     redacted.to_string()
 }
 
-fn read_uvarint(input: &[u8]) -> Result<(u64, usize)> {
+/// Go `binary.ReadUvarint`: `None` is a clean end of stream before the first byte.
+fn read_uvarint(reader: &mut impl std::io::Read) -> Result<Option<u64>> {
     let mut value = 0u64;
-    for (index, byte) in input.iter().copied().enumerate().take(10) {
-        if byte < 0x80 {
-            value |= u64::from(byte) << (index * 7);
-            return Ok((value, index + 1));
+    for index in 0..10 {
+        let mut byte = [0u8; 1];
+        match reader.read_exact(&mut byte) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof && index == 0 => {
+                return Ok(None);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
+                return Err(anyhow!("chunkedReader: unexpected EOF"));
+            }
+            Err(err) => return Err(anyhow!("chunkedReader: {err}")),
         }
-        value |= u64::from(byte & 0x7f) << (index * 7);
+        if byte[0] < 0x80 {
+            value |= u64::from(byte[0]) << (index * 7);
+            return Ok(Some(value));
+        }
+        value |= u64::from(byte[0] & 0x7f) << (index * 7);
     }
-    Err(anyhow!("invalid uvarint"))
+    Err(anyhow!("chunkedReader: invalid uvarint"))
 }
 
 fn align_to_start_of_block(timestamp_ms: i64, block_ms: i64) -> i64 {
@@ -1852,6 +2056,9 @@ pub fn create_block(
         }
         app.commit().map_err(|err| anyhow!("commit: {err}"))?;
         wrote_any = true;
+    }
+    if let Some(err) = series.err() {
+        return Err(anyhow!("read next series: {err}"));
     }
     let block = if wrote_any {
         writer.flush().map_err(|err| anyhow!("flush: {err}"))?
@@ -2087,10 +2294,10 @@ pub fn run(ctx: &KingpinContext, _env: &EnvVarNames) -> Result<()> {
             cmd.print_blocks(&blocks)
         }
         [_, command] if command == "dump" => {
-            for (labels, timestamp, value) in cmd.dump()? {
-                println!("{}", RemoteReadCommand::dump_line(&labels, timestamp, &value));
-            }
-            Ok(())
+            cmd.dump_each(&mut |labels, timestamp, value| {
+                println!("{}", RemoteReadCommand::dump_line(labels, timestamp, value));
+                Ok(())
+            })
         }
         [_, command] if command == "stats" => {
             let stats = cmd.stats()?;

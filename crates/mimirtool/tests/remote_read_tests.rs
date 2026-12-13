@@ -1,3 +1,5 @@
+mod tls_support;
+
 use std::io::{Read, Write};
 use std::time::Duration;
 use std::net::{TcpListener, TcpStream};
@@ -1287,4 +1289,243 @@ fn test_native_histogram_export_to_tsdb() {
         assert_eq!(float.positive_counts, vec![1.5, 4.5]);
         assert_eq!(sample_count_in_all_blocks(&cmd.tsdb_path).unwrap(), 3);
     }
+}
+fn xor_chunk(samples: &[(i64, f64)]) -> Chunk {
+    let mut chunk = XorChunk::new();
+    {
+        let mut appender = chunk.appender().unwrap();
+        for (timestamp, value) in samples {
+            appender.append(0, *timestamp, *value).unwrap();
+        }
+    }
+    Chunk {
+        min_time_ms: samples.first().unwrap().0,
+        max_time_ms: samples.last().unwrap().0,
+        r#type: 1,
+        data: chunk.into_bytes(),
+    }
+}
+
+const CHUNKED_CT: &str = "application/x-streamed-protobuf; proto=prometheus.ChunkedReadResponse";
+
+fn chunked_server(chunk_samples: Vec<(i64, f64)>) -> TestServer {
+    TestServer::start(move |_| Response {
+        status: 200,
+        content_type: CHUNKED_CT.to_string(),
+        body: chunked_response(vec![ChunkedSeries {
+            labels: metric_labels("some_metric", &[]),
+            chunks: vec![xor_chunk(&chunk_samples)],
+        }]),
+    })
+}
+
+// A server may return a whole chunk that merely overlaps the request; the inclusive query window
+// must trim it (Prometheus' chunkedSeriesIterator), so adjacent export blocks never share samples.
+#[test]
+fn test_export_trims_boundary_crossing_chunk_to_each_query_window() {
+    let from = Utc.with_ymd_and_hms(2025, 5, 1, 0, 0, 0).unwrap();
+    let boundary = ts(from) + 2 * 3600 * 1000;
+    let server = chunked_server(vec![
+        (boundary - 1000, 1.0),
+        (boundary, 2.0),
+        (boundary + 1000, 3.0),
+    ]);
+    let temp = tempfile::tempdir().unwrap();
+    let mut cmd = RemoteReadCommand {
+        address: server.url.clone(),
+        tsdb_path: temp.path().to_string_lossy().into_owned(),
+        selectors: parse_selectors(&["some_metric"]).unwrap(),
+        from: from.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        to: (from + chrono::Duration::seconds(4 * 3600 - 1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        block_duration: DEFAULT_BLOCK_DURATION,
+        ..Default::default()
+    };
+    cmd.export().unwrap();
+    assert_eq!(2, open_block_count(&cmd.tsdb_path).unwrap());
+    assert_eq!(3, sample_count_in_all_blocks(&cmd.tsdb_path).unwrap());
+    let (series, total) = query_all_samples(&cmd.tsdb_path, "some_metric").unwrap();
+    assert_eq!(3, total);
+    let mut timestamps = series
+        .iter()
+        .flat_map(|series| series.samples.iter().map(|sample| sample.timestamp))
+        .collect::<Vec<_>>();
+    timestamps.sort();
+    assert_eq!(vec![boundary - 1000, boundary, boundary + 1000], timestamps);
+}
+
+#[test]
+fn test_dump_and_stats_exclude_out_of_window_chunk_samples() {
+    let at = Utc.with_ymd_and_hms(2025, 5, 1, 1, 0, 0).unwrap();
+    let t = ts(at);
+    let server = chunked_server(vec![(t - 1000, 1.0), (t, 2.0), (t + 1000, 3.0)]);
+    let cmd = RemoteReadCommand {
+        address: server.url.clone(),
+        selectors: parse_selectors(&["some_metric"]).unwrap(),
+        from: at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        to: at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        ..Default::default()
+    };
+    let dumped = cmd.dump().unwrap();
+    assert_eq!(1, dumped.len());
+    assert_eq!(t, dumped[0].1);
+    let stats = cmd.stats().unwrap();
+    let row = stats.lines().nth(1).unwrap();
+    let columns = row.split("  ").filter(|c| !c.trim().is_empty()).map(str::trim).collect::<Vec<_>>();
+    assert_eq!("1", columns[columns.len() - 4], "{stats}");
+    assert_eq!("1", columns[columns.len() - 3], "{stats}");
+}
+
+fn varint(mut value: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    while value >= 0x80 {
+        out.push((value as u8) | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+    out
+}
+
+// Frames are validated while reading: the first series is delivered before an oversized frame
+// header is looked at, and the size limit is enforced before the payload would be buffered.
+#[test]
+fn test_chunked_response_is_consumed_frame_by_frame_with_size_limit() {
+    let first = chunked_response(vec![ChunkedSeries {
+        labels: metric_labels("series_a", &[]),
+        chunks: vec![xor_chunk(&[(1000, 1.0)])],
+    }]);
+    let mut body = first;
+    body.extend_from_slice(&varint(10_000_000));
+    let server = TestServer::start(move |_| Response {
+        status: 200,
+        content_type: CHUNKED_CT.to_string(),
+        body: body.clone(),
+    });
+    let cmd = RemoteReadCommand {
+        address: server.url.clone(),
+        selectors: parse_selectors(&["series_a"]).unwrap(),
+        from: "2025-05-01T00:00:00Z".to_string(),
+        to: "2025-05-01T01:00:00Z".to_string(),
+        read_size_limit: 1_000_000,
+        ..Default::default()
+    };
+    let (query, _, _) = cmd.prepare().unwrap();
+    let mut set = query().unwrap();
+    assert!(set.next());
+    assert!(!set.next());
+    assert_eq!(
+        Some("chunkedReader: message size exceeded the limit 1000000 bytes; got: 10000000 bytes"),
+        set.err()
+    );
+    let err = cmd.dump().unwrap_err().to_string();
+    assert!(err.contains("message size exceeded the limit 1000000 bytes"), "{err}");
+}
+
+#[test]
+fn test_overlapping_sampled_selectors_are_merged_by_labels_and_timestamp() {
+    let a = TimeSeries {
+        labels: metric_labels("up", &[("job", "a")]),
+        samples: vec![sample(1000, 1.0), sample(2000, 2.0)],
+        histograms: Vec::new(),
+    };
+    let b = TimeSeries {
+        labels: metric_labels("up", &[("job", "a")]),
+        samples: vec![sample(2000, 2.0), sample(3000, 3.0)],
+        histograms: Vec::new(),
+    };
+    let other = TimeSeries {
+        labels: metric_labels("up", &[("job", "0")]),
+        samples: vec![sample(1000, 9.0)],
+        histograms: Vec::new(),
+    };
+    let (first, second) = (vec![a, other.clone()], vec![b]);
+    let server = TestServer::start(move |_| Response {
+        status: 200,
+        content_type: "application/x-protobuf".to_string(),
+        body: multi_sample_response(vec![first.clone(), second.clone()]),
+    });
+    let cmd = RemoteReadCommand {
+        address: server.url.clone(),
+        selectors: parse_selectors(&["up", "up{job=\"a\"}"]).unwrap(),
+        from: "2025-05-01T00:00:00Z".to_string(),
+        to: "2025-05-01T01:00:00Z".to_string(),
+        use_chunks: false,
+        ..Default::default()
+    };
+    let dumped = cmd.dump().unwrap();
+    let lines = dumped
+        .iter()
+        .map(|(labels, timestamp, value)| RemoteReadCommand::dump_line(labels, *timestamp, value))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        vec![
+            "{__name__=\"up\", job=\"0\"} 9 1000",
+            "{__name__=\"up\", job=\"a\"} 1 1000",
+            "{__name__=\"up\", job=\"a\"} 2 2000",
+            "{__name__=\"up\", job=\"a\"} 3 3000",
+        ],
+        lines
+    );
+}
+
+fn tls_read_server() -> tls_support::TlsServer {
+    tls_support::TlsServer::start(Arc::new(|seen| {
+        let request = RecordedRequest {
+            path: seen.path.clone(),
+            headers: seen.headers.clone(),
+            body: seen.body.clone(),
+        };
+        let _ = decode_request(&request);
+        (
+            200,
+            "application/x-protobuf".to_string(),
+            sample_response(vec![TimeSeries {
+                labels: metric_labels("up", &[]),
+                samples: vec![sample(1000, 1.0)],
+                histograms: Vec::new(),
+            }]),
+        )
+    }))
+}
+
+fn tls_command(server: &tls_support::TlsServer) -> RemoteReadCommand {
+    RemoteReadCommand {
+        address: server.url.clone(),
+        selectors: parse_selectors(&["up"]).unwrap(),
+        from: "2025-05-01T00:00:00Z".to_string(),
+        to: "2025-05-01T01:00:00Z".to_string(),
+        use_chunks: false,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn test_remote_read_uses_private_ca_and_client_certificate() {
+    let server = tls_read_server();
+    let mut cmd = tls_command(&server);
+    cmd.tls_ca_path = tls_support::testdata("ca.crt").to_string_lossy().into_owned();
+    cmd.tls_cert_path = tls_support::testdata("client.crt").to_string_lossy().into_owned();
+    cmd.tls_key_path = tls_support::testdata("client.key").to_string_lossy().into_owned();
+    assert_eq!(1, cmd.dump().unwrap().len());
+    assert!(server.requests().iter().all(|request| request.client_cert));
+
+    let mut without_identity = tls_command(&server);
+    without_identity.tls_ca_path = cmd.tls_ca_path.clone();
+    assert!(without_identity.dump().is_err());
+    assert!(tls_command(&server).dump().is_err());
+
+    let mut half = tls_command(&server);
+    half.tls_cert_path = cmd.tls_cert_path.clone();
+    let err = half.dump().unwrap_err().to_string();
+    assert!(err.contains("exactly one of key or key_file"), "{err}");
+}
+
+#[test]
+fn test_remote_read_insecure_skip_verify_accepts_unknown_ca() {
+    let server = tls_read_server();
+    let mut cmd = tls_command(&server);
+    cmd.tls_insecure_skip_verify = true;
+    cmd.tls_cert_path = tls_support::testdata("client.crt").to_string_lossy().into_owned();
+    cmd.tls_key_path = tls_support::testdata("client.key").to_string_lossy().into_owned();
+    assert_eq!(1, cmd.dump().unwrap().len());
 }
