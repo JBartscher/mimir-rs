@@ -343,7 +343,7 @@ fn required_bucket(bucket: Option<&UndeleteBucket>) -> Result<&UndeleteBucket> {
 async fn restore_version(bucket: &UndeleteBucket, version: &Version) -> Result<()> {
     bucket
         .versions
-        .restore_version(&version.object_name, &version.info, version.size)
+        .restore_version(&version.object_name, &version.info)
         .await
         .map_err(|err| {
             anyhow!(
@@ -419,6 +419,7 @@ pub fn run(ctx: &Context, _env: &EnvVarNames) -> Result<()> {
     let versions = S3Versions::new(&S3VersionsConfig {
         bucket_name: s3.bucket_name,
         endpoint: s3.endpoint,
+        region: s3.region,
         secure: !s3.insecure,
         access_key_id: s3.access_key_id,
         secret_access_key: s3.secret_access_key,
@@ -432,7 +433,7 @@ async fn run_inner(
     cfg: UndeleteConfig,
     logger: crate::log::Logger,
 ) -> Result<()> {
-    let blocks = get_blocks(&bucket.bucket, &cfg)
+    let blocks = get_blocks(&bucket.versions, &cfg)
         .await
         .map_err(|err| anyhow!("failed to get blocks: {err}"))?;
     undelete_blocks(
@@ -447,7 +448,7 @@ async fn run_inner(
 }
 
 async fn get_blocks(
-    bucket: &BucketClient,
+    versions: &S3Versions,
     cfg: &UndeleteConfig,
 ) -> Result<BTreeMap<String, Vec<Ulid>>> {
     let filter = |tenant: &str| {
@@ -470,7 +471,7 @@ async fn get_blocks(
         };
     }
     match from.as_str() {
-        "listing" => get_blocks_from_listing(bucket, filter).await,
+        "listing" => get_blocks_from_listing(versions, filter).await,
         "" => Err(anyhow!("providing --blocks-from is required")),
         _ => Err(anyhow!(
             "unrecognized --blocks-from value: {}",
@@ -479,11 +480,13 @@ async fn get_blocks(
     }
 }
 
+/// Versioned listings, so tenants and blocks whose objects are all hidden behind delete markers
+/// are still found.
 async fn get_blocks_from_listing(
-    bucket: &BucketClient,
+    versions: &S3Versions,
     filter: impl Fn(&str) -> bool,
 ) -> Result<BTreeMap<String, Vec<Ulid>>> {
-    let tenants = list_tenants(bucket)
+    let tenants = list_tenants(versions)
         .await
         .map_err(|err| anyhow!("failed while listing tenants: {err}"))?;
     let mut result = BTreeMap::new();
@@ -491,7 +494,7 @@ async fn get_blocks_from_listing(
         if !filter(&tenant) {
             continue;
         }
-        let blocks = list_blocks_for_tenant(bucket, &tenant)
+        let blocks = list_blocks_for_tenant(versions, &tenant)
             .await
             .map_err(|err| anyhow!("failed while listing blocks for tenant {tenant}: {err}"))?;
         result.insert(tenant, blocks);
@@ -499,23 +502,28 @@ async fn get_blocks_from_listing(
     Ok(result)
 }
 
-async fn list_tenants(bucket: &BucketClient) -> Result<Vec<String>> {
-    let mut names = Vec::new();
-    for name in bucket.iter_dir("").await? {
-        names.push(name.trim_end_matches('/').to_string());
-    }
-    Ok(names)
+async fn list_tenants(versions: &S3Versions) -> Result<Vec<String>> {
+    let listing = versions.list_dir_versions("").await?;
+    Ok(listing
+        .objects
+        .into_iter()
+        .chain(listing.prefixes)
+        .map(|name| name.trim_end_matches('/').to_string())
+        .collect())
 }
 
-async fn list_blocks_for_tenant(bucket: &BucketClient, tenant: &str) -> Result<Vec<Ulid>> {
-    let names = bucket
-        .iter_dir(tenant)
+async fn list_blocks_for_tenant(versions: &S3Versions, tenant: &str) -> Result<Vec<Ulid>> {
+    let prefix = format!("{tenant}/");
+    let listing = versions
+        .list_dir_versions(tenant)
         .await
         .map_err(|err| anyhow!("failed while listing for block prefixes: {err}"))?;
     let mut blocks = Vec::new();
-    for name in names {
-        let base = name.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-        if let Ok(id) = Ulid::from_string(base) {
+    for name in listing.prefixes {
+        let name = name.strip_prefix(&prefix).ok_or_else(|| {
+            anyhow!("failed while listing for block prefixes: prefix result {name} does not start with {prefix}")
+        })?;
+        if let Ok(id) = Ulid::from_string(name.trim_end_matches('/')) {
             blocks.push(id);
         }
     }
@@ -735,6 +743,7 @@ mod tests {
             versions: S3Versions::new(&S3VersionsConfig {
                 bucket_name: "bkt".to_string(),
                 endpoint: mock.endpoint.clone(),
+                region: String::new(),
                 secure: false,
                 access_key_id: "AKIDEXAMPLE".to_string(),
                 secret_access_key: "secret".to_string(),
@@ -816,5 +825,71 @@ mod tests {
         mock.put(&format!("t/{BLOCK}/meta.json"), &meta_json(5), 10);
         assert!(!undelete(&mock, true, false).await.unwrap());
         assert!(mock.mutations().is_empty());
+    }
+
+    fn listing_config(include: &[&str], exclude: &[&str]) -> UndeleteConfig {
+        UndeleteConfig {
+            blocks_from: "listing".to_string(),
+            input_file: String::new(),
+            include_tenants: include.iter().map(|t| t.to_string()).collect(),
+            exclude_tenants: exclude.iter().map(|t| t.to_string()).collect(),
+            allow_version_delete: true,
+            dry_run: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn listing_discovers_a_tenant_and_block_that_only_exist_as_delete_marked_versions() {
+        let mock = MockS3::start("bkt", 2);
+        deleted_block(&mock, 5);
+        mock.put("t/not-a-block/file", b"x", 10);
+        assert!(mock.current(&format!("t/{BLOCK}/meta.json")).is_none());
+        let bucket = bucket(&mock);
+        let blocks = get_blocks(&bucket.versions, &listing_config(&[], &[])).await.unwrap();
+        assert_eq!(
+            BTreeMap::from([("t".to_string(), vec![Ulid::from_string(BLOCK).unwrap()])]),
+            blocks
+        );
+        // A non-versioned listing sees nothing of the deleted block.
+        assert!(bucket.bucket.iter_dir("").await.unwrap().is_empty());
+
+        undelete_blocks(&bucket, blocks, true, false, &crate::log::Logger::default()).await;
+        assert_eq!(Some(b"12345".to_vec()), mock.current(&format!("t/{BLOCK}/index")));
+        assert_eq!(Some(b"1234567".to_vec()), mock.current(&format!("t/{BLOCK}/chunks/000001")));
+        assert_eq!(Some(meta_json(5)), mock.current(&format!("t/{BLOCK}/meta.json")));
+    }
+
+    #[tokio::test]
+    async fn listing_restores_oversized_objects_with_multipart_copy() {
+        let mock = MockS3::start("bkt", 0);
+        deleted_block(&mock, 5);
+        let mut bucket = bucket(&mock);
+        bucket.versions = bucket.versions.with_max_single_copy_size(4);
+        let blocks = get_blocks(&bucket.versions, &listing_config(&[], &[])).await.unwrap();
+        undelete_blocks(&bucket, blocks, false, false, &crate::log::Logger::default()).await;
+        assert_eq!(Some(b"12345".to_vec()), mock.current(&format!("t/{BLOCK}/index")));
+        assert_eq!(Some(b"1234567".to_vec()), mock.current(&format!("t/{BLOCK}/chunks/000001")));
+        assert_eq!(Some(meta_json(5)), mock.current(&format!("t/{BLOCK}/meta.json")));
+        let log = mock.state.lock().unwrap().log.clone();
+        assert!(
+            log.iter().any(|line| line.contains("part=2 range=bytes=4-4")),
+            "5 byte objects are copied in 4 byte parts: {log:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn listing_applies_the_tenant_filters() {
+        let mock = MockS3::start("bkt", 0);
+        deleted_block(&mock, 5);
+        mock.put_delete_marker("other/01ARZ3NDEKTSV4RRFFQ69G5FAW/meta.json", 30);
+        let bucket = bucket(&mock);
+        let tenants = |include: &[&str], exclude: &[&str]| {
+            let config = listing_config(include, exclude);
+            let versions = &bucket.versions;
+            async move { get_blocks(versions, &config).await.unwrap().into_keys().collect::<Vec<_>>() }
+        };
+        assert_eq!(vec!["other", "t"], tenants(&[], &[]).await);
+        assert_eq!(vec!["t"], tenants(&["t"], &[]).await);
+        assert_eq!(vec!["other"], tenants(&[], &["t"]).await);
     }
 }

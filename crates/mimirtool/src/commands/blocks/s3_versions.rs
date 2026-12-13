@@ -8,22 +8,30 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
+use mimir_config::S3Config;
+use mimir_storage::bucket::s3::{S3Bucket, MAX_SINGLE_COPY_SIZE};
 use mimir_storage::bucket::s3utils::{self, EndpointUrl};
+use mimir_storage::bucket::BucketClient;
 
 use crate::client::sigv4::{process_env, resolve_base_credentials, sign_parts, Credentials, SigV4Config};
 
 use super::undelete::{Version, VersionInfo};
 
-/// Largest object a single `CopyObject` can restore (objtools `maxSingleCopySize`).
-const MAX_SINGLE_COPY_SIZE: i64 = 5 * 1024 * 1024 * 1024;
-
 #[derive(Clone, Debug, Default)]
 pub struct S3VersionsConfig {
     pub bucket_name: String,
     pub endpoint: String,
+    pub region: String,
     pub secure: bool,
     pub access_key_id: String,
     pub secret_access_key: String,
+}
+
+/// Result of a non-recursive versioned listing (`ListResult` without the attributes).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DirListing {
+    pub objects: Vec<String>,
+    pub prefixes: Vec<String>,
 }
 
 pub struct S3Versions {
@@ -32,6 +40,9 @@ pub struct S3Versions {
     bucket: String,
     region: String,
     credentials: Credentials,
+    /// Server-side copies (`RestoreVersion`), including the multipart `UploadPartCopy` path.
+    copier: BucketClient,
+    max_single_copy_size: u64,
 }
 
 impl std::fmt::Debug for S3Versions {
@@ -56,19 +67,46 @@ impl S3Versions {
             &process_env(),
         )
         .map_err(|err| anyhow!("failed to resolve S3 credentials: {err}"))?;
-        let region = s3utils::get_default_location(&endpoint.hostname, "");
+        let region = if cfg.region.is_empty() {
+            s3utils::get_default_location(&endpoint.hostname, "")
+        } else {
+            cfg.region.clone()
+        };
         let region = if region.is_empty() {
             "us-east-1".to_string()
         } else {
             region
         };
+        let copier = S3Bucket::new(
+            &S3Config {
+                endpoint: cfg.endpoint.clone(),
+                region: region.clone(),
+                bucket_name: cfg.bucket_name.clone(),
+                access_key_id: cfg.access_key_id.clone(),
+                secret_access_key: cfg.secret_access_key.clone(),
+                insecure: !cfg.secure,
+                ..Default::default()
+            },
+            "mimirtool",
+        )
+        .map_err(|err| anyhow!("failed to initialize S3 client: {err}"))?;
         Ok(Self {
             http: reqwest::Client::new(),
             endpoint,
             bucket: cfg.bucket_name.clone(),
             region,
             credentials,
+            copier: BucketClient::from_s3(copier),
+            max_single_copy_size: MAX_SINGLE_COPY_SIZE,
         })
+    }
+
+    /// Lowers the single-copy limit (and multipart part size) so tests can exercise the
+    /// `UploadPartCopy` path with small objects.
+    #[cfg(test)]
+    pub(crate) fn with_max_single_copy_size(mut self, max_single_copy_size: u64) -> Self {
+        self.max_single_copy_size = max_single_copy_size;
+        self
     }
 
     fn object_url(&self, name: &str, query: &[(&str, &str)]) -> Result<reqwest::Url> {
@@ -132,16 +170,42 @@ impl S3Versions {
 
     /// `List(Prefix, Recursive, Versioned)`: every version and delete marker under `prefix/`.
     pub async fn list_versions(&self, prefix: &str) -> Result<Vec<Version>> {
+        Ok(self.list_versions_page_loop(prefix, "").await?.0)
+    }
+
+    /// `List(Prefix, Versioned)` without `Recursive`: the object names and the common prefixes
+    /// directly under `prefix/`, from a `ListObjectVersions` that also sees delete-marked
+    /// objects.
+    pub async fn list_dir_versions(&self, prefix: &str) -> Result<DirListing> {
+        let (versions, prefixes) = self.list_versions_page_loop(prefix, "/").await?;
+        let mut objects: Vec<String> = Vec::new();
+        for version in versions {
+            if !objects.contains(&version.object_name) {
+                objects.push(version.object_name);
+            }
+        }
+        Ok(DirListing { objects, prefixes })
+    }
+
+    async fn list_versions_page_loop(
+        &self,
+        prefix: &str,
+        delimiter: &str,
+    ) -> Result<(Vec<Version>, Vec<String>)> {
         let prefix = if prefix.is_empty() || prefix.ends_with('/') {
             prefix.to_string()
         } else {
             format!("{prefix}/")
         };
         let mut versions = Vec::new();
+        let mut prefixes: Vec<String> = Vec::new();
         let mut key_marker = String::new();
         let mut version_marker = String::new();
         loop {
             let mut query = vec![("versions", ""), ("prefix", prefix.as_str())];
+            if !delimiter.is_empty() {
+                query.push(("delimiter", delimiter));
+            }
             if !key_marker.is_empty() {
                 query.push(("key-marker", key_marker.as_str()));
             }
@@ -156,6 +220,13 @@ impl S3Versions {
                     versions.push(parse_version(element, is_delete_marker)?);
                 }
             }
+            for element in xml_elements(&body, "CommonPrefixes") {
+                if let Some(common) = xml_text(element, "Prefix") {
+                    if !prefixes.contains(&common) {
+                        prefixes.push(common);
+                    }
+                }
+            }
             if xml_text(&body, "IsTruncated").as_deref() != Some("true") {
                 break;
             }
@@ -165,7 +236,7 @@ impl S3Versions {
                 return Err(anyhow!("truncated S3 version listing without a continuation marker"));
             }
         }
-        Ok(versions)
+        Ok((versions, prefixes))
     }
 
     /// `Get` with an optional version ID (empty means the current version).
@@ -180,34 +251,25 @@ impl S3Versions {
         Ok(self.checked(response).await?.bytes().await?)
     }
 
-    /// `RestoreVersion`: copies a non-current version over the current one.
-    pub async fn restore_version(&self, name: &str, info: &VersionInfo, size: i64) -> Result<()> {
+    /// `RestoreVersion`: server-side copies a non-current version over the current one; objects
+    /// above the single-copy limit (5 GiB) use a multipart `UploadPartCopy`.
+    pub async fn restore_version(&self, name: &str, info: &VersionInfo) -> Result<()> {
         if info.is_delete_marker {
             return Err(anyhow!("delete markers are not restorable"));
         }
         if info.is_current {
             return Err(anyhow!("a current version does not need to be restored"));
         }
-        if size > MAX_SINGLE_COPY_SIZE {
-            return Err(anyhow!(
-                "object {name} is {size} bytes, larger than the 5 GiB a single server-side copy can restore"
-            ));
-        }
-        let source = format!(
-            "/{}/{}?versionId={}",
-            self.bucket,
-            path_escape(name),
-            url::form_urlencoded::byte_serialize(info.version_id.as_bytes()).collect::<String>()
-        );
-        let url = self.object_url(name, &[])?;
-        let response = self
-            .send(reqwest::Method::PUT, url, &[("x-amz-copy-source", source)])
-            .await?;
-        let body = self.checked(response).await?.text().await?;
-        if body.contains("<Error>") {
-            return Err(anyhow!("S3 copy failed: {}", body.trim()));
-        }
-        Ok(())
+        self.copier
+            .server_side_copy_with_limit(
+                name,
+                &self.copier,
+                name,
+                &info.version_id,
+                self.max_single_copy_size,
+            )
+            .await
+            .map_err(|err| anyhow!("S3 copy failed: {err}"))
     }
 
     /// `Delete` of one specific version or delete marker.
@@ -312,6 +374,8 @@ pub(crate) mod mock {
         pub objects: BTreeMap<String, Vec<Entry>>,
         pub log: Vec<String>,
         pub page_size: usize,
+        pub fail_part: Option<u64>,
+        pub uploads: std::collections::HashMap<String, (String, BTreeMap<u64, Vec<u8>>)>,
         counter: u64,
     }
 
@@ -373,7 +437,7 @@ pub(crate) mod mock {
                 .unwrap()
                 .log
                 .iter()
-                .filter(|line| !line.starts_with("GET"))
+                .filter(|line| !line.starts_with("GET") && !line.starts_with("HEAD"))
                 .cloned()
                 .collect()
         }
@@ -420,6 +484,18 @@ pub(crate) mod mock {
             }
         };
         let head = String::from_utf8_lossy(&buffer[..end]).into_owned();
+        let content_length = head
+            .split("\r\n")
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        while buffer.len() < end + 4 + content_length {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => return,
+                Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+            }
+        }
         let mut lines = head.split("\r\n");
         let mut request_line = lines.next().unwrap_or_default().split_whitespace();
         let method = request_line.next().unwrap_or_default().to_string();
@@ -458,15 +534,37 @@ pub(crate) mod mock {
             return;
         };
         let mut state = state.lock().unwrap();
-        let line = format!("{method} {key} {}", param("versionId").unwrap_or_default());
+        let detail = match (method.as_str(), param("partNumber"), param("uploadId")) {
+            ("PUT", Some(part), _) => format!(
+                " part={part} range={}",
+                header("x-amz-copy-source-range").unwrap_or_default()
+            ),
+            ("POST", _, Some(_)) => " complete".to_string(),
+            ("POST", _, _) => " initiate".to_string(),
+            ("DELETE", _, Some(_)) => " abort".to_string(),
+            _ => String::new(),
+        };
+        let line = format!("{method} {key} {}{detail}", param("versionId").unwrap_or_default());
         state.log.push(line);
 
         if method == "GET" && query.iter().any(|(k, _)| k == "versions") {
             let prefix = param("prefix").unwrap_or_default();
+            let delimiter = param("delimiter").unwrap_or_default();
+            let mut common_prefixes: Vec<String> = Vec::new();
             let mut items: Vec<(String, String, bool, i64, usize, bool)> = Vec::new();
             for (name, entries) in &state.objects {
                 if !name.starts_with(&prefix) {
                     continue;
+                }
+                if !delimiter.is_empty() {
+                    let rest = &name[prefix.len()..];
+                    if let Some(index) = rest.find(&delimiter) {
+                        let common = format!("{prefix}{}", &rest[..index + delimiter.len()]);
+                        if !common_prefixes.contains(&common) {
+                            common_prefixes.push(common);
+                        }
+                        continue;
+                    }
                 }
                 for (index, entry) in entries.iter().enumerate().rev() {
                     items.push((
@@ -493,6 +591,11 @@ pub(crate) mod mock {
             items.truncate(page);
             let mut xml = String::from("<ListVersionsResult>");
             xml.push_str(&format!("<IsTruncated>{truncated}</IsTruncated>"));
+            if param("key-marker").is_none() {
+                for common in &common_prefixes {
+                    xml.push_str(&format!("<CommonPrefixes><Prefix>{common}</Prefix></CommonPrefixes>"));
+                }
+            }
             if truncated {
                 let last = items.last().unwrap();
                 xml.push_str(&format!(
@@ -519,6 +622,46 @@ pub(crate) mod mock {
         }
 
         match method.as_str() {
+            "HEAD" => {
+                let entries = state.objects.get(key);
+                let entry = entries.and_then(|entries| match param("versionId") {
+                    Some(id) => entries.iter().find(|e| e.version_id == id),
+                    None => entries.last(),
+                });
+                let head = match entry {
+                    Some(entry) if entry.delete_marker => "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                    Some(entry) => format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nLast-Modified: Mon, 02 Jan 2006 15:04:05 GMT\r\nETag: \"etag\"\r\nConnection: close\r\n\r\n",
+                        entry.body.len()
+                    ),
+                    None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                };
+                let _ = stream.write_all(head.as_bytes());
+            }
+            "POST" if param("uploads").is_some() => {
+                state.counter += 1;
+                let upload_id = format!("upload-{}", state.counter);
+                state.uploads.insert(upload_id.clone(), (key.to_string(), BTreeMap::new()));
+                let xml = format!("<InitiateMultipartUploadResult><Bucket>{bucket}</Bucket><Key>{key}</Key><UploadId>{upload_id}</UploadId></InitiateMultipartUploadResult>");
+                respond(&mut stream, "200 OK", "application/xml", xml.as_bytes());
+            }
+            "POST" => {
+                let Some((_, parts)) = param("uploadId").and_then(|id| state.uploads.remove(&id)) else {
+                    respond(&mut stream, "404 Not Found", "application/xml", b"<Error><Code>NoSuchUpload</Code></Error>");
+                    return;
+                };
+                state.counter += 1;
+                let version_id = format!("v{}", state.counter);
+                let modified = 1_000_000 + state.counter as i64;
+                state.objects.entry(key.to_string()).or_default().push(Entry {
+                    version_id,
+                    delete_marker: false,
+                    body: parts.into_values().flatten().collect(),
+                    modified,
+                });
+                let xml = format!("<CompleteMultipartUploadResult><Bucket>{bucket}</Bucket><Key>{key}</Key><ETag>&quot;done&quot;</ETag></CompleteMultipartUploadResult>");
+                respond(&mut stream, "200 OK", "application/xml", xml.as_bytes());
+            }
             "GET" => {
                 let entries = state.objects.get(key);
                 let entry = entries.and_then(|entries| match param("versionId") {
@@ -554,10 +697,29 @@ pub(crate) mod mock {
                     .and_then(|entries| entries.iter().find(|e| e.version_id == version))
                     .filter(|e| !e.delete_marker)
                     .map(|e| e.body.clone());
-                let Some(body) = body else {
+                let Some(mut body) = body else {
                     respond(&mut stream, "404 Not Found", "application/xml", b"<Error><Code>NoSuchVersion</Code></Error>");
                     return;
                 };
+                if let Some(part) = param("partNumber") {
+                    let part: u64 = part.parse().unwrap();
+                    if state.fail_part == Some(part) {
+                        respond(&mut stream, "403 Forbidden", "application/xml", b"<Error><Code>AccessDenied</Code><Message>denied</Message></Error>");
+                        return;
+                    }
+                    if let Some(range) = header("x-amz-copy-source-range") {
+                        let (start, end) = range.trim_start_matches("bytes=").split_once('-').unwrap();
+                        body = body[start.parse::<usize>().unwrap()..=end.parse::<usize>().unwrap()].to_vec();
+                    }
+                    let Some((_, parts)) = param("uploadId").and_then(|id| state.uploads.get_mut(&id)) else {
+                        respond(&mut stream, "404 Not Found", "application/xml", b"<Error><Code>NoSuchUpload</Code></Error>");
+                        return;
+                    };
+                    parts.insert(part, body);
+                    let xml = format!("<CopyPartResult><ETag>&quot;part-{part}&quot;</ETag></CopyPartResult>");
+                    respond(&mut stream, "200 OK", "application/xml", xml.as_bytes());
+                    return;
+                }
                 state.counter += 1;
                 let version_id = format!("v{}", state.counter);
                 let modified = 1_000_000 + state.counter as i64;
@@ -570,6 +732,11 @@ pub(crate) mod mock {
                 respond(&mut stream, "200 OK", "application/xml", b"<CopyObjectResult></CopyObjectResult>");
             }
             "DELETE" => {
+                if let Some(upload_id) = param("uploadId") {
+                    state.uploads.remove(&upload_id);
+                    respond(&mut stream, "204 No Content", "text/plain", b"");
+                    return;
+                }
                 match param("versionId") {
                     Some(id) => {
                         if let Some(entries) = state.objects.get_mut(key) {
@@ -604,11 +771,16 @@ mod tests {
         S3Versions::new(&S3VersionsConfig {
             bucket_name: "bkt".to_string(),
             endpoint: mock.endpoint.clone(),
+            region: String::new(),
             secure: false,
             access_key_id: "AKIDEXAMPLE".to_string(),
             secret_access_key: "secret".to_string(),
         })
         .unwrap()
+    }
+
+    fn log_of(mock: &MockS3) -> Vec<String> {
+        mock.state.lock().unwrap().log.clone()
     }
 
     #[tokio::test]
@@ -643,8 +815,8 @@ mod tests {
         let live = versions.iter().find(|v| !v.info.is_delete_marker).unwrap();
         let marker = versions.iter().find(|v| v.info.is_delete_marker).unwrap();
         assert_eq!(b"old".as_slice(), store.get("t/b/index", &live.info.version_id).await.unwrap().as_ref());
-        assert!(store.restore_version("t/b/index", &marker.info, 0).await.is_err());
-        store.restore_version("t/b/index", &live.info, live.size).await.unwrap();
+        assert!(store.restore_version("t/b/index", &marker.info).await.is_err());
+        store.restore_version("t/b/index", &live.info).await.unwrap();
         assert_eq!(Some(b"old".to_vec()), mock.current("t/b/index"));
     }
 
@@ -666,5 +838,88 @@ mod tests {
         let mut store = client(&mock);
         store.bucket = "other".to_string();
         assert!(store.list_versions("t").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn restores_within_the_single_copy_limit_with_one_copy_object() {
+        let mock = MockS3::start("bkt", 0);
+        mock.put("t/b/index", b"0123456789", 10);
+        mock.put_delete_marker("t/b/index", 30);
+        let store = client(&mock).with_max_single_copy_size(10);
+        let live = store.list_versions("t/b").await.unwrap().into_iter().find(|v| !v.info.is_delete_marker).unwrap();
+        store.restore_version("t/b/index", &live.info).await.unwrap();
+        assert_eq!(Some(b"0123456789".to_vec()), mock.current("t/b/index"));
+        assert_eq!(1, mock.mutations().len(), "{:?}", log_of(&mock));
+    }
+
+    #[tokio::test]
+    async fn restores_above_the_single_copy_limit_with_multipart_upload_part_copy() {
+        let mock = MockS3::start("bkt", 0);
+        let body: Vec<u8> = (0..25u8).collect();
+        mock.put("t/b/chunks/000001", &body, 10);
+        mock.put_delete_marker("t/b/chunks/000001", 30);
+        let store = client(&mock).with_max_single_copy_size(10);
+        let live = store.list_versions("t/b").await.unwrap().into_iter().find(|v| !v.info.is_delete_marker).unwrap();
+        store.restore_version("t/b/chunks/000001", &live.info).await.unwrap();
+        assert_eq!(Some(body), mock.current("t/b/chunks/000001"));
+        let version = &live.info.version_id;
+        let mutations: Vec<String> = mock.mutations();
+        assert_eq!(
+            vec![
+                "POST t/b/chunks/000001  initiate".to_string(),
+                format!("PUT t/b/chunks/000001  part=1 range=bytes=0-9"),
+                format!("PUT t/b/chunks/000001  part=2 range=bytes=10-19"),
+                format!("PUT t/b/chunks/000001  part=3 range=bytes=20-24"),
+                "POST t/b/chunks/000001  complete".to_string(),
+            ],
+            mutations,
+            "source version {version}"
+        );
+        assert!(
+            log_of(&mock).iter().any(|line| line.starts_with("HEAD t/b/chunks/000001 ") && line.contains(version.as_str())),
+            "the source version is stat-ed first: {:?}",
+            log_of(&mock)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_part_copy_aborts_the_multipart_upload_and_restores_nothing() {
+        let mock = MockS3::start("bkt", 0);
+        mock.put("t/b/chunks/000001", &[7u8; 25], 10);
+        mock.put_delete_marker("t/b/chunks/000001", 30);
+        mock.state.lock().unwrap().fail_part = Some(2);
+        let store = client(&mock).with_max_single_copy_size(10);
+        let live = store.list_versions("t/b").await.unwrap().into_iter().find(|v| !v.info.is_delete_marker).unwrap();
+        let err = store.restore_version("t/b/chunks/000001", &live.info).await.unwrap_err().to_string();
+        assert!(err.starts_with("S3 copy failed:") && err.contains("denied"), "{err}");
+        assert!(mock.current("t/b/chunks/000001").is_none());
+        assert_eq!(
+            Some("DELETE t/b/chunks/000001  abort"),
+            mock.mutations().last().map(String::as_str),
+            "{:?}",
+            mock.mutations()
+        );
+        assert!(mock.state.lock().unwrap().uploads.is_empty());
+    }
+
+    #[tokio::test]
+    async fn dir_listing_sees_prefixes_of_objects_that_only_exist_as_delete_markers() {
+        let mock = MockS3::start("bkt", 2);
+        mock.put("tenant-a/block-1/meta.json", b"{}", 10);
+        mock.put_delete_marker("tenant-a/block-1/meta.json", 30);
+        mock.put("tenant-a/block-2/index", b"x", 10);
+        mock.put_delete_marker("tenant-a/block-2/index", 30);
+        mock.put("tenant-b/bucket-index.json.gz", b"x", 10);
+        mock.put("loose-object", b"x", 10);
+        let store = client(&mock);
+        let root = store.list_dir_versions("").await.unwrap();
+        assert_eq!(vec!["loose-object".to_string()], root.objects);
+        assert_eq!(vec!["tenant-a/".to_string(), "tenant-b/".to_string()], root.prefixes);
+        let tenant = store.list_dir_versions("tenant-a").await.unwrap();
+        assert!(tenant.objects.is_empty());
+        assert_eq!(
+            vec!["tenant-a/block-1/".to_string(), "tenant-a/block-2/".to_string()],
+            tenant.prefixes
+        );
     }
 }
