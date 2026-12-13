@@ -945,62 +945,90 @@ fn rust_prom_result(q: &Q, series: &[GenSeries]) -> XResult {
     out
 }
 
-fn go_results(engine: &str, series: &[GenSeries], queries: &[Q]) -> Vec<Option<XResult>> {
-    let mut out = Vec::new();
-    for chunk in queries.chunks(40) {
-        let req = json!({
+/// Evaluates `queries` on the Go oracle. An oracle that cannot be invoked, or whose reply cannot
+/// be decoded or does not cover every query, fails the test: a missing Go result must never turn
+/// into a skipped comparison.
+fn go_results(engine: &str, series: &[GenSeries], queries: &[Q]) -> Vec<XResult> {
+    let request = |chunk: &[Q]| {
+        json!({
             "engine": engine,
             "series": series.iter().map(GenSeries::oracle_json).collect::<Vec<_>>(),
             "queries": chunk.iter().map(Q::oracle_json).collect::<Vec<_>>(),
-        });
-        match invoke_oracle::<_, XResponse>("prom-query-exact", &req) {
-            Ok(resp) => out.extend(resp.results.into_iter().map(Some)),
-            Err(_) => {
+        })
+    };
+    let mut out = Vec::with_capacity(queries.len());
+    for chunk in queries.chunks(40) {
+        let resp: XResponse = match invoke_oracle("prom-query-exact", &request(chunk)) {
+            Ok(resp) => resp,
+            Err(batch_err) => {
+                // Find the query that breaks the oracle before failing.
                 for q in chunk {
-                    let req = json!({
-                        "engine": engine,
-                        "series": series.iter().map(GenSeries::oracle_json).collect::<Vec<_>>(),
-                        "queries": [q.oracle_json()],
-                    });
-                    match invoke_oracle::<_, XResponse>("prom-query-exact", &req) {
-                        Ok(mut resp) => out.push(resp.results.pop()),
-                        Err(e) => {
-                            eprintln!("ORACLE CRASH ({engine}) on {:?}: {e:#}", q.expr);
-                            out.push(None)
-                        }
+                    if let Err(e) = invoke_oracle::<_, XResponse>("prom-query-exact", &request(std::slice::from_ref(q))) {
+                        panic!("go oracle ({engine}) failed on {:?}: {e:#}", q.expr);
                     }
                 }
+                panic!("go oracle ({engine}) failed on a batch of {} queries: {batch_err:#}", chunk.len());
             }
-        }
+        };
+        assert_eq!(
+            chunk.len(),
+            resp.results.len(),
+            "go oracle ({engine}) answered {} of {} queries",
+            resp.results.len(),
+            chunk.len()
+        );
+        out.extend(resp.results);
     }
     out
 }
 
 #[derive(Default)]
 struct Tally {
+    /// Queries whose Go and Rust results were compared.
     cases: usize,
     go_engines_agree: usize,
     go_both_error: usize,
-    oracle_skipped: usize,
+    /// Compared queries on which Go's own result changes between runs (Go assembles range
+    /// function results from a map, so aggregations over order-sensitive values are unstable).
+    go_nondeterministic: usize,
     failures: Vec<String>,
+}
+
+const GO_STABILITY_RUNS: usize = 24;
+
+/// `oracle_bin_ready` only checks that the binary was built; this checks that its
+/// `prom-query-exact` command answers, so an incompatible oracle cannot go unnoticed.
+fn oracle_answers_prom_query_exact() {
+    let probe = Q { expr: "vector(1)".into(), start_ms: 0, end_ms: 0, step_ms: 60_000, instant: true, delayed: false };
+    for engine in ["prometheus", "mimir"] {
+        let results = go_results(engine, &[], std::slice::from_ref(&probe));
+        assert_eq!(1, results.len(), "{engine}");
+        assert_eq!("vector", results[0].kind, "{engine}: unexpected probe answer {:?}", results[0].kind);
+    }
+}
+
+/// Whether Go gives different results for `q` across repeated runs; `known` is a run already made.
+fn go_is_nondeterministic(engine: &str, series: &[GenSeries], q: &Q, known: &XResult, keep: bool) -> bool {
+    let first = canonicalise(known.clone(), keep);
+    (0..GO_STABILITY_RUNS).any(|_| {
+        let again = go_results(engine, series, std::slice::from_ref(q)).remove(0);
+        canonicalise(again, keep) != first
+    })
 }
 
 fn run_differential(label: &str, series: &[GenSeries], queries: &[Q], tally: &mut Tally) {
     let go_prom = go_results("prometheus", series, queries);
     let go_mimir = go_results("mimir", series, queries);
+    let unsorted_series = series;
     // TSDB-backed queriers hand series out sorted by label set; both Go queryables do the same.
     let mut sorted = series.to_vec();
     sorted.sort_by_cached_key(GenSeries::rust_labels);
     let series = &sorted[..];
     for (i, q) in queries.iter().enumerate() {
-        let (Some(gp), Some(gm)) = (go_prom[i].clone(), go_mimir[i].clone()) else {
-            tally.oracle_skipped += 1;
-            continue;
-        };
         tally.cases += 1;
         let keep = q.keeps_order();
-        let gp = canonicalise(gp, keep);
-        let gm = canonicalise(gm, keep);
+        let gp = canonicalise(go_prom[i].clone(), keep);
+        let gm = canonicalise(go_mimir[i].clone(), keep);
         let rp = canonicalise(rust_prom_result(q, series), keep);
         let rm = canonicalise(rust_mimir_result(q, series), keep);
         if gp == gm {
@@ -1013,11 +1041,23 @@ fn run_differential(label: &str, series: &[GenSeries], queries: &[Q], tally: &mu
             "{label} {:?} instant={} start={} end={} step={} delayed={}",
             q.expr, q.instant, q.start_ms, q.end_ms, q.step_ms, q.delayed
         );
+        let mut unstable = false;
         if rp != gp {
-            tally.failures.push(format!("PROM-ENGINE DIVERGENCE {desc}\n{}", describe_diff(&rp, &gp)));
+            if go_is_nondeterministic("prometheus", unsorted_series, q, &go_prom[i], keep) {
+                unstable = true;
+            } else {
+                tally.failures.push(format!("PROM-ENGINE DIVERGENCE {desc}\n{}", describe_diff(&rp, &gp)));
+            }
         }
         if rm != gm {
-            tally.failures.push(format!("MQE DIVERGENCE {desc}\n{}", describe_diff(&rm, &gm)));
+            if go_is_nondeterministic("mimir", unsorted_series, q, &go_mimir[i], keep) {
+                unstable = true;
+            } else {
+                tally.failures.push(format!("MQE DIVERGENCE {desc}\n{}", describe_diff(&rm, &gm)));
+            }
+        }
+        if unstable {
+            tally.go_nondeterministic += 1;
         }
     }
 }
@@ -1404,6 +1444,7 @@ fn gen_queries(rng: &mut Rng, count: usize) -> Vec<Q> {
 
 fn run_fuzz(name: &str, seed: u64, datasets: usize, per_dataset: usize) {
     oracle_bin_ready();
+    oracle_answers_prom_query_exact();
     let mut rng = Rng::new(seed);
     let mut tally = Tally::default();
     for d in 0..datasets {
@@ -1413,8 +1454,19 @@ fn run_fuzz(name: &str, seed: u64, datasets: usize, per_dataset: usize) {
     }
     TOTAL_PROMQL_CASES.fetch_add(tally.cases, Ordering::SeqCst);
     eprintln!(
-        "{name}: cases={} go-engines-agree={} (both-error={}) oracle-skipped={} failures={}",
-        tally.cases, tally.go_engines_agree, tally.go_both_error, tally.oracle_skipped, tally.failures.len()
+        "{name}: cases={} go-engines-agree={} (both-error={}) go-nondeterministic={} failures={}",
+        tally.cases, tally.go_engines_agree, tally.go_both_error, tally.go_nondeterministic, tally.failures.len()
+    );
+    assert_eq!(
+        datasets * per_dataset,
+        tally.cases,
+        "{name}: every generated query must be compared against Go"
+    );
+    assert!(tally.cases > 0, "{name}: no query was compared");
+    assert!(
+        tally.go_nondeterministic * 10 <= tally.cases,
+        "{name}: too many cases ({}) where Go itself is unstable",
+        tally.go_nondeterministic
     );
     if !tally.failures.is_empty() {
         let shown: Vec<_> = tally.failures.iter().take(60).cloned().collect();
@@ -1493,7 +1545,9 @@ fn math_series(rng: &mut Rng, name: &str, n: usize) -> GenSeries {
 #[test]
 fn fuzz_promql_math_functions_bit_exact() {
     oracle_bin_ready();
+    oracle_answers_prom_query_exact();
     let mut tally = Tally::default();
+    let mut expected_cases = 0usize;
     for round in 0..3u64 {
         let mut rng = Rng::new(0x3A7C_u64 ^ round.wrapping_mul(0x1234_5678_9ABC));
         let n = 400usize;
@@ -1518,6 +1572,7 @@ fn fuzz_promql_math_functions_bit_exact() {
         queries.push("m ^ 2".into());
         queries.push("2 ^ m".into());
         queries.push("m ^ -1.5".into());
+        expected_cases += queries.len();
         for q in queries {
             let q = Q { expr: q, start_ms: 0, end_ms: end, step_ms: 1000, instant: false, delayed: false };
             run_differential(&format!("math[r{round}]"), &series, &[q], &mut tally);
@@ -1525,6 +1580,8 @@ fn fuzz_promql_math_functions_bit_exact() {
     }
     TOTAL_PROMQL_CASES.fetch_add(tally.cases, Ordering::SeqCst);
     eprintln!("math: cases={} failures={}", tally.cases, tally.failures.len());
+    assert!(expected_cases > 0);
+    assert_eq!(expected_cases, tally.cases, "math: every query must be compared against Go");
     if !tally.failures.is_empty() {
         let shown: Vec<_> = tally.failures.iter().take(40).cloned().collect();
         panic!("{} divergence(s) in math:\n{}", tally.failures.len(), shown.join("\n"));
