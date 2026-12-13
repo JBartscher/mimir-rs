@@ -1,8 +1,4 @@
-#![allow(
-    clippy::await_holding_lock,
-    clippy::needless_range_loop,
-    clippy::unnecessary_cast
-)]
+#![allow(clippy::needless_range_loop, clippy::unnecessary_cast)]
 
 //! Ports of scheduler/scheduler_test.go (service, startup, and assignment tests).
 
@@ -18,6 +14,14 @@ use mimir_blockbuilder::schedulerpb::{JobKey, JobSpec, OffsetRange};
 use mimir_common::services::{
     start_and_await_running, stop_and_await_terminated, Service, ServiceContext,
 };
+
+fn group_of(s: &BlockBuilderScheduler) -> String {
+    s.cfg.read().unwrap().consumer_group.clone()
+}
+
+fn topic_of(s: &BlockBuilderScheduler) -> String {
+    s.cfg.read().unwrap().kafka.topic.clone()
+}
 
 async fn start(sched: &BlockBuilderScheduler) {
     start_and_await_running(ServiceContext::background(), sched)
@@ -58,7 +62,7 @@ fn test_service() {
                 let before = updates.load(std::sync::atomic::Ordering::SeqCst);
                 wait_until(|| updates.load(std::sync::atomic::Ordering::SeqCst) > before).await;
                 produce_async(
-                    sched.admin_clients.lock().first().unwrap(),
+                    &sched.admin_client(0).unwrap(),
                     "ingest",
                     i,
                     chrono::Utc::now().timestamp_millis(),
@@ -70,13 +74,11 @@ fn test_service() {
         wait_until(|| job_count(&sched) > 0).await;
         let (key, spec) = sched.assign_job("w0").unwrap();
         sched.update_job(key, "w0", true, spec.clone()).unwrap();
-        eprintln!("before flush");
         sched.flush_offsets_to_kafka().await.unwrap();
-        eprintln!("after flush");
         let committed = fetch_committed(
-            sched.admin_clients.lock().first().unwrap(),
-            &sched.cfg.read().unwrap().consumer_group,
-            &sched.cfg.read().unwrap().kafka.topic,
+            &sched.admin_client(0).unwrap(),
+            &group_of(&sched),
+            &topic_of(&sched),
         )
         .await
         .unwrap();
@@ -641,14 +643,9 @@ fn test_startup_multi_cluster_partially_flushed_commit() {
             .unwrap();
         sched_a.flush_offsets_to_kafka().await.unwrap();
         // Simulate a cluster whose commit failed: restore the old commit on cluster 1.
-        let client = sched_a.admin_clients.lock()[1].clone();
+        let client = sched_a.admin_client(1).unwrap();
         client
-            .commit_offset(
-                &sched_a.cfg.read().unwrap().consumer_group,
-                "ingest",
-                0,
-                100,
-            )
+            .commit_offset(&group_of(&sched_a), "ingest", 0, 100)
             .await
             .unwrap();
 
@@ -730,7 +727,7 @@ fn test_complete_observation_mode_resumes_from_imported_plan() {
 
     let record_time = chrono::Utc::now() - chrono::Duration::hours(2);
     mimir_common::block_on_for_tests(async {
-        for (cluster, client) in sched.admin_clients.lock().iter().enumerate() {
+        for (cluster, client) in sched.admin_clients_snapshot().iter().enumerate() {
             for _ in 0..[10, 8, 6][cluster] {
                 produce_async(
                     client,
@@ -1222,7 +1219,7 @@ fn test_observations() {
             .init_single_cluster_consumption_offsets(
                 &ServiceContext::background(),
                 0,
-                sched.admin_clients.lock().first().unwrap(),
+                &sched.admin_client(0).unwrap(),
                 "ingest",
                 chrono::Utc::now(),
             )
