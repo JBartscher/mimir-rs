@@ -5,9 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+mimir-cache = { path = "../mimir-cache" }
 mimir-cmd = { path = "../mimir-cmd" }
 mimir-common = { path = "../mimir-common" }
 mimir-config = { path = "../mimir-config" }
+mimir-promql = { path = "../mimir-promql" }
 mimir-ingester = { path = "../mimir-ingester" }
 mimir-proto = { path = "../mimir-proto" }
 mimir-ring = { path = "../mimir-ring" }
@@ -22,6 +24,8 @@ futures = { workspace = true }
 kafka-protocol = { workspace = true }
 parking_lot = { workspace = true }
 prometheus = { workspace = true }
+prost = { workspace = true }
+prost-types = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -34,9 +38,17 @@ ulid = { workspace = true }
 zstd = { workspace = true }
 
 [dev-dependencies]
+mimir-alertmanager = { path = "../mimir-alertmanager" }
+mimir-compactor = { path = "../mimir-compactor" }
+mimir-storegateway = { path = "../mimir-storegateway" }
+libc = { workspace = true }
 mimir-blockbuilder = { path = "../mimir-blockbuilder" }
+mimir-frontend = { path = "../mimir-frontend" }
 mimir-metaconvert = { path = "../mimir-metaconvert" }
+http = "1"
+url = "2"
 mimir-query-tee = { path = "../mimir-query-tee" }
+mimir-streamingpromql = { path = "../mimir-streamingpromql" }
 async-trait = { workspace = true }
 chrono = { workspace = true }
 prost = { workspace = true }

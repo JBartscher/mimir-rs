@@ -44,7 +44,7 @@ impl MergerError {
 pub type Result<T> = std::result::Result<T, MergerError>;
 
 /// Merger represents logic for merging response bodies.
-pub trait Merger {
+pub trait Merger: Send + Sync {
     fn merge_responses(&self, responses: &[Vec<u8>]) -> Result<Vec<u8>>;
 }
 
@@ -708,6 +708,11 @@ pub fn merge_v2_silences(input: &[GettableSilence]) -> Result<GettableSilences> 
 
 /// Ports prometheus/alertmanager/api/v2.SortSilences.
 pub fn sort_silences(silences: &mut [GettableSilence]) -> Result<()> {
+    // Go `sort.Slice` only reads the fields in its less function, which never
+    // runs for fewer than two silences.
+    if silences.len() < 2 {
+        return Ok(());
+    }
     for silence in silences.iter() {
         let status = silence
             .status

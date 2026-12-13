@@ -211,17 +211,12 @@ fn parse_cli_value_for_yaml(kind: FieldKind, raw: &str) -> Value {
         }
         FieldKind::String => Value::String(raw.to_string()),
         FieldKind::Bytes => bytes_yaml_value(raw),
-        FieldKind::StringList => {
-            if raw.is_empty() {
-                Value::Sequence(Vec::new())
-            } else {
-                Value::Sequence(
-                    raw.split(',')
-                        .map(|s| Value::String(s.to_string()))
-                        .collect(),
-                )
-            }
-        }
+        FieldKind::StringList => Value::Sequence(
+            crate::schema::split_string_list_flag(raw)
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
         FieldKind::Other | FieldKind::Secret | FieldKind::SecretOmitEmpty => {
             Value::String(raw.to_string())
         }

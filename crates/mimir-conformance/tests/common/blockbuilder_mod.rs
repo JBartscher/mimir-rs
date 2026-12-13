@@ -298,10 +298,9 @@ pub fn scanner_with(
         end_time,
         job_size,
         max_scan_age,
-        prometheus::Histogram::with_opts(prometheus::HistogramOpts::new(
-            "test_probe_delta_seconds",
-            "test",
-        ))
+        mimir_common::native_histogram::SingleHistogram::new(
+            mimir_common::native_histogram::HistogramOpts::new("test_probe_delta_seconds", "test"),
+        )
         .unwrap(),
     )
 }

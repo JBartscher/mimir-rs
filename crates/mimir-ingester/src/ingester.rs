@@ -885,6 +885,17 @@ impl Ingester {
         if let Some(ref lc) = self.lifecycler {
             lc.check_ready().await?;
         }
+        if let Some(ref ring) = self.instance_ring {
+            let state = ring
+                .get_instance_state(&self.cfg.ring.instance_id)
+                .map_err(|err| err.to_string())?;
+            if state != InstanceState::Active {
+                return Err(format!(
+                    "instance not in ACTIVE state in the ring, current state: {}",
+                    state.as_str_name()
+                ));
+            }
+        }
         Ok(())
     }
 

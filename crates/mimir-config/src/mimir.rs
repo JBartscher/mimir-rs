@@ -116,7 +116,7 @@ impl InstrumentRefLeaksConfig {
         if self.percentage < 0.0 || self.percentage > 100.0 || self.percentage.is_nan() {
             return Err(ConfigError::Validation(format!(
                 "percentage must be in [0-100], got: {}",
-                self.percentage
+                mimir_common::logging::go_format_float_v(self.percentage)
             )));
         }
         if self.before_reuse_period.as_nanos() < 0 {
@@ -759,6 +759,11 @@ impl MimirConfig {
             || self.is_module_explicitly_targeted("query-frontend")
     }
 
+    pub fn is_query_scheduler_enabled(&self) -> bool {
+        self.is_module_explicitly_targeted("all")
+            || self.is_module_explicitly_targeted("query-scheduler")
+    }
+
     pub fn is_querier_enabled(&self) -> bool {
         self.is_module_explicitly_targeted("all") || self.is_module_explicitly_targeted("querier")
     }
@@ -955,7 +960,7 @@ impl MimirConfig {
             && query_store_after.0 >= limits.query_ingesters_within.0
         {
             return Err(ConfigError::Validation(
-                "invalid limits config for querier: the -validation.query-ingesters-within setting must be greater than -querier.query-store-after otherwise queries might return partial results".to_string(),
+                "invalid limits config for querier: the -querier.query-ingesters-within setting must be greater than -querier.query-store-after otherwise queries might return partial results".to_string(),
             ));
         }
         Ok(())
@@ -976,6 +981,8 @@ impl MimirConfig {
         self.validate_filesystem_paths()?;
         self.validate_extra_bucket_storage("ruler_storage", "ruler-storage", true)
             .map_err(wrap_validation("invalid rulestore config"))?;
+        self.validate_ruler_section(&self.limits)
+            .map_err(wrap_validation("invalid ruler config"))?;
         self.ingest_storage
             .validate()
             .map_err(wrap_validation("invalid ingest storage config"))?;
@@ -1057,9 +1064,9 @@ impl MimirConfig {
                 self.is_ingester_enabled(),
             )
             .map_err(wrap_validation("invalid TSDB config"))?;
-        self.validate_distributor_reactive_limiter()
+        self.validate_distributor_section(&self.limits)
             .map_err(wrap_validation("invalid distributor config"))?;
-        self.validate_querier_config()
+        self.validate_querier_section()
             .map_err(wrap_validation("invalid querier config"))?;
         if self.is_ingester_enabled() {
             self.blocks_storage
@@ -1089,12 +1096,35 @@ impl MimirConfig {
             }
         }
 
+        self.validate_frontend_worker_section()
+            .map_err(wrap_validation("invalid frontend_worker config"))?;
+        self.validate_frontend_section()
+            .map_err(wrap_validation("invalid query-frontend config"))?;
+        self.validate_store_gateway_section(&self.limits)
+            .map_err(wrap_validation("invalid store-gateway config"))?;
+        self.validate_compactor_section()
+            .map_err(wrap_validation("invalid compactor config"))?;
+        self.validate_compactor_scheduler_section()
+            .map_err(wrap_validation("invalid compactor-scheduler config"))?;
+        self.validate_extra_bucket_storage("alertmanager_storage", "alertmanager-storage", false)
+            .map_err(wrap_validation("invalid alertmanager storage config"))?;
+        self.validate_query_scheduler_section()
+            .map_err(wrap_validation("invalid query-scheduler config"))?;
+
         self.usage_stats
             .validate()
             .map_err(wrap_validation("invalid usage stats config"))?;
+        if self.is_distributor_enabled() {
+            self.validate_usage_tracker_client_section()
+                .map_err(wrap_validation("invalid usage-tracker config"))?;
+        }
+        if self.is_module_explicitly_targeted("usage-tracker") {
+            self.validate_usage_tracker_section()
+                .map_err(wrap_validation("invalid usage-tracker config"))?;
+        }
 
-        self.validate_extra_bucket_storage("alertmanager_storage", "alertmanager-storage", false)
-            .map_err(wrap_validation("invalid alertmanager storage config"))?;
+        self.validate_overrides_exporter_ring_section()
+            .map_err(wrap_validation("invalid overrides-exporter config"))?;
         self.validate_overrides_exporter_config()
             .map_err(wrap_validation("invalid overrides-exporter config"))?;
         self.instrument_ref_leaks
@@ -1147,6 +1177,10 @@ impl MimirConfig {
                     "vault integration (-vault.enabled) is not supported by mimir-rs".to_string(),
                 ));
             }
+        }
+        if self.is_module_explicitly_targeted("alertmanager") {
+            self.validate_alertmanager_section()
+                .map_err(wrap_validation("invalid alertmanager config"))?;
         }
 
         Ok(())
@@ -1298,38 +1332,6 @@ impl MimirConfig {
                 }
                 mc.validate()?;
             }
-        }
-        Ok(())
-    }
-
-    fn validate_distributor_reactive_limiter(&self) -> Result<(), ConfigError> {
-        let min_limit_factor = if let Some(v) =
-            self.extra_cli_flag_value("distributor.reactive-limiter.min-limit-factor")
-        {
-            v.parse::<f64>().map_err(|e| ConfigError::Validation(e.to_string()))?
-        } else {
-            self.extra_sections
-                .get("distributor")
-                .and_then(|d| d.get("reactive_limiter"))
-                .and_then(|rl| rl.get("min_limit_factor"))
-                .and_then(Value::as_f64)
-                .unwrap_or(1.2)
-        };
-        if min_limit_factor < 1.0 {
-            return Err(ConfigError::Validation(
-                "min_limit_factor must be >= 1".to_string(),
-            ));
-        }
-        Ok(())
-    }
-
-    fn validate_querier_config(&self) -> Result<(), ConfigError> {
-        let query_engine =
-            self.extra_storage_str(&["querier"], &["query_engine"], "querier.query-engine", "mimir");
-        if query_engine != "prometheus" && query_engine != "mimir" {
-            return Err(ConfigError::Validation(format!(
-                "unknown PromQL engine '{query_engine}'"
-            )));
         }
         Ok(())
     }

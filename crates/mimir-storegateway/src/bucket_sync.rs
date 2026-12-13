@@ -1,0 +1,236 @@
+//! Block synchronization against the bucket index. Ported from
+//! bucket.go (syncBlocks/addBlock) and bucket_stores.go (per-tenant wiring).
+
+use std::sync::Arc;
+
+use ulid::Ulid;
+
+use mimir_storage::indexheader::ReaderPool;
+use mimir_storage::{BlockMeta, BucketClient};
+
+use crate::bucket::{block_on_bucket, BucketBlock, BucketBlockStats, BucketStore};
+use crate::partitioner;
+
+fn collect_block_file_stats(dir: &str) -> Result<BucketBlockStats, String> {
+    let mut files = Vec::new();
+    for header in mimir_storage::indexheader::index_headers_on_disk(dir)
+        .map_err(|e| format!("list index-headers in {dir}: {e}"))?
+    {
+        let name = header
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        files.push((name, header.info.len() as i64));
+    }
+    let sparse = std::path::Path::new(dir)
+        .join(mimir_storage::indexheader::SPARSE_INDEX_HEADER_FILENAME);
+    if let Ok(info) = std::fs::metadata(&sparse) {
+        files.push((
+            mimir_storage::indexheader::SPARSE_INDEX_HEADER_FILENAME.to_string(),
+            info.len() as i64,
+        ));
+    }
+    if files.is_empty() {
+        return Err(format!("no index-header present in {dir}"));
+    }
+    Ok(BucketBlockStats { files })
+}
+
+fn chunk_objects(meta: &BlockMeta, bucket: &BucketClient) -> Result<Vec<String>, String> {
+    if !meta.thanos.segment_files.is_empty() {
+        return Ok(meta
+            .thanos
+            .segment_files
+            .iter()
+            .map(|s| format!("{}/chunks/{s}", meta.ulid))
+            .collect());
+    }
+    let prefix = format!("{}/chunks", meta.ulid);
+    let bucket = bucket.clone();
+    block_on_bucket(async move { bucket.list_all(&prefix).await })
+}
+
+impl BucketStore {
+    /// Go addBlock: on failure the block's local directory is removed (and its on-disk
+    /// index-header removal recorded) so a broken load leaves nothing behind.
+    fn load_block(
+        &self,
+        meta: &BlockMeta,
+        bucket: &BucketClient,
+        reader_pool: &Arc<ReaderPool>,
+    ) -> Result<(), String> {
+        let result = self.load_block_inner(meta, bucket, reader_pool);
+        if result.is_err() {
+            let dir = format!("{}/{}", self.dir.trim_end_matches('/'), meta.ulid);
+            reader_pool.record_on_disk_index_header_removal(&dir);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        result
+    }
+
+    fn load_block_inner(
+        &self,
+        meta: &BlockMeta,
+        bucket: &BucketClient,
+        reader_pool: &Arc<ReaderPool>,
+    ) -> Result<(), String> {
+        let block_dir = format!("{}/{}", self.dir.trim_end_matches('/'), meta.ulid);
+        std::fs::create_dir_all(&block_dir).map_err(|e| e.to_string())?;
+        let index_header_cfg = self.index_header_cfg.clone();
+        let block_id = meta.ulid;
+        let sample_factor = self.posting_offsets_in_mem_sampling.max(1);
+        let reader_pool = Arc::clone(reader_pool);
+        let bkt = Arc::new(bucket.clone());
+        let dir = std::path::PathBuf::from(&self.dir);
+        let reader = block_on_bucket(async move {
+            reader_pool
+                .new_block_reader(index_header_cfg, block_id, bkt, dir, sample_factor)
+                .await
+        })
+        .map_err(|e| format!("create index header reader: {e}"))?
+        .into_reader();
+
+        let chunk_objects = chunk_objects(meta, bucket).map_err(|e| format!("list chunk files: {e}"))?;
+        let mut block = BucketBlock::new(
+            self.user_id.clone(),
+            meta.clone(),
+            self.bkt.clone(),
+            format!("{}/{}", self.dir.trim_end_matches('/'), meta.ulid),
+            Arc::clone(&self.index_cache),
+            reader,
+            partitioner::new_gap_based_partitioners(
+                self.partition_gaps.0,
+                self.partition_gaps.1,
+                self.partition_gaps.2,
+                None,
+            ),
+        );
+        if let Some(shared) = &self.shared_partitioners {
+            block.partitioners = Arc::clone(shared);
+        }
+        block.chunk_objects = chunk_objects;
+        block.block_stats = collect_block_file_stats(&block.dir).unwrap_or_default();
+        self.block_set.add(Arc::new(block))
+    }
+
+    fn remove_block_and_close(&self, id: Ulid) -> Result<(), String> {
+        let Some(block) = self.block_set.remove(id) else {
+            return Ok(());
+        };
+        self.metrics.block_drops.inc();
+        block.close();
+        let reader = Arc::clone(&block.index_header_reader);
+        let _ = block_on_bucket(async move { reader.close().await });
+        if let Some(pool) = &self.index_reader_pool {
+            pool.record_on_disk_index_header_removal(&block.dir);
+        }
+        std::fs::remove_dir_all(&block.dir).map_err(|e| e.to_string())
+    }
+
+    pub fn sync_blocks(&self) -> Result<(), String> {
+        self.sync_blocks_once()?;
+        self.start_snapshotter();
+        Ok(())
+    }
+
+    fn sync_blocks_once(&self) -> Result<(), String> {
+        let Some(fetcher) = &self.metadata_fetcher else {
+            return Ok(());
+        };
+        let fetcher = Arc::clone(fetcher);
+        let (metas, _) = block_on_bucket(async move { fetcher.fetch().await })?;
+        if metas.is_empty() {
+            for id in self.block_set.open_blocks_ulids() {
+                let _ = self.remove_block_and_close(id);
+            }
+            return Ok(());
+        }
+        if !self.dir.is_empty() {
+            std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        }
+        self.sync_metas(&metas)
+    }
+
+    fn sync_metas(&self, metas: &std::collections::HashMap<Ulid, BlockMeta>) -> Result<(), String> {
+        let (Some(bucket), Some(reader_pool)) =
+            (self.bucket_client.as_ref(), self.index_reader_pool.as_ref())
+        else {
+            return Ok(());
+        };
+
+        for meta in metas.values() {
+            if self.block_set.contains(meta.ulid) {
+                continue;
+            }
+            self.metrics.block_loads.inc();
+            if let Err(err) = self.load_block(meta, bucket, reader_pool) {
+                self.metrics.block_load_failures.inc();
+                tracing::warn!(block = %meta.ulid, %err, "loading block failed");
+            }
+        }
+
+        for id in self.block_set.open_blocks_ulids() {
+            if metas.contains_key(&id) {
+                continue;
+            }
+            if let Err(err) = self.remove_block_and_close(id) {
+                self.metrics.block_drop_failures.inc();
+                tracing::warn!(block = %id, %err, "drop of outdated block failed");
+            }
+        }
+        Ok(())
+    }
+
+    /// Go BucketStore.InitialSync: read the pre-restart lazy-loaded snapshot, sync, eagerly
+    /// load the index-headers that were loaded before the restart, then delete local block
+    /// directories no longer owned.
+    pub fn initial_sync(&self) -> Result<(), String> {
+        let previously_loaded = if self.dir.is_empty() {
+            Default::default()
+        } else {
+            mimir_storage::indexheader::restore_loaded_blocks(&self.dir).unwrap_or_else(|err| {
+                tracing::warn!(dir = %self.dir, %err, "loading the list of index-headers from snapshot file failed; not eagerly loading index-headers for tenant");
+                Default::default()
+            })
+        };
+        self.sync_blocks().map_err(|err| format!("sync block: {err}"))?;
+        if self.index_header_cfg.lazy_loading_enabled {
+            self.eager_load_blocks(&previously_loaded);
+        }
+        self.clean_up_unowned_blocks()
+    }
+
+    fn eager_load_blocks(&self, blocks: &std::collections::HashSet<Ulid>) {
+        self.block_set.for_each(|b| {
+            if !blocks.contains(&b.meta.ulid) {
+                return;
+            }
+            let reader = Arc::clone(&b.index_header_reader);
+            if let Err(err) = block_on_bucket(async move { reader.index_version().await }) {
+                tracing::warn!(block = %b.meta.ulid, %err, "eager loading of index-header failed");
+            }
+        });
+    }
+
+    /// Go cleanUpUnownedBlocks.
+    pub fn clean_up_unowned_blocks(&self) -> Result<(), String> {
+        if self.dir.is_empty() {
+            return Ok(());
+        }
+        let entries = std::fs::read_dir(&self.dir).map_err(|e| format!("read dir: {e}"))?;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(id) = Ulid::from_string(&name) else {
+                continue;
+            };
+            if self.block_set.contains(id) {
+                continue;
+            }
+            if let Err(err) = std::fs::remove_dir_all(entry.path()) {
+                tracing::warn!(%err, "failed to remove block which is not needed");
+            }
+        }
+        Ok(())
+    }
+}

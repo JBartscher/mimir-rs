@@ -2,49 +2,40 @@
 
 use std::sync::Arc;
 
-use mimir_config::FlagSet;
+use mimir_config::{ConfigError, FlagSet};
 
-pub fn parse_cli(cfg: &mut ProxyConfig, args: &[String]) -> Result<bool, String> {
+enum CliExit {
+    Help(String),
+    FlagError(String, String),
+    Args(String),
+}
+
+fn parse_cli(cfg: &mut ProxyConfig, args: &[String]) -> Result<(), CliExit> {
     let mut flags = FlagSet::new();
     cfg.register_flags(&mut flags);
-    if args.iter().any(|arg| {
-        matches!(
-            arg.as_str(),
-            "-h" | "-help" | "--help" | "-help-all" | "--help-all"
-        )
-    }) {
-        let usage =
-            flags.format_usage("query-tee", args.iter().any(|arg| arg.contains("help-all")));
-        print!("{usage}");
-        if !args.iter().any(|arg| arg.contains("help-all")) {
-            for name in flags.flag_names() {
-                if usage.contains(&format!("-{name} ")) {
-                    continue;
-                }
-                let entry_type = flags.get_value(cfg, name).map(|_| "").unwrap_or("");
-                let _ = entry_type;
-                let default = flags.get_value(cfg, name).unwrap_or_default();
-                let mut line = format!("  -{name}");
-                if !default.is_empty() {
-                    line.push_str(&format!(
-                        "
-        {default}"
-                    ));
-                }
-                println!("{line}");
-            }
+    let parsed = flags.parse(cfg, args);
+    let usage = format!(
+        "Usage of {}:\n{}",
+        std::env::args().next().unwrap_or_default(),
+        flags.format_go_defaults()
+    );
+    let rest = match parsed {
+        Ok(rest) => rest,
+        Err(ConfigError::Flag(msg)) if msg == "flag: help requested" => {
+            return Err(CliExit::Help(usage));
         }
-        return Ok(true);
-    }
-    let rest = flags.parse(cfg, args).map_err(|e| e.to_string())?;
+        Err(ConfigError::Flag(msg)) => return Err(CliExit::FlagError(msg, usage)),
+        Err(err) => return Err(CliExit::FlagError(err.to_string(), usage)),
+    };
     if !rest.is_empty() {
-        return Err(format!(
+        return Err(CliExit::Args(format!(
             "the command does not support any argument, but some were provided: {}",
             rest.join(" ")
-        ));
+        )));
     }
-    Ok(false)
+    Ok(())
 }
+
 use mimir_query_tee::{mimir_read_routes, Proxy, ProxyConfig};
 use prometheus::Registry;
 
@@ -52,10 +43,18 @@ fn main() {
     let mut cfg = ProxyConfig::default();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse_cli(&mut cfg, &args) {
-        Ok(true) => return,
-        Ok(false) => {}
-        Err(err) => {
-            eprintln!("{err}");
+        Ok(()) => {}
+        Err(CliExit::Help(usage)) => {
+            eprint!("{usage}");
+            std::process::exit(0);
+        }
+        Err(CliExit::FlagError(msg, usage)) => {
+            eprintln!("{msg}");
+            eprint!("{usage}");
+            std::process::exit(2);
+        }
+        Err(CliExit::Args(msg)) => {
+            eprintln!("{msg}");
             std::process::exit(1);
         }
     }

@@ -74,6 +74,8 @@ struct Exchange {
     request: Bytes,
     token: Option<&'static str>,
     reply: Result<Vec<Bytes>, Status>,
+    /// Status delivered on the stream after `reply`'s messages.
+    then_error: Option<Status>,
     /// Shut the connection down instead of replying: the client sees no gRPC status.
     lose: bool,
 }
@@ -84,6 +86,7 @@ impl Exchange {
             request: req.into(),
             token: None,
             reply: Ok(vec![reply.into()]),
+            then_error: None,
             lose: false,
         }
     }
@@ -108,8 +111,13 @@ impl Exchange {
                 .into_iter()
                 .map(|m| m.encode_to_vec().into())
                 .collect()),
+            then_error: None,
             lose: false,
         }
+    }
+    fn then_error(mut self, status: Status) -> Self {
+        self.then_error = Some(status);
+        self
     }
     fn token(mut self, token: &'static str) -> Self {
         self.token = Some(token);
@@ -169,14 +177,14 @@ impl Script {
                                         }
                                         None
                                     } else {
-                                        Some(step.reply)
+                                        Some((step.reply, step.then_error))
                                     }
                                 };
-                                let Some(reply) = reply else {
+                                let Some((reply, then_error)) = reply else {
                                     return std::future::pending().await;
                                 };
                                 Ok(tonic::Response::new(stream::iter(
-                                    reply?.into_iter().map(Ok),
+                                    reply?.into_iter().map(Ok).chain(then_error.map(Err)),
                                 )))
                             }
                         }),
@@ -585,6 +593,151 @@ async fn transient_watch_reauthentication_failure_reconnects() {
     peer.check();
 }
 
+fn stale_watch(token: &'static str) -> Exchange {
+    Exchange::error(
+        WATCH,
+        WATCH_K,
+        Status::unauthenticated("etcdserver: invalid auth token"),
+    )
+    .token(token)
+}
+
+fn two_peer_auth_cfg(first: &Peer, second: &Peer) -> EtcdConfig {
+    EtcdConfig {
+        endpoints: vec![first.endpoint.clone(), second.endpoint.clone()],
+        ..first.auth_cfg()
+    }
+}
+
+#[tokio::test]
+async fn watch_fails_over_from_a_peer_that_keeps_rejecting_refreshed_tokens() {
+    let lagging = Peer::tcp(vec![
+        Exchange::unary(AUTH, CREDS, TOKEN),
+        stale_watch("one"),
+        Exchange::unary(AUTH, CREDS, b"\x12\x03two"),
+    ])
+    .await;
+    let healthy = Peer::tcp(vec![Exchange::watch(
+        WATCH_K.to_vec(),
+        vec![watch_response(5, false, vec![event("k", Some(b"ok"), 5)])],
+    )
+    .token("two")])
+    .await;
+    let kv = EtcdKv::connect(two_peer_auth_cfg(&lagging, &healthy), Arc::new(StringCodec))
+        .await
+        .unwrap();
+    assert_eq!(read_watch(&kv, "k", 1).await, ["ok"]);
+    lagging.check();
+    healthy.check();
+}
+
+#[tokio::test]
+async fn watch_keeps_sweeping_peers_after_a_refresh_when_the_first_peer_rejects_the_token() {
+    let lagging = Peer::tcp(vec![
+        Exchange::unary(AUTH, CREDS, TOKEN),
+        Exchange::error(WATCH, WATCH_K, Status::unavailable("etcdserver: no leader")).token("one"),
+        Exchange::unary(AUTH, CREDS, b"\x12\x03two"),
+        stale_watch("two"),
+    ])
+    .await;
+    let healthy = Peer::tcp(vec![
+        stale_watch("one"),
+        Exchange::watch(
+            WATCH_K.to_vec(),
+            vec![watch_response(5, false, vec![event("k", Some(b"ok"), 5)])],
+        )
+        .token("two"),
+    ])
+    .await;
+    let kv = EtcdKv::connect(two_peer_auth_cfg(&lagging, &healthy), Arc::new(StringCodec))
+        .await
+        .unwrap();
+    assert_eq!(read_watch(&kv, "k", 1).await, ["ok"]);
+    lagging.check();
+    healthy.check();
+}
+
+#[tokio::test]
+async fn watch_survives_a_recovering_peer_while_another_keeps_rejecting_the_refreshed_token() {
+    let recovering = Peer::tcp(vec![
+        Exchange::unary(AUTH, CREDS, TOKEN),
+        Exchange::error(WATCH, WATCH_K, Status::unavailable("etcdserver: no leader")).token("one"),
+        Exchange::unary(AUTH, CREDS, b"\x12\x03two"),
+        Exchange::error(WATCH, WATCH_K, Status::unavailable("etcdserver: no leader")).token("two"),
+        Exchange::error(WATCH, WATCH_K, Status::unavailable("etcdserver: no leader")).token("two"),
+        Exchange::watch(
+            WATCH_K.to_vec(),
+            vec![watch_response(5, false, vec![event("k", Some(b"ok"), 5)])],
+        )
+        .token("two"),
+    ])
+    .await;
+    let rejecting = Peer::tcp(vec![stale_watch("one"), stale_watch("two"), stale_watch("two")]).await;
+    let kv = EtcdKv::connect(two_peer_auth_cfg(&recovering, &rejecting), Arc::new(StringCodec))
+        .await
+        .unwrap();
+    assert_eq!(read_watch(&kv, "k", 1).await, ["ok"]);
+    recovering.check();
+    rejecting.check();
+}
+
+#[tokio::test]
+async fn watch_fails_over_after_a_mid_stream_stale_token() {
+    let first = Peer::tcp(vec![
+        Exchange::unary(AUTH, CREDS, TOKEN),
+        Exchange::watch(WATCH_K.to_vec(), vec![watch_response(5, true, vec![])])
+            .then_error(Status::unauthenticated("etcdserver: invalid auth token"))
+            .token("one"),
+        Exchange::unary(AUTH, CREDS, b"\x12\x03two"),
+    ])
+    .await;
+    let second = Peer::tcp(vec![Exchange::watch(
+        watch_request(b"k", b"", 5),
+        vec![watch_response(6, false, vec![event("k", Some(b"ok"), 6)])],
+    )
+    .token("two")])
+    .await;
+    let kv = EtcdKv::connect(two_peer_auth_cfg(&first, &second), Arc::new(StringCodec))
+        .await
+        .unwrap();
+    assert_eq!(read_watch(&kv, "k", 1).await, ["ok"]);
+    first.check();
+    second.check();
+}
+
+#[tokio::test]
+async fn watch_stops_once_every_peer_rejects_the_refreshed_token() {
+    let first = Peer::tcp(vec![
+        Exchange::unary(AUTH, CREDS, TOKEN),
+        stale_watch("one"),
+        Exchange::unary(AUTH, CREDS, b"\x12\x03two"),
+        stale_watch("two"),
+    ])
+    .await;
+    let second = Peer::tcp(vec![stale_watch("two")]).await;
+    let kv = EtcdKv::connect(two_peer_auth_cfg(&first, &second), Arc::new(StringCodec))
+        .await
+        .unwrap();
+    let delivered = Arc::new(AtomicBool::new(false));
+    let seen = delivered.clone();
+    timeout(
+        LIMIT,
+        kv.watch_key(
+            "k",
+            ServiceContext::background(),
+            Box::new(move |_| {
+                seen.store(true, Ordering::Relaxed);
+                false
+            }),
+        ),
+    )
+    .await
+    .expect("watch must give up once every peer rejected the refreshed token");
+    assert!(!delivered.load(Ordering::Relaxed));
+    first.check();
+    second.check();
+}
+
 #[tokio::test]
 async fn w22_watch_delete_parity_for_key_and_prefix() {
     let codec = Arc::new(ProtoSnappyCodec::<Desc>::new("ringDesc"));
@@ -831,6 +984,7 @@ async fn range_and_compacted_watch_recovery_accept_responses_over_64mib() {
         request: Bytes::from_static(KEY),
         token: None,
         reply: Ok(vec![range.clone()]),
+        then_error: None,
         lose: false,
     };
     let peer = Peer::tcp(vec![

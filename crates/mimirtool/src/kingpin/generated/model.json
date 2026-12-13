@@ -1,0 +1,5406 @@
+{
+ "args": [],
+ "commands": [
+  {
+   "args": [
+    {
+     "cumulative": true,
+     "help": "Show help on command.",
+     "name": "command",
+     "type": "[]*kingpin.stringValue"
+    }
+   ],
+   "commands": [],
+   "flags": [],
+   "help": "Show help.",
+   "name": "help"
+  },
+  {
+   "args": [],
+   "commands": [
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID, alternatively set MIMIR_TENANT_ID.",
+       "name": "id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "cumulative": true,
+       "help": "The access control rules (Prometheus selectors). Set it multiple times to set multiple rules.",
+       "name": "rule",
+       "required": true,
+       "type": "[]*kingpin.stringValue"
+      }
+     ],
+     "help": "Generate the header that needs to be passed to the datasource for setting ACLs.",
+     "name": "generate-header"
+    }
+   ],
+   "flags": [],
+   "help": "Generate and view ACL options in GrafanaCloud.",
+   "name": "acl"
+  },
+  {
+   "args": [],
+   "commands": [
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "help": "A comma separated list of Alert names to ignore in deduplication checks.",
+       "name": "ignore-alerts",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "prometheus"
+       ],
+       "help": "Label to look for when deciding if two alerts are duplicates of each other from separate sources.",
+       "name": "source-label",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "2"
+       ],
+       "help": "Grace period, don't consider alert groups with the incorrect amount of alert replicas erroneous unless the alerts have existed for more than this amount of time, in minutes.",
+       "name": "grace-period",
+       "type": "*kingpin.intValue"
+      },
+      {
+       "help": "Setting this value will turn mimirtool into a long-running process, running the alerts verify check every # of minutes specified",
+       "name": "frequency",
+       "type": "*kingpin.intValue"
+      }
+     ],
+     "help": "Verifies whether or not alerts in an Alertmanager cluster are deduplicated; useful for verifying correct configuration when transferring from Prometheus to Grafana Mimir alert evaluation.",
+     "name": "verify"
+    }
+   ],
+   "flags": [
+    {
+     "envar": "MIMIR_ADDRESS",
+     "help": "Address of the Grafana Mimir cluster, alternatively set MIMIR_ADDRESS.",
+     "name": "address",
+     "required": true,
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "envar": "MIMIR_TENANT_ID",
+     "help": "Mimir tenant id, alternatively set MIMIR_TENANT_ID. Used for X-Scope-OrgID HTTP header. Also used for basic auth if --user is not provided..",
+     "name": "id",
+     "required": true,
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_API_USER",
+     "help": "Basic auth username to use when contacting Grafana Mimir, alternatively set MIMIR_API_USER. If empty, MIMIR_TENANT_ID will be used instead. ",
+     "name": "user",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_API_KEY",
+     "help": "Basic auth password to use when contacting Grafana Mimir; alternatively, set MIMIR_API_KEY.",
+     "name": "key",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_AUTH_TOKEN",
+     "help": "Authentication token for bearer token or JWT auth, alternatively set MIMIR_AUTH_TOKEN.",
+     "name": "auth-token",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_REGION",
+     "help": "AWS region for SigV4 request signing; alternatively, set MIMIR_SIGV4_REGION.",
+     "name": "sigv4-region",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_ACCESS_KEY",
+     "help": "AWS access key for SigV4 request signing; alternatively, set MIMIR_SIGV4_ACCESS_KEY.",
+     "name": "sigv4-access-key",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_SECRET_KEY",
+     "help": "AWS secret key for SigV4 request signing; alternatively, set MIMIR_SIGV4_SECRET_KEY.",
+     "name": "sigv4-secret-key",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_PROFILE",
+     "help": "AWS shared config profile for SigV4 request signing; alternatively, set MIMIR_SIGV4_PROFILE.",
+     "name": "sigv4-profile",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_ASSUME_ROLE_ARN",
+     "help": "AWS role Amazon Resource Name (ARN) to assume for SigV4 request signing; alternatively, set MIMIR_SIGV4_ASSUME_ROLE_ARN.",
+     "name": "sigv4-assume-role-arn",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_EXTERNAL_ID",
+     "help": "AWS external ID to use when assuming the SigV4 role; alternatively, set MIMIR_SIGV4_EXTERNAL_ID.",
+     "name": "sigv4-external-id",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "bool": true,
+     "default": [
+      "false"
+     ],
+     "envar": "MIMIR_SIGV4_USE_FIPS_STS_ENDPOINT",
+     "help": "Use the Federal Information Processing Standards (FIPS) AWS Security Token Service (STS) endpoint when assuming a SigV4 role; alternatively, set MIMIR_SIGV4_USE_FIPS_STS_ENDPOINT.",
+     "name": "sigv4-use-fips-sts-endpoint",
+     "type": "*kingpin.boolValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_SERVICE_NAME",
+     "help": "AWS service name for SigV4 request signing. If SigV4 is enabled and this is unset, the underlying signer defaults to aps; use execute-api for API Gateway. Alternatively, set MIMIR_SIGV4_SERVICE_NAME.",
+     "name": "sigv4-service-name",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "cumulative": true,
+     "envar": "MIMIR_EXTRA_HEADERS",
+     "help": "Extra headers to add to the requests in header=value format, alternatively set newline separated MIMIR_EXTRA_HEADERS.",
+     "name": "extra-headers",
+     "type": "*kingpin.stringMapValue"
+    }
+   ],
+   "help": "View active alerts in alertmanager.",
+   "name": "alerts"
+  },
+  {
+   "args": [],
+   "commands": [
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "bool": true,
+       "help": "disable colored output",
+       "name": "disable-color",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "force colored output",
+       "name": "force-color",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "help": "The directory where the config and templates will be written to and disables printing to console.",
+       "name": "output-dir",
+       "stat": "dir",
+       "type": "*kingpin.fileStatValue"
+      },
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Grafana Mimir cluster; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID; alternatively, set MIMIR_TENANT_ID. Used for X-Scope-OrgID HTTP header. Also used for basic auth if --user is not provided.",
+       "name": "id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "cumulative": true,
+       "envar": "MIMIR_EXTRA_HEADERS",
+       "help": "Extra headers to add to the requests in header=value format, alternatively set newline separated MIMIR_EXTRA_HEADERS.",
+       "name": "extra-headers",
+       "type": "*kingpin.stringMapValue"
+      }
+     ],
+     "help": "Get the Alertmanager configuration that is currently in the Grafana Mimir Alertmanager.",
+     "name": "get"
+    },
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Grafana Mimir cluster; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID; alternatively, set MIMIR_TENANT_ID. Used for X-Scope-OrgID HTTP header. Also used for basic auth if --user is not provided.",
+       "name": "id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "cumulative": true,
+       "envar": "MIMIR_EXTRA_HEADERS",
+       "help": "Extra headers to add to the requests in header=value format, alternatively set newline separated MIMIR_EXTRA_HEADERS.",
+       "name": "extra-headers",
+       "type": "*kingpin.stringMapValue"
+      }
+     ],
+     "help": "Delete the Alertmanager configuration that is currently in the Grafana Mimir Alertmanager.",
+     "name": "delete"
+    },
+    {
+     "args": [
+      {
+       "help": "Alertmanager configuration file to load",
+       "name": "config",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "cumulative": true,
+       "help": "The template files to load",
+       "name": "template-files",
+       "stat": "file",
+       "type": "[]*kingpin.fileStatValue"
+      }
+     ],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Grafana Mimir cluster; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID; alternatively, set MIMIR_TENANT_ID. Used for X-Scope-OrgID HTTP header. Also used for basic auth if --user is not provided.",
+       "name": "id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "cumulative": true,
+       "envar": "MIMIR_EXTRA_HEADERS",
+       "help": "Extra headers to add to the requests in header=value format, alternatively set newline separated MIMIR_EXTRA_HEADERS.",
+       "name": "extra-headers",
+       "type": "*kingpin.stringMapValue"
+      }
+     ],
+     "help": "Load Alertmanager tenant configuration and template files into Grafana Mimir.",
+     "name": "load"
+    },
+    {
+     "args": [
+      {
+       "help": "Alertmanager configuration file to load",
+       "name": "config",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "cumulative": true,
+       "help": "The template files to load",
+       "name": "template-files",
+       "stat": "file",
+       "type": "[]*kingpin.fileStatValue"
+      }
+     ],
+     "commands": [],
+     "flags": [
+      {
+       "bool": true,
+       "help": "disable colored output",
+       "name": "disable-color",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "force colored output",
+       "name": "force-color",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "help": "The directory where the migrated configuration and templates will be written to and disables printing to console.",
+       "name": "output-dir",
+       "stat": "dir",
+       "type": "*kingpin.fileStatValue"
+      }
+     ],
+     "help": "Migrate the Alertmanager tenant configuration for UTF-8.",
+     "name": "migrate-utf8"
+    },
+    {
+     "args": [
+      {
+       "help": "Alertmanager configuration to verify",
+       "name": "config",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "cumulative": true,
+       "help": "The template files to verify",
+       "name": "template-files",
+       "stat": "file",
+       "type": "[]*kingpin.fileStatValue"
+      }
+     ],
+     "commands": [],
+     "flags": [],
+     "help": "Verify Alertmanager tenant configuration and template files.",
+     "name": "verify"
+    },
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "cumulative": true,
+       "help": "Glob of paths that will be expanded and used for rendering.",
+       "name": "template.glob",
+       "required": true,
+       "type": "[]*kingpin.stringValue"
+      },
+      {
+       "help": "The template that will be rendered.",
+       "name": "template.text",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "enum": [
+        "html",
+        "text"
+       ],
+       "help": "The type of the template. Can be either text (default) or html.",
+       "name": "template.type",
+       "type": "*kingpin.enumValue"
+      },
+      {
+       "help": "Full path to a file which contains the data of the alert(-s) with which the --template-text will be rendered. Must be in JSON. File must be formatted according to the following layout: https://pkg.go.dev/github.com/prometheus/alertmanager/template#Data. If none has been specified then a predefined, simple alert will be used for rendering.",
+       "name": "template.data",
+       "type": "*kingpin.fileValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Basic auth username to use when rendering template used by the function `tenantID`, also set as tenant ID; alternatively, set MIMIR_TENANT_ID.",
+       "name": "id",
+       "type": "*kingpin.stringValue"
+      }
+     ],
+     "help": "Render a given definition in a template file to standard output.",
+     "name": "render"
+    }
+   ],
+   "flags": [
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_API_USER",
+     "help": "Basic auth API user to use when contacting Grafana Mimir; alternatively, set MIMIR_API_USER. If empty, MIMIR_TENANT_ID is used instead.",
+     "name": "user",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_API_KEY",
+     "help": "Basic auth API key to use when contacting Grafana Mimir; alternatively, set MIMIR_API_KEY.",
+     "name": "key",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_TLS_CA_PATH",
+     "help": "TLS CA certificate to verify Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CA_PATH.",
+     "name": "tls-ca-path",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_TLS_CERT_PATH",
+     "help": "TLS client certificate to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CERT_PATH.",
+     "name": "tls-cert-path",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_TLS_KEY_PATH",
+     "help": "TLS client certificate private key to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_KEY_PATH.",
+     "name": "tls-key-path",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "bool": true,
+     "default": [
+      "false"
+     ],
+     "envar": "MIMIR_TLS_INSECURE_SKIP_VERIFY",
+     "help": "Skip TLS certificate verification; alternatively, set MIMIR_TLS_INSECURE_SKIP_VERIFY.",
+     "name": "tls-insecure-skip-verify",
+     "type": "*kingpin.boolValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_AUTH_TOKEN",
+     "help": "Authentication token bearer authentication; alternatively, set MIMIR_AUTH_TOKEN.",
+     "name": "auth-token",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_REGION",
+     "help": "AWS region for SigV4 request signing; alternatively, set MIMIR_SIGV4_REGION.",
+     "name": "sigv4-region",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_ACCESS_KEY",
+     "help": "AWS access key for SigV4 request signing; alternatively, set MIMIR_SIGV4_ACCESS_KEY.",
+     "name": "sigv4-access-key",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_SECRET_KEY",
+     "help": "AWS secret key for SigV4 request signing; alternatively, set MIMIR_SIGV4_SECRET_KEY.",
+     "name": "sigv4-secret-key",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_PROFILE",
+     "help": "AWS shared config profile for SigV4 request signing; alternatively, set MIMIR_SIGV4_PROFILE.",
+     "name": "sigv4-profile",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_ASSUME_ROLE_ARN",
+     "help": "AWS role Amazon Resource Name (ARN) to assume for SigV4 request signing; alternatively, set MIMIR_SIGV4_ASSUME_ROLE_ARN.",
+     "name": "sigv4-assume-role-arn",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_EXTERNAL_ID",
+     "help": "AWS external ID to use when assuming the SigV4 role; alternatively, set MIMIR_SIGV4_EXTERNAL_ID.",
+     "name": "sigv4-external-id",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "bool": true,
+     "default": [
+      "false"
+     ],
+     "envar": "MIMIR_SIGV4_USE_FIPS_STS_ENDPOINT",
+     "help": "Use the Federal Information Processing Standards (FIPS) AWS Security Token Service (STS) endpoint when assuming a SigV4 role; alternatively, set MIMIR_SIGV4_USE_FIPS_STS_ENDPOINT.",
+     "name": "sigv4-use-fips-sts-endpoint",
+     "type": "*kingpin.boolValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_SERVICE_NAME",
+     "help": "AWS service name for SigV4 request signing. If SigV4 is enabled and this is unset, the underlying signer defaults to aps; use execute-api for API Gateway. Alternatively, set MIMIR_SIGV4_SERVICE_NAME.",
+     "name": "sigv4-service-name",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "bool": true,
+     "default": [
+      "false"
+     ],
+     "help": "Enable UTF-8 strict mode. Allows UTF-8 characters in the matchers for routes and inhibition rules, in silences, and in the labels for alerts.",
+     "name": "utf8-strict-mode",
+     "type": "*kingpin.boolValue"
+    }
+   ],
+   "help": "View and edit Alertmanager configurations that are stored in Grafana Mimir.",
+   "name": "alertmanager"
+  },
+  {
+   "args": [],
+   "commands": [
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Prometheus or Grafana Mimir instance; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "help": "HTTP URL path under which the Prometheus api will be served.",
+       "name": "prometheus-http-prefix",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_AUTH_TOKEN",
+       "help": "Authentication token bearer authentication; alternatively, set MIMIR_AUTH_TOKEN.",
+       "name": "auth-token",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID; alternatively, set MIMIR_TENANT_ID. Used for X-Scope-OrgID HTTP header. Also used for basic auth if --user is not provided.",
+       "name": "id",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_API_USER",
+       "help": "Basic auth API user to use when contacting Prometheus or Grafana Mimir; alternatively, set MIMIR_API_USER. If empty, MIMIR_TENANT_ID is used instead.",
+       "name": "user",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_API_KEY",
+       "help": "Basic auth password to use when contacting Prometheus or Grafana Mimir; alternatively, set MIMIR_API_KEY",
+       "name": "key",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "30s"
+       ],
+       "help": "timeout for read requests",
+       "name": "read-timeout",
+       "type": "*kingpin.durationValue"
+      },
+      {
+       "default": [
+        "metrics-in-grafana.json"
+       ],
+       "help": "The path for the input file containing the metrics from grafana-analyze command",
+       "name": "grafana-metrics-file",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "metrics-in-ruler.json"
+       ],
+       "help": "The path for the input file containing the metrics from ruler-analyze command",
+       "name": "ruler-metrics-file",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "8"
+       ],
+       "help": "Concurrency (Default: runtime.NumCPU())",
+       "name": "concurrency",
+       "type": "*kingpin.intValue"
+      },
+      {
+       "default": [
+        "prometheus-metrics.json"
+       ],
+       "help": "The path for the output file",
+       "name": "output",
+       "type": "*kingpin.stringValue"
+      }
+     ],
+     "help": "Take the metrics being used in Grafana and get the cardinality from a Prometheus.",
+     "name": "prometheus"
+    },
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "GRAFANA_ADDRESS",
+       "help": "Address of the Grafana instance, alternatively set $GRAFANA_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "GRAFANA_API_KEY",
+       "help": "API key to use when contacting Grafana, alternatively set $GRAFANA_API_KEY. To use basic auth set to \"username:password\". To use a Bearer token provide a value without a colon.",
+       "name": "key",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "300s"
+       ],
+       "help": "timeout for read requests",
+       "name": "read-timeout",
+       "type": "*kingpin.durationValue"
+      },
+      {
+       "default": [
+        "metrics-in-grafana.json"
+       ],
+       "help": "The path for the output file",
+       "name": "output",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "cumulative": true,
+       "help": "Limit dashboards analysis for unused metrics based on their exact folder title. When repeated any of the matching folders will be analyzed.",
+       "name": "folder-title",
+       "type": "*commands.folderTitles"
+      }
+     ],
+     "help": "Analyze and output the metrics used in Grafana Dashboards.",
+     "name": "grafana"
+    },
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Prometheus or Grafana Mimir instance; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Mimir tenant id, alternatively set MIMIR_TENANT_ID. Used for X-Scope-OrgID HTTP header. Also used for basic auth if --user is not provided.",
+       "name": "id",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_API_USER",
+       "help": "Basic auth username to use when contacting Prometheus or Grafana Mimir, alternatively set MIMIR_API_USER. If empty, MIMIR_TENANT_ID will be used instead. ",
+       "name": "user",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_API_KEY",
+       "help": "Basic auth password to use when contacting Prometheus or Grafana Mimir; alternatively, set MIMIR_API_KEY.",
+       "name": "key",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "metrics-in-ruler.json"
+       ],
+       "help": "The path for the output file",
+       "name": "output",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_AUTH_TOKEN",
+       "help": "Authentication token bearer authentication; alternatively, set MIMIR_AUTH_TOKEN.",
+       "name": "auth-token",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_SIGV4_REGION",
+       "help": "AWS region for SigV4 request signing; alternatively, set MIMIR_SIGV4_REGION.",
+       "name": "sigv4-region",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_SIGV4_ACCESS_KEY",
+       "help": "AWS access key for SigV4 request signing; alternatively, set MIMIR_SIGV4_ACCESS_KEY.",
+       "name": "sigv4-access-key",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_SIGV4_SECRET_KEY",
+       "help": "AWS secret key for SigV4 request signing; alternatively, set MIMIR_SIGV4_SECRET_KEY.",
+       "name": "sigv4-secret-key",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_SIGV4_PROFILE",
+       "help": "AWS shared config profile for SigV4 request signing; alternatively, set MIMIR_SIGV4_PROFILE.",
+       "name": "sigv4-profile",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_SIGV4_ASSUME_ROLE_ARN",
+       "help": "AWS role Amazon Resource Name (ARN) to assume for SigV4 request signing; alternatively, set MIMIR_SIGV4_ASSUME_ROLE_ARN.",
+       "name": "sigv4-assume-role-arn",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_SIGV4_EXTERNAL_ID",
+       "help": "AWS external ID to use when assuming the SigV4 role; alternatively, set MIMIR_SIGV4_EXTERNAL_ID.",
+       "name": "sigv4-external-id",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_SIGV4_USE_FIPS_STS_ENDPOINT",
+       "help": "Use the Federal Information Processing Standards (FIPS) AWS Security Token Service (STS) endpoint when assuming a SigV4 role; alternatively, set MIMIR_SIGV4_USE_FIPS_STS_ENDPOINT.",
+       "name": "sigv4-use-fips-sts-endpoint",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_SIGV4_SERVICE_NAME",
+       "help": "AWS service name for SigV4 request signing. If SigV4 is enabled and this is unset, the underlying signer defaults to aps; use execute-api for API Gateway. Alternatively, set MIMIR_SIGV4_SERVICE_NAME.",
+       "name": "sigv4-service-name",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "cumulative": true,
+       "envar": "MIMIR_EXTRA_HEADERS",
+       "help": "Extra headers to add to the requests in header=value format, alternatively set newline separated MIMIR_EXTRA_HEADERS.",
+       "name": "extra-headers",
+       "type": "*kingpin.stringMapValue"
+      }
+     ],
+     "help": "Analyze and extract the metrics that are used in Grafana Mimir rules",
+     "name": "ruler"
+    },
+    {
+     "args": [
+      {
+       "cumulative": true,
+       "help": "Dashboard files",
+       "name": "files",
+       "required": true,
+       "stat": "file",
+       "type": "[]*kingpin.fileStatValue"
+      }
+     ],
+     "commands": [],
+     "flags": [
+      {
+       "default": [
+        "metrics-in-grafana.json"
+       ],
+       "help": "The path for the output file",
+       "name": "output",
+       "type": "*kingpin.stringValue"
+      }
+     ],
+     "help": "Analyze and output the metrics used in Grafana dashboard files",
+     "name": "dashboard"
+    },
+    {
+     "args": [
+      {
+       "cumulative": true,
+       "help": "Rules files",
+       "name": "files",
+       "required": true,
+       "stat": "file",
+       "type": "[]*kingpin.fileStatValue"
+      }
+     ],
+     "commands": [],
+     "flags": [
+      {
+       "default": [
+        "metrics-in-ruler.json"
+       ],
+       "help": "The path for the output file",
+       "name": "output",
+       "type": "*kingpin.stringValue"
+      }
+     ],
+     "help": "Analyze and output the metrics used in Prometheus rules files",
+     "name": "rule-file"
+    }
+   ],
+   "flags": [
+    {
+     "bool": true,
+     "help": "If set, enables parsing experimental PromQL functions.",
+     "name": "enable-experimental-functions",
+     "type": "*kingpin.boolValue"
+    }
+   ],
+   "help": "Run analysis against your Prometheus, Grafana, and Grafana Mimir to see which metrics are being used and exported.",
+   "name": "analyze"
+  },
+  {
+   "args": [
+    {
+     "cumulative": true,
+     "help": "block to upload",
+     "name": "block-dir",
+     "required": true,
+     "type": "*commands.blockList"
+    }
+   ],
+   "commands": [],
+   "flags": [
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_ADDRESS",
+     "help": "Address of the Grafana Mimir cluster; alternatively, set MIMIR_ADDRESS. Required unless --dry-run is set.",
+     "name": "address",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_API_USER",
+     "help": "Basic auth username to use when contacting Grafana Mimir; alternatively, set MIMIR_API_USER. If empty, MIMIR_TENANT_ID is used instead.",
+     "name": "user",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_TENANT_ID",
+     "help": "Grafana Mimir tenant ID. Used for X-Scope-OrgID HTTP header. Also used for basic auth if --user is not provided. Alternatively, set MIMIR_TENANT_ID. Required unless --dry-run is set.",
+     "name": "id",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_API_KEY",
+     "help": "Basic auth password to use when contacting Grafana Mimir; alternatively, set MIMIR_API_KEY.",
+     "name": "key",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_REGION",
+     "help": "AWS region for SigV4 request signing; alternatively, set MIMIR_SIGV4_REGION.",
+     "name": "sigv4-region",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_ACCESS_KEY",
+     "help": "AWS access key for SigV4 request signing; alternatively, set MIMIR_SIGV4_ACCESS_KEY.",
+     "name": "sigv4-access-key",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_SECRET_KEY",
+     "help": "AWS secret key for SigV4 request signing; alternatively, set MIMIR_SIGV4_SECRET_KEY.",
+     "name": "sigv4-secret-key",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_PROFILE",
+     "help": "AWS shared config profile for SigV4 request signing; alternatively, set MIMIR_SIGV4_PROFILE.",
+     "name": "sigv4-profile",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_ASSUME_ROLE_ARN",
+     "help": "AWS role Amazon Resource Name (ARN) to assume for SigV4 request signing; alternatively, set MIMIR_SIGV4_ASSUME_ROLE_ARN.",
+     "name": "sigv4-assume-role-arn",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_EXTERNAL_ID",
+     "help": "AWS external ID to use when assuming the SigV4 role; alternatively, set MIMIR_SIGV4_EXTERNAL_ID.",
+     "name": "sigv4-external-id",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "bool": true,
+     "default": [
+      "false"
+     ],
+     "envar": "MIMIR_SIGV4_USE_FIPS_STS_ENDPOINT",
+     "help": "Use the Federal Information Processing Standards (FIPS) AWS Security Token Service (STS) endpoint when assuming a SigV4 role; alternatively, set MIMIR_SIGV4_USE_FIPS_STS_ENDPOINT.",
+     "name": "sigv4-use-fips-sts-endpoint",
+     "type": "*kingpin.boolValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_SERVICE_NAME",
+     "help": "AWS service name for SigV4 request signing. If SigV4 is enabled and this is unset, the underlying signer defaults to aps; use execute-api for API Gateway. Alternatively, set MIMIR_SIGV4_SERVICE_NAME.",
+     "name": "sigv4-service-name",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "cumulative": true,
+     "envar": "MIMIR_EXTRA_HEADERS",
+     "help": "Extra headers to add to the requests in header=value format, alternatively set newline separated MIMIR_EXTRA_HEADERS.",
+     "name": "extra-headers",
+     "type": "*kingpin.stringMapValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_TLS_CA_PATH",
+     "help": "TLS CA certificate to verify Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CA_PATH.",
+     "name": "tls-ca-path",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_TLS_CERT_PATH",
+     "help": "TLS client certificate to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CERT_PATH.",
+     "name": "tls-cert-path",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_TLS_KEY_PATH",
+     "help": "TLS client certificate private key to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_KEY_PATH.",
+     "name": "tls-key-path",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "bool": true,
+     "default": [
+      "false"
+     ],
+     "envar": "MIMIR_TLS_INSECURE_SKIP_VERIFY",
+     "help": "Skip TLS certificate verification; alternatively, set MIMIR_TLS_INSECURE_SKIP_VERIFY.",
+     "name": "tls-insecure-skip-verify",
+     "type": "*kingpin.boolValue"
+    },
+    {
+     "default": [
+      "20s"
+     ],
+     "help": "How long to sleep between checking state of block upload after uploading all files for the block.",
+     "name": "sleep-time",
+     "type": "*kingpin.durationValue"
+    },
+    {
+     "bool": true,
+     "default": [
+      "false"
+     ],
+     "help": "Verify blocks before uploading them. Experimental, and disabled by default for now.",
+     "name": "verify",
+     "type": "*kingpin.boolValue"
+    },
+    {
+     "bool": true,
+     "default": [
+      "false"
+     ],
+     "help": "Verify blocks without uploading any of them; implies --verify. Exits 0 if all blocks pass verification, non-zero otherwise. Should be combined with --no-fail-fast for a complete report of existing problems.",
+     "name": "dry-run",
+     "type": "*kingpin.boolValue"
+    },
+    {
+     "bool": true,
+     "default": [
+      "true"
+     ],
+     "help": "When verifying, aborts verification after the first failure.",
+     "name": "fail-fast",
+     "type": "*kingpin.boolValue"
+    },
+    {
+     "bool": true,
+     "default": [
+      "true"
+     ],
+     "help": "When verifying, use high verification depth, including slow per-chunk CRC32 walks.",
+     "name": "deep-verification",
+     "type": "*kingpin.boolValue"
+    },
+    {
+     "bool": true,
+     "default": [
+      "false"
+     ],
+     "help": "When verifying, enforce at most one block per UTC day, unless every block on that day is sharded with the same shard count and no __compactor_shard_id__ repeats. If false, apply the same rule to overlapping blocks instead of whole days. Either way, no block may span two UTC days.",
+     "name": "single-block-per-day",
+     "type": "*kingpin.boolValue"
+    },
+    {
+     "default": [
+      "0"
+     ],
+     "help": "When verifying, number of blocks to verify in parallel. 0 selects min(GOMAXPROCS, 4); 1 forces serial execution.",
+     "name": "verify-concurrency",
+     "type": "*kingpin.intValue"
+    }
+   ],
+   "help": "Upload Prometheus TSDB blocks to Grafana Mimir compactor.",
+   "name": "backfill"
+  },
+  {
+   "args": [],
+   "commands": [
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "help": "Azure storage account key. If unset, Azure managed identities will be used for authentication instead.",
+       "name": "azure.account-key",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "Azure storage account name",
+       "name": "azure.account-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "If `connection-string` is set, the value of `endpoint-suffix` will not be used. Use this method over `account-key` if you need to authenticate via a SAS token. Or if you use the Azurite emulator.",
+       "name": "azure.connection-string",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "Azure storage container name",
+       "name": "azure.container-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Azure storage endpoint suffix without schema. The account name will be prefixed to this value to create the FQDN. If set to empty string, default endpoint suffix is used.",
+       "name": "azure.endpoint-suffix",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The time to wait for a server's first response headers after fully writing the request headers if the request has an Expect header. Set to 0 to send the request body immediately.",
+       "name": "azure.expect-continue-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, the HTTP client attempts HTTP/2 for HTTPS connections. Without this option, a client with a custom TLS configuration uses HTTP/1.1.",
+       "name": "azure.http.force-attempt-http2",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The time an idle connection remains idle before closing.",
+       "name": "azure.http.idle-conn-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If the client connects to object storage via HTTPS and this option is enabled, the client accepts any certificate and hostname.",
+       "name": "azure.http.insecure-skip-verify",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The amount of time the client waits for a server's response headers.",
+       "name": "azure.http.response-header-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Path to the Certificate Authority (CA) certificates to validate the server certificate. If not set, the host's root CA certificates are used.",
+       "name": "azure.http.tls-ca-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the client certificate, which is used for authenticating with the server. This setting also requires you to configure the key path.",
+       "name": "azure.http.tls-cert-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the key for the client certificate. This setting also requires you to configure the client certificate.",
+       "name": "azure.http.tls-key-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Override the expected name on the server certificate.",
+       "name": "azure.http.tls-server-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Maximum number of connections per host. Set to 0 for no limit. The limit applies per bucket client, and a single process can create several clients for the same storage configuration, so its total connections to a host can exceed this value.",
+       "name": "azure.max-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections across all hosts. Set to 0 for no limit.",
+       "name": "azure.max-idle-connections",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections to keep per-host. Set to 0 to use a built-in default value of 2.",
+       "name": "azure.max-idle-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Number of retries for recoverable errors",
+       "name": "azure.max-retries",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum time to wait for a TLS handshake. Set to 0 for no limit.",
+       "name": "azure.tls-handshake-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "User assigned managed identity. If empty, then System assigned identity is used.",
+       "name": "azure.user-assigned-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Backend storage to use. Supported backends are: s3, gcs, azure, swift, filesystem.",
+       "name": "backend",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Comma separated list of blocks. If non-empty, blocks-file is ignored.",
+       "name": "blocks",
+       "type": "*flagext.StringSliceCSV"
+      },
+      {
+       "help": "File containing a block per-line. Defaults to standard input. Ignored if blocks is non-empty",
+       "name": "blocks-file",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "How many markers to upload or remove concurrently.",
+       "name": "concurrency",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Details to include in an added mark.",
+       "name": "details",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "Log changes that would be made instead of actually making them.",
+       "name": "dry-run",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "Local filesystem storage directory.",
+       "name": "filesystem.dir",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "GCS bucket name",
+       "name": "gcs.bucket-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "Enable automatic retries for GCS uploads using the RetryAlways policy. Uploads will be retried on transient errors. Note: this does not guarantee idempotency.",
+       "name": "gcs.enable-upload-retries",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The time to wait for a server's first response headers after fully writing the request headers if the request has an Expect header. Set to 0 to send the request body immediately.",
+       "name": "gcs.expect-continue-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, the HTTP client attempts HTTP/2 for HTTPS connections. Without this option, a client with a custom TLS configuration uses HTTP/1.1.",
+       "name": "gcs.http.force-attempt-http2",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The time an idle connection remains idle before closing.",
+       "name": "gcs.http.idle-conn-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If the client connects to object storage via HTTPS and this option is enabled, the client accepts any certificate and hostname.",
+       "name": "gcs.http.insecure-skip-verify",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The amount of time the client waits for a server's response headers.",
+       "name": "gcs.http.response-header-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Path to the Certificate Authority (CA) certificates to validate the server certificate. If not set, the host's root CA certificates are used.",
+       "name": "gcs.http.tls-ca-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the client certificate, which is used for authenticating with the server. This setting also requires you to configure the key path.",
+       "name": "gcs.http.tls-cert-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the key for the client certificate. This setting also requires you to configure the client certificate.",
+       "name": "gcs.http.tls-key-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Override the expected name on the server certificate.",
+       "name": "gcs.http.tls-server-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Maximum number of connections per host. Set to 0 for no limit. The limit applies per bucket client, and a single process can create several clients for the same storage configuration, so its total connections to a host can exceed this value.",
+       "name": "gcs.max-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections across all hosts. Set to 0 for no limit.",
+       "name": "gcs.max-idle-connections",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections to keep per-host. Set to 0 to use a built-in default value of 2.",
+       "name": "gcs.max-idle-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of attempts for GCS operations (0 = unlimited, 1 = no retries). Applies to both regular and upload retry modes.",
+       "name": "gcs.max-retries",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "JSON either from a Google Developers Console client_credentials.json file, or a Google Developers service account key. Needs to be valid JSON, not a filesystem path.",
+       "name": "gcs.service-account",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "Maximum time to wait for a TLS handshake. Set to 0 for no limit.",
+       "name": "gcs.tls-handshake-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Mark type to create or remove, valid options: deletion, no-compact. Required.",
+       "name": "mark-type",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Policy on presence of block meta.json files: \"none\", \"skip-block\", or \"require\".",
+       "name": "meta-presence-policy",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "If marks should be removed rather than uploaded.",
+       "name": "remove",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The index of the block to resume from",
+       "name": "resume-index",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "S3 access key ID",
+       "name": "s3.access-key-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Bucket lookup style type, used to access bucket in S3-compatible service. Default is auto. Supported values are: auto, path, virtual-hosted.",
+       "name": "s3.bucket-lookup-type",
+       "type": "*s3.bucketLookupTypeValue"
+      },
+      {
+       "help": "S3 bucket name",
+       "name": "s3.bucket-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "When enabled, direct all AWS S3 requests to the dual-stack IPv4/IPv6 endpoint for the configured region.",
+       "name": "s3.dualstack-enabled",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The S3 bucket endpoint. It could be an AWS S3 endpoint listed at https://docs.aws.amazon.com/general/latest/gr/s3.html or the address of an S3-compatible service in hostname:port format.",
+       "name": "s3.endpoint",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The time to wait for a server's first response headers after fully writing the request headers if the request has an Expect header. Set to 0 to send the request body immediately.",
+       "name": "s3.expect-continue-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, the HTTP client attempts HTTP/2 for HTTPS connections. Without this option, a client with a custom TLS configuration uses HTTP/1.1.",
+       "name": "s3.http.force-attempt-http2",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The time an idle connection remains idle before closing.",
+       "name": "s3.http.idle-conn-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If the client connects to object storage via HTTPS and this option is enabled, the client accepts any certificate and hostname.",
+       "name": "s3.http.insecure-skip-verify",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The amount of time the client waits for a server's response headers.",
+       "name": "s3.http.response-header-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Path to the Certificate Authority (CA) certificates to validate the server certificate. If not set, the host's root CA certificates are used.",
+       "name": "s3.http.tls-ca-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the client certificate, which is used for authenticating with the server. This setting also requires you to configure the key path.",
+       "name": "s3.http.tls-cert-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the key for the client certificate. This setting also requires you to configure the client certificate.",
+       "name": "s3.http.tls-key-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Override the expected name on the server certificate.",
+       "name": "s3.http.tls-server-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, use http:// for the S3 endpoint instead of https://. This could be useful in local dev/test environments while using an S3-compatible backend storage, like Minio.",
+       "name": "s3.insecure",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "Use a specific version of the S3 list object API. Supported values are v1 or v2. Default is unset.",
+       "name": "s3.list-objects-version",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Maximum number of connections per host. Set to 0 for no limit. The limit applies per bucket client, and a single process can create several clients for the same storage configuration, so its total connections to a host can exceed this value.",
+       "name": "s3.max-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections across all hosts. Set to 0 for no limit.",
+       "name": "s3.max-idle-connections",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections to keep per-host. Set to 0 to use a built-in default value of 2.",
+       "name": "s3.max-idle-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, it will use the default authentication methods of the AWS SDK for go based on known environment variables and known AWS config files.",
+       "name": "s3.native-aws-auth-enabled",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The minimum file size in bytes used for multipart uploads. If 0, the value is optimally computed for each object.",
+       "name": "s3.part-size",
+       "type": "*flag.uint64Value"
+      },
+      {
+       "help": "S3 region. If unset, the client will issue a S3 GetBucketLocation API call to autodetect it.",
+       "name": "s3.region",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "S3 secret access key",
+       "name": "s3.secret-access-key",
+       "type": "*flagext.Secret"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, a Content-MD5 header is sent with S3 Put Object requests. Consumes more resources to compute the MD5, but may improve compatibility with object storage services that do not support checksums.",
+       "name": "s3.send-content-md5",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "S3 session token",
+       "name": "s3.session-token",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "The signature version to use for authenticating against S3. Supported values are: v4, v2.",
+       "name": "s3.signature-version",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "KMS Encryption Context used for object encryption. It expects JSON formatted string.",
+       "name": "s3.sse.kms-encryption-context",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "KMS Key ID used to encrypt objects in S3",
+       "name": "s3.sse.kms-key-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Enable AWS Server Side Encryption. Supported values: SSE-KMS, SSE-S3.",
+       "name": "s3.sse.type",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The S3 storage class to use, not set by default. Details can be found at https://aws.amazon.com/s3/storage-classes/. Supported values are: STANDARD, REDUCED_REDUNDANCY, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING, GLACIER, DEEP_ARCHIVE, OUTPOSTS, GLACIER_IR, SNOW, EXPRESS_ONEZONE, FSX_OPENZFS, FSX_ONTAP",
+       "name": "s3.storage-class",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Accessing S3 resources using temporary, secure credentials provided by AWS Security Token Service.",
+       "name": "s3.sts-endpoint",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Maximum time to wait for a TLS handshake. Set to 0 for no limit.",
+       "name": "s3.tls-handshake-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "When enabled, low-level S3 HTTP operation information is logged at the debug level.",
+       "name": "s3.trace.enabled",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "Prefix for all objects stored in the backend storage. For simplicity, it may only contain digits and English alphabet letters.",
+       "name": "storage-prefix",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift application credential id",
+       "name": "swift.application-credential-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift application credential name",
+       "name": "swift.application-credential-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift application credential secret",
+       "name": "swift.application-credential-secret",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "OpenStack Swift authentication URL",
+       "name": "swift.auth-url",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift authentication API version. 0 to autodetect.",
+       "name": "swift.auth-version",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Time after which a connection attempt is aborted.",
+       "name": "swift.connect-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Name of the OpenStack Swift container to put chunks in.",
+       "name": "swift.container-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift user's domain ID.",
+       "name": "swift.domain-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift user's domain name.",
+       "name": "swift.domain-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Max retries on requests error.",
+       "name": "swift.max-retries",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "OpenStack Swift API key.",
+       "name": "swift.password",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "ID of the OpenStack Swift project's domain (v3 auth only), only needed if it differs the from user domain.",
+       "name": "swift.project-domain-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Name of the OpenStack Swift project's domain (v3 auth only), only needed if it differs from the user domain.",
+       "name": "swift.project-domain-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift project ID (v2,v3 auth only).",
+       "name": "swift.project-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift project name (v2,v3 auth only).",
+       "name": "swift.project-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift Region to use (v2,v3 auth only).",
+       "name": "swift.region-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Time after which an idle request is aborted. The timeout watchdog is reset each time some data is received, so the timeout triggers after X time no data is received on a request.",
+       "name": "swift.request-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "OpenStack Swift user's domain ID.",
+       "name": "swift.user-domain-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift user's domain name.",
+       "name": "swift.user-domain-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift user ID.",
+       "name": "swift.user-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift username.",
+       "name": "swift.username",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Tenant ID of the owner of the block(s). If empty then each block is assumed to be of the form tenantID/blockID, blockID otherwise.",
+       "name": "tenant",
+       "type": "*flag.stringValue"
+      }
+     ],
+     "help": "Create or remove block markers (deletion, no-compact) in object storage.",
+     "name": "mark"
+    },
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "help": "Azure storage account key. If unset, Azure managed identities will be used for authentication instead.",
+       "name": "azure.account-key",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "Azure storage account name",
+       "name": "azure.account-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "If `connection-string` is set, the value of `endpoint-suffix` will not be used. Use this method over `account-key` if you need to authenticate via a SAS token. Or if you use the Azurite emulator.",
+       "name": "azure.connection-string",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "Azure storage container name",
+       "name": "azure.container-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Azure storage endpoint suffix without schema. The account name will be prefixed to this value to create the FQDN. If set to empty string, default endpoint suffix is used.",
+       "name": "azure.endpoint-suffix",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The time to wait for a server's first response headers after fully writing the request headers if the request has an Expect header. Set to 0 to send the request body immediately.",
+       "name": "azure.expect-continue-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, the HTTP client attempts HTTP/2 for HTTPS connections. Without this option, a client with a custom TLS configuration uses HTTP/1.1.",
+       "name": "azure.http.force-attempt-http2",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The time an idle connection remains idle before closing.",
+       "name": "azure.http.idle-conn-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If the client connects to object storage via HTTPS and this option is enabled, the client accepts any certificate and hostname.",
+       "name": "azure.http.insecure-skip-verify",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The amount of time the client waits for a server's response headers.",
+       "name": "azure.http.response-header-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Path to the Certificate Authority (CA) certificates to validate the server certificate. If not set, the host's root CA certificates are used.",
+       "name": "azure.http.tls-ca-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the client certificate, which is used for authenticating with the server. This setting also requires you to configure the key path.",
+       "name": "azure.http.tls-cert-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the key for the client certificate. This setting also requires you to configure the client certificate.",
+       "name": "azure.http.tls-key-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Override the expected name on the server certificate.",
+       "name": "azure.http.tls-server-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Maximum number of connections per host. Set to 0 for no limit. The limit applies per bucket client, and a single process can create several clients for the same storage configuration, so its total connections to a host can exceed this value.",
+       "name": "azure.max-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections across all hosts. Set to 0 for no limit.",
+       "name": "azure.max-idle-connections",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections to keep per-host. Set to 0 to use a built-in default value of 2.",
+       "name": "azure.max-idle-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Number of retries for recoverable errors",
+       "name": "azure.max-retries",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum time to wait for a TLS handshake. Set to 0 for no limit.",
+       "name": "azure.tls-handshake-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "User assigned managed identity. If empty, then System assigned identity is used.",
+       "name": "azure.user-assigned-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Backend storage to use. Supported backends are: s3, gcs, azure, swift, filesystem.",
+       "name": "backend",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Local filesystem storage directory.",
+       "name": "filesystem.dir",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The format of the output. Must be one of \"tabbed\", \"json\", or \"yaml\"",
+       "name": "format",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "GCS bucket name",
+       "name": "gcs.bucket-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "Enable automatic retries for GCS uploads using the RetryAlways policy. Uploads will be retried on transient errors. Note: this does not guarantee idempotency.",
+       "name": "gcs.enable-upload-retries",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The time to wait for a server's first response headers after fully writing the request headers if the request has an Expect header. Set to 0 to send the request body immediately.",
+       "name": "gcs.expect-continue-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, the HTTP client attempts HTTP/2 for HTTPS connections. Without this option, a client with a custom TLS configuration uses HTTP/1.1.",
+       "name": "gcs.http.force-attempt-http2",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The time an idle connection remains idle before closing.",
+       "name": "gcs.http.idle-conn-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If the client connects to object storage via HTTPS and this option is enabled, the client accepts any certificate and hostname.",
+       "name": "gcs.http.insecure-skip-verify",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The amount of time the client waits for a server's response headers.",
+       "name": "gcs.http.response-header-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Path to the Certificate Authority (CA) certificates to validate the server certificate. If not set, the host's root CA certificates are used.",
+       "name": "gcs.http.tls-ca-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the client certificate, which is used for authenticating with the server. This setting also requires you to configure the key path.",
+       "name": "gcs.http.tls-cert-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the key for the client certificate. This setting also requires you to configure the client certificate.",
+       "name": "gcs.http.tls-key-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Override the expected name on the server certificate.",
+       "name": "gcs.http.tls-server-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Maximum number of connections per host. Set to 0 for no limit. The limit applies per bucket client, and a single process can create several clients for the same storage configuration, so its total connections to a host can exceed this value.",
+       "name": "gcs.max-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections across all hosts. Set to 0 for no limit.",
+       "name": "gcs.max-idle-connections",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections to keep per-host. Set to 0 to use a built-in default value of 2.",
+       "name": "gcs.max-idle-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of attempts for GCS operations (0 = unlimited, 1 = no retries). Applies to both regular and upload retry modes.",
+       "name": "gcs.max-retries",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "JSON either from a Google Developers Console client_credentials.json file, or a Google Developers service account key. Needs to be valid JSON, not a filesystem path.",
+       "name": "gcs.service-account",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "Maximum time to wait for a TLS handshake. Set to 0 for no limit.",
+       "name": "gcs.tls-handshake-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "If set, only blocks with MaxTime <= this value are printed",
+       "name": "max-time",
+       "type": "*flagext.Time"
+      },
+      {
+       "help": "If set, only blocks with MinTime >= this value are printed",
+       "name": "min-time",
+       "type": "*flagext.Time"
+      },
+      {
+       "help": "S3 access key ID",
+       "name": "s3.access-key-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Bucket lookup style type, used to access bucket in S3-compatible service. Default is auto. Supported values are: auto, path, virtual-hosted.",
+       "name": "s3.bucket-lookup-type",
+       "type": "*s3.bucketLookupTypeValue"
+      },
+      {
+       "help": "S3 bucket name",
+       "name": "s3.bucket-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "When enabled, direct all AWS S3 requests to the dual-stack IPv4/IPv6 endpoint for the configured region.",
+       "name": "s3.dualstack-enabled",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The S3 bucket endpoint. It could be an AWS S3 endpoint listed at https://docs.aws.amazon.com/general/latest/gr/s3.html or the address of an S3-compatible service in hostname:port format.",
+       "name": "s3.endpoint",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The time to wait for a server's first response headers after fully writing the request headers if the request has an Expect header. Set to 0 to send the request body immediately.",
+       "name": "s3.expect-continue-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, the HTTP client attempts HTTP/2 for HTTPS connections. Without this option, a client with a custom TLS configuration uses HTTP/1.1.",
+       "name": "s3.http.force-attempt-http2",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The time an idle connection remains idle before closing.",
+       "name": "s3.http.idle-conn-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If the client connects to object storage via HTTPS and this option is enabled, the client accepts any certificate and hostname.",
+       "name": "s3.http.insecure-skip-verify",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The amount of time the client waits for a server's response headers.",
+       "name": "s3.http.response-header-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Path to the Certificate Authority (CA) certificates to validate the server certificate. If not set, the host's root CA certificates are used.",
+       "name": "s3.http.tls-ca-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the client certificate, which is used for authenticating with the server. This setting also requires you to configure the key path.",
+       "name": "s3.http.tls-cert-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the key for the client certificate. This setting also requires you to configure the client certificate.",
+       "name": "s3.http.tls-key-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Override the expected name on the server certificate.",
+       "name": "s3.http.tls-server-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, use http:// for the S3 endpoint instead of https://. This could be useful in local dev/test environments while using an S3-compatible backend storage, like Minio.",
+       "name": "s3.insecure",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "Use a specific version of the S3 list object API. Supported values are v1 or v2. Default is unset.",
+       "name": "s3.list-objects-version",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Maximum number of connections per host. Set to 0 for no limit. The limit applies per bucket client, and a single process can create several clients for the same storage configuration, so its total connections to a host can exceed this value.",
+       "name": "s3.max-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections across all hosts. Set to 0 for no limit.",
+       "name": "s3.max-idle-connections",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections to keep per-host. Set to 0 to use a built-in default value of 2.",
+       "name": "s3.max-idle-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, it will use the default authentication methods of the AWS SDK for go based on known environment variables and known AWS config files.",
+       "name": "s3.native-aws-auth-enabled",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The minimum file size in bytes used for multipart uploads. If 0, the value is optimally computed for each object.",
+       "name": "s3.part-size",
+       "type": "*flag.uint64Value"
+      },
+      {
+       "help": "S3 region. If unset, the client will issue a S3 GetBucketLocation API call to autodetect it.",
+       "name": "s3.region",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "S3 secret access key",
+       "name": "s3.secret-access-key",
+       "type": "*flagext.Secret"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, a Content-MD5 header is sent with S3 Put Object requests. Consumes more resources to compute the MD5, but may improve compatibility with object storage services that do not support checksums.",
+       "name": "s3.send-content-md5",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "S3 session token",
+       "name": "s3.session-token",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "The signature version to use for authenticating against S3. Supported values are: v4, v2.",
+       "name": "s3.signature-version",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "KMS Encryption Context used for object encryption. It expects JSON formatted string.",
+       "name": "s3.sse.kms-encryption-context",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "KMS Key ID used to encrypt objects in S3",
+       "name": "s3.sse.kms-key-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Enable AWS Server Side Encryption. Supported values: SSE-KMS, SSE-S3.",
+       "name": "s3.sse.type",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The S3 storage class to use, not set by default. Details can be found at https://aws.amazon.com/s3/storage-classes/. Supported values are: STANDARD, REDUCED_REDUNDANCY, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING, GLACIER, DEEP_ARCHIVE, OUTPOSTS, GLACIER_IR, SNOW, EXPRESS_ONEZONE, FSX_OPENZFS, FSX_ONTAP",
+       "name": "s3.storage-class",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Accessing S3 resources using temporary, secure credentials provided by AWS Security Token Service.",
+       "name": "s3.sts-endpoint",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Maximum time to wait for a TLS handshake. Set to 0 for no limit.",
+       "name": "s3.tls-handshake-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "When enabled, low-level S3 HTTP operation information is logged at the debug level.",
+       "name": "s3.trace.enabled",
+       "type": "*flag.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "Show size of block based on details in meta.json, if available",
+       "name": "show-block-size",
+       "type": "*flag.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "Show compaction level",
+       "name": "show-compaction-level",
+       "type": "*flag.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "Show blocks marked for deletion",
+       "name": "show-deleted",
+       "type": "*flag.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "Show compaction hints",
+       "name": "show-hints",
+       "type": "*flag.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "Show block labels",
+       "name": "show-labels",
+       "type": "*flag.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "Show parent blocks",
+       "name": "show-parents",
+       "type": "*flag.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "Show compaction sources",
+       "name": "show-sources",
+       "type": "*flag.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "Show block stats (number of series, chunks, samples)",
+       "name": "show-stats",
+       "type": "*flag.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "Show time from ULID",
+       "name": "show-ulid-time",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "It not 0, shows split number that would be used for grouping blocks during split compaction",
+       "name": "split-count",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Prefix for all objects stored in the backend storage. For simplicity, it may only contain digits and English alphabet letters.",
+       "name": "storage-prefix",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift application credential id",
+       "name": "swift.application-credential-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift application credential name",
+       "name": "swift.application-credential-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift application credential secret",
+       "name": "swift.application-credential-secret",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "OpenStack Swift authentication URL",
+       "name": "swift.auth-url",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift authentication API version. 0 to autodetect.",
+       "name": "swift.auth-version",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Time after which a connection attempt is aborted.",
+       "name": "swift.connect-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Name of the OpenStack Swift container to put chunks in.",
+       "name": "swift.container-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift user's domain ID.",
+       "name": "swift.domain-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift user's domain name.",
+       "name": "swift.domain-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Max retries on requests error.",
+       "name": "swift.max-retries",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "OpenStack Swift API key.",
+       "name": "swift.password",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "ID of the OpenStack Swift project's domain (v3 auth only), only needed if it differs the from user domain.",
+       "name": "swift.project-domain-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Name of the OpenStack Swift project's domain (v3 auth only), only needed if it differs from the user domain.",
+       "name": "swift.project-domain-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift project ID (v2,v3 auth only).",
+       "name": "swift.project-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift project name (v2,v3 auth only).",
+       "name": "swift.project-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift Region to use (v2,v3 auth only).",
+       "name": "swift.region-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Time after which an idle request is aborted. The timeout watchdog is reset each time some data is received, so the timeout triggers after X time no data is received on a request.",
+       "name": "swift.request-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "OpenStack Swift user's domain ID.",
+       "name": "swift.user-domain-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift user's domain name.",
+       "name": "swift.user-domain-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift user ID.",
+       "name": "swift.user-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift username.",
+       "name": "swift.username",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "If true, meta.json files for blocks with ULID time before min-time are not loaded. This may incorrectly skip blocks that have data from the future (minT/maxT higher than ULID).",
+       "name": "use-ulid-time-for-min-time-check",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The user (tenant) that owns the blocks to be listed",
+       "name": "user",
+       "type": "*flag.stringValue"
+      }
+     ],
+     "help": "List blocks and show block details of a tenant.",
+     "name": "list"
+    },
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "help": "The storage account key for Azure Blob Storage.",
+       "name": "azure.destination.account-key",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The storage account name for Azure Blob Storage.",
+       "name": "azure.destination.account-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The container name for Azure Blob Storage.",
+       "name": "azure.destination.container-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The maximum amount of time to back off per copy operation sourced from this bucket.",
+       "name": "azure.destination.copy-status-backoff-max-duration",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "The maximum number of retries while checking the copy status of copies sourced from this bucket.",
+       "name": "azure.destination.copy-status-backoff-max-retries",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "The minimum amount of time to back off per copy operation sourced from this bucket.",
+       "name": "azure.destination.copy-status-backoff-min-duration",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "The storage account key for Azure Blob Storage.",
+       "name": "azure.source.account-key",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The storage account name for Azure Blob Storage.",
+       "name": "azure.source.account-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The container name for Azure Blob Storage.",
+       "name": "azure.source.container-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The maximum amount of time to back off per copy operation sourced from this bucket.",
+       "name": "azure.source.copy-status-backoff-max-duration",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "The maximum number of retries while checking the copy status of copies sourced from this bucket.",
+       "name": "azure.source.copy-status-backoff-max-retries",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "The minimum amount of time to back off per copy operation sourced from this bucket.",
+       "name": "azure.source.copy-status-backoff-min-duration",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Address of the Mimir instance.",
+       "name": "backfill.address",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Bearer token for authentication.",
+       "name": "backfill.auth-token",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Tenant ID (X-Scope-OrgID header).",
+       "name": "backfill.id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Basic auth password. The tenant ID is used as the username.",
+       "name": "backfill.key",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "How long to sleep between checking the state of block upload.",
+       "name": "backfill.sleep-time",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Path to the CA certificates to validate server certificate against. If not set, the host's root CA certificates are used.",
+       "name": "backfill.tls-ca-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the client certificate, which will be used for authenticating with the server. Also requires the key path to be configured.",
+       "name": "backfill.tls-cert-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Override the default cipher suite list (separated by commas).",
+       "name": "backfill.tls-cipher-suites",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "Skip validating server certificate.",
+       "name": "backfill.tls-insecure-skip-verify",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "Path to the key for the client certificate. Also requires the client certificate to be configured.",
+       "name": "backfill.tls-key-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Override the default minimum TLS version. Allowed values: VersionTLS10, VersionTLS11, VersionTLS12, VersionTLS13",
+       "name": "backfill.tls-min-version",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Override the expected name on the server certificate.",
+       "name": "backfill.tls-server-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "How many blocks to copy at once per tenant.",
+       "name": "block-concurrency",
+       "type": "*flag.intValue"
+      },
+      {
+       "bool": true,
+       "help": "If set, delete copy markers from the source bucket instead of copying blocks, allowing blocks to be re-copied. Respects -enabled-users and -disabled-users.",
+       "name": "clear-copy-markers",
+       "type": "*flag.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "Use client side copying. This option is only respected if copying between two buckets of the same backend service. Client side copying is always used when copying between different backend services.",
+       "name": "client-side-copy",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "How often to repeat the copy. If set to 0, copy is done once, and the program stops. Otherwise, the program keeps running and copying blocks until it is terminated.",
+       "name": "copy-period",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "The destination object storage backend. Accepted values are: azure, gcs, s3 or backfill.",
+       "name": "destination.backend",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "If not empty, blocks for these users are not copied.",
+       "name": "disabled-users",
+       "type": "*flagext.StringSliceCSV"
+      },
+      {
+       "bool": true,
+       "help": "Don't perform any copy; only log what would happen.",
+       "name": "dry-run",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "If not empty, only blocks for these users are copied.",
+       "name": "enabled-users",
+       "type": "*flagext.StringSliceCSV"
+      },
+      {
+       "help": "The name of the GCS bucket (not prefixed by a scheme).",
+       "name": "gcs.destination.bucket-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The name of the GCS bucket (not prefixed by a scheme).",
+       "name": "gcs.source.bucket-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "HTTP listen address.",
+       "name": "http-listen-address",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "If set, only blocks with MaxTime <= this value are copied. The supported time format is \"2006-01-02T15:04:05Z07:00\".",
+       "name": "max-time",
+       "type": "*flagext.Time"
+      },
+      {
+       "help": "If non-zero, ignore blocks that cover block range smaller than this.",
+       "name": "min-block-duration",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "If set, only blocks with MinTime >= this value are copied. The supported time format is \"2006-01-02T15:04:05Z07:00\".",
+       "name": "min-time",
+       "type": "*flagext.Time"
+      },
+      {
+       "help": "The access key ID used in AWS Signature Version 4 authentication. If unset along with s3.destination.secret-access-key, credentials are resolved from environment variables, a credentials file, or IAM (ECS task roles, EC2 instance metadata, IRSA).",
+       "name": "s3.destination.access-key-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The name of the bucket (not prefixed by a scheme).",
+       "name": "s3.destination.bucket-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The endpoint to contact when accessing the bucket.",
+       "name": "s3.destination.endpoint",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "If 0, and object's size is known and optimal for multipart upload, the default value is the minimum allowed size 16MiB.",
+       "name": "s3.destination.part-size",
+       "type": "*flag.uint64Value"
+      },
+      {
+       "help": "The secret access key used in AWS Signature Version 4 authentication. If unset along with s3.destination.access-key-id, credentials are resolved from environment variables, a credentials file, or IAM (ECS task roles, EC2 instance metadata, IRSA).",
+       "name": "s3.destination.secret-access-key",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "If true (default), use HTTPS when connecting to the bucket. If false, insecure HTTP is used.",
+       "name": "s3.destination.secure",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The access key ID used in AWS Signature Version 4 authentication. If unset along with s3.source.secret-access-key, credentials are resolved from environment variables, a credentials file, or IAM (ECS task roles, EC2 instance metadata, IRSA).",
+       "name": "s3.source.access-key-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The name of the bucket (not prefixed by a scheme).",
+       "name": "s3.source.bucket-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The endpoint to contact when accessing the bucket.",
+       "name": "s3.source.endpoint",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "If 0, and object's size is known and optimal for multipart upload, the default value is the minimum allowed size 16MiB.",
+       "name": "s3.source.part-size",
+       "type": "*flag.uint64Value"
+      },
+      {
+       "help": "The secret access key used in AWS Signature Version 4 authentication. If unset along with s3.source.access-key-id, credentials are resolved from environment variables, a credentials file, or IAM (ECS task roles, EC2 instance metadata, IRSA).",
+       "name": "s3.source.secret-access-key",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "If true (default), use HTTPS when connecting to the bucket. If false, insecure HTTP is used.",
+       "name": "s3.source.secure",
+       "type": "*flag.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "If set, blocks marked as no-compact are not checked against min-block-duration.",
+       "name": "skip-no-compact-block-duration-check",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The source object storage backend. Accepted values are: azure, gcs or s3.",
+       "name": "source.backend",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "How many tenants to process at once.",
+       "name": "tenant-concurrency",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "A comma-separated list of (source user):(destination user). If a user is not mapped then its destination user is assumed to be identical.",
+       "name": "user-mapping",
+       "type": "*flagext.StringSliceCSV"
+      }
+     ],
+     "help": "Copy blocks between two object storage buckets or to a backfill destination.",
+     "name": "copy"
+    },
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "help": "Azure storage account key. If unset, Azure managed identities will be used for authentication instead.",
+       "name": "azure.account-key",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "Azure storage account name",
+       "name": "azure.account-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "If `connection-string` is set, the value of `endpoint-suffix` will not be used. Use this method over `account-key` if you need to authenticate via a SAS token. Or if you use the Azurite emulator.",
+       "name": "azure.connection-string",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "Azure storage container name",
+       "name": "azure.container-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Azure storage endpoint suffix without schema. The account name will be prefixed to this value to create the FQDN. If set to empty string, default endpoint suffix is used.",
+       "name": "azure.endpoint-suffix",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The time to wait for a server's first response headers after fully writing the request headers if the request has an Expect header. Set to 0 to send the request body immediately.",
+       "name": "azure.expect-continue-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, the HTTP client attempts HTTP/2 for HTTPS connections. Without this option, a client with a custom TLS configuration uses HTTP/1.1.",
+       "name": "azure.http.force-attempt-http2",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The time an idle connection remains idle before closing.",
+       "name": "azure.http.idle-conn-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If the client connects to object storage via HTTPS and this option is enabled, the client accepts any certificate and hostname.",
+       "name": "azure.http.insecure-skip-verify",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The amount of time the client waits for a server's response headers.",
+       "name": "azure.http.response-header-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Path to the Certificate Authority (CA) certificates to validate the server certificate. If not set, the host's root CA certificates are used.",
+       "name": "azure.http.tls-ca-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the client certificate, which is used for authenticating with the server. This setting also requires you to configure the key path.",
+       "name": "azure.http.tls-cert-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the key for the client certificate. This setting also requires you to configure the client certificate.",
+       "name": "azure.http.tls-key-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Override the expected name on the server certificate.",
+       "name": "azure.http.tls-server-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Maximum number of connections per host. Set to 0 for no limit. The limit applies per bucket client, and a single process can create several clients for the same storage configuration, so its total connections to a host can exceed this value.",
+       "name": "azure.max-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections across all hosts. Set to 0 for no limit.",
+       "name": "azure.max-idle-connections",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections to keep per-host. Set to 0 to use a built-in default value of 2.",
+       "name": "azure.max-idle-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Number of retries for recoverable errors",
+       "name": "azure.max-retries",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum time to wait for a TLS handshake. Set to 0 for no limit.",
+       "name": "azure.tls-handshake-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "User assigned managed identity. If empty, then System assigned identity is used.",
+       "name": "azure.user-assigned-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Backend storage to use. Supported backends are: s3, gcs, azure, swift, filesystem.",
+       "name": "backend",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "How many blocks can be split at once",
+       "name": "block-concurrency",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "An optional comma separated list of blocks to target. If not provided, or empty, all blocks are considered",
+       "name": "blocks",
+       "type": "*flagext.StringSliceCSV"
+      },
+      {
+       "help": "An optional prefix applied to the bucket path",
+       "name": "bucket-prefix",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "If set blocks are not downloaded (except metadata) and splits are not performed; only what would happen is logged",
+       "name": "dry-run",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "Local filesystem storage directory.",
+       "name": "filesystem.dir",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "If set blocks that do not need to be split are included in the output directory",
+       "name": "full",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "GCS bucket name",
+       "name": "gcs.bucket-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "Enable automatic retries for GCS uploads using the RetryAlways policy. Uploads will be retried on transient errors. Note: this does not guarantee idempotency.",
+       "name": "gcs.enable-upload-retries",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The time to wait for a server's first response headers after fully writing the request headers if the request has an Expect header. Set to 0 to send the request body immediately.",
+       "name": "gcs.expect-continue-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, the HTTP client attempts HTTP/2 for HTTPS connections. Without this option, a client with a custom TLS configuration uses HTTP/1.1.",
+       "name": "gcs.http.force-attempt-http2",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The time an idle connection remains idle before closing.",
+       "name": "gcs.http.idle-conn-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If the client connects to object storage via HTTPS and this option is enabled, the client accepts any certificate and hostname.",
+       "name": "gcs.http.insecure-skip-verify",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The amount of time the client waits for a server's response headers.",
+       "name": "gcs.http.response-header-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Path to the Certificate Authority (CA) certificates to validate the server certificate. If not set, the host's root CA certificates are used.",
+       "name": "gcs.http.tls-ca-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the client certificate, which is used for authenticating with the server. This setting also requires you to configure the key path.",
+       "name": "gcs.http.tls-cert-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the key for the client certificate. This setting also requires you to configure the client certificate.",
+       "name": "gcs.http.tls-key-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Override the expected name on the server certificate.",
+       "name": "gcs.http.tls-server-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Maximum number of connections per host. Set to 0 for no limit. The limit applies per bucket client, and a single process can create several clients for the same storage configuration, so its total connections to a host can exceed this value.",
+       "name": "gcs.max-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections across all hosts. Set to 0 for no limit.",
+       "name": "gcs.max-idle-connections",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections to keep per-host. Set to 0 to use a built-in default value of 2.",
+       "name": "gcs.max-idle-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of attempts for GCS operations (0 = unlimited, 1 = no retries). Applies to both regular and upload retry modes.",
+       "name": "gcs.max-retries",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "JSON either from a Google Developers Console client_credentials.json file, or a Google Developers service account key. Needs to be valid JSON, not a filesystem path.",
+       "name": "gcs.service-account",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "Maximum time to wait for a TLS handshake. Set to 0 for no limit.",
+       "name": "gcs.tls-handshake-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Max block duration, blocks larger than this or crossing a duration boundary are split",
+       "name": "max-block-duration",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "The output directory where split blocks will be written",
+       "name": "output.dir",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "S3 access key ID",
+       "name": "s3.access-key-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Bucket lookup style type, used to access bucket in S3-compatible service. Default is auto. Supported values are: auto, path, virtual-hosted.",
+       "name": "s3.bucket-lookup-type",
+       "type": "*s3.bucketLookupTypeValue"
+      },
+      {
+       "help": "S3 bucket name",
+       "name": "s3.bucket-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "When enabled, direct all AWS S3 requests to the dual-stack IPv4/IPv6 endpoint for the configured region.",
+       "name": "s3.dualstack-enabled",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The S3 bucket endpoint. It could be an AWS S3 endpoint listed at https://docs.aws.amazon.com/general/latest/gr/s3.html or the address of an S3-compatible service in hostname:port format.",
+       "name": "s3.endpoint",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The time to wait for a server's first response headers after fully writing the request headers if the request has an Expect header. Set to 0 to send the request body immediately.",
+       "name": "s3.expect-continue-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, the HTTP client attempts HTTP/2 for HTTPS connections. Without this option, a client with a custom TLS configuration uses HTTP/1.1.",
+       "name": "s3.http.force-attempt-http2",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The time an idle connection remains idle before closing.",
+       "name": "s3.http.idle-conn-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "If the client connects to object storage via HTTPS and this option is enabled, the client accepts any certificate and hostname.",
+       "name": "s3.http.insecure-skip-verify",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The amount of time the client waits for a server's response headers.",
+       "name": "s3.http.response-header-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Path to the Certificate Authority (CA) certificates to validate the server certificate. If not set, the host's root CA certificates are used.",
+       "name": "s3.http.tls-ca-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the client certificate, which is used for authenticating with the server. This setting also requires you to configure the key path.",
+       "name": "s3.http.tls-cert-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Path to the key for the client certificate. This setting also requires you to configure the client certificate.",
+       "name": "s3.http.tls-key-path",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Override the expected name on the server certificate.",
+       "name": "s3.http.tls-server-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, use http:// for the S3 endpoint instead of https://. This could be useful in local dev/test environments while using an S3-compatible backend storage, like Minio.",
+       "name": "s3.insecure",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "Use a specific version of the S3 list object API. Supported values are v1 or v2. Default is unset.",
+       "name": "s3.list-objects-version",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Maximum number of connections per host. Set to 0 for no limit. The limit applies per bucket client, and a single process can create several clients for the same storage configuration, so its total connections to a host can exceed this value.",
+       "name": "s3.max-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections across all hosts. Set to 0 for no limit.",
+       "name": "s3.max-idle-connections",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Maximum number of idle (keep-alive) connections to keep per-host. Set to 0 to use a built-in default value of 2.",
+       "name": "s3.max-idle-connections-per-host",
+       "type": "*flag.intValue"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, it will use the default authentication methods of the AWS SDK for go based on known environment variables and known AWS config files.",
+       "name": "s3.native-aws-auth-enabled",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The minimum file size in bytes used for multipart uploads. If 0, the value is optimally computed for each object.",
+       "name": "s3.part-size",
+       "type": "*flag.uint64Value"
+      },
+      {
+       "help": "S3 region. If unset, the client will issue a S3 GetBucketLocation API call to autodetect it.",
+       "name": "s3.region",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "S3 secret access key",
+       "name": "s3.secret-access-key",
+       "type": "*flagext.Secret"
+      },
+      {
+       "bool": true,
+       "help": "If enabled, a Content-MD5 header is sent with S3 Put Object requests. Consumes more resources to compute the MD5, but may improve compatibility with object storage services that do not support checksums.",
+       "name": "s3.send-content-md5",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "S3 session token",
+       "name": "s3.session-token",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "The signature version to use for authenticating against S3. Supported values are: v4, v2.",
+       "name": "s3.signature-version",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "KMS Encryption Context used for object encryption. It expects JSON formatted string.",
+       "name": "s3.sse.kms-encryption-context",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "KMS Key ID used to encrypt objects in S3",
+       "name": "s3.sse.kms-key-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Enable AWS Server Side Encryption. Supported values: SSE-KMS, SSE-S3.",
+       "name": "s3.sse.type",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The S3 storage class to use, not set by default. Details can be found at https://aws.amazon.com/s3/storage-classes/. Supported values are: STANDARD, REDUCED_REDUNDANCY, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING, GLACIER, DEEP_ARCHIVE, OUTPOSTS, GLACIER_IR, SNOW, EXPRESS_ONEZONE, FSX_OPENZFS, FSX_ONTAP",
+       "name": "s3.storage-class",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Accessing S3 resources using temporary, secure credentials provided by AWS Security Token Service.",
+       "name": "s3.sts-endpoint",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Maximum time to wait for a TLS handshake. Set to 0 for no limit.",
+       "name": "s3.tls-handshake-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "bool": true,
+       "help": "When enabled, low-level S3 HTTP operation information is logged at the debug level.",
+       "name": "s3.trace.enabled",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "Prefix for all objects stored in the backend storage. For simplicity, it may only contain digits and English alphabet letters.",
+       "name": "storage-prefix",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift application credential id",
+       "name": "swift.application-credential-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift application credential name",
+       "name": "swift.application-credential-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift application credential secret",
+       "name": "swift.application-credential-secret",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "OpenStack Swift authentication URL",
+       "name": "swift.auth-url",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift authentication API version. 0 to autodetect.",
+       "name": "swift.auth-version",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "Time after which a connection attempt is aborted.",
+       "name": "swift.connect-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "Name of the OpenStack Swift container to put chunks in.",
+       "name": "swift.container-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift user's domain ID.",
+       "name": "swift.domain-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift user's domain name.",
+       "name": "swift.domain-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Max retries on requests error.",
+       "name": "swift.max-retries",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "OpenStack Swift API key.",
+       "name": "swift.password",
+       "type": "*flagext.Secret"
+      },
+      {
+       "help": "ID of the OpenStack Swift project's domain (v3 auth only), only needed if it differs the from user domain.",
+       "name": "swift.project-domain-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Name of the OpenStack Swift project's domain (v3 auth only), only needed if it differs from the user domain.",
+       "name": "swift.project-domain-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift project ID (v2,v3 auth only).",
+       "name": "swift.project-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift project name (v2,v3 auth only).",
+       "name": "swift.project-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift Region to use (v2,v3 auth only).",
+       "name": "swift.region-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Time after which an idle request is aborted. The timeout watchdog is reset each time some data is received, so the timeout triggers after X time no data is received on a request.",
+       "name": "swift.request-timeout",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "OpenStack Swift user's domain ID.",
+       "name": "swift.user-domain-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift user's domain name.",
+       "name": "swift.user-domain-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift user ID.",
+       "name": "swift.user-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "OpenStack Swift username.",
+       "name": "swift.username",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "Verifies blocks after splitting them",
+       "name": "verify-blocks",
+       "type": "*flag.boolValue"
+      }
+     ],
+     "help": "Split blocks larger than a duration into multiple blocks.",
+     "name": "split"
+    },
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "bool": true,
+       "help": "Allow using version deletion. This is used to remove delete marker versions instead of copying data when possible (S3 backends only).",
+       "name": "allow-version-delete",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "The storage account key for Azure Blob Storage.",
+       "name": "azure.account-key",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The storage account name for Azure Blob Storage.",
+       "name": "azure.account-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The container name for Azure Blob Storage.",
+       "name": "azure.container-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The maximum amount of time to back off per copy operation sourced from this bucket.",
+       "name": "azure.copy-status-backoff-max-duration",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "The maximum number of retries while checking the copy status of copies sourced from this bucket.",
+       "name": "azure.copy-status-backoff-max-retries",
+       "type": "*flag.intValue"
+      },
+      {
+       "help": "The minimum amount of time to back off per copy operation sourced from this bucket.",
+       "name": "azure.copy-status-backoff-min-duration",
+       "type": "*flag.durationValue"
+      },
+      {
+       "help": "The object storage backend. Accepted values are: azure, gcs or s3.",
+       "name": "backend",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "Accepted values are json, lines, or listing. When listing is provided --input-file is ignored and object storage listings are used to discover tenants and blocks.",
+       "name": "blocks-from",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "When set the changes that would be made to object storage are only logged rather than performed.",
+       "name": "dry-run",
+       "type": "*flag.boolValue"
+      },
+      {
+       "help": "A comma separated list of what tenants to ignore. Has precedence over included tenants.",
+       "name": "exclude-tenants",
+       "type": "*flagext.StringSliceCSV"
+      },
+      {
+       "help": "The name of the GCS bucket (not prefixed by a scheme).",
+       "name": "gcs.bucket-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "A comma separated list of what tenants to target.",
+       "name": "include-tenants",
+       "type": "*flagext.StringSliceCSV"
+      },
+      {
+       "help": "The file path to read when --blocks-from is json or lines, otherwise ignored. The default (\"-\") assumes reading from standard input.",
+       "name": "input-file",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The access key ID used in AWS Signature Version 4 authentication. If unset along with s3.secret-access-key, credentials are resolved from environment variables, a credentials file, or IAM (ECS task roles, EC2 instance metadata, IRSA).",
+       "name": "s3.access-key-id",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The name of the bucket (not prefixed by a scheme).",
+       "name": "s3.bucket-name",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "The endpoint to contact when accessing the bucket.",
+       "name": "s3.endpoint",
+       "type": "*flag.stringValue"
+      },
+      {
+       "help": "If 0, and object's size is known and optimal for multipart upload, the default value is the minimum allowed size 16MiB.",
+       "name": "s3.part-size",
+       "type": "*flag.uint64Value"
+      },
+      {
+       "help": "The secret access key used in AWS Signature Version 4 authentication. If unset along with s3.access-key-id, credentials are resolved from environment variables, a credentials file, or IAM (ECS task roles, EC2 instance metadata, IRSA).",
+       "name": "s3.secret-access-key",
+       "type": "*flag.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "If true (default), use HTTPS when connecting to the bucket. If false, insecure HTTP is used.",
+       "name": "s3.secure",
+       "type": "*flag.boolValue"
+      }
+     ],
+     "help": "Restore deleted blocks in versioned object storage.",
+     "name": "undelete"
+    }
+   ],
+   "flags": [],
+   "help": "Manage TSDB blocks in object storage.",
+   "name": "blocks"
+  },
+  {
+   "args": [],
+   "commands": [],
+   "flags": [
+    {
+     "default": [
+      "2000"
+     ],
+     "help": "Number of objects to create & delete",
+     "name": "object-count",
+     "type": "*kingpin.intValue"
+    },
+    {
+     "default": [
+      "100"
+     ],
+     "help": "Every X operations a progress report gets printed",
+     "name": "report-every",
+     "type": "*kingpin.intValue"
+    },
+    {
+     "default": [
+      "1"
+     ],
+     "help": "Number of times we want to run the whole test",
+     "name": "test-runs",
+     "type": "*kingpin.intValue"
+    },
+    {
+     "default": [
+      "tenant"
+     ],
+     "help": "Path prefix to use for test objects in object store",
+     "name": "prefix",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      "3"
+     ],
+     "help": "Number of times we want to retry if object store returns error",
+     "name": "retries-on-error",
+     "type": "*kingpin.intValue"
+    },
+    {
+     "help": "The CLI args to configure a storage bucket",
+     "name": "bucket-config",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "bool": true,
+     "help": "Help text explaining how to use the -bucket-config parameter",
+     "name": "bucket-config-help",
+     "type": "*kingpin.boolValue"
+    }
+   ],
+   "help": "Validate that object store bucket works correctly.",
+   "name": "bucket-validation"
+  },
+  {
+   "args": [],
+   "commands": [
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "help": "The YAML configuration file to convert.",
+       "name": "yaml-file",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "help": "Newline-delimited list of CLI flags to convert.",
+       "name": "flags-file",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "help": "The file to output the converted YAML configuration to. If not set, output to stdout.",
+       "name": "yaml-out",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "help": "The file to output the list of converted CLI flags to. If not set, output to stdout.",
+       "name": "flags-out",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "If you set this flag and you set a configuration parameter to a default value that has changed in Mimir 2.0, the parameter updates to the new default value.",
+       "name": "update-defaults",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "If you set this flag, all default values are included in the output YAML, regardless of whether you explicitly set the values in the input files.",
+       "name": "include-defaults",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "If you set this flag, the CLI flags and YAML paths from the old configuration that do not exist in the new configuration are printed to stderr. This flag also prints default values that have changed between the old and the new configuration.",
+       "name": "verbose",
+       "short": "v",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "If you set this flag, the tool will convert from Grafana Metrics Enterprise (GEM) v1.7.x to v2.0.0.",
+       "name": "gem",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Convert configuration parameters (YAML and CLI flags) from Cortex v1.10.0 and above to Grafana Mimir v2.0.0 (default), and from Grafana Metrics Enterprise v1.7.0 to v2.0.0 (via --gem flag).",
+     "name": "convert"
+    }
+   ],
+   "flags": [],
+   "help": "Work with Grafana Mimir configuration.",
+   "name": "config"
+  },
+  {
+   "args": [],
+   "commands": [],
+   "flags": [
+    {
+     "default": [
+      ""
+     ],
+     "help": "Remote write URL where to push metrics to (e.g. \"http://mimir.local/api/v1/push\")",
+     "name": "write-url",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      "node_cpu_seconds_total"
+     ],
+     "help": "name of the metric that will be generated",
+     "name": "series-name",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      "1000"
+     ],
+     "help": "number of active series to send",
+     "name": "active-series",
+     "type": "*kingpin.intValue"
+    },
+    {
+     "default": [
+      "15s"
+     ],
+     "help": "period to send metrics",
+     "name": "scrape-interval",
+     "type": "*kingpin.durationValue"
+    },
+    {
+     "default": [
+      "10"
+     ],
+     "help": "how many metrics to send simultaneously",
+     "name": "parallelism",
+     "type": "*kingpin.intValue"
+    },
+    {
+     "default": [
+      "100"
+     ],
+     "help": "how big a batch to send",
+     "name": "batch-size",
+     "type": "*kingpin.intValue"
+    },
+    {
+     "default": [
+      "500ms"
+     ],
+     "help": "timeout for write requests",
+     "name": "write-timeout",
+     "type": "*kingpin.durationValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "help": "API URL to query from (e.g. \"http://mimir.local/api/v1\")",
+     "name": "query-url",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      "sum(node_cpu_seconds_total)"
+     ],
+     "help": "query to run",
+     "name": "query",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      "10"
+     ],
+     "help": "number of queries to run in parallel",
+     "name": "query-parallelism",
+     "type": "*kingpin.intValue"
+    },
+    {
+     "default": [
+      "20s"
+     ],
+     "help": "",
+     "name": "query-timeout",
+     "type": "*kingpin.durationValue"
+    },
+    {
+     "default": [
+      "1h"
+     ],
+     "help": "length of query",
+     "name": "query-duration",
+     "type": "*kingpin.durationValue"
+    },
+    {
+     "default": [
+      "127.0.0.1:8080"
+     ],
+     "help": "address to serve metrics on",
+     "name": "metrics-listen-address",
+     "type": "*kingpin.stringValue"
+    }
+   ],
+   "help": "Simple load generator for Grafana Mimir.",
+   "name": "loadgen"
+  },
+  {
+   "args": [],
+   "commands": [
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "help": "The state of the partition to add. Must be one of: pending, active, inactive.",
+       "name": "partition.state",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "Add the partitions with tokens derived from the partition ID instead of storing the tokens in the ring. Experimental. Only supported by the ingester partition ring for now. The partition IDs must be lower than the -ingester.partition-ring.max-derived-token-partitions value set on the components that read the partition ring. Otherwise, these components fail until the partitions are removed from the ring.",
+       "name": "partition.derived-tokens",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "help": "Comma-separated list of partition IDs (must be >= 0).",
+       "name": "partition.id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "cumulative": true,
+       "help": "Address of a memberlist node to join. Can be specified multiple times.",
+       "name": "memberlist.join",
+       "required": true,
+       "type": "[]*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "help": "The cluster label to use when joining the memberlist cluster.",
+       "name": "memberlist.cluster-label",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "7946"
+       ],
+       "help": "Port to listen on for memberlist gossip messages.",
+       "name": "memberlist.bind-port",
+       "type": "*kingpin.intValue"
+      },
+      {
+       "default": [
+        "ingester-partitions"
+       ],
+       "help": "The KV store key under which the partition ring is stored.",
+       "name": "partition-ring.key",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "help": "Enable verbose logging.",
+       "name": "verbose",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Forcefully add a partition to the ingest storage partition ring.",
+     "name": "add-partition"
+    },
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "help": "Comma-separated list of partition IDs (must be >= 0).",
+       "name": "partition.id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "cumulative": true,
+       "help": "Address of a memberlist node to join. Can be specified multiple times.",
+       "name": "memberlist.join",
+       "required": true,
+       "type": "[]*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "help": "The cluster label to use when joining the memberlist cluster.",
+       "name": "memberlist.cluster-label",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "7946"
+       ],
+       "help": "Port to listen on for memberlist gossip messages.",
+       "name": "memberlist.bind-port",
+       "type": "*kingpin.intValue"
+      },
+      {
+       "default": [
+        "ingester-partitions"
+       ],
+       "help": "The KV store key under which the partition ring is stored.",
+       "name": "partition-ring.key",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "help": "Enable verbose logging.",
+       "name": "verbose",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Forcefully remove a partition from the ingest storage partition ring.",
+     "name": "remove-partition"
+    },
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "help": "Comma-separated list of partition IDs (must be >= 0).",
+       "name": "partition.id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "help": "Comma-separated list of owner IDs (ingester instance names).",
+       "name": "owner.id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "cumulative": true,
+       "help": "Address of a memberlist node to join. Can be specified multiple times.",
+       "name": "memberlist.join",
+       "required": true,
+       "type": "[]*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "help": "The cluster label to use when joining the memberlist cluster.",
+       "name": "memberlist.cluster-label",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "7946"
+       ],
+       "help": "Port to listen on for memberlist gossip messages.",
+       "name": "memberlist.bind-port",
+       "type": "*kingpin.intValue"
+      },
+      {
+       "default": [
+        "ingester-partitions"
+       ],
+       "help": "The KV store key under which the partition ring is stored.",
+       "name": "partition-ring.key",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "help": "Enable verbose logging.",
+       "name": "verbose",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Forcefully add an owner to the ingest storage partition ring.",
+     "name": "add-owner"
+    },
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "help": "Comma-separated list of owner IDs (ingester instance names).",
+       "name": "owner.id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "cumulative": true,
+       "help": "Address of a memberlist node to join. Can be specified multiple times.",
+       "name": "memberlist.join",
+       "required": true,
+       "type": "[]*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "help": "The cluster label to use when joining the memberlist cluster.",
+       "name": "memberlist.cluster-label",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "7946"
+       ],
+       "help": "Port to listen on for memberlist gossip messages.",
+       "name": "memberlist.bind-port",
+       "type": "*kingpin.intValue"
+      },
+      {
+       "default": [
+        "ingester-partitions"
+       ],
+       "help": "The KV store key under which the partition ring is stored.",
+       "name": "partition-ring.key",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "help": "Enable verbose logging.",
+       "name": "verbose",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Forcefully remove an owner from the ingest storage partition ring.",
+     "name": "remove-owner"
+    },
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "cumulative": true,
+       "help": "Address of a memberlist node to join. Can be specified multiple times.",
+       "name": "memberlist.join",
+       "required": true,
+       "type": "[]*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "help": "The cluster label to use when joining the memberlist cluster.",
+       "name": "memberlist.cluster-label",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "7946"
+       ],
+       "help": "Port to listen on for memberlist gossip messages.",
+       "name": "memberlist.bind-port",
+       "type": "*kingpin.intValue"
+      },
+      {
+       "default": [
+        "ingester-partitions"
+       ],
+       "help": "The KV store key under which the partition ring is stored.",
+       "name": "partition-ring.key",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "help": "Enable verbose logging.",
+       "name": "verbose",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Forcefully remove all owners and partitions from the ingest storage partition ring.",
+     "name": "remove-all-owners-and-partitions"
+    }
+   ],
+   "flags": [],
+   "help": "Commands for managing the ingest storage partition ring.",
+   "name": "partition-ring"
+  },
+  {
+   "args": [],
+   "commands": [
+    {
+     "args": [
+      {
+       "help": "query to format",
+       "name": "query",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      }
+     ],
+     "commands": [],
+     "flags": [
+      {
+       "bool": true,
+       "help": "use Prometheus' pretty-print formatter",
+       "name": "pretty",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Format PromQL query with Prometheus' string formatter; wrap query in quotes for CLI parsing.",
+     "name": "format"
+    }
+   ],
+   "flags": [
+    {
+     "bool": true,
+     "help": "If set, enables parsing experimental PromQL functions.",
+     "name": "enable-experimental-functions",
+     "type": "*kingpin.boolValue"
+    }
+   ],
+   "help": "PromQL formatting and editing for Grafana Mimir.",
+   "name": "promql"
+  },
+  {
+   "args": [],
+   "commands": [
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Grafana Mimir cluster; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "/prometheus/api/v1/read"
+       ],
+       "help": "Path of the remote read endpoint.",
+       "name": "remote-read-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID; alternatively, set MIMIR_TENANT_ID. Used for X-Scope-OrgID HTTP header. Also used for basic auth if --user is not provided.",
+       "name": "id",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_API_USER",
+       "help": "Basic auth username to use when contacting Grafana Mimir; alternatively, set MIMIR_API_USER. If empty, MIMIR_TENANT_ID is used instead.",
+       "name": "user",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_API_KEY",
+       "help": "Basic auth password to use when contacting Grafana Mimir; alternatively, set MIMIR_API_KEY.",
+       "name": "key",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CA_PATH",
+       "help": "TLS CA certificate to verify Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CA_PATH.",
+       "name": "tls-ca-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CERT_PATH",
+       "help": "TLS client certificate to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CERT_PATH.",
+       "name": "tls-cert-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_KEY_PATH",
+       "help": "TLS client certificate private key to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_KEY_PATH.",
+       "name": "tls-key-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_TLS_INSECURE_SKIP_VERIFY",
+       "help": "Skip TLS certificate verification; alternatively, set MIMIR_TLS_INSECURE_SKIP_VERIFY.",
+       "name": "tls-insecure-skip-verify",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "default": [
+        "30s"
+       ],
+       "help": "timeout for read requests",
+       "name": "read-timeout",
+       "type": "*kingpin.durationValue"
+      },
+      {
+       "default": [
+        "up"
+       ],
+       "help": "PromQL selector to filter metrics on. To return all metrics '{__name__!=\"\"}' can be used. Can be specified multiple times to send multiple queries in a single remote read request.",
+       "name": "selector",
+       "type": "*commands.selectorFlag"
+      },
+      {
+       "default": [
+        "{{NOW-1H}}"
+       ],
+       "help": "Start of the time window to select metrics (inclusive).",
+       "name": "from",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "{{NOW}}"
+       ],
+       "help": "End of the time window to select metrics (inclusive).",
+       "name": "to",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "50000000"
+       ],
+       "help": "Maximum number of bytes to read.",
+       "name": "read-size-limit",
+       "type": "*kingpin.uint64Value"
+      },
+      {
+       "bool": true,
+       "default": [
+        "true"
+       ],
+       "help": "Request chunked streaming response (STREAMED_XOR_CHUNKS) instead of samples response (SAMPLES).",
+       "name": "use-chunks",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "help": "Path to the folder where to store the TSDB blocks, if not set a new directory in $TEMP is created.",
+       "name": "tsdb-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "2h0m0s"
+       ],
+       "help": "Maximum block duration to create. Requests that span multiple blocks will be split, and all blocks will be aligned to the Unix epoch.",
+       "name": "block-duration",
+       "type": "*kingpin.durationValue"
+      }
+     ],
+     "help": "Export metrics remote read series into a local TSDB.",
+     "name": "export"
+    },
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Grafana Mimir cluster; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "/prometheus/api/v1/read"
+       ],
+       "help": "Path of the remote read endpoint.",
+       "name": "remote-read-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID; alternatively, set MIMIR_TENANT_ID. Used for X-Scope-OrgID HTTP header. Also used for basic auth if --user is not provided.",
+       "name": "id",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_API_USER",
+       "help": "Basic auth username to use when contacting Grafana Mimir; alternatively, set MIMIR_API_USER. If empty, MIMIR_TENANT_ID is used instead.",
+       "name": "user",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_API_KEY",
+       "help": "Basic auth password to use when contacting Grafana Mimir; alternatively, set MIMIR_API_KEY.",
+       "name": "key",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CA_PATH",
+       "help": "TLS CA certificate to verify Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CA_PATH.",
+       "name": "tls-ca-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CERT_PATH",
+       "help": "TLS client certificate to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CERT_PATH.",
+       "name": "tls-cert-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_KEY_PATH",
+       "help": "TLS client certificate private key to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_KEY_PATH.",
+       "name": "tls-key-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_TLS_INSECURE_SKIP_VERIFY",
+       "help": "Skip TLS certificate verification; alternatively, set MIMIR_TLS_INSECURE_SKIP_VERIFY.",
+       "name": "tls-insecure-skip-verify",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "default": [
+        "30s"
+       ],
+       "help": "timeout for read requests",
+       "name": "read-timeout",
+       "type": "*kingpin.durationValue"
+      },
+      {
+       "default": [
+        "up"
+       ],
+       "help": "PromQL selector to filter metrics on. To return all metrics '{__name__!=\"\"}' can be used. Can be specified multiple times to send multiple queries in a single remote read request.",
+       "name": "selector",
+       "type": "*commands.selectorFlag"
+      },
+      {
+       "default": [
+        "{{NOW-1H}}"
+       ],
+       "help": "Start of the time window to select metrics (inclusive).",
+       "name": "from",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "{{NOW}}"
+       ],
+       "help": "End of the time window to select metrics (inclusive).",
+       "name": "to",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "50000000"
+       ],
+       "help": "Maximum number of bytes to read.",
+       "name": "read-size-limit",
+       "type": "*kingpin.uint64Value"
+      },
+      {
+       "bool": true,
+       "default": [
+        "true"
+       ],
+       "help": "Request chunked streaming response (STREAMED_XOR_CHUNKS) instead of samples response (SAMPLES).",
+       "name": "use-chunks",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Dump remote read series.",
+     "name": "dump"
+    },
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Grafana Mimir cluster; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "/prometheus/api/v1/read"
+       ],
+       "help": "Path of the remote read endpoint.",
+       "name": "remote-read-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID; alternatively, set MIMIR_TENANT_ID. Used for X-Scope-OrgID HTTP header. Also used for basic auth if --user is not provided.",
+       "name": "id",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_API_USER",
+       "help": "Basic auth username to use when contacting Grafana Mimir; alternatively, set MIMIR_API_USER. If empty, MIMIR_TENANT_ID is used instead.",
+       "name": "user",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_API_KEY",
+       "help": "Basic auth password to use when contacting Grafana Mimir; alternatively, set MIMIR_API_KEY.",
+       "name": "key",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CA_PATH",
+       "help": "TLS CA certificate to verify Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CA_PATH.",
+       "name": "tls-ca-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CERT_PATH",
+       "help": "TLS client certificate to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CERT_PATH.",
+       "name": "tls-cert-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_KEY_PATH",
+       "help": "TLS client certificate private key to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_KEY_PATH.",
+       "name": "tls-key-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_TLS_INSECURE_SKIP_VERIFY",
+       "help": "Skip TLS certificate verification; alternatively, set MIMIR_TLS_INSECURE_SKIP_VERIFY.",
+       "name": "tls-insecure-skip-verify",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "default": [
+        "30s"
+       ],
+       "help": "timeout for read requests",
+       "name": "read-timeout",
+       "type": "*kingpin.durationValue"
+      },
+      {
+       "default": [
+        "up"
+       ],
+       "help": "PromQL selector to filter metrics on. To return all metrics '{__name__!=\"\"}' can be used. Can be specified multiple times to send multiple queries in a single remote read request.",
+       "name": "selector",
+       "type": "*commands.selectorFlag"
+      },
+      {
+       "default": [
+        "{{NOW-1H}}"
+       ],
+       "help": "Start of the time window to select metrics (inclusive).",
+       "name": "from",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "{{NOW}}"
+       ],
+       "help": "End of the time window to select metrics (inclusive).",
+       "name": "to",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "50000000"
+       ],
+       "help": "Maximum number of bytes to read.",
+       "name": "read-size-limit",
+       "type": "*kingpin.uint64Value"
+      },
+      {
+       "bool": true,
+       "default": [
+        "true"
+       ],
+       "help": "Request chunked streaming response (STREAMED_XOR_CHUNKS) instead of samples response (SAMPLES).",
+       "name": "use-chunks",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Show statistic of remote read series.",
+     "name": "stats"
+    }
+   ],
+   "flags": [],
+   "help": "Inspect stored series in Grafana Mimir using the remote read API.",
+   "name": "remote-read"
+  },
+  {
+   "args": [],
+   "commands": [
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Grafana Mimir cluster; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID; alternatively, set MIMIR_TENANT_ID.",
+       "name": "id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_USE_LEGACY_ROUTES",
+       "help": "If set, the API requests to Grafana Mimir use the legacy /api/v1/rules routes instead of /prometheus/config/v1/rules; alternatively, set MIMIR_USE_LEGACY_ROUTES.",
+       "name": "use-legacy-routes",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "default": [
+        "/prometheus"
+       ],
+       "envar": "MIMIR_HTTP_PREFIX",
+       "help": "Used when use-legacy-routes is set to true. The prefix to use for the url when contacting Grafana Mimir; alternatively, set MIMIR_HTTP_PREFIX.",
+       "name": "mimir-http-prefix",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CA_PATH",
+       "help": "TLS CA certificate to verify Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CA_PATH.",
+       "name": "tls-ca-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CERT_PATH",
+       "help": "TLS client certificate to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CERT_PATH.",
+       "name": "tls-cert-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_KEY_PATH",
+       "help": "TLS client certificate private key to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_KEY_PATH.",
+       "name": "tls-key-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_TLS_INSECURE_SKIP_VERIFY",
+       "help": "Skip TLS certificate verification; alternatively, set MIMIR_TLS_INSECURE_SKIP_VERIFY.",
+       "name": "tls-insecure-skip-verify",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "default": [
+        "table"
+       ],
+       "enum": [
+        "json",
+        "yaml",
+        "table"
+       ],
+       "help": "Backend type to interact with: <json|yaml|table>",
+       "name": "format",
+       "type": "*kingpin.enumValue"
+      },
+      {
+       "bool": true,
+       "help": "disable colored output",
+       "name": "disable-color",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "force colored output",
+       "name": "force-color",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "List the rules currently in the Grafana Mimir ruler.",
+     "name": "list"
+    },
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Grafana Mimir cluster; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID; alternatively, set MIMIR_TENANT_ID.",
+       "name": "id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_USE_LEGACY_ROUTES",
+       "help": "If set, the API requests to Grafana Mimir use the legacy /api/v1/rules routes instead of /prometheus/config/v1/rules; alternatively, set MIMIR_USE_LEGACY_ROUTES.",
+       "name": "use-legacy-routes",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "default": [
+        "/prometheus"
+       ],
+       "envar": "MIMIR_HTTP_PREFIX",
+       "help": "Used when use-legacy-routes is set to true. The prefix to use for the url when contacting Grafana Mimir; alternatively, set MIMIR_HTTP_PREFIX.",
+       "name": "mimir-http-prefix",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CA_PATH",
+       "help": "TLS CA certificate to verify Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CA_PATH.",
+       "name": "tls-ca-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CERT_PATH",
+       "help": "TLS client certificate to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CERT_PATH.",
+       "name": "tls-cert-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_KEY_PATH",
+       "help": "TLS client certificate private key to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_KEY_PATH.",
+       "name": "tls-key-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_TLS_INSECURE_SKIP_VERIFY",
+       "help": "Skip TLS certificate verification; alternatively, set MIMIR_TLS_INSECURE_SKIP_VERIFY.",
+       "name": "tls-insecure-skip-verify",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "disable colored output",
+       "name": "disable-color",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "force colored output",
+       "name": "force-color",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "help": "The directory where the rules will be written to.",
+       "name": "output-dir",
+       "stat": "dir",
+       "type": "*kingpin.fileStatValue"
+      }
+     ],
+     "help": "Print the rules currently in the Grafana Mimir ruler.",
+     "name": "print"
+    },
+    {
+     "args": [
+      {
+       "help": "Namespace of the rulegroup to retrieve.",
+       "name": "namespace",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "help": "Name of the rulegroup to retrieve.",
+       "name": "group",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      }
+     ],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Grafana Mimir cluster; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID; alternatively, set MIMIR_TENANT_ID.",
+       "name": "id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_USE_LEGACY_ROUTES",
+       "help": "If set, the API requests to Grafana Mimir use the legacy /api/v1/rules routes instead of /prometheus/config/v1/rules; alternatively, set MIMIR_USE_LEGACY_ROUTES.",
+       "name": "use-legacy-routes",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "default": [
+        "/prometheus"
+       ],
+       "envar": "MIMIR_HTTP_PREFIX",
+       "help": "Used when use-legacy-routes is set to true. The prefix to use for the url when contacting Grafana Mimir; alternatively, set MIMIR_HTTP_PREFIX.",
+       "name": "mimir-http-prefix",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CA_PATH",
+       "help": "TLS CA certificate to verify Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CA_PATH.",
+       "name": "tls-ca-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CERT_PATH",
+       "help": "TLS client certificate to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CERT_PATH.",
+       "name": "tls-cert-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_KEY_PATH",
+       "help": "TLS client certificate private key to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_KEY_PATH.",
+       "name": "tls-key-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_TLS_INSECURE_SKIP_VERIFY",
+       "help": "Skip TLS certificate verification; alternatively, set MIMIR_TLS_INSECURE_SKIP_VERIFY.",
+       "name": "tls-insecure-skip-verify",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "disable colored output",
+       "name": "disable-color",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "force colored output",
+       "name": "force-color",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "help": "The directory where the rules will be written to.",
+       "name": "output-dir",
+       "stat": "dir",
+       "type": "*kingpin.fileStatValue"
+      }
+     ],
+     "help": "Retrieve a rulegroup from the ruler.",
+     "name": "get"
+    },
+    {
+     "args": [
+      {
+       "help": "Namespace of the rulegroup to delete.",
+       "name": "namespace",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "help": "Name of the rulegroup to delete.",
+       "name": "group",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      }
+     ],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Grafana Mimir cluster; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID; alternatively, set MIMIR_TENANT_ID.",
+       "name": "id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_USE_LEGACY_ROUTES",
+       "help": "If set, the API requests to Grafana Mimir use the legacy /api/v1/rules routes instead of /prometheus/config/v1/rules; alternatively, set MIMIR_USE_LEGACY_ROUTES.",
+       "name": "use-legacy-routes",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "default": [
+        "/prometheus"
+       ],
+       "envar": "MIMIR_HTTP_PREFIX",
+       "help": "Used when use-legacy-routes is set to true. The prefix to use for the url when contacting Grafana Mimir; alternatively, set MIMIR_HTTP_PREFIX.",
+       "name": "mimir-http-prefix",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CA_PATH",
+       "help": "TLS CA certificate to verify Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CA_PATH.",
+       "name": "tls-ca-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CERT_PATH",
+       "help": "TLS client certificate to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CERT_PATH.",
+       "name": "tls-cert-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_KEY_PATH",
+       "help": "TLS client certificate private key to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_KEY_PATH.",
+       "name": "tls-key-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_TLS_INSECURE_SKIP_VERIFY",
+       "help": "Skip TLS certificate verification; alternatively, set MIMIR_TLS_INSECURE_SKIP_VERIFY.",
+       "name": "tls-insecure-skip-verify",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Delete a rulegroup from the ruler.",
+     "name": "delete"
+    },
+    {
+     "args": [
+      {
+       "cumulative": true,
+       "help": "The rule files to check.",
+       "name": "rule-files",
+       "required": true,
+       "stat": "file",
+       "type": "[]*kingpin.fileStatValue"
+      }
+     ],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Grafana Mimir cluster; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID; alternatively, set MIMIR_TENANT_ID.",
+       "name": "id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_USE_LEGACY_ROUTES",
+       "help": "If set, the API requests to Grafana Mimir use the legacy /api/v1/rules routes instead of /prometheus/config/v1/rules; alternatively, set MIMIR_USE_LEGACY_ROUTES.",
+       "name": "use-legacy-routes",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "default": [
+        "/prometheus"
+       ],
+       "envar": "MIMIR_HTTP_PREFIX",
+       "help": "Used when use-legacy-routes is set to true. The prefix to use for the url when contacting Grafana Mimir; alternatively, set MIMIR_HTTP_PREFIX.",
+       "name": "mimir-http-prefix",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CA_PATH",
+       "help": "TLS CA certificate to verify Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CA_PATH.",
+       "name": "tls-ca-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CERT_PATH",
+       "help": "TLS client certificate to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CERT_PATH.",
+       "name": "tls-cert-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_KEY_PATH",
+       "help": "TLS client certificate private key to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_KEY_PATH.",
+       "name": "tls-key-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_TLS_INSECURE_SKIP_VERIFY",
+       "help": "Skip TLS certificate verification; alternatively, set MIMIR_TLS_INSECURE_SKIP_VERIFY.",
+       "name": "tls-insecure-skip-verify",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Load a set of rules to a designated Grafana Mimir endpoint.",
+     "name": "load"
+    },
+    {
+     "args": [
+      {
+       "cumulative": true,
+       "help": "The rule files to check.",
+       "name": "rule-files",
+       "stat": "file",
+       "type": "[]*kingpin.fileStatValue"
+      }
+     ],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Grafana Mimir cluster; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID; alternatively, set MIMIR_TENANT_ID.",
+       "name": "id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_USE_LEGACY_ROUTES",
+       "help": "If set, the API requests to Grafana Mimir use the legacy /api/v1/rules routes instead of /prometheus/config/v1/rules; alternatively, set MIMIR_USE_LEGACY_ROUTES.",
+       "name": "use-legacy-routes",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "default": [
+        "/prometheus"
+       ],
+       "envar": "MIMIR_HTTP_PREFIX",
+       "help": "Used when use-legacy-routes is set to true. The prefix to use for the url when contacting Grafana Mimir; alternatively, set MIMIR_HTTP_PREFIX.",
+       "name": "mimir-http-prefix",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CA_PATH",
+       "help": "TLS CA certificate to verify Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CA_PATH.",
+       "name": "tls-ca-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CERT_PATH",
+       "help": "TLS client certificate to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CERT_PATH.",
+       "name": "tls-cert-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_KEY_PATH",
+       "help": "TLS client certificate private key to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_KEY_PATH.",
+       "name": "tls-key-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_TLS_INSECURE_SKIP_VERIFY",
+       "help": "Skip TLS certificate verification; alternatively, set MIMIR_TLS_INSECURE_SKIP_VERIFY.",
+       "name": "tls-insecure-skip-verify",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "help": "comma-separated list of namespaces to check during a diff. Cannot be used together with other namespaces options.",
+       "name": "namespaces",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "help": "comma-separated list of namespaces to ignore during a diff. Cannot be used together with other namespaces options.",
+       "name": "ignored-namespaces",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "help": "regex matching namespaces to check during a diff. Cannot be used together with other namespaces options.",
+       "name": "namespaces-regex",
+       "type": "*kingpin.regexpValue"
+      },
+      {
+       "help": "regex matching namespaces to ignore during a diff. Cannot be used together with other namespaces options.",
+       "name": "ignored-namespaces-regex",
+       "type": "*kingpin.regexpValue"
+      },
+      {
+       "help": "Comma separated list of paths to directories containing rules yaml files. Each file in a directory with a .yml or .yaml suffix will be parsed.",
+       "name": "rule-dirs",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "disable colored output",
+       "name": "disable-color",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "force colored output",
+       "name": "force-color",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "bool": true,
+       "help": "show diff output with rules changes",
+       "name": "verbose",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Diff a set of rules to a designated Grafana Mimir endpoint.",
+     "name": "diff"
+    },
+    {
+     "args": [
+      {
+       "cumulative": true,
+       "help": "The rule files to check.",
+       "name": "rule-files",
+       "stat": "file",
+       "type": "[]*kingpin.fileStatValue"
+      }
+     ],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Grafana Mimir cluster; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID; alternatively, set MIMIR_TENANT_ID.",
+       "name": "id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_USE_LEGACY_ROUTES",
+       "help": "If set, the API requests to Grafana Mimir use the legacy /api/v1/rules routes instead of /prometheus/config/v1/rules; alternatively, set MIMIR_USE_LEGACY_ROUTES.",
+       "name": "use-legacy-routes",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "default": [
+        "/prometheus"
+       ],
+       "envar": "MIMIR_HTTP_PREFIX",
+       "help": "Used when use-legacy-routes is set to true. The prefix to use for the url when contacting Grafana Mimir; alternatively, set MIMIR_HTTP_PREFIX.",
+       "name": "mimir-http-prefix",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CA_PATH",
+       "help": "TLS CA certificate to verify Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CA_PATH.",
+       "name": "tls-ca-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CERT_PATH",
+       "help": "TLS client certificate to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CERT_PATH.",
+       "name": "tls-cert-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_KEY_PATH",
+       "help": "TLS client certificate private key to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_KEY_PATH.",
+       "name": "tls-key-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_TLS_INSECURE_SKIP_VERIFY",
+       "help": "Skip TLS certificate verification; alternatively, set MIMIR_TLS_INSECURE_SKIP_VERIFY.",
+       "name": "tls-insecure-skip-verify",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "help": "comma-separated list of namespaces to check during a sync. Cannot be used together with other namespaces options.",
+       "name": "namespaces",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "help": "comma-separated list of namespaces to ignore during a sync. Cannot be used together with other namespaces options.",
+       "name": "ignored-namespaces",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "help": "regex matching namespaces to check during a sync. Cannot be used together with other namespaces options.",
+       "name": "namespaces-regex",
+       "type": "*kingpin.regexpValue"
+      },
+      {
+       "help": "regex matching namespaces to ignore during a sync. Cannot be used together with other namespaces options.",
+       "name": "ignored-namespaces-regex",
+       "type": "*kingpin.regexpValue"
+      },
+      {
+       "help": "Comma separated list of paths to directories containing rules yaml files. Each file in a directory with a .yml or .yaml suffix will be parsed.",
+       "name": "rule-dirs",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        "8"
+       ],
+       "help": "How many concurrent rule groups to sync. The maximum accepted value is 32.",
+       "name": "concurrency",
+       "type": "*kingpin.intValue"
+      }
+     ],
+     "help": "Sync a set of rules to a designated Grafana Mimir endpoint.",
+     "name": "sync"
+    },
+    {
+     "args": [
+      {
+       "cumulative": true,
+       "help": "The rule files to check.",
+       "name": "rule-files",
+       "stat": "file",
+       "type": "[]*kingpin.fileStatValue"
+      }
+     ],
+     "commands": [],
+     "flags": [
+      {
+       "help": "Comma separated list of paths to directories containing rules yaml files. Each file in a directory with a .yml or .yaml suffix will be parsed.",
+       "name": "rule-dirs",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "edits the rule file in place",
+       "name": "in-place",
+       "short": "i",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "default": [
+        "cluster"
+       ],
+       "help": "label to include as part of the aggregations.",
+       "name": "label",
+       "short": "l",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "help": "Comma separated list of rule group names to exclude when including the configured label to aggregations.",
+       "name": "label-excluded-rule-groups",
+       "type": "*kingpin.stringValue"
+      }
+     ],
+     "help": "Modify a set of rules by including an specific label in aggregations.",
+     "name": "prepare"
+    },
+    {
+     "args": [
+      {
+       "cumulative": true,
+       "help": "The rule files to check.",
+       "name": "rule-files",
+       "stat": "file",
+       "type": "[]*kingpin.fileStatValue"
+      }
+     ],
+     "commands": [],
+     "flags": [
+      {
+       "help": "Comma separated list of paths to directories containing rules yaml files. Each file in a directory with a .yml or .yaml suffix will be parsed.",
+       "name": "rule-dirs",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "Performs a trial run that doesn't make any changes and (mostly) produces the same outpupt as a real run.",
+       "name": "dry-run",
+       "short": "n",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Format a set of rule files. Keys are sorted alphabetically, with 4 spaces as indentation, and PromQL expressions are formatted to a single line.",
+     "name": "lint"
+    },
+    {
+     "args": [
+      {
+       "cumulative": true,
+       "help": "The rule files to check.",
+       "name": "rule-files",
+       "stat": "file",
+       "type": "[]*kingpin.fileStatValue"
+      }
+     ],
+     "commands": [],
+     "flags": [
+      {
+       "help": "Comma separated list of paths to directories containing rules yaml files. Each file in a directory with a .yml or .yaml suffix will be parsed.",
+       "name": "rule-dirs",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "help": "fails rules checks that do not match best practices exactly",
+       "name": "strict",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Run various best practice checks against rules.",
+     "name": "check"
+    },
+    {
+     "args": [
+      {
+       "help": "Namespace to delete.",
+       "name": "namespace",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      }
+     ],
+     "commands": [],
+     "flags": [
+      {
+       "envar": "MIMIR_ADDRESS",
+       "help": "Address of the Grafana Mimir cluster; alternatively, set MIMIR_ADDRESS.",
+       "name": "address",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "envar": "MIMIR_TENANT_ID",
+       "help": "Grafana Mimir tenant ID; alternatively, set MIMIR_TENANT_ID.",
+       "name": "id",
+       "required": true,
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_USE_LEGACY_ROUTES",
+       "help": "If set, the API requests to Grafana Mimir use the legacy /api/v1/rules routes instead of /prometheus/config/v1/rules; alternatively, set MIMIR_USE_LEGACY_ROUTES.",
+       "name": "use-legacy-routes",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "default": [
+        "/prometheus"
+       ],
+       "envar": "MIMIR_HTTP_PREFIX",
+       "help": "Used when use-legacy-routes is set to true. The prefix to use for the url when contacting Grafana Mimir; alternatively, set MIMIR_HTTP_PREFIX.",
+       "name": "mimir-http-prefix",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CA_PATH",
+       "help": "TLS CA certificate to verify Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CA_PATH.",
+       "name": "tls-ca-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_CERT_PATH",
+       "help": "TLS client certificate to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_CERT_PATH.",
+       "name": "tls-cert-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "default": [
+        ""
+       ],
+       "envar": "MIMIR_TLS_KEY_PATH",
+       "help": "TLS client certificate private key to authenticate with the Grafana Mimir API as part of mTLS; alternatively, set MIMIR_TLS_KEY_PATH.",
+       "name": "tls-key-path",
+       "type": "*kingpin.stringValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "envar": "MIMIR_TLS_INSECURE_SKIP_VERIFY",
+       "help": "Skip TLS certificate verification; alternatively, set MIMIR_TLS_INSECURE_SKIP_VERIFY.",
+       "name": "tls-insecure-skip-verify",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Delete a namespace from the ruler.",
+     "name": "delete-namespace"
+    }
+   ],
+   "flags": [
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_API_USER",
+     "help": "Basic auth username to use when contacting Grafana Mimir; alternatively, set MIMIR_API_USER. If empty, MIMIR_TENANT_ID is used instead.",
+     "name": "user",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_API_KEY",
+     "help": "Basic auth password to use when contacting Grafana Mimir; alternatively, set MIMIR_API_KEY.",
+     "name": "key",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      "mimir"
+     ],
+     "enum": [
+      "mimir"
+     ],
+     "help": "Backend type to interact with (deprecated)",
+     "name": "backend",
+     "type": "*kingpin.enumValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_AUTH_TOKEN",
+     "help": "Authentication token for bearer token or JWT auth, alternatively set MIMIR_AUTH_TOKEN.",
+     "name": "auth-token",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_REGION",
+     "help": "AWS region for SigV4 request signing; alternatively, set MIMIR_SIGV4_REGION.",
+     "name": "sigv4-region",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_ACCESS_KEY",
+     "help": "AWS access key for SigV4 request signing; alternatively, set MIMIR_SIGV4_ACCESS_KEY.",
+     "name": "sigv4-access-key",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_SECRET_KEY",
+     "help": "AWS secret key for SigV4 request signing; alternatively, set MIMIR_SIGV4_SECRET_KEY.",
+     "name": "sigv4-secret-key",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_PROFILE",
+     "help": "AWS shared config profile for SigV4 request signing; alternatively, set MIMIR_SIGV4_PROFILE.",
+     "name": "sigv4-profile",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_ASSUME_ROLE_ARN",
+     "help": "AWS role Amazon Resource Name (ARN) to assume for SigV4 request signing; alternatively, set MIMIR_SIGV4_ASSUME_ROLE_ARN.",
+     "name": "sigv4-assume-role-arn",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_EXTERNAL_ID",
+     "help": "AWS external ID to use when assuming the SigV4 role; alternatively, set MIMIR_SIGV4_EXTERNAL_ID.",
+     "name": "sigv4-external-id",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "bool": true,
+     "default": [
+      "false"
+     ],
+     "envar": "MIMIR_SIGV4_USE_FIPS_STS_ENDPOINT",
+     "help": "Use the Federal Information Processing Standards (FIPS) AWS Security Token Service (STS) endpoint when assuming a SigV4 role; alternatively, set MIMIR_SIGV4_USE_FIPS_STS_ENDPOINT.",
+     "name": "sigv4-use-fips-sts-endpoint",
+     "type": "*kingpin.boolValue"
+    },
+    {
+     "default": [
+      ""
+     ],
+     "envar": "MIMIR_SIGV4_SERVICE_NAME",
+     "help": "AWS service name for SigV4 request signing. If SigV4 is enabled and this is unset, the underlying signer defaults to aps; use execute-api for API Gateway. Alternatively, set MIMIR_SIGV4_SERVICE_NAME.",
+     "name": "sigv4-service-name",
+     "type": "*kingpin.stringValue"
+    },
+    {
+     "bool": true,
+     "help": "If set, enables parsing experimental PromQL functions.",
+     "name": "enable-experimental-functions",
+     "type": "*kingpin.boolValue"
+    },
+    {
+     "cumulative": true,
+     "envar": "MIMIR_EXTRA_HEADERS",
+     "help": "Extra headers to add to the requests in header=value format, alternatively set newline separated MIMIR_EXTRA_HEADERS.",
+     "name": "extra-headers",
+     "type": "*kingpin.stringMapValue"
+    }
+   ],
+   "help": "View and edit rules stored in Grafana Mimir.",
+   "name": "rules"
+  },
+  {
+   "args": [],
+   "commands": [
+    {
+     "args": [],
+     "commands": [],
+     "flags": [
+      {
+       "help": "The runtime configuration file to validate.",
+       "name": "config-file",
+       "type": "*kingpin.stringValue"
+      }
+     ],
+     "help": "Validate a runtime configuration file",
+     "name": "validate"
+    }
+   ],
+   "flags": [],
+   "help": "Work with Grafana Mimir runtime configuration.",
+   "name": "runtime-config"
+  },
+  {
+   "args": [],
+   "commands": [
+    {
+     "args": [
+      {
+       "cumulative": true,
+       "help": "Alert rule files to validate",
+       "name": "files",
+       "required": true,
+       "stat": "file",
+       "type": "[]*kingpin.fileStatValue"
+      }
+     ],
+     "commands": [],
+     "flags": [
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "help": "Print verbose output",
+       "name": "verbose",
+       "type": "*kingpin.boolValue"
+      },
+      {
+       "bool": true,
+       "default": [
+        "false"
+       ],
+       "help": "Set exit code 1 on failures",
+       "name": "set-exit-code",
+       "type": "*kingpin.boolValue"
+      }
+     ],
+     "help": "Load alert rule files and run validations on them.",
+     "name": "alerts-file"
+    }
+   ],
+   "flags": [],
+   "help": "Validate Prometheus files.",
+   "name": "validate"
+  },
+  {
+   "args": [],
+   "commands": [],
+   "flags": [],
+   "help": "Get the version of the mimirtool CLI",
+   "name": "version"
+  }
+ ],
+ "flags": [
+  {
+   "bool": true,
+   "help": "Show context-sensitive help (also try --help-long and --help-man).",
+   "name": "help",
+   "type": "*kingpin.boolValue"
+  },
+  {
+   "bool": true,
+   "help": "Generate long help.",
+   "hidden": true,
+   "name": "help-long",
+   "type": "*kingpin.boolValue"
+  },
+  {
+   "bool": true,
+   "help": "Generate a man page.",
+   "hidden": true,
+   "name": "help-man",
+   "type": "*kingpin.boolValue"
+  },
+  {
+   "bool": true,
+   "help": "Output possible completions for the given args.",
+   "hidden": true,
+   "name": "completion-bash",
+   "type": "*kingpin.boolValue"
+  },
+  {
+   "bool": true,
+   "help": "Generate completion script for bash.",
+   "hidden": true,
+   "name": "completion-script-bash",
+   "type": "*kingpin.boolValue"
+  },
+  {
+   "bool": true,
+   "help": "Generate completion script for ZSH.",
+   "hidden": true,
+   "name": "completion-script-zsh",
+   "type": "*kingpin.boolValue"
+  },
+  {
+   "default": [
+    "info"
+   ],
+   "help": "set level of the logger",
+   "name": "log.level",
+   "type": "*kingpin.stringValue"
+  },
+  {
+   "help": "url for the push-gateway to register metrics",
+   "name": "push-gateway.endpoint",
+   "type": "*kingpin.urlValue"
+  },
+  {
+   "help": "job name to register metrics",
+   "name": "push-gateway.job",
+   "type": "*kingpin.stringValue"
+  },
+  {
+   "default": [
+    "1m"
+   ],
+   "help": "interval to forward metrics to the push gateway",
+   "name": "push-gateway.interval",
+   "type": "*kingpin.durationValue"
+  }
+ ],
+ "help": "A command-line tool to manage Mimir and GEM.",
+ "name": "mimirtool"
+}

@@ -375,6 +375,7 @@ struct Metrics {
     fetch_replica_failed: prometheus::IntCounter,
     initial_sync_total: prometheus::IntCounter,
     initial_sync_completed: prometheus::IntCounterVec,
+    initial_sync_duration: prometheus::Histogram,
 }
 
 fn counter(name: &str, help: &str) -> prometheus::IntCounter {
@@ -426,7 +427,16 @@ impl Metrics {
             "Number of times we have completed syncing initial state for each possible outcome.",
             &["outcome"],
         );
+        let initial_sync_duration = prometheus::Histogram::with_opts(
+            prometheus::HistogramOpts::new(
+                "alertmanager_state_initial_sync_duration_seconds",
+                "Time spent syncing initial state from peers or remote storage.",
+            )
+            .buckets(vec![0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0]),
+        )
+        .unwrap_or_else(|_| panic!("invalid alertmanager_state_initial_sync_duration_seconds definition"));
         if let Some(reg) = reg {
+            let _ = reg.register(Box::new(initial_sync_duration.clone()));
             let _ = reg.register(Box::new(partial_merges.clone()));
             let _ = reg.register(Box::new(partial_failed.clone()));
             let _ = reg.register(Box::new(replication.clone()));
@@ -460,6 +470,7 @@ impl Metrics {
             fetch_replica_failed,
             initial_sync_total,
             initial_sync_completed,
+            initial_sync_duration,
         }
     }
 }
@@ -756,6 +767,7 @@ impl ReplicatedState {
 
     pub async fn start(&self) -> Result<(), String> {
         self.metrics.initial_sync_total.inc();
+        let _timer = self.metrics.initial_sync_duration.start_timer();
         if self.replication_factor > 1 {
             self.metrics.fetch_replica.inc();
             let deadline = tokio::time::Instant::now() + self.settle_read_timeout();

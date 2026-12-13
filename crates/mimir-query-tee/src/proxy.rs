@@ -66,7 +66,12 @@ impl Proxy {
             let bytes = std::fs::read(&cfg.backend_config_file).map_err(|e| {
                 format!(
                     "failed to read backend config file ({}): {}",
-                    cfg.backend_config_file, e
+                    cfg.backend_config_file,
+                    mimir_config::error::go_path_error(
+                        if e.raw_os_error() == Some(21) { "read" } else { "open" },
+                        &cfg.backend_config_file,
+                        &e
+                    )
                 )
             })?;
             cfg.parsed_backend_config = crate::config::parse_backend_config(&bytes)
@@ -119,7 +124,8 @@ impl Proxy {
         if backends.is_empty() {
             return Err("at least 1 backend is required".to_string());
         }
-        validate_backend_config(&backends, &cfg.parsed_backend_config)?;
+        validate_backend_config(&backends, &cfg.parsed_backend_config)
+            .map_err(|e| format!("validating external backend configs: {e}"))?;
         if !cfg.preferred_backend.is_empty() && !backends.iter().any(|b| b.preferred()) {
             return Err(
                 "the preferred backend (hostname) has not been found among the list of configured backends"
@@ -386,13 +392,17 @@ pub fn validate_backend_config(
                 ));
             }
         }
-        if !backend_cfg.min_data_queried_age.is_empty()
-            && mimir_config::parse_go_duration(&backend_cfg.min_data_queried_age).is_err()
-        {
-            return Err(format!(
-                "backend {configured_backend}: invalid min_data_queried_age format {:?}",
-                backend_cfg.min_data_queried_age
-            ));
+        if !backend_cfg.min_data_queried_age.is_empty() {
+            if let Err(err) = mimir_config::parse_go_duration(&backend_cfg.min_data_queried_age) {
+                let reason = match err {
+                    mimir_config::ConfigError::Duration { reason, .. } => reason,
+                    other => other.to_string(),
+                };
+                return Err(format!(
+                    "backend {configured_backend}: invalid min_data_queried_age format {:?}: {reason}",
+                    backend_cfg.min_data_queried_age
+                ));
+            }
         }
         if !backend_cfg.exclude_tenants.is_empty() && !backend_cfg.include_tenants.is_empty() {
             return Err(format!(

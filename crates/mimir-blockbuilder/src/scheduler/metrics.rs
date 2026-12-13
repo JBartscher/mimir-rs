@@ -2,7 +2,9 @@
 //!
 //! Ported from github.com/grafana/mimir/pkg/blockbuilder/scheduler/metrics.go
 
-use prometheus::{Counter, Gauge, GaugeVec, Histogram, HistogramOpts, Opts, Registry};
+use mimir_common::native_histogram::{HistogramOpts, SingleHistogram};
+use prometheus::{Counter, Gauge, GaugeVec, Opts, Registry};
+use std::time::Duration;
 
 use crate::config::CompartmentsConfig;
 
@@ -104,8 +106,8 @@ pub fn new_cluster_metrics(
 
 #[derive(Clone)]
 pub struct SchedulerMetrics {
-    pub update_schedule_duration: Histogram,
-    pub probe_record_time_delta: Histogram,
+    pub update_schedule_duration: SingleHistogram,
+    pub probe_record_time_delta: SingleHistogram,
     pub fetch_offsets_failed: Counter,
     pub outstanding_jobs: Gauge,
     pub assigned_jobs: Gauge,
@@ -123,18 +125,24 @@ pub fn new_scheduler_metrics(
 ) -> SchedulerMetrics {
     let update_schedule_duration = register(
         reg,
-        Histogram::with_opts(HistogramOpts::new(
-            "cortex_blockbuilder_scheduler_schedule_update_seconds",
-            "Time spent updating the schedule.",
-        ))
+        SingleHistogram::new(
+            HistogramOpts::new(
+                "cortex_blockbuilder_scheduler_schedule_update_seconds",
+                "Time spent updating the schedule.",
+            )
+            .native(1.1, 0, Duration::ZERO),
+        )
         .unwrap_or_else(|_| panic!("valid metric")),
     );
     let probe_record_time_delta = register(
         reg,
-        Histogram::with_opts(HistogramOpts::new(
-            "cortex_blockbuilder_scheduler_initial_probe_record_time_delta_seconds",
-            "Delta between a probe's requested time and the timestamp of the record at the returned offset, during initial offset probing.",
-        ))
+        SingleHistogram::new(
+            HistogramOpts::new(
+                "cortex_blockbuilder_scheduler_initial_probe_record_time_delta_seconds",
+                "Delta between a probe's requested time and the timestamp of the record at the returned offset, during initial offset probing.",
+            )
+            .native(1.1, 0, Duration::ZERO),
+        )
         .unwrap_or_else(|_| panic!("valid metric")),
     );
     let fetch_offsets_failed = register(

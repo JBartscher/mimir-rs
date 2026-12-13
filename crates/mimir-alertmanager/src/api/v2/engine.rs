@@ -23,6 +23,7 @@ pub struct AlertmanagerEngine {
     pub inhibitor: Option<Arc<crate::inhibit::Inhibitor>>,
     pub started_at: DateTime<Utc>,
     pub external_status: Option<AlertmanagerStatus>,
+    pub metrics: Option<Arc<crate::tenant_metrics::TenantMetrics>>,
 }
 
 impl AlertmanagerEngine {
@@ -41,6 +42,7 @@ impl AlertmanagerEngine {
             inhibitor: None,
             started_at: Utc::now(),
             external_status: None,
+            metrics: None,
         }
     }
     fn status_for(&self, alert: &Alert) -> (Vec<String>, Vec<String>) {
@@ -184,7 +186,7 @@ impl Engine for AlertmanagerEngine {
     async fn post_alerts(&self, alerts: Vec<PostableAlert>) -> Result<()> {
         let now = Utc::now();
         let resolve = self.config.read().global.resolve_timeout;
-        let mut out = Vec::new();
+        let mut all = Vec::new();
         for p in &alerts {
             let mut a = crate::api::v2::models::postable_to_provider(p);
             a.updated_at = now;
@@ -197,13 +199,36 @@ impl Engine for AlertmanagerEngine {
                     + chrono::Duration::from_std(resolve)
                         .unwrap_or_else(|_| chrono::Duration::minutes(5));
             }
+            if let Some(m) = &self.metrics {
+                if a.ends_at > Utc::now() {
+                    m.api.firing.inc();
+                } else {
+                    m.api.resolved.inc();
+                }
+            }
+            all.push(a);
+        }
+        let mut out = Vec::with_capacity(all.len());
+        let mut validation_errs = Vec::new();
+        for mut a in all {
+            a.labels.retain(|_, v| !v.is_empty());
+            if let Err(e) = validate_alert(&a) {
+                validation_errs.push(e);
+                if let Some(m) = &self.metrics {
+                    m.api.invalid.inc();
+                }
+                continue;
+            }
             out.push(a);
         }
         self.alerts
             .put(out.clone())
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        self.dispatcher.process(out);
+        self.dispatcher.process_received(out);
+        if !validation_errs.is_empty() {
+            return Err(ApiError::BadRequest(validation_errs.join("\n")));
+        }
         Ok(())
     }
     async fn alert_groups(&self, filter: AlertQuery) -> Result<Vec<AlertGroup>> {
@@ -322,11 +347,10 @@ impl Engine for AlertmanagerEngine {
         if let Some(s) = &self.external_status {
             return Ok(s.clone());
         }
-        let cfg = self.config.read();
-        let original = serde_yaml::to_string(&*cfg)
-            .map_err(|e| ApiError::Internal(format!("failed to marshal Alertmanager config: {e}")))?;
+        let original = self.config.read().go_yaml();
         // Mimir hands the API a `NilPeer` (name "", status "ready", no peers)
-        // and never sets prometheus/common/version, so its fields stay empty.
+        // and never sets prometheus/common/version, so only GoVersion
+        // (`runtime.Version()`) is filled.
         Ok(AlertmanagerStatus {
             cluster: ClusterStatus {
                 name: String::new(),
@@ -339,7 +363,7 @@ impl Engine for AlertmanagerEngine {
                 branch: String::new(),
                 build_user: String::new(),
                 build_date: String::new(),
-                go_version: String::new(),
+                go_version: mimir_config::go_version_str().to_string(),
             },
             config: super::models::Config { original },
             uptime: self.started_at,
@@ -388,6 +412,29 @@ fn check_silence_matches(
 // Keep these imports used in older integration call sites.
 #[allow(dead_code)]
 fn _types(_: Fingerprint, _: BTreeSet<String>, _: Matchers) {}
+
+/// Go `alert.Alert.Validate` with classic label name validation (Mimir runs
+/// the upstream matcher compat layer in classic mode).
+fn validate_alert(a: &Alert) -> std::result::Result<(), String> {
+    if a.ends_at < a.starts_at {
+        return Err("start time must be before end time".into());
+    }
+    if a.labels.is_empty() {
+        return Err("at least one label pair required".into());
+    }
+    let classic = |name: &str| {
+        let mut b = name.bytes();
+        matches!(b.next(), Some(c) if c.is_ascii_alphabetic() || c == b'_')
+            && b.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    };
+    if let Some(name) = a.labels.keys().find(|n| !classic(n)) {
+        return Err(format!("invalid label set: invalid name {name:?}"));
+    }
+    if let Some(name) = a.annotations.keys().find(|n| !classic(n)) {
+        return Err(format!("invalid annotations: invalid name {name:?}"));
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {

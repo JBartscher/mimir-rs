@@ -408,6 +408,144 @@ fn err_invalid_argument_code(code: &str, message: String) -> S3Error {
     }))
 }
 
+/// Largest object a single `CopyObject` can copy (objtools `maxSingleCopySize`).
+pub const MAX_SINGLE_COPY_SIZE: u64 = 5 * 1024 * 1024 * 1024;
+
+/// minio-go `CopySrcOptions.Marshal`: the `x-amz-copy-source` value
+/// (`/bucket/key[?versionId=id]`, path encoded).
+fn copy_source(bucket: &str, name: &str, version_id: &str) -> String {
+    let mut source = format!("/{}", signer::encode_path(&format!("{bucket}/{name}")));
+    if !version_id.is_empty() {
+        source.push_str("?versionId=");
+        source.push_str(&signer::encode_path(version_id));
+    }
+    source
+}
+
+fn copy_source_header(source: &str) -> Result<HeaderValue, S3Error> {
+    HeaderValue::from_str(source)
+        .map_err(|e| S3Error::Other(format!("invalid x-amz-copy-source header: {e}")))
+}
+
+/// What `HEAD` on a copy source reveals that a multipart copy has to carry over.
+struct SourceHead {
+    info: S3ObjectInfo,
+    content_type: String,
+    version_id: String,
+    user_metadata: Vec<(HeaderName, HeaderValue)>,
+    tag_count: Option<u64>,
+}
+
+/// One multipart copy: the pinned source revision and the encryption of its source.
+struct MultipartCopy<'a> {
+    source: &'a str,
+    etag: &'a str,
+    src_sse: Option<&'a ServerSideEncryption>,
+    head: &'a SourceHead,
+    tagging: &'a str,
+}
+
+/// SSE-C key headers of a copy source (`x-amz-copy-source-server-side-encryption-customer-*`).
+fn marshal_copy_source_ssec(sse: &ServerSideEncryption, h: &mut HeaderMap) -> Result<(), S3Error> {
+    if !matches!(sse, ServerSideEncryption::C(_)) {
+        return Ok(());
+    }
+    let mut plain = HeaderMap::new();
+    sse.marshal(&mut plain).map_err(S3Error::Other)?;
+    for (k, v) in plain {
+        let Some(k) = k else { continue };
+        if let Some(rest) = k.as_str().strip_prefix("x-amz-server-side-encryption-customer-") {
+            let name = HeaderName::from_bytes(
+                format!("x-amz-copy-source-server-side-encryption-customer-{rest}").as_bytes(),
+            )
+            .map_err(|e| S3Error::Other(format!("invalid copy source SSE header: {e}")))?;
+            h.insert(name, v);
+        }
+    }
+    Ok(())
+}
+
+/// `GetObjectTagging` XML as an `x-amz-tagging` query string. Anything but a complete
+/// `<Tagging>` document with a `<TagSet>` is an error: a truncated body must not become "no tags".
+fn render_tagging(body: &[u8]) -> Result<String, S3Error> {
+    use quick_xml::events::Event;
+    let bad = |e: &dyn std::fmt::Display| S3Error::Other(format!("invalid GetObjectTagging response: {e}"));
+    let mut reader = quick_xml::Reader::from_reader(body);
+    reader.config_mut().check_end_names = true;
+    let mut buf = Vec::new();
+    let mut field: Option<String> = None;
+    let (mut key, mut value) = (String::new(), String::new());
+    let mut pairs = Vec::new();
+    let (mut depth, mut tagging, mut tag_set) = (0usize, false, false);
+    let encode = |s: &str| {
+        let mut out = String::new();
+        for b in s.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                out.push(b as char);
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    };
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                match (depth, name.as_str()) {
+                    (0, "Tagging") => tagging = true,
+                    (0, _) => return Err(bad(&format!("unexpected root element {name}"))),
+                    (1, "TagSet") => tag_set = true,
+                    _ => {}
+                }
+                if name == "Tag" {
+                    key.clear();
+                    value.clear();
+                }
+                depth += 1;
+                field = Some(name);
+            }
+            Ok(Event::Empty(e)) => match (depth, e.local_name().as_ref()) {
+                (0, b"Tagging") => tagging = true,
+                (0, _) => return Err(bad(&"unexpected root element")),
+                (1, b"TagSet") => tag_set = true,
+                _ => {}
+            },
+            Ok(Event::Text(t)) => {
+                let text = t.unescape().map_err(|e| bad(&e))?;
+                match field.as_deref() {
+                    Some("Key") => key.push_str(&text),
+                    Some("Value") => value.push_str(&text),
+                    _ => {}
+                }
+            }
+            Ok(Event::CData(c)) => {
+                let text = std::str::from_utf8(&c).map_err(|e| bad(&e))?;
+                match field.as_deref() {
+                    Some("Key") => key.push_str(text),
+                    Some("Value") => value.push_str(text),
+                    _ => {}
+                }
+            }
+            Ok(Event::End(e)) => {
+                if e.local_name().as_ref() == b"Tag" {
+                    pairs.push(format!("{}={}", encode(&key), encode(&value)));
+                }
+                depth = depth.saturating_sub(1);
+                field = None;
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(bad(&e)),
+            _ => {}
+        }
+        buf.clear();
+    }
+    if depth != 0 || !tagging || !tag_set {
+        return Err(bad(&"incomplete Tagging document"));
+    }
+    Ok(pairs.join("&"))
+}
+
 /// minio-go `trimEtag`.
 fn trim_etag(etag: &str) -> String {
     etag.strip_prefix('"')
@@ -703,6 +841,15 @@ impl S3Bucket {
         &self.name
     }
 
+    /// Whether both buckets resolve to the same S3 endpoint and region, i.e. share one bucket
+    /// namespace that a server-side copy can read from.
+    pub fn same_endpoint(&self, other: &S3Bucket) -> bool {
+        let (a, b) = (&self.client, &other.client);
+        a.endpoint.scheme == b.endpoint.scheme
+            && a.endpoint.host.eq_ignore_ascii_case(&b.endpoint.host)
+            && a.region.eq_ignore_ascii_case(&b.region)
+    }
+
     pub fn storage_class(&self) -> &str {
         &self.storage_class
     }
@@ -813,13 +960,12 @@ impl S3Bucket {
         let body = source.body();
         let mut meta = RequestMetadata::new(&self.name, name);
         if opts.send_content_md5 {
-            let data = body.read_all().await.map_err(|e| S3Error::Other(e.to_string()))?;
-            meta.content_md5_base64 =
-                base64::engine::general_purpose::STANDARD.encode(Md5::digest(&data));
-            meta.body = Body::Bytes(data);
-        } else {
-            meta.body = body;
+            meta.content_md5_base64 = body
+                .md5_base64()
+                .await
+                .map_err(|e| S3Error::Other(e.to_string()))?;
         }
+        meta.body = body;
         let _ = size;
         meta.custom_header = opts.header()?;
         meta.stream_sha256 = true;
@@ -832,6 +978,16 @@ impl S3Bucket {
 
     /// `initiateMultipartUpload`.
     async fn initiate_multipart_upload(&self, name: &str, opts: &PutOptions) -> Result<String, S3Error> {
+        self.initiate_multipart_upload_with_headers(name, opts, HeaderMap::new())
+            .await
+    }
+
+    async fn initiate_multipart_upload_with_headers(
+        &self,
+        name: &str,
+        opts: &PutOptions,
+        extra: HeaderMap,
+    ) -> Result<String, S3Error> {
         self.bucket_check()?;
         check_valid_object_name(name)?;
         let mut meta = RequestMetadata::new(&self.name, name);
@@ -839,6 +995,7 @@ impl S3Bucket {
         let mut hdrs = opts.header()?;
         hdrs.remove("if-match");
         hdrs.remove("if-none-match");
+        hdrs.extend(extra);
         meta.custom_header = hdrs;
         let resp = self.client.execute_method("POST", meta).await?;
         if resp.status != 200 {
@@ -1059,21 +1216,21 @@ impl S3Bucket {
             } else {
                 ((n - 1) * part_size, part_size)
             };
-            let data = match source.section(offset, len).read_all().await {
-                Ok(d) => d,
-                Err(e) => {
-                    abort_guard.disarm();
-                    self.abort_multipart_upload(name, &upload_id).await;
-                    return Err(S3Error::Other(e.to_string()));
-                }
-            };
+            let section = source.section(offset, len);
             let md5 = if opts.send_content_md5 {
-                base64::engine::general_purpose::STANDARD.encode(Md5::digest(&data))
+                match section.md5_base64().await {
+                    Ok(md5) => md5,
+                    Err(e) => {
+                        abort_guard.disarm();
+                        self.abort_multipart_upload(name, &upload_id).await;
+                        return Err(S3Error::Other(e.to_string()));
+                    }
+                }
             } else {
                 String::new()
             };
             match self
-                .upload_part(name, &upload_id, n, Body::Bytes(data), md5, opts.sse.as_ref())
+                .upload_part(name, &upload_id, n, section, md5, opts.sse.as_ref())
                 .await
             {
                 Ok(etag) => parts.push((n, etag)),
@@ -1173,6 +1330,16 @@ impl S3Bucket {
 
     /// minio-go `StatObject`.
     async fn stat_object(&self, name: &str) -> Result<S3ObjectInfo, S3Error> {
+        self.stat_object_version(name, "").await.map(|head| head.info)
+    }
+
+    /// minio-go `StatObject` with `StatObjectOptions.VersionID`; also returns what a multipart
+    /// copy has to carry over to the destination.
+    async fn stat_object_version(
+        &self,
+        name: &str,
+        version_id: &str,
+    ) -> Result<SourceHead, S3Error> {
         if let Err(e) = check_valid_bucket_name(&self.name) {
             return Err(err_invalid_argument_code("InvalidBucketName", e));
         }
@@ -1183,6 +1350,9 @@ impl S3Bucket {
             ));
         }
         let mut meta = RequestMetadata::new(&self.name, name);
+        if !version_id.is_empty() {
+            meta.query = vec![("versionId".into(), version_id.to_string())];
+        }
         if let Some(s @ ServerSideEncryption::C(_)) = &self.default_sse {
             s.marshal(&mut meta.custom_header).map_err(S3Error::Other)?;
         }
@@ -1191,7 +1361,282 @@ impl S3Bucket {
         if resp.status != 200 && resp.status != 206 {
             return Err(response_error(&resp, &self.name, name));
         }
-        to_object_info(&resp, &self.name, name)
+        let info = to_object_info(&resp, &self.name, name)?;
+        let user_metadata = resp
+            .headers
+            .iter()
+            .filter(|(k, _)| k.as_str().starts_with("x-amz-meta-"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        Ok(SourceHead {
+            info,
+            content_type: resp.header("content-type").to_string(),
+            version_id: resp.header("x-amz-version-id").to_string(),
+            user_metadata,
+            tag_count: resp.header("x-amz-tagging-count").trim().parse().ok(),
+        })
+    }
+
+    /// `GetObjectTagging`, rendered as the `x-amz-tagging` header value.
+    async fn object_tagging(&self, name: &str, version_id: &str) -> Result<String, S3Error> {
+        let mut meta = RequestMetadata::new(&self.name, name);
+        meta.query = vec![("tagging".into(), String::new())];
+        if !version_id.is_empty() {
+            meta.query.push(("versionId".into(), version_id.to_string()));
+        }
+        meta.content_sha256_hex = signer::EMPTY_SHA256_HEX.to_string();
+        let resp = match self.client.execute_method("GET", meta).await {
+            Ok(resp) => resp,
+            Err(e) if e.code() == "NoSuchTagSet" => return Ok(String::new()),
+            Err(e) => return Err(e),
+        };
+        if resp.status != 200 {
+            return Err(response_error(&resp, &self.name, name));
+        }
+        render_tagging(&resp.body)
+    }
+
+    /// objtools `s3Bucket.ServerSideCopy`: copies `name` (optionally a specific version) from
+    /// this bucket to `dst_name` in `dst` inside S3. Objects up to 5 GiB use a single
+    /// `CopyObject`; larger ones use a multipart upload of `UploadPartCopy` parts, aborted on error.
+    pub async fn server_side_copy(
+        &self,
+        name: &str,
+        dst: &S3Bucket,
+        dst_name: &str,
+        source_version_id: &str,
+    ) -> Result<(), S3BucketError> {
+        self.server_side_copy_with_limit(name, dst, dst_name, source_version_id, MAX_SINGLE_COPY_SIZE)
+            .await
+    }
+
+    /// [`Self::server_side_copy`] with a configurable single-copy size limit (also the multipart
+    /// part size), so tests can exercise the multipart path without 5 GiB objects.
+    #[doc(hidden)]
+    pub async fn server_side_copy_with_limit(
+        &self,
+        name: &str,
+        dst: &S3Bucket,
+        dst_name: &str,
+        source_version_id: &str,
+        max_single_copy_size: u64,
+    ) -> Result<(), S3BucketError> {
+        self.server_side_copy_inner(name, dst, dst_name, source_version_id, max_single_copy_size)
+            .await
+            .map_err(S3BucketError::new)
+    }
+
+    async fn server_side_copy_inner(
+        &self,
+        name: &str,
+        dst: &S3Bucket,
+        dst_name: &str,
+        source_version_id: &str,
+        max_single_copy_size: u64,
+    ) -> Result<(), S3Error> {
+        if !self.same_endpoint(dst) {
+            return Err(S3Error::Other(
+                "server-side copy needs source and destination on the same S3 endpoint and region"
+                    .to_string(),
+            ));
+        }
+        self.bucket_check()?;
+        dst.bucket_check()?;
+        check_valid_object_name(name)?;
+        check_valid_object_name(dst_name)?;
+        let head = self.stat_object_version(name, source_version_id).await?;
+        let size = u64::try_from(head.info.size)
+            .map_err(|_| S3Error::Other(format!("object {name} has an unknown size")))?;
+        if size > MAX_OBJECT_SIZE {
+            return Err(err_entity_too_large(size, MAX_OBJECT_SIZE));
+        }
+        let src_sse = match &self.default_sse {
+            Some(sse @ ServerSideEncryption::C(_)) => Some(sse),
+            _ => None,
+        };
+        if size <= max_single_copy_size {
+            let source = copy_source(&self.name, name, source_version_id);
+            return dst.copy_object(dst_name, &source, src_sse).await;
+        }
+        // A part copy pinned to one revision can never splice two source revisions: the version
+        // is part of the copy source when the bucket is versioned, the ETag guards every part.
+        let pinned_version = if source_version_id.is_empty() {
+            head.version_id.as_str()
+        } else {
+            source_version_id
+        };
+        // "null" is the mutable pre-versioning revision of a versioning-suspended bucket.
+        if (pinned_version.is_empty() || pinned_version == "null") && head.info.etag.is_empty() {
+            return Err(S3Error::Other(format!(
+                "refusing multipart copy of {name}: the source reports neither an immutable version id nor an ETag, so its revision cannot be pinned"
+            )));
+        }
+        let source = copy_source(&self.name, name, pinned_version);
+        let tagging = if head.tag_count == Some(0) {
+            String::new()
+        } else {
+            self.object_tagging(name, pinned_version).await?
+        };
+        let part_size = max_single_copy_size
+            .max(size.div_ceil(MAX_PARTS_COUNT))
+            .clamp(1, MAX_PART_SIZE);
+        dst.copy_object_multipart(
+            dst_name,
+            MultipartCopy {
+                source: &source,
+                etag: &head.info.etag,
+                src_sse,
+                head: &head,
+                tagging: &tagging,
+            },
+            size,
+            part_size,
+        )
+        .await
+    }
+
+    /// minio-go `CopyObject`: a single server-side `PUT` with `x-amz-copy-source`.
+    async fn copy_object(
+        &self,
+        name: &str,
+        source: &str,
+        src_sse: Option<&ServerSideEncryption>,
+    ) -> Result<(), S3Error> {
+        let mut meta = RequestMetadata::new(&self.name, name);
+        meta.custom_header.insert("x-amz-copy-source", copy_source_header(source)?);
+        if let Some(sse) = &self.default_sse {
+            sse.marshal(&mut meta.custom_header).map_err(S3Error::Other)?;
+        }
+        if let Some(sse) = src_sse {
+            marshal_copy_source_ssec(sse, &mut meta.custom_header)?;
+        }
+        meta.content_sha256_hex = signer::EMPTY_SHA256_HEX.to_string();
+        meta.expect_200_ok_with_error = true;
+        let resp = self.client.execute_method("PUT", meta).await?;
+        if resp.status != 200 {
+            return Err(response_error(&resp, &self.name, name));
+        }
+        match client::xml_root_children(&resp.body) {
+            Some((root, _)) if root == "CopyObjectResult" => Ok(()),
+            _ => Err(response_error(&resp, &self.name, name)),
+        }
+    }
+
+    /// minio-go `ComposeObject` for one source: `UploadPartCopy` over byte ranges of `size`.
+    async fn copy_object_multipart(
+        &self,
+        name: &str,
+        copy: MultipartCopy<'_>,
+        size: u64,
+        part_size: u64,
+    ) -> Result<(), S3Error> {
+        let content_type = copy.head.content_type.as_str();
+        let opts = PutOptions {
+            sse: self.default_sse.clone(),
+            storage_class: String::new(),
+            part_size: 0,
+            send_content_md5: false,
+            content_type: (!content_type.is_empty()).then(|| content_type.to_string()),
+            if_match: None,
+            if_none_match: None,
+        };
+        let mut extra = HeaderMap::new();
+        for (k, v) in &copy.head.user_metadata {
+            extra.insert(k.clone(), v.clone());
+        }
+        if !copy.tagging.is_empty() {
+            extra.insert(
+                "x-amz-tagging",
+                HeaderValue::from_str(copy.tagging)
+                    .map_err(|e| S3Error::Other(format!("invalid x-amz-tagging header: {e}")))?,
+            );
+        }
+        let upload_id = self
+            .initiate_multipart_upload_with_headers(name, &opts, extra)
+            .await?;
+        let mut abort_guard = S3AbortOnDrop::new(&self.client, &self.name, name, upload_id.clone());
+        let result = async {
+            let mut parts = Vec::new();
+            let mut start = 0u64;
+            let mut number = 1u64;
+            while start < size {
+                let length = part_size.min(size - start);
+                let etag = self
+                    .upload_part_copy(
+                        name,
+                        &upload_id,
+                        number,
+                        &copy,
+                        start,
+                        start + length - 1,
+                        opts.sse.as_ref(),
+                    )
+                    .await?;
+                parts.push((number, etag));
+                start += length;
+                number += 1;
+            }
+            self.complete_multipart_upload(name, &upload_id, &parts, &opts).await
+        }
+        .await;
+        abort_guard.disarm();
+        if result.is_err() {
+            self.abort_multipart_upload(name, &upload_id).await;
+        }
+        result
+    }
+
+    /// minio-go `uploadPartCopy`: returns the trimmed ETag of the copied part.
+    #[allow(clippy::too_many_arguments)]
+    async fn upload_part_copy(
+        &self,
+        name: &str,
+        upload_id: &str,
+        part_number: u64,
+        copy: &MultipartCopy<'_>,
+        start: u64,
+        end: u64,
+        dst_sse: Option<&ServerSideEncryption>,
+    ) -> Result<String, S3Error> {
+        let mut meta = RequestMetadata::new(&self.name, name);
+        meta.query = vec![
+            ("partNumber".into(), part_number.to_string()),
+            ("uploadId".into(), upload_id.to_string()),
+        ];
+        meta.custom_header.insert("x-amz-copy-source", copy_source_header(copy.source)?);
+        if !copy.etag.is_empty() {
+            meta.custom_header.insert(
+                "x-amz-copy-source-if-match",
+                HeaderValue::from_str(copy.etag)
+                    .map_err(|e| S3Error::Other(format!("invalid source ETag: {e}")))?,
+            );
+        }
+        if let Some(s @ ServerSideEncryption::C(_)) = dst_sse {
+            s.marshal(&mut meta.custom_header).map_err(S3Error::Other)?;
+        }
+        if let Some(sse) = copy.src_sse {
+            marshal_copy_source_ssec(sse, &mut meta.custom_header)?;
+        }
+        meta.custom_header.insert(
+            "x-amz-copy-source-range",
+            HeaderValue::from_str(&format!("bytes={start}-{end}"))
+                .map_err(|e| S3Error::Other(format!("invalid copy source range: {e}")))?,
+        );
+        meta.content_sha256_hex = signer::EMPTY_SHA256_HEX.to_string();
+        meta.expect_200_ok_with_error = true;
+        let resp = self.client.execute_method("PUT", meta).await?;
+        if resp.status != 200 {
+            return Err(response_error(&resp, &self.name, name));
+        }
+        match client::xml_root_children(&resp.body) {
+            Some((root, fields)) if root == "CopyPartResult" => fields
+                .into_iter()
+                .find(|(k, _)| k == "ETag")
+                .map(|(_, v)| trim_etag(&v))
+                .filter(|etag| !etag.is_empty())
+                .ok_or_else(|| S3Error::Other("CopyPartResult is missing an ETag".into())),
+            _ => Err(response_error(&resp, &self.name, name)),
+        }
     }
 
     /// thanos `Exists`.

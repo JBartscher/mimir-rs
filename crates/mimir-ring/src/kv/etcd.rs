@@ -222,6 +222,9 @@ impl EtcdKv {
             max_retries: 0,
         });
         let mut reauthenticated = false;
+        // Distinct peers that rejected the token since the last refresh or delivered message; the
+        // watch is only abandoned once every peer has rejected a freshly refreshed token.
+        let mut stale_peers = std::collections::BTreeSet::<usize>::new();
         while !cancel.is_canceled() {
             let req = WatchCreateRequest {
                 key: watch_key.clone(),
@@ -229,76 +232,121 @@ impl EtcdKv {
                 start_revision: revision,
             };
             let token = tokio::select! { _ = cancel.canceled() => return, t = rpc.token() => t };
-            let open = tokio::select! { _ = cancel.canceled() => return, r = rpc.open_watch(idx, req, &token) => r };
-            idx = (idx + 1) % rpc.peers.len();
+            // Sweep every peer before backing off so a dead peer cannot burn the backoff
+            // while a healthy one is ready.
+            let peer_count = rpc.peers.len();
+            let mut open = None;
+            let mut open_err = None;
+            for offset in 0..peer_count {
+                let peer_idx = (idx + offset) % peer_count;
+                let attempt = tokio::select! { _ = cancel.canceled() => return, r = rpc.open_watch(peer_idx, req.clone(), &token) => r };
+                match attempt {
+                    Ok((generation, stream)) => {
+                        open = Some((peer_idx, generation, stream));
+                        break;
+                    }
+                    Err(e) => {
+                        let stale = rpc.has_credentials() && rpc::stale_token(&e);
+                        open_err = Some(e);
+                        if stale {
+                            stale_peers.insert(peer_idx);
+                            if !reauthenticated {
+                                idx = (peer_idx + 1) % peer_count;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             let status = match open {
-                Ok(mut stream) => loop {
-                    let response = tokio::select! { _ = cancel.canceled() => return, r = stream.message() => r };
-                    let wr = match response {
-                        Ok(Some(wr)) => wr,
-                        Ok(None) => break None,
-                        Err(e) => break Some(e),
-                    };
-                    if wr.canceled {
-                        if wr.compact_revision > 0 {
-                            // Recover a consistent snapshot before following its next revision.
-                            let snapshot = tokio::select! { _ = cancel.canceled() => return, r = self.range(key, prefix, false) => r };
-                            match snapshot {
-                                Ok(range) => {
-                                    for kv in range.kvs {
-                                        if !self.deliver(kv, &mut callback) {
-                                            return;
+                Some((peer_idx, generation, mut stream)) => {
+                    idx = (peer_idx + 1) % peer_count;
+                    loop {
+                        let response = tokio::select! { _ = cancel.canceled() => return, r = stream.message() => r };
+                        let wr = match response {
+                            Ok(Some(wr)) => wr,
+                            Ok(None) => {
+                                rpc.peers[peer_idx].invalidate_channel(generation);
+                                break None;
+                            }
+                            Err(e) => {
+                                rpc.peers[peer_idx].invalidate_channel(generation);
+                                if rpc.has_credentials() && rpc::stale_token(&e) {
+                                    stale_peers.insert(peer_idx);
+                                }
+                                break Some(e);
+                            }
+                        };
+                        if wr.canceled {
+                            if wr.compact_revision > 0 {
+                                // Recover a consistent snapshot before following its next revision.
+                                let snapshot = tokio::select! { _ = cancel.canceled() => return, r = self.range(key, prefix, false) => r };
+                                match snapshot {
+                                    Ok(range) => {
+                                        for kv in range.kvs {
+                                            if !self.deliver(kv, &mut callback) {
+                                                return;
+                                            }
+                                        }
+                                        if let Some(header) = range.header {
+                                            revision = header.revision.saturating_add(1);
                                         }
                                     }
-                                    if let Some(header) = range.header {
-                                        revision = header.revision.saturating_add(1);
+                                    Err(e) => {
+                                        warn!(key, err = %e, "etcd compacted watch range failed")
                                     }
                                 }
-                                Err(e) => warn!(key, err = %e, "etcd compacted watch range failed"),
+                            } else {
+                                warn!(key, reason = %wr.cancel_reason, "etcd watch canceled");
                             }
-                        } else {
-                            warn!(key, reason = %wr.cancel_reason, "etcd watch canceled");
+                            break None;
                         }
-                        break None;
-                    }
-                    reauthenticated = false;
-                    backoff.reset();
-                    // A resumed creation acknowledges a subscription, not replay of the backlog.
-                    // client/v3/watch.go uses the final event before considering a store header.
-                    if let Some(last) = wr.events.last().and_then(|e| e.kv.as_ref()) {
-                        revision = last.mod_revision.saturating_add(1);
-                    } else if let Some(header) = wr.header {
-                        if !wr.created {
-                            revision = header.revision.saturating_add(1);
-                        } else if revision == 0 {
-                            revision = header.revision;
-                        }
-                    }
-                    for event in wr.events {
-                        if let Some(kv) = event.kv {
-                            if prefix
-                                && (event.event_type == 1
-                                    || (kv.version == 0 && kv.value.is_empty()))
-                            {
-                                continue;
-                            }
-                            if !self.deliver(kv, &mut callback) {
-                                return;
+                        reauthenticated = false;
+                        stale_peers.clear();
+                        backoff.reset();
+                        // A resumed creation acknowledges a subscription, not replay of the backlog.
+                        // client/v3/watch.go uses the final event before considering a store header.
+                        if let Some(last) = wr.events.last().and_then(|e| e.kv.as_ref()) {
+                            revision = last.mod_revision.saturating_add(1);
+                        } else if let Some(header) = wr.header {
+                            if !wr.created {
+                                revision = header.revision.saturating_add(1);
+                            } else if revision == 0 {
+                                revision = header.revision;
                             }
                         }
+                        for event in wr.events {
+                            if let Some(kv) = event.kv {
+                                if prefix
+                                    && (event.event_type == 1
+                                        || (kv.version == 0 && kv.value.is_empty()))
+                                {
+                                    continue;
+                                }
+                                if !self.deliver(kv, &mut callback) {
+                                    return;
+                                }
+                            }
+                        }
                     }
-                },
-                Err(e) => Some(*e),
+                }
+                None => open_err.map(|e| *e),
             };
             if let Some(status) = status {
                 if rpc.has_credentials() && rpc::stale_token(&status) {
                     if reauthenticated {
-                        return;
+                        if stale_peers.len() >= peer_count {
+                            return;
+                        }
+                        warn!(key, err = %status, "etcd watch token rejected by a peer");
+                        tokio::select! { _ = cancel.canceled() => return, _ = backoff.wait() => {} }
+                        continue;
                     }
                     let refresh = tokio::select! { _ = cancel.canceled() => return, r = rpc.authenticate(&token) => r };
                     match refresh {
                         Ok(()) => {
                             reauthenticated = true;
+                            stale_peers.clear();
                             continue;
                         }
                         Err(e)

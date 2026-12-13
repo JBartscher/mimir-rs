@@ -1,0 +1,967 @@
+//! Ported from github.com/grafana/mimir/pkg/storegateway/series_refs.go
+
+#![allow(non_camel_case_types)]
+#![allow(non_snake_case)]
+#![allow(non_upper_case_globals)]
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
+use mimir_storage::sharding::ShardSelector;
+use mimir_tsdb::labels::{Labels, ScratchBuilder, METRIC_NAME};
+use ulid::Ulid;
+
+use crate::limiter::{ChunksLimiter, SeriesLimiter};
+use crate::stats::QueryStats;
+
+pub type SeriesChunkRef = seriesChunkRef;
+pub type SeriesId = u64;
+
+impl<T, U: iterator<T> + ?Sized> iterator<T> for Box<U> {
+    fn Next(&mut self) -> bool {
+        (**self).Next()
+    }
+
+    fn At(&self) -> T {
+        (**self).At()
+    }
+
+    fn Err(&self) -> Option<String> {
+        (**self).Err()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct seriesChunkRef {
+    pub blockID: Ulid,
+    pub segmentFile: u32,
+    pub segFileOffset: u32,
+    /// Length is 0 when the length of the chunk isn't known.
+    pub length: u32,
+    pub minTime: i64,
+    pub maxTime: i64,
+}
+
+impl seriesChunkRef {
+    /// Returns > 0 when self sorts before other.
+    pub fn Compare(&self, other: &Self) -> i32 {
+        match self.minTime.cmp(&other.minTime) {
+            Ordering::Less => 1,
+            Ordering::Greater => -1,
+            Ordering::Equal => match self.maxTime.cmp(&other.maxTime) {
+                Ordering::Less => 1,
+                Ordering::Greater => -1,
+                Ordering::Equal => 0,
+            },
+        }
+    }
+
+    pub fn ref_id(&self) -> u64 {
+        chunk_ref(self.segmentFile, self.segFileOffset)
+    }
+}
+
+#[inline]
+pub fn chunk_segment_file(id: u64) -> u32 {
+    (id >> 32) as u32
+}
+
+#[inline]
+pub fn chunk_offset(id: u64) -> u32 {
+    id as u32
+}
+
+#[inline]
+pub fn chunk_ref(segment_file: u32, offset: u32) -> u64 {
+    ((segment_file as u64) << 32) | offset as u64
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct seriesChunkRefs {
+    pub lset: Labels,
+    pub refs: Vec<seriesChunkRef>,
+}
+
+/// A set of series sorted by labels.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct seriesChunkRefsSet {
+    pub series: Vec<seriesChunkRefs>,
+    pub releasable: bool,
+}
+
+impl seriesChunkRefsSet {
+    pub fn new(capacity: usize, releasable: bool) -> Self {
+        Self {
+            series: Vec::with_capacity(capacity),
+            releasable,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.series.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.series.is_empty()
+    }
+
+    /// Kept for parity with the pooled Go implementation. Rust ownership makes
+    /// releasing a no-op beyond dropping the caller's reference.
+    pub fn release(&mut self) {
+        if self.releasable {
+            self.series.clear();
+        }
+    }
+
+    pub fn makeUnreleasable(&self) -> Self {
+        Self {
+            series: self.series.clone(),
+            releasable: false,
+        }
+    }
+
+    pub fn make_unreleasable(&self) -> Self {
+        self.makeUnreleasable()
+    }
+}
+
+pub fn new_series_chunk_refs_set(capacity: usize, releasable: bool) -> seriesChunkRefsSet {
+    seriesChunkRefsSet::new(capacity, releasable)
+}
+
+pub trait iterator<T> {
+    fn Next(&mut self) -> bool;
+    fn At(&self) -> T;
+    fn Err(&self) -> Option<String>;
+}
+
+pub trait SeriesIterator<T>: iterator<T> {}
+impl<T, U: iterator<T>> SeriesIterator<T> for U {}
+
+#[derive(Clone, Debug)]
+pub struct seriesChunkRefsIterator {
+    pub currentOffset: i64,
+    pub set: seriesChunkRefsSet,
+}
+
+impl seriesChunkRefsIterator {
+    pub fn new(set: seriesChunkRefsSet) -> Self {
+        Self {
+            currentOffset: -1,
+            set,
+        }
+    }
+
+    pub fn reset(&mut self, set: seriesChunkRefsSet) {
+        self.set = set;
+        self.currentOffset = -1;
+    }
+
+    pub fn resetIteratorAndReleasePreviousSet(&mut self, set: seriesChunkRefsSet) {
+        self.set.release();
+        self.reset(set);
+    }
+
+    pub fn Done(&self) -> bool {
+        self.set.is_empty() || self.currentOffset >= self.set.len() as i64
+    }
+}
+
+impl iterator<seriesChunkRefs> for seriesChunkRefsIterator {
+    fn Next(&mut self) -> bool {
+        self.currentOffset += 1;
+        !self.Done()
+    }
+
+    fn At(&self) -> seriesChunkRefs {
+        if self.currentOffset < 0 || self.currentOffset >= self.set.len() as i64 {
+            return seriesChunkRefs::default();
+        }
+        self.set.series[self.currentOffset as usize].clone()
+    }
+
+    fn Err(&self) -> Option<String> {
+        None
+    }
+}
+
+pub fn new_series_chunk_refs_iterator(set: seriesChunkRefsSet) -> seriesChunkRefsIterator {
+    seriesChunkRefsIterator::new(set)
+}
+
+pub struct sliceSeriesChunkRefsSetIterator {
+    pub current: i64,
+    pub sets: Vec<seriesChunkRefsSet>,
+    pub err: Option<String>,
+}
+
+impl sliceSeriesChunkRefsSetIterator {
+    pub fn new(err: Option<String>, sets: Vec<seriesChunkRefsSet>) -> Self {
+        Self {
+            current: -1,
+            sets,
+            err,
+        }
+    }
+
+    pub fn reset(&mut self, sets: Vec<seriesChunkRefsSet>) {
+        self.current = -1;
+        self.sets = sets;
+    }
+}
+
+impl iterator<seriesChunkRefsSet> for sliceSeriesChunkRefsSetIterator {
+    fn Next(&mut self) -> bool {
+        self.current += 1;
+        self.current < self.sets.len() as i64
+    }
+
+    fn At(&self) -> seriesChunkRefsSet {
+        if self.current < 0 || self.current >= self.sets.len() as i64 {
+            return seriesChunkRefsSet::default();
+        }
+        self.sets[self.current as usize].clone()
+    }
+
+    fn Err(&self) -> Option<String> {
+        if self.current >= self.sets.len() as i64 {
+            self.err.clone()
+        } else {
+            None
+        }
+    }
+}
+
+pub fn new_slice_series_chunk_refs_set_iterator(
+    err: Option<String>,
+    sets: Vec<seriesChunkRefsSet>,
+) -> sliceSeriesChunkRefsSetIterator {
+    sliceSeriesChunkRefsSetIterator::new(err, sets)
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct emptySeriesChunkRefsSetIterator;
+
+impl iterator<seriesChunkRefsSet> for emptySeriesChunkRefsSetIterator {
+    fn Next(&mut self) -> bool {
+        false
+    }
+
+    fn At(&self) -> seriesChunkRefsSet {
+        seriesChunkRefsSet::default()
+    }
+
+    fn Err(&self) -> Option<String> {
+        None
+    }
+}
+
+pub struct flattenedSeriesChunkRefsIterator<I> {
+    from: I,
+    iterator: seriesChunkRefsIterator,
+}
+
+impl<I: iterator<seriesChunkRefsSet>> flattenedSeriesChunkRefsIterator<I> {
+    pub fn new(from: I) -> Self {
+        Self {
+            from,
+            iterator: seriesChunkRefsIterator::new(seriesChunkRefsSet::default()),
+        }
+    }
+}
+
+impl<I: iterator<seriesChunkRefsSet>> iterator<seriesChunkRefs>
+    for flattenedSeriesChunkRefsIterator<I>
+{
+    fn Next(&mut self) -> bool {
+        loop {
+            if self.iterator.Next() {
+                return true;
+            }
+            if !self.from.Next() {
+                self.iterator.reset(seriesChunkRefsSet::default());
+                return false;
+            }
+            self.iterator.reset(self.from.At());
+        }
+    }
+
+    fn At(&self) -> seriesChunkRefs {
+        self.iterator.At()
+    }
+
+    fn Err(&self) -> Option<String> {
+        self.from.Err()
+    }
+}
+
+pub fn new_flattened_series_chunk_refs_iterator<I: iterator<seriesChunkRefsSet>>(
+    from: I,
+) -> flattenedSeriesChunkRefsIterator<I> {
+    flattenedSeriesChunkRefsIterator::new(from)
+}
+
+#[derive(Clone, Debug)]
+pub struct postingsSetsIterator {
+    pub postings: Vec<SeriesId>,
+    pub batchSize: usize,
+    pub nextBatchPostingsOffset: usize,
+    pub currentBatch: Vec<SeriesId>,
+}
+
+impl postingsSetsIterator {
+    pub fn new(postings: Vec<SeriesId>, batch_size: usize) -> Self {
+        Self {
+            postings,
+            batchSize: batch_size,
+            nextBatchPostingsOffset: 0,
+            currentBatch: Vec::new(),
+        }
+    }
+
+    pub fn Next(&mut self) -> bool {
+        if self.nextBatchPostingsOffset >= self.postings.len() {
+            return false;
+        }
+        let end = (self.nextBatchPostingsOffset + self.batchSize).min(self.postings.len());
+        self.currentBatch = self.postings[self.nextBatchPostingsOffset..end].to_vec();
+        self.nextBatchPostingsOffset += self.batchSize;
+        true
+    }
+
+    pub fn At(&self) -> Vec<SeriesId> {
+        self.currentBatch.clone()
+    }
+}
+
+pub fn new_postings_sets_iterator(
+    postings: Vec<SeriesId>,
+    batch_size: usize,
+) -> postingsSetsIterator {
+    postingsSetsIterator::new(postings, batch_size)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct seriesIteratorStrategy(pub u8);
+
+impl seriesIteratorStrategy {
+    pub const noChunkRefs: Self = Self(0b0000_0001);
+    pub const overlapMintMaxt: Self = Self(0b0000_0010);
+
+    pub fn isNoChunkRefs(self) -> bool {
+        self.0 & Self::noChunkRefs.0 != 0
+    }
+
+    pub fn isOverlapMintMaxt(self) -> bool {
+        self.0 & Self::overlapMintMaxt.0 != 0
+    }
+
+    pub fn isOnEntireBlock(self) -> bool {
+        !self.isOverlapMintMaxt()
+    }
+
+    pub fn isNoChunkRefsOnEntireBlock(self) -> bool {
+        self.isNoChunkRefs() && self.isOnEntireBlock()
+    }
+
+    pub fn isNoChunkRefsAndOverlapMintMaxt(self) -> bool {
+        self.isNoChunkRefs() && self.isOverlapMintMaxt()
+    }
+
+    pub fn withNoChunkRefs(self) -> Self {
+        Self(self.0 | Self::noChunkRefs.0)
+    }
+
+    pub fn withChunkRefs(self) -> Self {
+        Self(self.0 & !Self::noChunkRefs.0)
+    }
+}
+
+pub const defaultStrategy: seriesIteratorStrategy = seriesIteratorStrategy::overlapMintMaxt;
+
+pub fn merge_series_chunk_refs(a: &seriesChunkRefs, b: &seriesChunkRefs) -> seriesChunkRefs {
+    let mut refs = Vec::with_capacity(a.refs.len() + b.refs.len());
+    let mut ai = 0;
+    let mut bi = 0;
+    while ai < a.refs.len() && bi < b.refs.len() {
+        if a.refs[ai].Compare(&b.refs[bi]) > 0 {
+            refs.push(a.refs[ai]);
+            ai += 1;
+        } else {
+            refs.push(b.refs[bi]);
+            bi += 1;
+        }
+    }
+    refs.extend_from_slice(&a.refs[ai..]);
+    refs.extend_from_slice(&b.refs[bi..]);
+    seriesChunkRefs {
+        lset: a.lset.clone(),
+        refs,
+    }
+}
+
+pub struct mergedSeriesChunkRefsSet<A, B> {
+    batchSize: usize,
+    a: A,
+    b: B,
+    aAt: seriesChunkRefsIterator,
+    bAt: seriesChunkRefsIterator,
+    current: seriesChunkRefsSet,
+    done: bool,
+    err: Option<String>,
+}
+
+impl<A: iterator<seriesChunkRefsSet>, B: iterator<seriesChunkRefsSet>>
+    mergedSeriesChunkRefsSet<A, B>
+{
+    pub fn new(batch_size: usize, a: A, b: B) -> Self {
+        Self {
+            batchSize: batch_size,
+            a,
+            b,
+            aAt: seriesChunkRefsIterator::new(seriesChunkRefsSet::default()),
+            bAt: seriesChunkRefsIterator::new(seriesChunkRefsSet::default()),
+            current: seriesChunkRefsSet::default(),
+            done: false,
+            err: None,
+        }
+    }
+
+    fn ensure_cursor(&mut self, side_a: bool) -> bool {
+        loop {
+            let done = if side_a {
+                self.aAt.Done()
+            } else {
+                self.bAt.Done()
+            };
+            if !done {
+                return true;
+            }
+            let next = if side_a { self.a.Next() } else { self.b.Next() };
+            if next {
+                let set = if side_a { self.a.At() } else { self.b.At() };
+                if side_a {
+                    self.aAt.reset(set);
+                    self.aAt.Next();
+                } else {
+                    self.bAt.reset(set);
+                    self.bAt.Next();
+                }
+                continue;
+            }
+            self.err = if side_a { self.a.Err() } else { self.b.Err() };
+            return false;
+        }
+    }
+
+    fn next_unique_entry(&mut self) -> Option<seriesChunkRefs> {
+        if self.aAt.Done() && self.bAt.Done() {
+            return None;
+        }
+        if self.aAt.Done() {
+            let out = self.bAt.At();
+            self.bAt.Next();
+            return Some(out);
+        }
+        if self.bAt.Done() {
+            let out = self.aAt.At();
+            self.aAt.Next();
+            return Some(out);
+        }
+
+        let a = self.aAt.At();
+        let b = self.bAt.At();
+        match Labels::compare(&a.lset, &b.lset) {
+            d if d > 0 => {
+                self.bAt.Next();
+                Some(b)
+            }
+            d if d < 0 => {
+                self.aAt.Next();
+                Some(a)
+            }
+            _ => {
+                self.aAt.Next();
+                self.bAt.Next();
+                Some(merge_series_chunk_refs(&a, &b))
+            }
+        }
+    }
+}
+
+impl<A: iterator<seriesChunkRefsSet>, B: iterator<seriesChunkRefsSet>> iterator<seriesChunkRefsSet>
+    for mergedSeriesChunkRefsSet<A, B>
+{
+    fn Next(&mut self) -> bool {
+        if self.done {
+            return false;
+        }
+        let mut next = seriesChunkRefsSet::new(self.batchSize, true);
+        for _ in 0..self.batchSize {
+            let a_ready = self.ensure_cursor(true);
+            let b_ready = self.ensure_cursor(false);
+            if self.err.is_some() {
+                self.done = true;
+                self.current = seriesChunkRefsSet::default();
+                return false;
+            }
+            if !a_ready && !b_ready {
+                break;
+            }
+            match self.next_unique_entry() {
+                Some(series) => next.series.push(series),
+                None => break,
+            }
+        }
+        if next.is_empty() {
+            self.done = true;
+            self.current = seriesChunkRefsSet::default();
+            return false;
+        }
+        self.current = next;
+        true
+    }
+
+    fn At(&self) -> seriesChunkRefsSet {
+        self.current.clone()
+    }
+
+    fn Err(&self) -> Option<String> {
+        self.err
+            .clone()
+            .or_else(|| self.a.Err())
+            .or_else(|| self.b.Err())
+    }
+}
+
+pub fn deduplicating_series_chunk_refs_set_iterator(
+    batch_size: usize,
+    all: Vec<Box<dyn iterator<seriesChunkRefsSet>>>,
+) -> Box<dyn iterator<seriesChunkRefsSet>> {
+    Box::new(deduplicatingSeriesChunkRefsSetIterator::new(
+        batch_size,
+        oneBoxIterator {
+            inner: all.into_iter().next(),
+        },
+    ))
+}
+
+pub fn mergedSeriesChunkRefsSetIterators(
+    merged_batch_size: usize,
+    all: Vec<Box<dyn iterator<seriesChunkRefsSet>>>,
+) -> Box<dyn iterator<seriesChunkRefsSet>> {
+    match all.len() {
+        0 => Box::new(emptySeriesChunkRefsSetIterator),
+        1 => {
+            let inner = all.into_iter().next().into_iter().collect::<Vec<_>>();
+            Box::new(deduplicating_series_chunk_refs_set_iterator(
+                merged_batch_size,
+                inner,
+            ))
+        }
+        _ => {
+            let mut all = all;
+            let right = all.split_off(all.len() / 2);
+            Box::new(mergedSeriesChunkRefsSet::new(
+                merged_batch_size,
+                mergedSeriesChunkRefsSetIterators(merged_batch_size, all),
+                mergedSeriesChunkRefsSetIterators(merged_batch_size, right),
+            ))
+        }
+    }
+}
+
+struct oneBoxIterator {
+    inner: Option<Box<dyn iterator<seriesChunkRefsSet>>>,
+}
+
+impl iterator<seriesChunkRefsSet> for oneBoxIterator {
+    fn Next(&mut self) -> bool {
+        self.inner.as_mut().is_some_and(|it| it.Next())
+    }
+
+    fn At(&self) -> seriesChunkRefsSet {
+        self.inner.as_ref().map(|it| it.At()).unwrap_or_default()
+    }
+
+    fn Err(&self) -> Option<String> {
+        self.inner.as_ref().and_then(|it| it.Err())
+    }
+}
+
+pub struct limitingSeriesChunkRefsSetIterator<I> {
+    from: I,
+    chunksLimiter: std::sync::Arc<dyn ChunksLimiter>,
+    seriesLimiter: std::sync::Arc<dyn SeriesLimiter>,
+    err: Option<String>,
+    currentBatch: seriesChunkRefsSet,
+}
+
+impl<I: iterator<seriesChunkRefsSet>> limitingSeriesChunkRefsSetIterator<I> {
+    pub fn new(
+        from: I,
+        chunks_limiter: std::sync::Arc<dyn ChunksLimiter>,
+        series_limiter: std::sync::Arc<dyn SeriesLimiter>,
+    ) -> Self {
+        Self {
+            from,
+            chunksLimiter: chunks_limiter,
+            seriesLimiter: series_limiter,
+            err: None,
+            currentBatch: seriesChunkRefsSet::default(),
+        }
+    }
+}
+
+impl<I: iterator<seriesChunkRefsSet>> iterator<seriesChunkRefsSet>
+    for limitingSeriesChunkRefsSetIterator<I>
+{
+    fn Next(&mut self) -> bool {
+        if self.err.is_some() {
+            return false;
+        }
+        if !self.from.Next() {
+            self.err = self.from.Err();
+            return false;
+        }
+        self.currentBatch = self.from.At();
+        if let Err(err) = self.seriesLimiter.reserve(self.currentBatch.len() as u64) {
+            self.err = Some(err.to_string());
+            return false;
+        }
+        let total_chunks: usize = self.currentBatch.series.iter().map(|s| s.refs.len()).sum();
+        if let Err(err) = self.chunksLimiter.reserve(total_chunks as u64) {
+            self.err = Some(err.to_string());
+            return false;
+        }
+        true
+    }
+
+    fn At(&self) -> seriesChunkRefsSet {
+        self.currentBatch.clone()
+    }
+
+    fn Err(&self) -> Option<String> {
+        self.err.clone()
+    }
+}
+
+pub fn new_limiting_series_chunk_refs_set_iterator<I: iterator<seriesChunkRefsSet>>(
+    from: I,
+    chunks_limiter: std::sync::Arc<dyn ChunksLimiter>,
+    series_limiter: std::sync::Arc<dyn SeriesLimiter>,
+) -> limitingSeriesChunkRefsSetIterator<I> {
+    limitingSeriesChunkRefsSetIterator::new(from, chunks_limiter, series_limiter)
+}
+
+pub struct truncatingSeriesChunkRefsSetIterator<I> {
+    limit: usize,
+    from: I,
+    seriesReturned: usize,
+    currentBatch: seriesChunkRefsSet,
+}
+
+impl<I: iterator<seriesChunkRefsSet>> truncatingSeriesChunkRefsSetIterator<I> {
+    pub fn new(limit: usize, from: I) -> Self {
+        Self {
+            limit,
+            from,
+            seriesReturned: 0,
+            currentBatch: seriesChunkRefsSet::default(),
+        }
+    }
+}
+
+impl<I: iterator<seriesChunkRefsSet>> iterator<seriesChunkRefsSet>
+    for truncatingSeriesChunkRefsSetIterator<I>
+{
+    fn Next(&mut self) -> bool {
+        if self.seriesReturned >= self.limit {
+            return false;
+        }
+        if !self.from.Next() {
+            return false;
+        }
+        self.currentBatch = self.from.At();
+        let remaining = self.limit - self.seriesReturned;
+        if self.currentBatch.len() > remaining {
+            self.currentBatch.series.truncate(remaining);
+        }
+        self.seriesReturned += self.currentBatch.len();
+        true
+    }
+
+    fn At(&self) -> seriesChunkRefsSet {
+        self.currentBatch.clone()
+    }
+
+    fn Err(&self) -> Option<String> {
+        self.from.Err()
+    }
+}
+
+pub fn new_truncating_series_chunk_refs_set_iterator<I: iterator<seriesChunkRefsSet>>(
+    limit: usize,
+    from: I,
+) -> truncatingSeriesChunkRefsSetIterator<I> {
+    truncatingSeriesChunkRefsSetIterator::new(limit, from)
+}
+
+pub trait seriesHasher {
+    fn Hash(&self, series_id: SeriesId, lset: &Labels, stats: &mut QueryStats) -> u64;
+    fn CachedHash(&self, series_id: SeriesId, stats: &mut QueryStats) -> (u64, bool);
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct cachedSeriesHasher {
+    cache: std::sync::Arc<parking_lot::Mutex<HashMap<SeriesId, u64>>>,
+}
+
+impl cachedSeriesHasher {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_capacity(_capacity: usize) -> Self {
+        Self::default()
+    }
+}
+
+impl seriesHasher for cachedSeriesHasher {
+    fn Hash(&self, series_id: SeriesId, lset: &Labels, stats: &mut QueryStats) -> u64 {
+        if let (hash, true) = self.CachedHash(series_id, stats) {
+            return hash;
+        }
+        let hash = lset.stable_hash();
+        let _ = &hash;
+        self.cache.lock().insert(series_id, hash);
+        hash
+    }
+
+    fn CachedHash(&self, series_id: SeriesId, stats: &mut QueryStats) -> (u64, bool) {
+        stats.series_hash_cache_requests += 1;
+        let found = self.cache.lock().get(&series_id).copied();
+        if let Some(hash) = found {
+            stats.series_hash_cache_hits += 1;
+            (hash, true)
+        } else {
+            (0, false)
+        }
+    }
+}
+
+pub fn shard_owned(
+    shard: Option<&ShardSelector>,
+    hasher: &dyn seriesHasher,
+    id: SeriesId,
+    lset: &Labels,
+    stats: &mut QueryStats,
+) -> bool {
+    match shard {
+        None => true,
+        Some(shard) => {
+            let hash = hasher.Hash(id, lset, stats);
+            hash % shard.shard_count == shard.shard_index
+        }
+    }
+}
+
+pub fn filter_postings_by_cached_shard_hash(
+    postings: &mut Vec<SeriesId>,
+    shard: &ShardSelector,
+    hasher: &dyn seriesHasher,
+    stats: &mut QueryStats,
+) -> Vec<SeriesId> {
+    let mut write_idx = 0;
+    for read_idx in 0..postings.len() {
+        let series_id = postings[read_idx];
+        let (hash, ok) = hasher.CachedHash(series_id, stats);
+        if !ok || hash % shard.shard_count == shard.shard_index {
+            postings[write_idx] = series_id;
+            write_idx += 1;
+        }
+    }
+    postings.truncate(write_idx);
+    postings.clone()
+}
+
+pub fn create_series_chunk_refs_set(
+    min_series_id: usize,
+    max_series_id: usize,
+    releasable: bool,
+) -> seriesChunkRefsSet {
+    let mut set =
+        seriesChunkRefsSet::new(max_series_id.saturating_sub(min_series_id) + 1, releasable);
+    let mut builder = ScratchBuilder::new(1);
+    for series_id in min_series_id..=max_series_id {
+        builder.reset();
+        builder.add(METRIC_NAME, &format!("metric_{series_id:06}"));
+        set.series.push(seriesChunkRefs {
+            lset: builder.labels(),
+            refs: Vec::new(),
+        });
+    }
+    set
+}
+
+pub fn metas_to_chunk_refs(
+    metas: &[mimir_tsdb::chunks_block::ChunkMeta],
+    block_id: Ulid,
+    min_t: i64,
+    max_t: i64,
+    stats: &mut QueryStats,
+) -> Vec<seriesChunkRef> {
+    let overlapping: Vec<usize> = metas
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.overlaps_closed_interval(min_t, max_t))
+        .map(|(i, _)| i)
+        .collect();
+    let mut refs = Vec::with_capacity(overlapping.len());
+    for idx in overlapping {
+        let meta = &metas[idx];
+        let mut chunk_len = crate::bucket_index_postings::ESTIMATED_MAX_CHUNK_SIZE;
+        if idx + 1 < metas.len()
+            && chunk_segment_file(metas[idx + 1].ref_id) == chunk_segment_file(meta.ref_id)
+        {
+            let diff = chunk_offset(metas[idx + 1].ref_id).wrapping_sub(chunk_offset(meta.ref_id));
+            chunk_len = diff.min(crate::bucket_index_postings::ESTIMATED_MAX_CHUNK_SIZE);
+            stats.chunks_inferred_size_count += 1;
+        } else {
+            stats.chunks_fallback_size_count += 1;
+        }
+        refs.push(seriesChunkRef {
+            blockID: block_id,
+            segmentFile: chunk_segment_file(meta.ref_id),
+            segFileOffset: chunk_offset(meta.ref_id),
+            length: chunk_len,
+            minTime: meta.min_time,
+            maxTime: meta.max_time,
+        });
+    }
+    refs
+}
+
+pub fn read_all_series_chunk_refs_set<I: iterator<seriesChunkRefsSet>>(
+    it: &mut I,
+) -> Vec<seriesChunkRefsSet> {
+    let mut out = Vec::new();
+    while it.Next() {
+        out.push(it.At());
+    }
+    out
+}
+
+pub fn read_all_series_chunk_refs<I: iterator<seriesChunkRefs>>(
+    it: &mut I,
+) -> Vec<seriesChunkRefs> {
+    let mut out = Vec::new();
+    while it.Next() {
+        out.push(it.At());
+    }
+    out
+}
+
+pub struct seriesChunkRefsSeriesSet<I> {
+    from: I,
+    currentIterator: seriesChunkRefsIterator,
+}
+
+impl<I: iterator<seriesChunkRefsSet>> seriesChunkRefsSeriesSet<I> {
+    pub fn new(from: I) -> Self {
+        Self {
+            from,
+            currentIterator: seriesChunkRefsIterator::new(seriesChunkRefsSet::default()),
+        }
+    }
+
+    pub fn Next(&mut self) -> bool {
+        loop {
+            if self.currentIterator.Next() {
+                return true;
+            }
+            if !self.from.Next() {
+                self.currentIterator.reset(seriesChunkRefsSet::default());
+                return false;
+            }
+            self.currentIterator.reset(self.from.At());
+        }
+    }
+
+    pub fn At(&self) -> (Labels, Vec<mimir_proto::storepb::AggrChunk>) {
+        (self.currentIterator.At().lset, Vec::new())
+    }
+
+    pub fn Err(&self) -> Option<String> {
+        self.from.Err()
+    }
+}
+
+pub fn new_series_chunk_refs_series_set<I: iterator<seriesChunkRefsSet>>(
+    from: I,
+) -> seriesChunkRefsSeriesSet<I> {
+    seriesChunkRefsSeriesSet::new(from)
+}
+
+pub struct deduplicatingSeriesChunkRefsSetIterator<I> {
+    batch_size: usize,
+    from: flattenedSeriesChunkRefsIterator<I>,
+    peek: Option<seriesChunkRefs>,
+    current: seriesChunkRefsSet,
+}
+
+impl<I: iterator<seriesChunkRefsSet>> deduplicatingSeriesChunkRefsSetIterator<I> {
+    pub fn new(batch_size: usize, from: I) -> Self {
+        Self {
+            batch_size: batch_size.max(1),
+            from: flattenedSeriesChunkRefsIterator::new(from),
+            peek: None,
+            current: seriesChunkRefsSet::default(),
+        }
+    }
+}
+
+impl<I: iterator<seriesChunkRefsSet>> iterator<seriesChunkRefsSet>
+    for deduplicatingSeriesChunkRefsSetIterator<I>
+{
+    fn Next(&mut self) -> bool {
+        let first = match self.peek.take() {
+            Some(s) => s,
+            None => {
+                if !self.from.Next() {
+                    return false;
+                }
+                self.from.At()
+            }
+        };
+        let mut next = seriesChunkRefsSet::new(self.batch_size, true);
+        next.series.push(first);
+        let mut i = 0;
+        while i < self.batch_size {
+            if !self.from.Next() {
+                break;
+            }
+            let next_series = self.from.At();
+            if next.series[i].lset == next_series.lset {
+                next.series[i].refs.extend(next_series.refs);
+            } else {
+                i += 1;
+                if i >= self.batch_size {
+                    self.peek = Some(next_series);
+                    break;
+                }
+                next.series.push(next_series);
+            }
+        }
+        self.current = next;
+        true
+    }
+
+    fn At(&self) -> seriesChunkRefsSet {
+        self.current.clone()
+    }
+
+    fn Err(&self) -> Option<String> {
+        self.from.Err()
+    }
+}

@@ -1,0 +1,49 @@
+[package]
+name = "mimir-frontend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mimir-common = { path = "../mimir-common" }
+mimir-cache = { path = "../mimir-cache" }
+mimir-proto = { path = "../mimir-proto" }
+mimir-promql = { path = "../mimir-promql" }
+mimir-tsdb = { path = "../mimir-tsdb" }
+mimir-ring = { path = "../mimir-ring" }
+mimir-scheduler = { path = "../mimir-scheduler" }
+mimir-storage = { path = "../mimir-storage" }
+mimir-streamingpromql = { path = "../mimir-streamingpromql" }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+flate2 = { workspace = true }
+futures = { workspace = true }
+hex = { workspace = true }
+http = "1"
+hashbrown = { workspace = true }
+lz4_flex = { workspace = true }
+md-5 = { workspace = true }
+blake2 = { workspace = true }
+parking_lot = { workspace = true }
+prost = { workspace = true }
+prometheus = { workspace = true }
+rand = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+snap = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+tonic = { workspace = true, features = ["tls-native-roots"] }
+tracing = { workspace = true }
+xxhash-rust = { workspace = true }
+base64 = { workspace = true }
+url = "2"
+percent-encoding = "2"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true }

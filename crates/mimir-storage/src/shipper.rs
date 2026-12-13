@@ -57,25 +57,24 @@ pub enum ShipperError {
 }
 
 /// Ported from `block.SourceType` in `pkg/storage/tsdb/block/meta.go`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+/// Go `block.SourceType` is a plain `string`: any value (e.g. `ingester`, Thanos `sidecar`)
+/// round-trips through meta.json, the named constants are just well-known values.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Hash)]
 pub enum SourceType {
     #[default]
-    #[serde(rename = "")]
     Empty,
     Receive,
     Compactor,
-    #[serde(rename = "compactor.repair")]
     CompactorRepair,
-    #[serde(rename = "bucket.repair")]
     BucketRepair,
     BlockBuilder,
     SplitBlocks,
     Test,
+    Other(String),
 }
 
 impl SourceType {
-    pub fn as_str(&self) -> &'static str {
+    pub fn as_str(&self) -> &str {
         match self {
             SourceType::Empty => "",
             SourceType::Receive => "receive",
@@ -85,7 +84,35 @@ impl SourceType {
             SourceType::BlockBuilder => "block-builder",
             SourceType::SplitBlocks => "split-blocks",
             SourceType::Test => "test",
+            SourceType::Other(s) => s,
         }
+    }
+
+    pub fn from_go(s: &str) -> Self {
+        match s {
+            "" => SourceType::Empty,
+            "receive" => SourceType::Receive,
+            "compactor" => SourceType::Compactor,
+            "compactor.repair" => SourceType::CompactorRepair,
+            "bucket.repair" => SourceType::BucketRepair,
+            "block-builder" => SourceType::BlockBuilder,
+            "split-blocks" => SourceType::SplitBlocks,
+            "test" => SourceType::Test,
+            other => SourceType::Other(other.to_string()),
+        }
+    }
+}
+
+impl Serialize for SourceType {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for SourceType {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        Ok(SourceType::from_go(&s))
     }
 }
 

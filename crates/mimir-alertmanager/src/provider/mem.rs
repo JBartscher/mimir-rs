@@ -15,11 +15,20 @@ struct Inner {
     resolved: BTreeMap<Fingerprint, DateTime<Utc>>,
 }
 
+/// Go `mem.AlertStoreCallback`.
+pub trait AlertStoreCallback: Send + Sync {
+    /// Called before an alert is stored; an error drops the alert.
+    fn pre_store(&self, alert: &Alert, existing: bool) -> Result<(), String>;
+    fn post_store(&self, alert: &Alert, existing: bool);
+    fn post_delete(&self, alert: &Alert);
+}
+
 /// Thread-safe in-memory provider.
 pub struct MemAlerts {
     inner: RwLock<Inner>,
     tx: broadcast::Sender<Vec<Alert>>,
     stopped: std::sync::atomic::AtomicBool,
+    callback: RwLock<Option<std::sync::Arc<dyn AlertStoreCallback>>>,
 }
 impl MemAlerts {
     pub fn new() -> Self {
@@ -31,7 +40,11 @@ impl MemAlerts {
             }),
             tx,
             stopped: std::sync::atomic::AtomicBool::new(false),
+            callback: RwLock::new(None),
         }
+    }
+    pub fn set_callback(&self, callback: std::sync::Arc<dyn AlertStoreCallback>) {
+        *self.callback.write() = Some(callback);
     }
     pub fn stop(&self) {
         self.stopped
@@ -55,6 +68,7 @@ impl AlertProvider for MemAlerts {
         }
         let now = Utc::now();
         let mut changed = Vec::new();
+        let callback = self.callback.read().clone();
         {
             let mut inner = self.inner.write();
             for mut alert in alerts {
@@ -71,12 +85,22 @@ impl AlertProvider for MemAlerts {
                 if alert.updated_at.timestamp() == 0 {
                     alert.updated_at = now;
                 }
+                let existing = inner.alerts.contains_key(&fp);
+                if let Some(cb) = &callback {
+                    if let Err(err) = cb.pre_store(&alert, existing) {
+                        tracing::error!(err = %err, "pre-store callback returned error on set alert");
+                        continue;
+                    }
+                }
                 if alert.ends_at <= now {
                     inner.resolved.insert(fp, now);
                 } else {
                     inner.resolved.remove(&fp);
                 }
                 inner.alerts.insert(fp, alert.clone());
+                if let Some(cb) = &callback {
+                    cb.post_store(&alert, existing);
+                }
                 changed.push(alert);
             }
         }
@@ -106,11 +130,15 @@ impl AlertProvider for MemAlerts {
     async fn gc(&self, retention: Duration) -> Result<GcResult, Error> {
         let cutoff = Utc::now()
             - chrono::Duration::from_std(retention).unwrap_or_else(|_| chrono::Duration::zero());
+        let callback = self.callback.read().clone();
         let mut inner = self.inner.write();
         let mut deleted = Vec::new();
         inner.alerts.retain(|fp, a| {
             if a.ends_at <= cutoff {
                 deleted.push(*fp);
+                if let Some(cb) = &callback {
+                    cb.post_delete(a);
+                }
                 false
             } else {
                 true

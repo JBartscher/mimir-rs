@@ -204,7 +204,7 @@ fn test_lazy_querier_search_label_names_passes_through() {
         ..PassThroughSearchQuerier::default()
     };
     let lq = new_lazy_querier(inner);
-    let mut rs = lq.search_label_names(&Context::background(), None, None, &[]);
+    let rs = lq.search_label_names(&Context::background(), None, None, &[]);
     let mut got = Vec::new();
     while rs.next() {
         got.push(rs.at().value);
@@ -226,7 +226,7 @@ fn test_lazy_querier_search_label_values_passes_through_label_name() {
         ..PassThroughSearchQuerier::default()
     };
     let lq = new_lazy_querier(inner);
-    let mut rs = lq.search_label_values(&Context::background(), "env", None, None, &[]);
+    let rs = lq.search_label_values(&Context::background(), "env", None, None, &[]);
     let mut got = Vec::new();
     while rs.next() {
         got.push(rs.at().value);
@@ -240,7 +240,7 @@ fn test_lazy_querier_search_label_values_passes_through_label_name() {
 #[test]
 fn test_lazy_querier_search_label_names_wrapped_without_search_returns_err() {
     let lq = new_lazy_querier(NonSearcherQuerier::default());
-    let mut rs = lq.search_label_names(&Context::background(), None, None, &[]);
+    let rs = lq.search_label_names(&Context::background(), None, None, &[]);
     assert!(!rs.next());
     assert!(rs.err().is_some());
     rs.close().unwrap();
@@ -250,7 +250,7 @@ fn test_lazy_querier_search_label_names_wrapped_without_search_returns_err() {
 #[test]
 fn test_lazy_querier_search_label_values_wrapped_without_search_returns_err() {
     let lq = new_lazy_querier(NonSearcherQuerier::default());
-    let mut rs = lq.search_label_values(&Context::background(), "env", None, None, &[]);
+    let rs = lq.search_label_values(&Context::background(), "env", None, None, &[]);
     assert!(!rs.next());
     assert!(rs.err().is_some());
     rs.close().unwrap();
@@ -268,7 +268,7 @@ fn test_lazy_querier_search_label_names_close_before_next_is_safe() {
         ..PassThroughSearchQuerier::default()
     };
     let lq = new_lazy_querier(inner);
-    let mut rs = lq.search_label_names(&Context::background(), None, None, &[]);
+    let rs = lq.search_label_names(&Context::background(), None, None, &[]);
     assert!(rs.close().is_ok());
 }
 
@@ -393,7 +393,7 @@ fn lazy_queryable_wraps_querier() {
     let queryable = mimir_storage::lazyquery::new_lazy_queryable(Arc::new(Q));
     let querier = queryable.querier(0, 1).unwrap();
     let ctx = Context::background();
-    let mut values =
+    let values =
         querier
             .as_search_querier()
             .unwrap()

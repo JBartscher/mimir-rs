@@ -301,6 +301,24 @@ impl DnsAddressProvider {
         })
     }
 
+    /// Go `dns.NewProvider(dns.MiekgdnsResolverType, poolSize, logger, reg)`.
+    pub fn new_with_registry(
+        registry: &MetricsRegistry,
+        max_idle_connections: u64,
+    ) -> Result<Self, CacheError> {
+        let provider = Provider::new(
+            &MIEKGDNS_RESOLVER_TYPE,
+            u32::try_from(max_idle_connections).unwrap_or(u32::MAX),
+            Some(registry.registry()),
+            registry.prefix(),
+            registry.labels().clone(),
+        )
+        .map_err(|e| CacheError::Other(e.to_string()))?;
+        Ok(Self {
+            provider: Arc::new(provider),
+        })
+    }
+
     pub fn with_provider(provider: Arc<Provider>) -> Self {
         Self { provider }
     }
@@ -317,6 +335,56 @@ impl AddressProvider for DnsAddressProvider {
 
     fn addresses(&self) -> Vec<String> {
         self.provider.addresses()
+    }
+}
+
+fn client_info_labels(config: &MemcachedClientConfig) -> [(&'static str, String); 8] {
+    [
+        (
+            "timeout",
+            mimir_config::duration::format_go_duration(
+                i64::try_from(config.timeout.as_nanos()).unwrap_or(i64::MAX),
+            ),
+        ),
+        (
+            "min_idle_connections_headroom_percentage",
+            format!(
+                "{}.2",
+                go_format_f(config.min_idle_connections_headroom_percentage)
+            ),
+        ),
+        (
+            "max_idle_connections",
+            config.max_idle_connections.to_string(),
+        ),
+        (
+            "max_async_concurrency",
+            config.max_async_concurrency.to_string(),
+        ),
+        (
+            "max_async_buffer_size",
+            config.max_async_buffer_size.to_string(),
+        ),
+        ("max_item_size", config.max_item_size.to_string()),
+        (
+            "max_get_multi_concurrency",
+            config.max_get_multi_concurrency.to_string(),
+        ),
+        (
+            "max_get_multi_batch_size",
+            config.max_get_multi_batch_size.to_string(),
+        ),
+    ]
+}
+
+/// Go `fmt.Sprintf("%f", v)`.
+fn go_format_f(v: f64) -> String {
+    if v.is_nan() {
+        "NaN".to_string()
+    } else if v.is_infinite() {
+        if v > 0.0 { "+Inf" } else { "-Inf" }.to_string()
+    } else {
+        format!("{v:.6}")
     }
 }
 
@@ -403,17 +471,7 @@ impl MemcachedClient {
             let base = MetricsRegistry::new(reg);
             base.wrap_with([(LABEL_CACHE_NAME, name.to_string())])
         });
-        let address_provider =
-            Arc::new(DnsAddressProvider::new(logger.clone())?) as Arc<dyn AddressProvider>;
-        let mc = Self::new_client(
-            logger,
-            client,
-            selector,
-            config,
-            registry,
-            name,
-            Some(address_provider),
-        )?;
+        let mc = Self::new_client(logger, client, selector, config, registry, name, None)?;
 
         // Initial DNS resolution. The background loop is started separately
         // by start_resolve_addrs_loop.
@@ -440,7 +498,10 @@ impl MemcachedClient {
             .wrap_with_prefix(CACHE_METRIC_NAME_PREFIX);
         let address_provider = match address_provider {
             Some(provider) => provider,
-            None => Arc::new(DnsAddressProvider::new(logger.clone())?),
+            None => Arc::new(DnsAddressProvider::new_with_registry(
+                &registry,
+                config.addresses_lookup_pool_size,
+            )?),
         };
         let metrics = new_client_metrics(&registry)
             .map_err(|e| CacheError::Other(format!("failed to register cache metrics: {e}")))?;
@@ -456,6 +517,7 @@ impl MemcachedClient {
         };
 
         let client_info = registry
+            .wrap_with(client_info_labels(&config))
             .register_gauge(
                 CLIENT_INFO_METRIC_NAME,
                 "A metric with a constant '1' value labeled by configuration options from which memcached client was configured.",
@@ -985,9 +1047,26 @@ impl MemcachedClient {
     pub fn resolve_addrs_blocking(&self) -> Result<(), CacheError> {
         let addrs = self.config.addresses();
         let provider = Arc::clone(&self.address_provider);
-        let resolved = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(provider.resolve(&addrs))
-        });
+        let resolved = match tokio::runtime::Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| handle.block_on(provider.resolve(&addrs)))
+            }
+            // block_in_place panics on a current-thread runtime; resolve on a helper thread.
+            _ => std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .map_err(|err| CacheError::Other(err.to_string()))?
+                            .block_on(provider.resolve(&addrs))
+                    })
+                    .join()
+                    .unwrap_or_else(|_| {
+                        Err(CacheError::Other("memcached address resolution panicked".into()))
+                    })
+            }),
+        };
         if let Err(err) = resolved {
             log_error(
                 &self.logger,

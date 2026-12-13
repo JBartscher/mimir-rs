@@ -35,10 +35,15 @@ pub struct ReaderPoolMetrics {
 
 impl ReaderPoolMetrics {
     pub fn new(registry: Option<&Registry>) -> Self {
+        Self::new_with_prefix(registry, "")
+    }
+
+    /// Go: NewReaderPoolMetrics(prometheus.WrapRegistererWithPrefix(prefix, reg)).
+    pub fn new_with_prefix(registry: Option<&Registry>, prefix: &str) -> Self {
         Self {
-            lazy_reader: Arc::new(LazyBinaryReaderMetrics::new(registry)),
-            stream_reader: Arc::new(StreamBinaryReaderMetrics::new(registry)),
-            on_disk_version: OnDiskVersionMetrics::new(registry),
+            lazy_reader: Arc::new(LazyBinaryReaderMetrics::new_with_prefix(registry, prefix)),
+            stream_reader: Arc::new(StreamBinaryReaderMetrics::new_with_prefix(registry, prefix)),
+            on_disk_version: OnDiskVersionMetrics::new_with_prefix(registry, prefix),
         }
     }
 
@@ -62,9 +67,13 @@ pub struct OnDiskVersionMetrics {
 
 impl OnDiskVersionMetrics {
     pub fn new(registry: Option<&Registry>) -> Self {
+        Self::new_with_prefix(registry, "")
+    }
+
+    pub fn new_with_prefix(registry: Option<&Registry>, prefix: &str) -> Self {
         let gauge = GaugeVec::new(
             Opts::new(
-                "indexheader_on_disk",
+                format!("{prefix}indexheader_on_disk"),
                 "Number of index-header files present on local disk, by on-disk format version.",
             ),
             &["version"],

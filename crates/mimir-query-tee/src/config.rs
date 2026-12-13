@@ -46,9 +46,13 @@ impl fmt::Display for ComparisonResult {
 #[serde(default, deny_unknown_fields)]
 pub struct BackendConfig {
     pub request_headers: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub request_proportion: Option<f64>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub min_data_queried_age: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exclude_tenants: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub include_tenants: Vec<String>,
 }
 
@@ -76,6 +80,7 @@ impl Default for QueryTeeServerConfig {
             grpc_server_max_concurrent_streams: 10000,
             grpc_server_min_time_between_pings: GoDuration::from_secs(10),
             grpc_server_ping_without_stream_allowed: true,
+            grpc_server_num_workers: 0,
             ..ServerConfig::default()
         };
         Self {
@@ -209,7 +214,10 @@ impl ProxyConfig {
         f.string_var(
             "backend.config-file",
             &self.backend_config_file,
-            "Path to a file with YAML or JSON configuration for each backend.",
+            &format!(
+                "Path to a file with YAML or JSON configuration for each backend. Each key in the YAML/JSON document is a backend hostname. This is an example configuration value for a backend in JSON: {}",
+                example_json_backend_config()
+            ),
             |t| &t.backend_config_file,
             |t| &mut t.backend_config_file,
         );

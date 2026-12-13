@@ -389,7 +389,7 @@ impl Rpc {
         idx: usize,
         create: WatchCreateRequest,
         token: &Token,
-    ) -> Result<Streaming<WatchResponse>, Box<Status>> {
+    ) -> Result<(u64, Streaming<WatchResponse>), Box<Status>> {
         let peer = &self.peers[idx];
         let timed_out = || Box::new(Status::deadline_exceeded("etcd watch open timed out"));
         let deadline = tokio::time::Instant::now() + self.request_timeout();
@@ -420,7 +420,7 @@ impl Rpc {
             ProstCodec::default(),
         );
         match tokio::time::timeout_at(deadline, open).await {
-            Ok(Ok(resp)) => Ok(resp.into_inner()),
+            Ok(Ok(resp)) => Ok((generation, resp.into_inner())),
             Ok(Err(e)) => {
                 if is_transport_error(&e) {
                     peer.invalidate_channel(generation);

@@ -225,14 +225,18 @@ pub mod usage_tracker_server {
                 "/usagetrackerpb.UsageTracker/TrackSeriesBatch" => Box::pin(async move {
                     let method = TrackSeriesBatchSvc(inner);
                     let codec = tonic::codec::ProstCodec::default();
-                    let mut grpc = tonic::server::Grpc::new(codec);
+                    let mut grpc = tonic::server::Grpc::new(codec)
+                        .max_decoding_message_size(usize::MAX)
+                        .max_encoding_message_size(usize::MAX);
                     let res = grpc.unary(method, req).await;
                     Ok(res)
                 }),
                 "/usagetrackerpb.UsageTracker/GetUsersCloseToLimit" => Box::pin(async move {
                     let method = GetUsersCloseToLimitSvc(inner);
                     let codec = tonic::codec::ProstCodec::default();
-                    let mut grpc = tonic::server::Grpc::new(codec);
+                    let mut grpc = tonic::server::Grpc::new(codec)
+                        .max_decoding_message_size(usize::MAX)
+                        .max_encoding_message_size(usize::MAX);
                     let res = grpc.unary(method, req).await;
                     Ok(res)
                 }),

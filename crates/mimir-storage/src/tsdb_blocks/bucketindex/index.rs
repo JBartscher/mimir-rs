@@ -280,21 +280,12 @@ fn file_path_in_chunks(rel_path: &str) -> bool {
     rel_path.starts_with(&format!("{CHUNKS_DIRNAME}/"))
 }
 
-pub(crate) fn source_type_str(source: &SourceType) -> &'static str {
+pub(crate) fn source_type_str(source: &SourceType) -> &str {
     source.as_str()
 }
 
 fn source_type_from_str(source: &str) -> SourceType {
-    match source {
-        "receive" => SourceType::Receive,
-        "compactor" => SourceType::Compactor,
-        "compactor.repair" => SourceType::CompactorRepair,
-        "bucket.repair" => SourceType::BucketRepair,
-        "block-builder" => SourceType::BlockBuilder,
-        "split-blocks" => SourceType::SplitBlocks,
-        "test" => SourceType::Test,
-        _ => SourceType::Empty,
-    }
+    SourceType::from_go(source)
 }
 
 /// BlockDeletionMark holds the information about a block's deletion mark in the index.

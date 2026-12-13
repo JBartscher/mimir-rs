@@ -153,19 +153,34 @@ impl Body {
         }
     }
 
-    pub async fn read_all(&self) -> std::io::Result<Bytes> {
-        match self {
-            Body::Empty => Ok(Bytes::new()),
-            Body::Bytes(b) => Ok(b.clone()),
+    /// Base64 `Content-MD5` of the body, streamed through a fixed 64 KiB buffer so file
+    /// bodies are never loaded into memory.
+    pub async fn md5_base64(&self) -> std::io::Result<String> {
+        use base64::Engine;
+        use md5::{Digest, Md5};
+        let digest = match self {
+            Body::Empty => Md5::digest([]),
+            Body::Bytes(b) => Md5::digest(b),
             Body::File { path, offset, len } => {
                 use tokio::io::{AsyncReadExt, AsyncSeekExt};
                 let mut f = tokio::fs::File::open(path).await?;
                 f.seek(std::io::SeekFrom::Start(*offset)).await?;
-                let mut buf = vec![0u8; *len as usize];
-                f.read_exact(&mut buf).await?;
-                Ok(Bytes::from(buf))
+                let mut hasher = Md5::new();
+                let mut buf = vec![0u8; 64 * 1024];
+                let mut remaining = *len;
+                while remaining > 0 {
+                    let want = (remaining as usize).min(buf.len());
+                    let n = f.read(&mut buf[..want]).await?;
+                    if n == 0 {
+                        return Err(std::io::ErrorKind::UnexpectedEof.into());
+                    }
+                    hasher.update(&buf[..n]);
+                    remaining -= n as u64;
+                }
+                hasher.finalize()
             }
-        }
+        };
+        Ok(base64::engine::general_purpose::STANDARD.encode(digest))
     }
 
     /// Streams the body in `chunk` sized pieces.

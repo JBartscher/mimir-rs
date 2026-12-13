@@ -555,7 +555,7 @@ fn parse_runtime_config_value(
                     && querier_query_store_after.0 >= limits.query_ingesters_within.0
                 {
                     return Err(ConfigError::RuntimeConfig(format!(
-                        "tenant {tenant_id:?}: invalid limits config for querier: the -validation.query-ingesters-within setting must be greater than -querier.query-store-after otherwise queries might return partial results"
+                        "tenant {tenant_id:?}: invalid limits config for querier: the -querier.query-ingesters-within setting must be greater than -querier.query-store-after otherwise queries might return partial results"
                     )));
                 }
 

@@ -761,6 +761,42 @@ impl Drop for DropProxy {
     }
 }
 
+/// A freshly spawned etcd watch subscribes asynchronously and only delivers events written after
+/// the subscription is in place. Writes the probe until the watch reports an event, which proves the
+/// watch is established, and returns that first event. Probes still in flight are skipped later with
+/// `recv_skipping`.
+async fn establish_watch<T, W, Fut>(
+    rx: &mut mpsc::UnboundedReceiver<T>,
+    mut write_probe: W,
+) -> Result<T>
+where
+    W: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        write_probe().await?;
+        if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
+            return Ok(ev);
+        }
+    }
+    bail!("etcd watch was not established within 30s")
+}
+
+async fn recv_skipping<T: PartialEq>(
+    rx: &mut mpsc::UnboundedReceiver<T>,
+    timeout: Duration,
+    probe: &T,
+) -> Result<Option<T>> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        match tokio::time::timeout_at(deadline, rx.recv()).await? {
+            Some(ev) if ev == *probe => continue,
+            other => return Ok(other),
+        }
+    }
+}
+
 #[test]
 fn test_w11_p0_3_etcd_watch_failover_auth_empty_prefix_delete_and_compaction() -> Result<()> {
     if skip_docker("test_w11_p0_3_etcd_watch_failover_auth_empty_prefix_delete_and_compaction") {
@@ -848,14 +884,15 @@ fn test_w11_p0_3_etcd_watch_failover_auth_empty_prefix_delete_and_compaction() -
                 )
                 .await;
         });
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        cas_typed(direct.as_ref(), "gamma/3", |_: Option<&String>| {
-            Ok(Some(("g3".to_string(), true)))
+        let ev_pref = establish_watch(&mut pref_rx, || async {
+            cas_typed(direct.as_ref(), "gamma/3", |_: Option<&String>| {
+                Ok(Some(("g3".to_string(), true)))
+            })
+            .await?;
+            Ok(())
         })
-        .await?;
-        let ev_pref = tokio::time::timeout(Duration::from_secs(5), pref_rx.recv())
-            .await?
-            .context("watch_prefix(\"\")")?;
+        .await
+        .context("watch_prefix(\"\")")?;
         ensure!(ev_pref == ("gamma/3".to_string(), "g3".to_string()));
         ctx_pref.cancel();
         let _ = h_pref.await;
@@ -877,14 +914,23 @@ fn test_w11_p0_3_etcd_watch_failover_auth_empty_prefix_delete_and_compaction() -
             )
             .await;
         });
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        let probe = "probe".to_string();
+        establish_watch(&mut wk_rx, || async {
+            cas_typed(direct.as_ref(), "watch/k1", |_: Option<&String>| {
+                Ok(Some(("probe".to_string(), true)))
+            })
+            .await?;
+            Ok(())
+        })
+        .await
+        .context("watch_key(watch/k1)")?;
 
         cas_typed(direct.as_ref(), "watch/k1", |_: Option<&String>| {
             Ok(Some(("v1".to_string(), true)))
         })
         .await?;
         ensure!(
-            tokio::time::timeout(Duration::from_secs(5), wk_rx.recv())
+            recv_skipping(&mut wk_rx, Duration::from_secs(5), &probe)
                 .await?
                 .context("v1")?
                 == "v1"
@@ -899,7 +945,7 @@ fn test_w11_p0_3_etcd_watch_failover_auth_empty_prefix_delete_and_compaction() -
         proxy.resume();
 
         ensure!(
-            tokio::time::timeout(Duration::from_secs(10), wk_rx.recv())
+            recv_skipping(&mut wk_rx, Duration::from_secs(10), &probe)
                 .await?
                 .context("v2 after reconnect")?
                 == "v2"
@@ -909,7 +955,7 @@ fn test_w11_p0_3_etcd_watch_failover_auth_empty_prefix_delete_and_compaction() -
         // codec.Decode, which yields "" for StringCodec.
         direct.delete("watch/k1").await?;
         ensure!(
-            tokio::time::timeout(Duration::from_secs(5), wk_rx.recv())
+            recv_skipping(&mut wk_rx, Duration::from_secs(5), &probe)
                 .await?
                 .context("delete")?
                 .is_empty()
@@ -935,14 +981,22 @@ fn test_w11_p0_3_etcd_watch_failover_auth_empty_prefix_delete_and_compaction() -
                 )
                 .await;
         });
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        establish_watch(&mut cmp_rx, || async {
+            cas_typed(direct.as_ref(), "compact/k", |_: Option<&String>| {
+                Ok(Some(("probe".to_string(), true)))
+            })
+            .await?;
+            Ok(())
+        })
+        .await
+        .context("watch_key(compact/k)")?;
 
         cas_typed(direct.as_ref(), "compact/k", |_: Option<&String>| {
             Ok(Some(("c1".to_string(), true)))
         })
         .await?;
         ensure!(
-            tokio::time::timeout(Duration::from_secs(5), cmp_rx.recv())
+            recv_skipping(&mut cmp_rx, Duration::from_secs(5), &probe)
                 .await?
                 .context("c1")?
                 == "c1"
@@ -984,7 +1038,7 @@ fn test_w11_p0_3_etcd_watch_failover_auth_empty_prefix_delete_and_compaction() -
         proxy.resume();
 
         ensure!(
-            tokio::time::timeout(Duration::from_secs(10), cmp_rx.recv())
+            recv_skipping(&mut cmp_rx, Duration::from_secs(10), &probe)
                 .await?
                 .context("c4 after compaction recovery")?
                 == "c4"
@@ -994,7 +1048,7 @@ fn test_w11_p0_3_etcd_watch_failover_auth_empty_prefix_delete_and_compaction() -
         })
         .await?;
         ensure!(
-            tokio::time::timeout(Duration::from_secs(5), cmp_rx.recv())
+            recv_skipping(&mut cmp_rx, Duration::from_secs(5), &probe)
                 .await?
                 .context("c5 live after compaction")?
                 == "c5"

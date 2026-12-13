@@ -121,6 +121,50 @@ func main() {
 		out, err = cmdW0Proto(input)
 	case "ring-merge-check":
 		out, err = cmdRingMergeCheck(input)
+	case "cache-key":
+		out, err = cmdCacheKey(input)
+	case "compression-snappy":
+		out, err = cmdCompressionSnappy(input)
+	case "compression-snappy-decode":
+		out, err = cmdCompressionSnappyDecode(input)
+	case "compression-snappy-cache":
+		out, err = cmdCompressionSnappyCache(input)
+	case "bucket-index-write":
+		out, err = cmdBucketIndexWrite(input)
+	case "bucket-index-read":
+		out, err = cmdBucketIndexRead(input)
+	case "bucket-index-verify":
+		out, err = cmdBucketIndexVerify(input)
+	case "bucket-index-roundtrip":
+		out, err = cmdBucketIndexRoundTrip(input)
+	case "alertmanager-encode":
+		out, err = cmdAlertmanagerEncode(input)
+	case "alertmanager-decode":
+		out, err = cmdAlertmanagerDecode(input)
+	case "prom-query":
+		out, err = cmdPromQuery(input)
+	case "prom-query-exact":
+		out, err = cmdPromQueryExact(input)
+	case "prom-parser-check":
+		out, err = cmdPromParserCheck(input)
+	case "index-write":
+		out, err = cmdIndexWrite(input)
+	case "index-header-write":
+		out, err = cmdIndexHeaderWrite(input)
+	case "w4-index-header-read":
+		out, err = cmdIndexHeaderRead(input)
+	case "w4-sparse-read":
+		out, err = cmdSparseRead(input)
+	case "w4-version":
+		out, err = cmdW4Version(input)
+	case "w5-verify-block":
+		out, err = cmdW5VerifyBlock(input)
+	case "w5-tsdb-query":
+		out, err = cmdW5TSDBQuery(input)
+	case "w5-shard-of":
+		out, err = cmdW5ShardOf(input)
+	case "w5-sparse-build":
+		out, err = cmdW5SparseBuild(input)
 	default:
 		fatalf("unknown subcommand %q", cmd)
 	}

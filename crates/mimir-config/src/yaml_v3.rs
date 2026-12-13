@@ -1577,6 +1577,11 @@ fn is_zero(t: &Types, ty: usize, value: &serde_yaml::Value) -> bool {
         // A non-nil pointer is never zero.
         return value.is_null();
     }
+    if info.name == "flagext.Secret" {
+        // yaml.v3 `isZero` only inspects exported struct fields; `flagext.Secret` has just the
+        // unexported `value`, so it is always zero for `omitempty`.
+        return true;
+    }
     if info.name == "relabel.Regexp" {
         // Go `relabel.Regexp.IsZero()`: `re.Regexp == DefaultRelabelConfig.Regex.Regexp`,
         // so only the default `"(.*)"` is omitted on marshal; explicit `""` is emitted.

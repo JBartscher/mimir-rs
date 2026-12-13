@@ -1,0 +1,2160 @@
+//! Wave 5 stateful differential fuzz: classic PromQL vs StreamingPromQL (MQE)
+//! vs the Go oracle (Prometheus engine + Mimir MQE), plus query-frontend
+//! sharding / interval-splitting / results-cache differential fuzzing.
+//!
+//! Everything is deterministic: seeded SplitMix64 drives dataset and query
+//! generation. Floats cross the Go boundary as raw IEEE-754 bits
+//! (`prom-query-exact`) so NaN, -NaN, StaleNaN, +-Inf and -0 are compared
+//! bit-for-bit (NaN payloads are canonicalised; StaleNaN must never leak).
+//! Any mismatch is a Rust bug; the oracle is never weakened.
+
+mod w4_tier1_support;
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use mimir_streamingpromql::operators::selectors::StorageSeries;
+use mimir_streamingpromql::types::{FPoint, HPoint};
+use mimir_streamingpromql::{
+    Engine as MimirEngine, EngineOptions as MimirEngineOptions, MemorySeries, MemoryStorage,
+    QueryLimits, StorageSample, Value as MimirValue,
+};
+use mimir_tsdb::chunkenc::{CounterResetHint, FloatHistogram, HistogramSpan, STALE_NAN_BITS};
+use mimir_tsdb::labels::Labels;
+use serde::Deserialize;
+use serde_json::{json, Value as Json};
+use w4_tier1_support::{invoke_oracle, oracle_bin_ready};
+
+static TOTAL_PROMQL_CASES: AtomicUsize = AtomicUsize::new(0);
+
+// ---------------------------------------------------------------------------
+// Deterministic RNG
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed ^ 0x9E37_79B9_7F4A_7C15)
+    }
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next_u64() % n.max(1)
+    }
+    fn range(&mut self, lo: i64, hi: i64) -> i64 {
+        lo + self.below((hi - lo + 1) as u64) as i64
+    }
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len() as u64) as usize]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dataset
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct GenHist {
+    t: i64,
+    schema: i32,
+    zero_threshold: f64,
+    zero_count: u64,
+    pos_spans: Vec<(i32, u32)>,
+    pos: Vec<u64>,
+    neg_spans: Vec<(i32, u32)>,
+    neg: Vec<u64>,
+    sum: f64,
+    hint: u32,
+    float: bool,
+    custom: Vec<f64>,
+}
+
+impl GenHist {
+    fn count(&self) -> u64 {
+        self.zero_count + self.pos.iter().sum::<u64>() + self.neg.iter().sum::<u64>()
+    }
+
+    fn to_float_histogram(&self) -> FloatHistogram {
+        let spans = |s: &[(i32, u32)]| {
+            s.iter()
+                .map(|&(offset, length)| HistogramSpan { offset, length })
+                .collect::<Vec<_>>()
+        };
+        FloatHistogram {
+            counter_reset_hint: CounterResetHint::from_u8(self.hint as u8),
+            schema: self.schema,
+            zero_threshold: self.zero_threshold,
+            zero_count: self.zero_count as f64,
+            count: self.count() as f64,
+            sum: self.sum,
+            positive_spans: spans(&self.pos_spans),
+            negative_spans: spans(&self.neg_spans),
+            positive_buckets: self.pos.iter().map(|&c| c as f64).collect(),
+            negative_buckets: self.neg.iter().map(|&c| c as f64).collect(),
+            custom_values: self.custom.clone(),
+        }
+    }
+
+    fn to_oracle_json(&self) -> Json {
+        let spans = |s: &[(i32, u32)]| {
+            s.iter()
+                .map(|&(offset, length)| json!({"offset": offset, "length": length}))
+                .collect::<Vec<_>>()
+        };
+        let deltas = |c: &[u64]| {
+            let mut prev = 0i64;
+            c.iter()
+                .map(|&v| {
+                    let d = v as i64 - prev;
+                    prev = v as i64;
+                    d
+                })
+                .collect::<Vec<_>>()
+        };
+        if self.float {
+            json!({
+                "timestamp_ms": self.t, "schema": self.schema,
+                "zero_threshold": self.zero_threshold,
+                "zero_count_float": self.zero_count as f64,
+                "count_float": self.count() as f64,
+                "sum": self.sum, "reset_hint": self.hint, "is_float": true,
+                "positive_spans": spans(&self.pos_spans),
+                "positive_counts": self.pos.iter().map(|&c| c as f64).collect::<Vec<_>>(),
+                "negative_spans": spans(&self.neg_spans),
+                "negative_counts": self.neg.iter().map(|&c| c as f64).collect::<Vec<_>>(),
+                "custom_values": self.custom,
+            })
+        } else {
+            json!({
+                "timestamp_ms": self.t, "schema": self.schema,
+                "zero_threshold": self.zero_threshold,
+                "zero_count": self.zero_count, "count": self.count(),
+                "sum": self.sum, "reset_hint": self.hint, "is_float": false,
+                "positive_spans": spans(&self.pos_spans),
+                "positive_deltas": deltas(&self.pos),
+                "negative_spans": spans(&self.neg_spans),
+                "negative_deltas": deltas(&self.neg),
+                "custom_values": self.custom,
+            })
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct GenSeries {
+    labels: Vec<(String, String)>,
+    floats: Vec<(i64, u64)>,
+    hists: Vec<GenHist>,
+}
+
+impl GenSeries {
+    fn new(pairs: &[(&str, &str)]) -> Self {
+        Self {
+            labels: pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+            ..Default::default()
+        }
+    }
+    fn oracle_json(&self) -> Json {
+        json!({
+            "labels": self.labels.iter().map(|(n, v)| json!({"name": n, "value": v})).collect::<Vec<_>>(),
+            "floats": self.floats.iter().map(|&(t, bits)| json!({"t": t, "bits": bits})).collect::<Vec<_>>(),
+            "histograms": self.hists.iter().map(GenHist::to_oracle_json).collect::<Vec<_>>(),
+        })
+    }
+    fn rust_labels(&self) -> Labels {
+        Labels::from_pairs(self.labels.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+    }
+}
+
+const JOBS: [&str; 3] = ["a", "b", "c"];
+const INSTS: [&str; 4] = ["i1", "i2", "i3", "i4"];
+const HORIZON_MS: i64 = 600_000;
+
+fn specials() -> Vec<u64> {
+    vec![
+        f64::NAN.to_bits(),
+        0xFFF8_0000_0000_0001, // -NaN with payload
+        0x7FF8_0000_0000_0001,
+        f64::INFINITY.to_bits(),
+        f64::NEG_INFINITY.to_bits(),
+        (-0.0f64).to_bits(),
+        0.0f64.to_bits(),
+        STALE_NAN_BITS,
+        1.0f64.to_bits(),
+        (-1.0f64).to_bits(),
+        1e308f64.to_bits(),
+        (-1e308f64).to_bits(),
+        5e-324f64.to_bits(),
+        2.5f64.to_bits(),
+    ]
+}
+
+fn timeline(rng: &mut Rng, interval: i64, gap_pct: u64) -> Vec<i64> {
+    let mut ts = Vec::new();
+    let mut t = 0;
+    while t <= HORIZON_MS {
+        if !rng.chance(gap_pct) {
+            ts.push(t);
+        }
+        t += interval;
+    }
+    ts
+}
+
+fn gen_hist_series(rng: &mut Rng, kind: u64, interval: i64, gap_pct: u64) -> Vec<GenHist> {
+    let span_options: [Vec<(i32, u32)>; 4] = [
+        vec![(0, 3)],
+        vec![(0, 2), (2, 2)],
+        vec![(-1, 4)],
+        vec![(1, 1), (0, 3)],
+    ];
+    let mut schema = *rng.pick(&[0, 0, 1, -1, 2]);
+    let pos_spans = rng.pick(&span_options).clone();
+    let nbuckets: u32 = pos_spans.iter().map(|s| s.1).sum();
+    let neg_spans: Vec<(i32, u32)> = if rng.chance(40) { vec![(0, 2)] } else { vec![] };
+    let nneg: u32 = neg_spans.iter().map(|s| s.1).sum();
+    let float = kind.is_multiple_of(2);
+    let gauge = kind % 5 == 4;
+    let custom = kind % 7 == 6;
+    let mut pos: Vec<u64> = (0..nbuckets).map(|_| rng.below(4)).collect();
+    let mut neg: Vec<u64> = (0..nneg).map(|_| rng.below(3)).collect();
+    let mut zero = rng.below(3);
+    let mut out = Vec::new();
+    let mut flipped = false;
+    let ts = timeline(rng, interval, gap_pct);
+    for (i, t) in ts.iter().enumerate() {
+        let mut hint = 0;
+        if gauge {
+            hint = 3;
+            pos = (0..nbuckets).map(|_| rng.below(9)).collect();
+            neg = (0..nneg).map(|_| rng.below(5)).collect();
+            zero = rng.below(5);
+        } else if rng.chance(8) {
+            pos = (0..nbuckets).map(|_| rng.below(3)).collect();
+            neg = (0..nneg).map(|_| rng.below(2)).collect();
+            zero = rng.below(2);
+            hint = 1;
+        } else {
+            for c in pos.iter_mut().chain(neg.iter_mut()) {
+                *c += rng.below(4);
+            }
+            zero += rng.below(2);
+            if rng.chance(30) {
+                hint = 2;
+            }
+        }
+        if kind % 3 == 1 && !flipped && i > ts.len() / 2 {
+            schema = if schema == 0 { 1 } else { 0 };
+            flipped = true;
+        }
+        let (zt, sch, nb, cv) = if custom {
+            (0.0, -53, vec![], vec![1.0, 5.0, 10.0])
+        } else {
+            (if schema >= 0 { 0.001 } else { 0.0 }, schema, neg.clone(), vec![])
+        };
+        let (pos_s, neg_s, zc) = if custom {
+            (vec![(0, 4)], vec![], 0)
+        } else {
+            (pos_spans.clone(), neg_spans.clone(), zero)
+        };
+        let pos_v: Vec<u64> = if custom {
+            (0..4).map(|k| pos.get(k).copied().unwrap_or(0)).collect()
+        } else {
+            pos.clone()
+        };
+        let total = zc + pos_v.iter().sum::<u64>() + nb.iter().sum::<u64>();
+        out.push(GenHist {
+            t: *t,
+            schema: sch,
+            zero_threshold: zt,
+            zero_count: zc,
+            pos_spans: pos_s,
+            pos: pos_v,
+            neg_spans: neg_s,
+            neg: nb,
+            sum: total as f64 * 1.25 - 3.0,
+            hint,
+            float,
+            custom: cv,
+        });
+    }
+    out
+}
+
+fn gen_dataset(rng: &mut Rng) -> Vec<GenSeries> {
+    let mut out = Vec::new();
+    let interval = *rng.pick(&[15_000i64, 30_000]);
+    for job in JOBS {
+        for inst in INSTS {
+            if rng.chance(25) {
+                continue;
+            }
+            let gap = *rng.pick(&[0u64, 0, 10, 40]);
+            let mut s = GenSeries::new(&[("__name__", "g"), ("job", job), ("inst", inst)]);
+            let mut v = rng.range(-5, 20) as f64;
+            for t in timeline(rng, interval, gap) {
+                v += rng.range(-3, 4) as f64 * if rng.chance(20) { 0.25 } else { 1.0 };
+                s.floats.push((t, v.to_bits()));
+            }
+            out.push(s);
+            let mut c = GenSeries::new(&[("__name__", "c"), ("job", job), ("inst", inst)]);
+            let mut v = rng.range(0, 50) as f64;
+            for t in timeline(rng, interval, gap) {
+                if rng.chance(6) {
+                    v = rng.range(0, 5) as f64;
+                } else {
+                    v += rng.range(0, 12) as f64;
+                }
+                c.floats.push((t, v.to_bits()));
+            }
+            out.push(c);
+        }
+    }
+    let sp = specials();
+    for k in 0..6 {
+        let mut s = GenSeries::new(&[("__name__", "e"), ("kind", &k.to_string()), ("job", *rng.pick(&JOBS))]);
+        for t in timeline(rng, interval, 20) {
+            s.floats.push((t, *rng.pick(&sp)));
+        }
+        out.push(s);
+    }
+    for job in JOBS {
+        let mut s = GenSeries::new(&[("__name__", "sparse"), ("job", job)]);
+        for _ in 0..3 {
+            let t = rng.range(0, HORIZON_MS / 1000) * 1000;
+            if !s.floats.iter().any(|(x, _)| *x == t) {
+                s.floats.push((t, (rng.range(1, 9) as f64).to_bits()));
+            }
+        }
+        s.floats.sort();
+        out.push(s);
+    }
+    out.push(GenSeries::new(&[("__name__", "empty"), ("job", "z")]));
+    let mut u = GenSeries::new(&[("__name__", "utf8_指标"), ("标签", "值"), ("job", "ü")]);
+    for t in timeline(rng, interval, 10) {
+        u.floats.push((t, (rng.range(-3, 30) as f64).to_bits()));
+    }
+    out.push(u);
+    for job in ["a", "b"] {
+        let bounds = ["0.1", "0.5", "1", "5", "+Inf"];
+        let ts = timeline(rng, interval, 0);
+        let mut cum = [0u64; 5];
+        let mut sum = 0.0;
+        let mut rows: Vec<(i64, [u64; 5], f64)> = Vec::new();
+        for t in &ts {
+            let mut acc = 0;
+            for slot in cum.iter_mut() {
+                acc += rng.below(4);
+                *slot += acc;
+            }
+            for k in 1..5 {
+                if cum[k] < cum[k - 1] {
+                    cum[k] = cum[k - 1];
+                }
+            }
+            sum += rng.below(5) as f64 * 0.75;
+            rows.push((*t, cum, sum));
+        }
+        for (k, b) in bounds.iter().enumerate() {
+            let mut s = GenSeries::new(&[("__name__", "hb_bucket"), ("job", job), ("le", b)]);
+            for (t, cum, _) in &rows {
+                s.floats.push((*t, (cum[k] as f64).to_bits()));
+            }
+            out.push(s);
+        }
+        let mut cnt = GenSeries::new(&[("__name__", "hb_count"), ("job", job)]);
+        let mut sm = GenSeries::new(&[("__name__", "hb_sum"), ("job", job)]);
+        for (t, cum, sum) in &rows {
+            cnt.floats.push((*t, (cum[4] as f64).to_bits()));
+            sm.floats.push((*t, sum.to_bits()));
+        }
+        out.push(cnt);
+        out.push(sm);
+    }
+    for (i, job) in JOBS.iter().enumerate() {
+        let mut h = GenSeries::new(&[("__name__", "h"), ("job", job)]);
+        h.hists = gen_hist_series(rng, i as u64 * 2, interval, 10);
+        out.push(h);
+        let mut hi = GenSeries::new(&[("__name__", "hi"), ("job", job)]);
+        hi.hists = gen_hist_series(rng, i as u64 * 2 + 1, interval, 10);
+        out.push(hi);
+    }
+    let mut hg = GenSeries::new(&[("__name__", "hg"), ("job", "g")]);
+    hg.hists = gen_hist_series(rng, 4, interval, 0);
+    out.push(hg);
+    for job in ["a", "b"] {
+        let mut nh = GenSeries::new(&[("__name__", "nhcb"), ("job", job)]);
+        nh.hists = gen_hist_series(rng, 6 + if job == "a" { 0 } else { 7 }, interval, 10);
+        out.push(nh);
+    }
+    let mut mixed = GenSeries::new(&[("__name__", "mixed"), ("job", "a")]);
+    let ts = timeline(rng, interval, 0);
+    let hs = gen_hist_series(rng, 2, interval, 0);
+    for (i, t) in ts.iter().enumerate() {
+        if i < ts.len() / 2 {
+            mixed.floats.push((*t, (i as f64).to_bits()));
+        } else if let Some(h) = hs.get(i) {
+            mixed.hists.push(h.clone());
+        }
+    }
+    out.push(mixed);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Exact result model (shared by the Go oracle JSON and both Rust engines)
+// ---------------------------------------------------------------------------
+
+const CANON_NAN: u64 = 0x7FF8_0000_0000_0001;
+
+fn canon(bits: u64) -> u64 {
+    let v = f64::from_bits(bits);
+    if v.is_nan() && bits != STALE_NAN_BITS {
+        CANON_NAN
+    } else {
+        bits
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+struct XSpan {
+    offset: i32,
+    length: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+struct XHist {
+    t: i64,
+    schema: i32,
+    zero_threshold: u64,
+    zero_count: u64,
+    count: u64,
+    sum: u64,
+    reset_hint: u32,
+    #[serde(default)]
+    pos_spans: Vec<XSpan>,
+    #[serde(default)]
+    pos_buckets: Vec<u64>,
+    #[serde(default)]
+    neg_spans: Vec<XSpan>,
+    #[serde(default)]
+    neg_buckets: Vec<u64>,
+    #[serde(default)]
+    custom: Vec<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+struct XPoint {
+    t: i64,
+    bits: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+struct XSample {
+    #[serde(default)]
+    metric: BTreeMap<String, String>,
+    #[serde(default)]
+    t: i64,
+    #[serde(default)]
+    bits: u64,
+    #[serde(default)]
+    h: Option<XHist>,
+    #[serde(default)]
+    drop_name: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+struct XSeries {
+    #[serde(default)]
+    metric: BTreeMap<String, String>,
+    #[serde(default)]
+    floats: Vec<XPoint>,
+    #[serde(default)]
+    hists: Vec<XHist>,
+    #[serde(default)]
+    drop_name: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+struct XResult {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    warnings: Vec<String>,
+    #[serde(default)]
+    infos: Vec<String>,
+    #[serde(default)]
+    vector: Vec<XSample>,
+    #[serde(default)]
+    matrix: Vec<XSeries>,
+    #[serde(default)]
+    scalar: Option<XSample>,
+    #[serde(default)]
+    str_value: String,
+}
+
+#[derive(Deserialize)]
+struct XResponse {
+    results: Vec<XResult>,
+}
+
+impl XHist {
+    fn canonicalise(&mut self) {
+        self.zero_threshold = canon(self.zero_threshold);
+        self.zero_count = canon(self.zero_count);
+        self.count = canon(self.count);
+        self.sum = canon(self.sum);
+        for b in self
+            .pos_buckets
+            .iter_mut()
+            .chain(self.neg_buckets.iter_mut())
+            .chain(self.custom.iter_mut())
+        {
+            *b = canon(*b);
+        }
+    }
+}
+
+fn canonicalise(mut r: XResult, keep_order: bool) -> XResult {
+    r.warnings.sort();
+    r.infos.sort();
+    for s in &mut r.vector {
+        s.bits = canon(s.bits);
+        if let Some(h) = &mut s.h {
+            h.canonicalise();
+        }
+    }
+    if let Some(s) = &mut r.scalar {
+        s.bits = canon(s.bits);
+    }
+    for s in &mut r.matrix {
+        for p in &mut s.floats {
+            p.bits = canon(p.bits);
+        }
+        for h in &mut s.hists {
+            h.canonicalise();
+        }
+        s.floats.sort_by_key(|p| p.t);
+        s.hists.sort_by_key(|h| h.t);
+    }
+    if !keep_order {
+        r.vector
+            .sort_by(|a, b| a.metric.cmp(&b.metric).then(a.t.cmp(&b.t)));
+        r.matrix.sort_by(|a, b| a.metric.cmp(&b.metric));
+    }
+    r
+}
+
+fn labels_to_map(labels: &Labels) -> BTreeMap<String, String> {
+    labels
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+fn xhist(t: i64, h: &FloatHistogram) -> XHist {
+    let spans = |s: &[HistogramSpan]| {
+        s.iter()
+            .map(|s| XSpan {
+                offset: s.offset,
+                length: s.length,
+            })
+            .collect::<Vec<_>>()
+    };
+    let bits = |b: &[f64]| b.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    XHist {
+        t,
+        schema: h.schema,
+        zero_threshold: h.zero_threshold.to_bits(),
+        zero_count: h.zero_count.to_bits(),
+        count: h.count.to_bits(),
+        sum: h.sum.to_bits(),
+        reset_hint: h.counter_reset_hint as u32,
+        pos_spans: spans(&h.positive_spans),
+        pos_buckets: bits(&h.positive_buckets),
+        neg_spans: spans(&h.negative_spans),
+        neg_buckets: bits(&h.negative_buckets),
+        custom: bits(&h.custom_values),
+    }
+}
+
+fn fmt_bits(bits: u64) -> String {
+    let v = f64::from_bits(bits);
+    if bits == STALE_NAN_BITS {
+        "StaleNaN".into()
+    } else {
+        format!("{v:e}")
+    }
+}
+
+fn fmt_hist(h: &XHist) -> String {
+    format!(
+        "H{{t={} schema={} zt={} zc={} count={} sum={} hint={} pos={:?}{:?} neg={:?}{:?} custom={:?}}}",
+        h.t,
+        h.schema,
+        fmt_bits(h.zero_threshold),
+        fmt_bits(h.zero_count),
+        fmt_bits(h.count),
+        fmt_bits(h.sum),
+        h.reset_hint,
+        h.pos_spans.iter().map(|s| (s.offset, s.length)).collect::<Vec<_>>(),
+        h.pos_buckets.iter().map(|b| fmt_bits(*b)).collect::<Vec<_>>(),
+        h.neg_spans.iter().map(|s| (s.offset, s.length)).collect::<Vec<_>>(),
+        h.neg_buckets.iter().map(|b| fmt_bits(*b)).collect::<Vec<_>>(),
+        h.custom.iter().map(|b| fmt_bits(*b)).collect::<Vec<_>>(),
+    )
+}
+
+fn fmt_sample(s: &XSample) -> String {
+    match &s.h {
+        Some(h) => format!("{:?}@{} {} drop={}", s.metric, s.t, fmt_hist(h), s.drop_name),
+        None => format!("{:?}@{} {} drop={}", s.metric, s.t, fmt_bits(s.bits), s.drop_name),
+    }
+}
+
+fn fmt_series(s: &XSeries) -> String {
+    let f: Vec<String> = s.floats.iter().map(|p| format!("{}:{}", p.t, fmt_bits(p.bits))).collect();
+    let h: Vec<String> = s.hists.iter().map(fmt_hist).collect();
+    format!("{:?} floats=[{}] hists=[{}] drop={}", s.metric, f.join(" "), h.join(" "), s.drop_name)
+}
+
+fn describe_diff(a: &XResult, b: &XResult) -> String {
+    let mut out = Vec::new();
+    if a.kind != b.kind || a.error != b.error {
+        out.push(format!("kind/error: {:?}/{:?} != {:?}/{:?}", a.kind, a.error, b.kind, b.error));
+    }
+    if a.warnings != b.warnings {
+        out.push(format!("warnings: {:?} != {:?}", a.warnings, b.warnings));
+    }
+    if a.infos != b.infos {
+        out.push(format!("infos: {:?} != {:?}", a.infos, b.infos));
+    }
+    if a.str_value != b.str_value {
+        out.push(format!("string: {:?} != {:?}", a.str_value, b.str_value));
+    }
+    if a.scalar != b.scalar {
+        out.push(format!("scalar: {:?} != {:?}", a.scalar.as_ref().map(fmt_sample), b.scalar.as_ref().map(fmt_sample)));
+    }
+    if a.vector != b.vector && std::env::var("W5_PROBE_FULL").is_ok() {
+        out.push(format!("  rust-all {:?}", a.vector.iter().map(|s| format!("{:?}={}", s.metric, fmt_bits(s.bits))).collect::<Vec<_>>()));
+        out.push(format!("  go-all   {:?}", b.vector.iter().map(|s| format!("{:?}={}", s.metric, fmt_bits(s.bits))).collect::<Vec<_>>()));
+    }
+    if a.vector != b.vector {
+        out.push(format!("vector len {} vs {}", a.vector.len(), b.vector.len()));
+        for (x, y) in a.vector.iter().zip(&b.vector) {
+            if x != y {
+                out.push(format!("  rust {}
+  go   {}", fmt_sample(x), fmt_sample(y)));
+                break;
+            }
+        }
+    }
+    if a.matrix != b.matrix {
+        out.push(format!("matrix len {} vs {}", a.matrix.len(), b.matrix.len()));
+        for (x, y) in a.matrix.iter().zip(&b.matrix) {
+            if x != y {
+                out.push(format!("  rust {}
+  go   {}", fmt_series(x), fmt_series(y)));
+                break;
+            }
+        }
+    }
+    out.join("\n")
+}
+
+// ---------------------------------------------------------------------------
+// Rust engines
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct Q {
+    expr: String,
+    start_ms: i64,
+    end_ms: i64,
+    step_ms: i64,
+    instant: bool,
+    delayed: bool,
+}
+
+impl Q {
+    fn oracle_json(&self) -> Json {
+        json!({
+            "expr": self.expr, "start_ms": self.start_ms, "end_ms": self.end_ms,
+            "step_ms": self.step_ms, "instant": self.instant,
+            "delayed_name_removal": self.delayed,
+        })
+    }
+    /// Go's result order is only deterministic for the sort family and k-aggregations, whose
+    /// instant-query output follows heap / sort order; everything else comes out of map iteration.
+    fn keeps_order(&self) -> bool {
+        let e = self.expr.trim_start();
+        let single_group = !e.contains(" by") && !e.contains("without");
+        self.instant
+            && (e.starts_with("sort")
+                || (single_group
+                    && ["topk", "bottomk", "limitk", "limit_ratio"]
+                        .iter()
+                        .any(|p| e.starts_with(p))))
+    }
+}
+
+fn build_mimir_storage(series: &[GenSeries]) -> Arc<MemoryStorage> {
+    let mut out = Vec::new();
+    for s in series {
+        let mut samples = Vec::new();
+        for &(t, bits) in &s.floats {
+            samples.push(StorageSample::Float(FPoint::new(t, f64::from_bits(bits))));
+        }
+        for h in &s.hists {
+            samples.push(StorageSample::Histogram(HPoint::new(
+                h.t,
+                Some(Arc::new(h.to_float_histogram())),
+            )));
+        }
+        samples.sort_by_key(|sample| match sample {
+            StorageSample::Float(p) => p.t,
+            StorageSample::Histogram(p) => p.t,
+        });
+        out.push(Arc::new(MemorySeries {
+            labels: s.rust_labels(),
+            samples,
+        }) as Arc<dyn StorageSeries>);
+    }
+    Arc::new(MemoryStorage::new(out))
+}
+
+fn rust_mimir_result(q: &Q, series: &[GenSeries]) -> XResult {
+    let storage = build_mimir_storage(series);
+    let options = MimirEngineOptions {
+        lookback_delta_ms: 5 * 60 * 1000,
+        enable_delayed_name_removal: q.delayed,
+        ..MimirEngineOptions::default()
+    };
+    let limits = QueryLimits {
+        enable_delayed_name_removal: q.delayed,
+        ..QueryLimits::default()
+    };
+    let engine = MimirEngine::new(options, limits).expect("mimir engine");
+    let query = if q.instant {
+        engine.new_instant_query(storage, &q.expr, q.start_ms)
+    } else {
+        engine.new_range_query(storage, &q.expr, q.start_ms, q.end_ms, q.step_ms)
+    };
+    let mut out = XResult::default();
+    let mut query = match query {
+        Ok(query) => query,
+        Err(error) => {
+            out.kind = "error".into();
+            out.error = error;
+            return out;
+        }
+    };
+    let result = query.exec();
+    query.close();
+    if let Some(error) = result.error {
+        out.kind = "error".into();
+        out.error = error;
+        return out;
+    }
+    out.warnings = result.warnings;
+    out.infos = result.infos;
+    match result.value {
+        MimirValue::Vector(samples) => {
+            out.kind = "vector".into();
+            out.vector = samples
+                .into_iter()
+                .map(|s| XSample {
+                    metric: labels_to_map(&s.metric),
+                    t: s.t,
+                    bits: s.f.to_bits(),
+                    h: s.h.as_deref().map(|h| xhist(s.t, h)),
+                    drop_name: false,
+                })
+                .collect();
+        }
+        MimirValue::Matrix(series) => {
+            out.kind = "matrix".into();
+            out.matrix = series
+                .into_iter()
+                .map(|s| XSeries {
+                    metric: labels_to_map(&s.metric),
+                    floats: s
+                        .floats
+                        .into_iter()
+                        .map(|p| XPoint {
+                            t: p.t,
+                            bits: p.f.to_bits(),
+                        })
+                        .collect(),
+                    hists: s
+                        .histograms
+                        .into_iter()
+                        .map(|p| xhist(p.t, p.h.as_deref().unwrap_or(&FloatHistogram::default())))
+                        .collect(),
+                    drop_name: false,
+                })
+                .collect();
+        }
+        MimirValue::Scalar(s) => {
+            out.kind = "scalar".into();
+            out.scalar = Some(XSample {
+                t: s.t,
+                bits: s.v.to_bits(),
+                ..Default::default()
+            });
+        }
+        MimirValue::String(s) => {
+            out.kind = "string".into();
+            out.str_value = s.v;
+        }
+    }
+    out
+}
+
+fn rust_prom_result(q: &Q, series: &[GenSeries]) -> XResult {
+    use mimir_promql::engine::{Engine, EngineOpts, StaticSeries, StorageSample, StorageSeries};
+
+    let mut storage_series = Vec::new();
+    for s in series {
+        let mut samples = Vec::new();
+        for &(t, bits) in &s.floats {
+            samples.push(StorageSample {
+                t,
+                st: 0,
+                f: f64::from_bits(bits),
+                h: None,
+                fh: None,
+            });
+        }
+        for h in &s.hists {
+            samples.push(StorageSample {
+                t: h.t,
+                st: 0,
+                f: 0.0,
+                h: None,
+                fh: Some(h.to_float_histogram()),
+            });
+        }
+        samples.sort_by_key(|s| s.t);
+        storage_series.push(Box::new(StorageSeries::new(s.rust_labels(), samples))
+            as Box<dyn mimir_promql::engine::StorageSeriesTrait>);
+    }
+    let queryable = Arc::new(StaticSeries::new(storage_series));
+    let engine = Engine::new(EngineOpts {
+        max_samples: 10_000_000,
+        timeout: Duration::from_secs(100),
+        lookback_delta: Duration::from_secs(300),
+        enable_at_modifier: true,
+        enable_negative_offset: true,
+        enable_delayed_name_removal: q.delayed,
+        enable_experimental_functions: true,
+        enable_binop_fill_modifiers: true,
+        enable_unquoted_utf8_names: true,
+        no_step_subquery_interval_fn: Arc::new(|_| 60_000),
+        ..EngineOpts::default()
+    });
+    let result = if q.instant {
+        engine.new_instant_query(queryable, None, &q.expr, q.start_ms)
+    } else {
+        engine.new_range_query(queryable, None, &q.expr, q.start_ms, q.end_ms, q.step_ms)
+    };
+    let mut out = XResult::default();
+    let query = match result {
+        Ok(q) => q,
+        Err(error) => {
+            out.kind = "error".into();
+            out.error = error.to_string();
+            return out;
+        }
+    };
+    let result = query.exec();
+    query.close();
+    if let Some(error) = result.error {
+        out.kind = "error".into();
+        out.error = error.to_string();
+        return out;
+    }
+    let mut warnings = result.warnings;
+    let (warn, info) = warnings.as_strings(&q.expr, 0, 0);
+    out.warnings = warn;
+    out.infos = info;
+    match result.value {
+        Some(mimir_promql::engine::Value::Vector(samples)) => {
+            out.kind = "vector".into();
+            out.vector = samples
+                .into_iter()
+                .map(|s| XSample {
+                    metric: labels_to_map(&s.metric),
+                    t: s.t,
+                    bits: s.f.to_bits(),
+                    h: s.h.as_ref().map(|h| xhist(s.t, h)),
+                    drop_name: s.drop_name,
+                })
+                .collect();
+        }
+        Some(mimir_promql::engine::Value::Matrix(series)) => {
+            out.kind = "matrix".into();
+            out.matrix = series
+                .into_iter()
+                .map(|s| XSeries {
+                    metric: labels_to_map(&s.metric),
+                    floats: s
+                        .floats
+                        .into_iter()
+                        .map(|p| XPoint {
+                            t: p.t,
+                            bits: p.f.to_bits(),
+                        })
+                        .collect(),
+                    hists: s.histograms.into_iter().map(|p| xhist(p.t, &p.h)).collect(),
+                    drop_name: s.drop_name,
+                })
+                .collect();
+        }
+        Some(mimir_promql::engine::Value::Scalar(s)) => {
+            out.kind = "scalar".into();
+            out.scalar = Some(XSample {
+                t: s.t,
+                bits: s.v.to_bits(),
+                ..Default::default()
+            });
+        }
+        Some(mimir_promql::engine::Value::String(s)) => {
+            out.kind = "string".into();
+            out.str_value = s.v;
+        }
+        None => {}
+    }
+    out
+}
+
+/// Evaluates `queries` on the Go oracle. An oracle that cannot be invoked, or whose reply cannot
+/// be decoded or does not cover every query, fails the test: a missing Go result must never turn
+/// into a skipped comparison.
+fn go_results(engine: &str, series: &[GenSeries], queries: &[Q]) -> Vec<XResult> {
+    let request = |chunk: &[Q]| {
+        json!({
+            "engine": engine,
+            "series": series.iter().map(GenSeries::oracle_json).collect::<Vec<_>>(),
+            "queries": chunk.iter().map(Q::oracle_json).collect::<Vec<_>>(),
+        })
+    };
+    let mut out = Vec::with_capacity(queries.len());
+    for chunk in queries.chunks(40) {
+        let resp: XResponse = match invoke_oracle("prom-query-exact", &request(chunk)) {
+            Ok(resp) => resp,
+            Err(batch_err) => {
+                // Find the query that breaks the oracle before failing.
+                for q in chunk {
+                    if let Err(e) = invoke_oracle::<_, XResponse>("prom-query-exact", &request(std::slice::from_ref(q))) {
+                        panic!("go oracle ({engine}) failed on {:?}: {e:#}", q.expr);
+                    }
+                }
+                panic!("go oracle ({engine}) failed on a batch of {} queries: {batch_err:#}", chunk.len());
+            }
+        };
+        assert_eq!(
+            chunk.len(),
+            resp.results.len(),
+            "go oracle ({engine}) answered {} of {} queries",
+            resp.results.len(),
+            chunk.len()
+        );
+        out.extend(resp.results);
+    }
+    out
+}
+
+#[derive(Default)]
+struct Tally {
+    /// Queries whose Go and Rust results were compared.
+    cases: usize,
+    go_engines_agree: usize,
+    go_both_error: usize,
+    /// Compared queries on which Go's own result changes between runs (Go assembles range
+    /// function results from a map, so aggregations over order-sensitive values are unstable).
+    go_nondeterministic: usize,
+    failures: Vec<String>,
+}
+
+const GO_STABILITY_RUNS: usize = 24;
+
+/// `oracle_bin_ready` only checks that the binary was built; this checks that its
+/// `prom-query-exact` command answers, so an incompatible oracle cannot go unnoticed.
+fn oracle_answers_prom_query_exact() {
+    let probe = Q { expr: "vector(1)".into(), start_ms: 0, end_ms: 0, step_ms: 60_000, instant: true, delayed: false };
+    for engine in ["prometheus", "mimir"] {
+        let results = go_results(engine, &[], std::slice::from_ref(&probe));
+        assert_eq!(1, results.len(), "{engine}");
+        assert_eq!("vector", results[0].kind, "{engine}: unexpected probe answer {:?}", results[0].kind);
+    }
+}
+
+/// Whether Go gives different results for `q` across repeated runs; `known` is a run already made.
+fn go_is_nondeterministic(engine: &str, series: &[GenSeries], q: &Q, known: &XResult, keep: bool) -> bool {
+    let first = canonicalise(known.clone(), keep);
+    (0..GO_STABILITY_RUNS).any(|_| {
+        let again = go_results(engine, series, std::slice::from_ref(q)).remove(0);
+        canonicalise(again, keep) != first
+    })
+}
+
+fn run_differential(label: &str, series: &[GenSeries], queries: &[Q], tally: &mut Tally) {
+    let go_prom = go_results("prometheus", series, queries);
+    let go_mimir = go_results("mimir", series, queries);
+    let unsorted_series = series;
+    // TSDB-backed queriers hand series out sorted by label set; both Go queryables do the same.
+    let mut sorted = series.to_vec();
+    sorted.sort_by_cached_key(GenSeries::rust_labels);
+    let series = &sorted[..];
+    for (i, q) in queries.iter().enumerate() {
+        tally.cases += 1;
+        let keep = q.keeps_order();
+        let gp = canonicalise(go_prom[i].clone(), keep);
+        let gm = canonicalise(go_mimir[i].clone(), keep);
+        let rp = canonicalise(rust_prom_result(q, series), keep);
+        let rm = canonicalise(rust_mimir_result(q, series), keep);
+        if gp == gm {
+            tally.go_engines_agree += 1;
+            if gp.kind == "error" {
+                tally.go_both_error += 1;
+            }
+        }
+        let desc = format!(
+            "{label} {:?} instant={} start={} end={} step={} delayed={}",
+            q.expr, q.instant, q.start_ms, q.end_ms, q.step_ms, q.delayed
+        );
+        let mut unstable = false;
+        if rp != gp {
+            if go_is_nondeterministic("prometheus", unsorted_series, q, &go_prom[i], keep) {
+                unstable = true;
+            } else {
+                tally.failures.push(format!("PROM-ENGINE DIVERGENCE {desc}\n{}", describe_diff(&rp, &gp)));
+            }
+        }
+        if rm != gm {
+            if go_is_nondeterministic("mimir", unsorted_series, q, &go_mimir[i], keep) {
+                unstable = true;
+            } else {
+                tally.failures.push(format!("MQE DIVERGENCE {desc}\n{}", describe_diff(&rm, &gm)));
+            }
+        }
+        if unstable {
+            tally.go_nondeterministic += 1;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Query generator
+// ---------------------------------------------------------------------------
+
+struct QueryGen<'a> {
+    rng: &'a mut Rng,
+}
+
+const GAUGES: [&str; 6] = ["g", "g", "e", "sparse", "empty", "utf8_指标"];
+const COUNTERS: [&str; 3] = ["c", "c", "hb_bucket"];
+const HISTS: [&str; 5] = ["h", "hi", "hg", "nhcb", "mixed"];
+
+impl QueryGen<'_> {
+    fn matchers(&mut self, metric: &str) -> String {
+        if metric == "utf8_指标" {
+            return if self.rng.chance(50) {
+                "{标签=\"值\"}".into()
+            } else {
+                String::new()
+            };
+        }
+        match self.rng.below(9) {
+            0 => format!("{{job=\"{}\"}}", self.rng.pick(&JOBS)),
+            1 => "{job=~\"a|b\"}".into(),
+            2 => format!("{{job!=\"{}\"}}", self.rng.pick(&JOBS)),
+            3 => "{inst=~\"i[12]\"}".into(),
+            4 => "{job=\"a\",inst!~\"i3.*\"}".into(),
+            5 => "{nonexistent=\"\"}".into(),
+            _ => String::new(),
+        }
+    }
+
+    fn modifiers(&mut self) -> String {
+        let mut s = String::new();
+        let at = match self.rng.below(10) {
+            0 => " @ 300",
+            1 => " @ start()",
+            2 => " @ end()",
+            3 => " @ 123.456",
+            _ => "",
+        };
+        let off = match self.rng.below(10) {
+            0 => " offset 1m",
+            1 => " offset -1m",
+            2 => " offset 90s",
+            3 => " offset -30s",
+            _ => "",
+        };
+        if self.rng.chance(50) {
+            s.push_str(at);
+            s.push_str(off);
+        } else {
+            s.push_str(off);
+            s.push_str(at);
+        }
+        s
+    }
+
+    fn vsel(&mut self, pool: &[&str]) -> String {
+        let m = *self.rng.pick(pool);
+        let mm = self.matchers(m);
+        if m == "utf8_指标" && mm.is_empty() && self.rng.chance(30) {
+            return format!("{{\"utf8_指标\"}}{}", self.modifiers());
+        }
+        format!("{m}{mm}{}", self.modifiers())
+    }
+
+    fn msel(&mut self, pool: &[&str]) -> String {
+        let m = *self.rng.pick(pool);
+        let mm = self.matchers(m);
+        let range = *self.rng.pick(&["30s", "1m", "90s", "2m", "3m", "5m"]);
+        format!("{m}{mm}[{range}]{}", self.modifiers())
+    }
+
+    fn subquery(&mut self, depth: u32) -> String {
+        let inner = self.inst_vec(depth.saturating_sub(1).min(1));
+        let range = *self.rng.pick(&["3m", "5m", "10m", "150s"]);
+        let step = *self.rng.pick(&["30s", "1m", "2m", "", "45s"]);
+        format!("({inner})[{range}:{step}]{}", self.modifiers())
+    }
+
+    fn range_vec(&mut self, pool: &[&str], depth: u32) -> String {
+        if depth > 0 && self.rng.chance(30) {
+            self.subquery(depth)
+        } else {
+            self.msel(pool)
+        }
+    }
+
+    fn scalar_lit(&mut self) -> String {
+        self.rng
+            .pick(&[
+                "0", "1", "2", "-1", "0.5", "3", "1e3", "Inf", "-Inf", "NaN", "0.9", "0.25", "10",
+                "time()", "pi()", "-0", "100",
+            ])
+            .to_string()
+    }
+
+    fn scalar_expr(&mut self, depth: u32) -> String {
+        if depth == 0 || self.rng.chance(50) {
+            return self.scalar_lit();
+        }
+        match self.rng.below(4) {
+            0 => format!("scalar({})", self.inst_vec(depth - 1)),
+            1 => {
+                let op = *self.rng.pick(&["+", "-", "*", "/", "%", "^", "==bool", ">bool", "<=bool"]);
+                format!("({} {op} {})", self.scalar_expr(depth - 1), self.scalar_expr(depth - 1))
+            }
+            2 => format!("({} atan2 {})", self.scalar_expr(depth - 1), self.scalar_expr(depth - 1)),
+            _ => format!("scalar(sum({}))", self.vsel(&GAUGES)),
+        }
+    }
+
+    fn range_fn(&mut self, depth: u32) -> String {
+        let one_arg = [
+            "rate", "irate", "increase", "delta", "idelta", "deriv", "avg_over_time",
+            "sum_over_time", "count_over_time", "min_over_time", "max_over_time",
+            "mad_over_time", "changes", "resets", "absent_over_time", "present_over_time",
+            "stddev_over_time", "stdvar_over_time", "last_over_time", "first_over_time",
+        ];
+        let pool: Vec<&str> = if self.rng.chance(60) {
+            COUNTERS.to_vec()
+        } else {
+            GAUGES.to_vec()
+        };
+        match self.rng.below(12) {
+            0 => {
+                let phi = *self.rng.pick(&["0", "0.5", "0.9", "1", "1.5", "-1", "NaN"]);
+                format!("quantile_over_time({phi}, {})", self.range_vec(&pool, depth))
+            }
+            1 => {
+                let s = *self.rng.pick(&["0", "60", "-60", "3600"]);
+                format!("predict_linear({}, {s})", self.range_vec(&pool, depth))
+            }
+            2 => {
+                let f = *self.rng.pick(&["double_exponential_smoothing", "holt_winters"]);
+                let sf = *self.rng.pick(&["0.1", "0.5", "0.9", "1.5"]);
+                let tf = *self.rng.pick(&["0.1", "0.5", "0.9", "-1"]);
+                format!("{f}({}, {sf}, {tf})", self.range_vec(&pool, depth))
+            }
+            _ => {
+                let f = *self.rng.pick(&one_arg);
+                format!("{f}({})", self.range_vec(&pool, depth))
+            }
+        }
+    }
+
+    fn grouping(&mut self) -> String {
+        match self.rng.below(8) {
+            0 => " by (job)".into(),
+            1 => " by (job, inst)".into(),
+            2 => " without (inst)".into(),
+            3 => " by ()".into(),
+            4 => " without (job, inst)".into(),
+            5 => " by (le)".into(),
+            _ => String::new(),
+        }
+    }
+
+    fn aggregation(&mut self, depth: u32) -> String {
+        let op = *self.rng.pick(&[
+            "sum", "avg", "min", "max", "count", "stddev", "stdvar", "group", "topk", "bottomk",
+            "quantile", "count_values", "limitk", "limit_ratio",
+        ]);
+        let inner = self.inst_vec(depth.saturating_sub(1));
+        let g = self.grouping();
+        let param = match op {
+            "topk" | "bottomk" | "limitk" => Some(self.rng.pick(&["1", "2", "3", "0", "-1", "100"]).to_string()),
+            "quantile" => Some(self.rng.pick(&["0", "0.5", "0.9", "1", "1.5", "-0.5", "NaN"]).to_string()),
+            "limit_ratio" => Some(self.rng.pick(&["0.5", "0.1", "1", "-0.5", "0", "2"]).to_string()),
+            "count_values" => Some(self.rng.pick(&["\"v\"", "\"job\"", "\"bad-name\""]).to_string()),
+            _ => None,
+        };
+        let args = match param {
+            Some(p) => format!("{p}, {inner}"),
+            None => inner,
+        };
+        if self.rng.chance(25) && !g.is_empty() {
+            format!("{op}({args}){g}")
+        } else {
+            format!("{op}{g} ({args})")
+        }
+    }
+
+    fn binary(&mut self, depth: u32) -> String {
+        let aligned = self.rng.chance(60);
+        let ops = [
+            "+", "-", "*", "/", "%", "^", "atan2", "==", "!=", "<", "<=", ">", ">=", "and", "or",
+            "unless",
+        ];
+        let op = *self.rng.pick(&ops);
+        let set_op = matches!(op, "and" | "or" | "unless");
+        let cmp = matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=");
+        let bool_mod = if cmp && !set_op && self.rng.chance(40) { " bool" } else { "" };
+        if self.rng.chance(20) {
+            let v = self.inst_vec(depth.saturating_sub(1));
+            let s = self.scalar_expr(1);
+            return if self.rng.chance(50) {
+                format!("({v} {op}{bool_mod} {s})")
+            } else {
+                format!("({s} {op}{bool_mod} {v})")
+            };
+        }
+        let (lhs, rhs, matching) = if aligned {
+            match self.rng.below(4) {
+                0 => (
+                    self.vsel(&["g", "c"]),
+                    self.vsel(&["g", "c"]),
+                    self.rng.pick(&["", " ignoring(inst)", " on(job, inst)", " on()", " ignoring(__name__)"]).to_string(),
+                ),
+                1 => (
+                    self.vsel(&["g", "c"]),
+                    format!("sum by (job) ({})", self.vsel(&["g", "c"])),
+                    self.rng.pick(&[" on(job)", " on(job) group_left", " on(job) group_left(inst)", " ignoring(inst) group_left"]).to_string(),
+                ),
+                2 => (
+                    format!("max by (job) ({})", self.vsel(&["g", "c"])),
+                    self.vsel(&["g", "c"]),
+                    self.rng.pick(&[" on(job) group_right", " on(job) group_right(inst)", " ignoring(inst) group_right"]).to_string(),
+                ),
+                _ => (
+                    format!("sum by (job) ({})", self.vsel(&["g", "c", "e"])),
+                    format!("avg by (job) ({})", self.vsel(&["g", "c"])),
+                    self.rng.pick(&["", " on(job)", " ignoring(job)", " on()"]).to_string(),
+                ),
+            }
+        } else {
+            let m = self.rng.pick(&[
+                "", " on(job)", " ignoring(inst)", " on(job) group_left", " on(job) group_right",
+                " on() group_left", " ignoring(__name__, inst) group_right(inst)",
+            ]).to_string();
+            (self.inst_vec(depth.saturating_sub(1)), self.inst_vec(depth.saturating_sub(1)), m)
+        };
+        let matching = if set_op {
+            matching.split(" group_").next().unwrap_or("").to_string()
+        } else {
+            matching
+        };
+        format!("({lhs} {op}{bool_mod}{matching} {rhs})")
+    }
+
+    fn hist_fn(&mut self, depth: u32) -> String {
+        let hsel = |s: &mut Self| s.vsel(&HISTS);
+        let hrate = |s: &mut Self| {
+            let f = *s.rng.pick(&["rate", "increase", "irate", "delta", "idelta", "resets", "changes", "avg_over_time", "sum_over_time", "last_over_time", "count_over_time"]);
+            let m = s.msel(&["h", "hi", "hg", "nhcb", "mixed"]);
+            format!("{f}({m})")
+        };
+        let inner = match self.rng.below(5) {
+            0 => hsel(self),
+            1 => hrate(self),
+            2 => format!("sum{} ({})", self.grouping(), hrate(self)),
+            3 => format!("avg{} ({})", self.grouping(), hsel(self)),
+            _ => format!("{} {} {}", hsel(self), self.rng.pick(&["+", "-", "*", "/"]), self.rng.pick(&["2", "h", "0", "NaN"])),
+        };
+        match self.rng.below(12) {
+            0 => format!("histogram_quantile({}, {inner})", self.rng.pick(&["0", "0.5", "0.9", "1", "1.5", "-1", "NaN"])),
+            1 => format!("histogram_count({inner})"),
+            2 => format!("histogram_sum({inner})"),
+            3 => format!("histogram_avg({inner})"),
+            4 => format!("histogram_fraction({}, {}, {inner})", self.rng.pick(&["0", "1", "-1", "0.5"]), self.rng.pick(&["1", "5", "Inf", "10"])),
+            5 => format!("histogram_stddev({inner})"),
+            6 => format!("histogram_stdvar({inner})"),
+            7 => {
+                let b = *self.rng.pick(&["hb_bucket", "hb_bucket{job=\"a\"}"]);
+                let rf = *self.rng.pick(&["rate", "increase"]);
+                let g = *self.rng.pick(&["by (le)", "by (le, job)", "by (job)", "without (job)"]);
+                format!("histogram_quantile({}, sum {g} ({rf}({b}[2m])))", self.rng.pick(&["0.5", "0.9", "0.99", "0", "1", "1.5"]))
+            }
+            8 => format!("histogram_quantile(0.5, {})", self.vsel(&["hb_bucket"])),
+            9 => "histogram_fraction(0, 1, sum by (le) (rate(hb_bucket[2m])))".to_string(),
+            _ => {
+                let _ = depth;
+                inner
+            }
+        }
+    }
+
+    fn inst_vec(&mut self, depth: u32) -> String {
+        if depth == 0 {
+            return match self.rng.below(5) {
+                0 | 1 => self.vsel(&["g", "c", "e", "sparse"]),
+                2 => self.range_fn(0),
+                3 => self.vsel(&GAUGES),
+                _ => self.vsel(&["c", "g"]),
+            };
+        }
+        match self.rng.below(24) {
+            0 | 1 => self.vsel(&GAUGES),
+            2..=5 => self.range_fn(depth),
+            6..=8 => self.aggregation(depth),
+            9..=11 => self.binary(depth),
+            12 => {
+                let f = *self.rng.pick(&["abs", "ceil", "floor", "sgn", "ln", "exp", "sqrt", "log2", "log10", "sin", "cos", "tan", "deg", "rad", "asin", "acos", "atan", "sinh", "cosh", "tanh"]);
+                format!("{f}({})", self.inst_vec(depth - 1))
+            }
+            13 => {
+                let to = *self.rng.pick(&["", ", 0.5", ", 5", ", 0", ", NaN", ", -2"]);
+                format!("round({}{to})", self.inst_vec(depth - 1))
+            }
+            14 => {
+                let f = *self.rng.pick(&["clamp", "clamp_min", "clamp_max"]);
+                let lo = *self.rng.pick(&["0", "-5", "5", "NaN", "Inf"]);
+                let hi = *self.rng.pick(&["10", "3", "-1", "NaN", "-Inf"]);
+                let args = match f {
+                    "clamp" => format!("{lo}, {hi}"),
+                    "clamp_min" => lo.to_string(),
+                    _ => hi.to_string(),
+                };
+                format!("{f}({}, {args})", self.inst_vec(depth - 1))
+            }
+            15 => {
+                let f = *self.rng.pick(&["sort", "sort_desc", "sort_by_label", "sort_by_label_desc"]);
+                let extra = if f.contains("label") {
+                    *self.rng.pick(&[", \"job\"", ", \"job\", \"inst\"", ", \"inst\", \"job\"", ", \"nonexistent\""])
+                } else { "" };
+                format!("{f}({}{extra})", self.inst_vec(depth - 1))
+            }
+            16 => {
+                let dst = *self.rng.pick(&["dst", "job", "__name__", "bad-name"]);
+                let re = *self.rng.pick(&["(.*)", "(a)", "(.+)-(.+)", "x", "[", "^$"]);
+                let rep = *self.rng.pick(&["$1", "x", "1y", "$2", "", "$0"]);
+                let src = *self.rng.pick(&["job", "inst", "__name__", "nope"]);
+                format!("label_replace({}, \"{dst}\", \"{rep}\", \"{src}\", \"{re}\")", self.inst_vec(depth - 1))
+            }
+            17 => {
+                let dst = *self.rng.pick(&["dst", "job", "__name__"]);
+                let srcs = *self.rng.pick(&["", ", \"job\"", ", \"job\", \"inst\"", ", \"nope\", \"job\""]);
+                let sep = *self.rng.pick(&["-", "", ","]);
+                format!("label_join({}, \"{dst}\", \"{sep}\"{srcs})", self.inst_vec(depth - 1))
+            }
+            18 => self.hist_fn(depth),
+            19 => {
+                let f = *self.rng.pick(&["absent", "timestamp", "-", "+"]);
+                if f == "-" || f == "+" {
+                    format!("({f}{})", self.inst_vec(depth - 1))
+                } else {
+                    format!("{f}({})", self.inst_vec(depth - 1))
+                }
+            }
+            20 => format!("vector({})", self.scalar_expr(1)),
+            21 => format!("{}({})", self.rng.pick(&["day_of_week", "hour", "minute", "month", "year", "day_of_month", "day_of_year", "days_in_month"]), self.inst_vec(depth - 1)),
+            22 => self.aggregation(depth.saturating_sub(1)),
+            _ => format!("({})", self.inst_vec(depth - 1)),
+        }
+    }
+
+    fn top_level(&mut self) -> (String, bool) {
+        match self.rng.below(30) {
+            0 => (self.scalar_expr(2), false),
+            1 => ("\"a string\"".to_string(), false),
+            2 => (self.msel(&COUNTERS), true),
+            3 => (self.subquery(1), true),
+            _ => {
+                let d = self.rng.below(3) as u32 + 1;
+                (self.inst_vec(d), false)
+            }
+        }
+    }
+}
+
+fn gen_queries(rng: &mut Rng, count: usize) -> Vec<Q> {
+    let mut out = Vec::new();
+    while out.len() < count {
+        let (expr, matrix_only) = QueryGen { rng }.top_level();
+        let delayed = rng.chance(20);
+        let want_range = !matrix_only && rng.chance(45);
+        if want_range {
+            let step = *rng.pick(&[15_000i64, 30_000, 60_000, 90_000]);
+            let start = *rng.pick(&[0i64, 60_000, 150_000, 301_000]);
+            let end = start + step * rng.range(1, 8);
+            out.push(Q { expr, start_ms: start, end_ms: end, step_ms: step, instant: false, delayed });
+        } else {
+            let t = *rng.pick(&[0i64, 60_000, 120_000, 300_000, 305_000, 450_000, 600_000, 720_000]);
+            out.push(Q { expr, start_ms: t, end_ms: t, step_ms: 60_000, instant: true, delayed });
+        }
+    }
+    out
+}
+
+fn run_fuzz(name: &str, seed: u64, datasets: usize, per_dataset: usize) {
+    oracle_bin_ready();
+    oracle_answers_prom_query_exact();
+    let mut rng = Rng::new(seed);
+    let mut tally = Tally::default();
+    for d in 0..datasets {
+        let series = gen_dataset(&mut rng);
+        let queries = gen_queries(&mut rng, per_dataset);
+        run_differential(&format!("{name}[ds{d}]"), &series, &queries, &mut tally);
+    }
+    TOTAL_PROMQL_CASES.fetch_add(tally.cases, Ordering::SeqCst);
+    eprintln!(
+        "{name}: cases={} go-engines-agree={} (both-error={}) go-nondeterministic={} failures={}",
+        tally.cases, tally.go_engines_agree, tally.go_both_error, tally.go_nondeterministic, tally.failures.len()
+    );
+    assert_eq!(
+        datasets * per_dataset,
+        tally.cases,
+        "{name}: every generated query must be compared against Go"
+    );
+    assert!(tally.cases > 0, "{name}: no query was compared");
+    assert!(
+        tally.go_nondeterministic * 10 <= tally.cases,
+        "{name}: too many cases ({}) where Go itself is unstable",
+        tally.go_nondeterministic
+    );
+    if !tally.failures.is_empty() {
+        let shown: Vec<_> = tally.failures.iter().take(60).cloned().collect();
+        panic!("{} divergence(s) in {name}:\n{}", tally.failures.len(), shown.join("\n"));
+    }
+}
+
+#[test]
+fn fuzz_promql_classic_vs_mqe_vs_go_seed_a() {
+    run_fuzz("seed_a", 0xA11CE, 4, 80);
+}
+
+#[test]
+fn fuzz_promql_classic_vs_mqe_vs_go_seed_b() {
+    run_fuzz("seed_b", 0xB0B, 4, 80);
+}
+
+#[test]
+fn fuzz_promql_exploratory_sweep() {
+    let n: u64 = std::env::var("W5_SWEEP").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let base: u64 = std::env::var("W5_SWEEP_BASE").ok().and_then(|s| s.parse().ok()).unwrap_or(1000);
+    let mut failures = Vec::new();
+    for i in 0..n {
+        let seed = base + i;
+        let r = std::panic::catch_unwind(|| run_fuzz(&format!("sweep{seed}"), seed, 3, 80));
+        if let Err(e) = r {
+            let msg = e.downcast_ref::<String>().cloned().unwrap_or_default();
+            failures.push(msg);
+        }
+    }
+    if !failures.is_empty() {
+        panic!("{}", failures.join("\n"));
+    }
+}
+
+#[test]
+fn fuzz_promql_classic_vs_mqe_vs_go_seed_c() {
+    run_fuzz("seed_c", 0xC0FFEE, 4, 80);
+}
+
+
+fn math_values(rng: &mut Rng, n: usize) -> Vec<u64> {
+    let mut out = Vec::new();
+    let sp = specials();
+    let pi = std::f64::consts::PI;
+    while out.len() < n {
+        let v = match rng.below(14) {
+            0 => rng.range(-20, 20) as f64,
+            1 => rng.range(-40, 40) as f64 / 2.0,
+            2 => (rng.next_u64() as f64 / u64::MAX as f64 - 0.5) * 20.0,
+            3 => (rng.next_u64() as f64 / u64::MAX as f64 - 0.5) * 2000.0,
+            4 => (rng.next_u64() as f64 / u64::MAX as f64 - 0.5) * 2.0,
+            5 => (rng.next_u64() as f64 / u64::MAX as f64) * 1500.0 - 750.0,
+            6 => (rng.range(-8, 8) as f64) * pi / 2.0,
+            7 => (rng.range(-8, 8) as f64) * pi / 2.0 + 1e-9,
+            8 => f64::from_bits(rng.next_u64()),
+            9 => rng.range(1, 1_000_000) as f64 * 1e-6,
+            10 => (rng.next_u64() as f64 / u64::MAX as f64) * 1e15,
+            11 => (rng.next_u64() as f64 / u64::MAX as f64 - 0.5) * 1e300,
+            12 => f64::from_bits(*rng.pick(&sp)),
+            _ => 2f64.powi(rng.range(-60, 60) as i32),
+        };
+        out.push(v.to_bits());
+    }
+    out
+}
+
+fn math_series(rng: &mut Rng, name: &str, n: usize) -> GenSeries {
+    let mut s = GenSeries::new(&[("__name__", name), ("k", "1")]);
+    for (i, bits) in math_values(rng, n).into_iter().enumerate() {
+        s.floats.push((i as i64 * 1000, bits));
+    }
+    s
+}
+
+#[test]
+fn fuzz_promql_math_functions_bit_exact() {
+    oracle_bin_ready();
+    oracle_answers_prom_query_exact();
+    let mut tally = Tally::default();
+    let mut expected_cases = 0usize;
+    for round in 0..3u64 {
+        let mut rng = Rng::new(0x3A7C_u64 ^ round.wrapping_mul(0x1234_5678_9ABC));
+        let n = 400usize;
+        let series = vec![math_series(&mut rng, "m", n), math_series(&mut rng, "n", n)];
+        let end = (n as i64 - 1) * 1000;
+        let mut queries = Vec::new();
+        let unary = [
+            "abs", "ceil", "floor", "exp", "sqrt", "ln", "log2", "log10", "sin", "cos", "tan",
+            "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "deg",
+            "rad", "sgn", "round",
+        ];
+        for f in unary {
+            queries.push(format!("{f}(m)"));
+        }
+        for op in ["^", "atan2", "%", "+", "-", "*", "/"] {
+            queries.push(format!("m {op} ignoring(__name__) n"));
+        }
+        queries.push("round(m, 0.1)".into());
+        queries.push("round(m, 7)".into());
+        queries.push("clamp(m, -5, 5)".into());
+        queries.push("m ^ 0.5".into());
+        queries.push("m ^ 2".into());
+        queries.push("2 ^ m".into());
+        queries.push("m ^ -1.5".into());
+        expected_cases += queries.len();
+        for q in queries {
+            let q = Q { expr: q, start_ms: 0, end_ms: end, step_ms: 1000, instant: false, delayed: false };
+            run_differential(&format!("math[r{round}]"), &series, &[q], &mut tally);
+        }
+    }
+    TOTAL_PROMQL_CASES.fetch_add(tally.cases, Ordering::SeqCst);
+    eprintln!("math: cases={} failures={}", tally.cases, tally.failures.len());
+    assert!(expected_cases > 0);
+    assert_eq!(expected_cases, tally.cases, "math: every query must be compared against Go");
+    if !tally.failures.is_empty() {
+        let shown: Vec<_> = tally.failures.iter().take(40).cloned().collect();
+        panic!("{} divergence(s) in math:\n{}", tally.failures.len(), shown.join("\n"));
+    }
+}
+// ===========================================================================
+// Query-frontend differential fuzz: unsharded direct vs sharded + split + cached
+// ===========================================================================
+
+use mimir_cache::InstrumentedMockCache;
+use mimir_frontend::querymiddleware::codec::Codec;
+use mimir_frontend::querymiddleware::limits::MockLimits;
+use mimir_frontend::querymiddleware::roundtrip::{Config as FeConfig, MiddlewareError, RoundTripper};
+use mimir_frontend::querymiddleware::tripperware::TripperwareBuilder;
+use mimir_proto::compat::LabelAdapter;
+use mimir_proto::cortexpb::{self, FloatHistogramPair, FloatSample};
+use mimir_proto::queryrangepb::{PrometheusData, PrometheusResponse, SampleStream};
+
+static TOTAL_FRONTEND_CASES: AtomicUsize = AtomicUsize::new(0);
+const SHARD_LABEL: &str = "__query_shard__";
+
+struct ShardedStore {
+    series: Arc<Vec<GenSeries>>,
+}
+
+struct ShardedQuerier {
+    series: Arc<Vec<GenSeries>>,
+}
+
+impl mimir_promql::engine::Queryable for ShardedStore {
+    fn querier(&self, _mint: i64, _maxt: i64) -> Result<Box<dyn mimir_promql::engine::Querier>, String> {
+        Ok(Box::new(ShardedQuerier { series: self.series.clone() }))
+    }
+}
+
+impl mimir_promql::engine::Querier for ShardedQuerier {
+    fn select(
+        &self,
+        _sort: bool,
+        matchers: &[mimir_tsdb::matcher::LabelMatcher],
+    ) -> Box<dyn mimir_promql::engine::storage::SeriesSet> {
+        use mimir_promql::engine::{StorageSample, StorageSeries, StorageSeriesTrait};
+        let mut shard: Option<(u64, u64)> = None;
+        let mut rest = Vec::new();
+        for m in matchers {
+            if m.name == SHARD_LABEL {
+                let (idx, count) = mimir_frontend::querymiddleware::querysharding::parse_shard_id_label_value(&m.value)
+                    .expect("valid shard selector");
+                shard = Some((idx, count));
+            } else {
+                rest.push(m);
+            }
+        }
+        let mut out: Vec<Box<dyn StorageSeriesTrait>> = Vec::new();
+        for s in self.series.iter() {
+            let labels = s.rust_labels();
+            if !rest.iter().all(|m| m.matches(labels.get(&m.name))) {
+                continue;
+            }
+            if let Some((idx, count)) = shard {
+                if labels.hash() % count != idx {
+                    continue;
+                }
+            }
+            let mut samples: Vec<StorageSample> = Vec::new();
+            for &(t, bits) in &s.floats {
+                samples.push(StorageSample { t, st: 0, f: f64::from_bits(bits), h: None, fh: None });
+            }
+            for h in &s.hists {
+                samples.push(StorageSample { t: h.t, st: 0, f: 0.0, h: None, fh: Some(h.to_float_histogram()) });
+            }
+            samples.sort_by_key(|x| x.t);
+            out.push(Box::new(StorageSeries::new(labels, samples)));
+        }
+        out.sort_by(|a, b| a.labels().cmp(b.labels()));
+        Box::new(mimir_promql::engine::storage::VecSeriesSet::new(out))
+    }
+}
+
+fn fe_proto_hist(h: &FloatHistogram) -> cortexpb::FloatHistogram {
+    let span = |s: &HistogramSpan| cortexpb::BucketSpan { offset: s.offset, length: s.length };
+    cortexpb::FloatHistogram {
+        counter_reset_hint: h.counter_reset_hint as u32,
+        schema: h.schema,
+        zero_threshold: h.zero_threshold,
+        zero_count: h.zero_count,
+        count: h.count,
+        sum: h.sum,
+        positive_spans: h.positive_spans.iter().map(span).collect(),
+        negative_spans: h.negative_spans.iter().map(span).collect(),
+        positive_buckets: h.positive_buckets.clone(),
+        negative_buckets: h.negative_buckets.clone(),
+        custom_values: h.custom_values.clone(),
+    }
+}
+
+fn fe_labels(l: &Labels) -> Vec<LabelAdapter> {
+    l.to_vec().into_iter().map(|l| LabelAdapter::new(l.name, l.value)).collect()
+}
+
+fn fe_params(req: &http::Request<Vec<u8>>) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    if let Some(q) = req.uri().query() {
+        for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+            out.insert(k.into_owned(), v.into_owned());
+        }
+    }
+    for (k, v) in url::form_urlencoded::parse(req.body()) {
+        out.insert(k.into_owned(), v.into_owned());
+    }
+    out
+}
+
+fn fe_ms(v: &str) -> i64 {
+    (v.parse::<f64>().expect("numeric timestamp") * 1000.0).round() as i64
+}
+
+fn fe_json_error(status: u16, kind: &str, msg: &str) -> http::Response<Vec<u8>> {
+    http::Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(serde_json::to_vec(&json!({"status": "error", "errorType": kind, "error": msg})).unwrap())
+        .unwrap()
+}
+
+/// Downstream "querier": evaluates the (possibly shard-selected) query with the classic engine.
+fn fe_downstream(series: Arc<Vec<GenSeries>>, calls: Arc<AtomicUsize>) -> Arc<dyn RoundTripper> {
+    Arc::new(move |req: &http::Request<Vec<u8>>| -> Result<http::Response<Vec<u8>>, MiddlewareError> {
+        use mimir_promql::engine::{Engine, EngineOpts, Value};
+        calls.fetch_add(1, Ordering::SeqCst);
+        let p = fe_params(req);
+        let query = p.get("query").cloned().unwrap_or_default();
+        let engine = Engine::new(EngineOpts {
+            max_samples: 10_000_000,
+            timeout: Duration::from_secs(100),
+            lookback_delta: Duration::from_secs(300),
+            enable_at_modifier: true,
+            enable_negative_offset: true,
+            enable_experimental_functions: true,
+            enable_binop_fill_modifiers: true,
+            enable_unquoted_utf8_names: true,
+            no_step_subquery_interval_fn: Arc::new(|_| 60_000),
+            ..EngineOpts::default()
+        });
+        let store = Arc::new(ShardedStore { series: series.clone() });
+        let is_range = req.uri().path().ends_with("query_range");
+        let built = if is_range {
+            engine.new_range_query(
+                store,
+                None,
+                &query,
+                fe_ms(&p["start"]),
+                fe_ms(&p["end"]),
+                (p["step"].parse::<f64>().unwrap() * 1000.0) as i64,
+            )
+        } else {
+            engine.new_instant_query(store, None, &query, fe_ms(&p["time"]))
+        };
+        let q = match built {
+            Ok(q) => q,
+            Err(e) => return Ok(fe_json_error(400, "bad_data", &e.to_string())),
+        };
+        let mut result = q.exec();
+        q.close();
+        if let Some(e) = result.error {
+            return Ok(fe_json_error(422, "execution", &e.to_string()));
+        }
+        let value = result.value.take().expect("value");
+        let (result_type, streams) = match value {
+            Value::Vector(v) => (
+                "vector",
+                v.into_iter()
+                    .map(|s| {
+                        let mut st = SampleStream { labels: fe_labels(&s.metric), ..Default::default() };
+                        match s.h {
+                            Some(h) => st.histograms.push(FloatHistogramPair { timestamp_ms: s.t, histogram: Some(fe_proto_hist(&h)) }),
+                            None => st.samples.push(FloatSample { timestamp_ms: s.t, value: s.f }),
+                        }
+                        st
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            Value::Matrix(m) => (
+                "matrix",
+                m.into_iter()
+                    .map(|s| SampleStream {
+                        labels: fe_labels(&s.metric),
+                        samples: s.floats.iter().map(|p| FloatSample { timestamp_ms: p.t, value: p.f }).collect(),
+                        histograms: s
+                            .histograms
+                            .iter()
+                            .map(|p| FloatHistogramPair { timestamp_ms: p.t, histogram: Some(fe_proto_hist(&p.h)) })
+                            .collect(),
+                    })
+                    .collect(),
+            ),
+            Value::Scalar(s) => (
+                "scalar",
+                vec![SampleStream { samples: vec![FloatSample { timestamp_ms: s.t, value: s.v }], ..Default::default() }],
+            ),
+            Value::String(_) => return Ok(fe_json_error(400, "bad_data", "string results are not supported by the harness")),
+        };
+        let (warnings, infos) = result.warnings.as_strings(&query, 0, 0);
+        let body = mimir_frontend::querymiddleware::codec_protobuf::encode_query_response(&PrometheusResponse {
+            status: "success".into(),
+            data: Some(PrometheusData { result_type: result_type.into(), result: streams }),
+            warnings,
+            infos,
+            ..Default::default()
+        })
+        .map_err(MiddlewareError::internal)?;
+        Ok(http::Response::builder()
+            .header("content-type", mimir_frontend::querymiddleware::codec_protobuf::PROTOBUF_CONTENT_TYPE)
+            .body(body)
+            .unwrap())
+    })
+}
+
+#[derive(Clone)]
+struct FeCase {
+    expr: String,
+    range: Option<(i64, i64, i64)>,
+    instant_t: i64,
+    no_store: bool,
+    exact: bool,
+}
+
+fn fe_request(case: &FeCase, range_override: Option<(i64, i64, i64)>) -> http::Request<Vec<u8>> {
+    let sec = |ms: i64| format!("{}", ms as f64 / 1000.0);
+    let mut b = http::Request::builder().header("X-Scope-OrgID", "tenant-a").header("Accept", "application/json");
+    if case.no_store {
+        b = b.header("Cache-Control", "no-store");
+    }
+    let q = url::form_urlencoded::byte_serialize(case.expr.as_bytes()).collect::<String>();
+    let uri = match range_override.or(case.range) {
+        Some((s, e, st)) => format!("/prometheus/api/v1/query_range?query={q}&start={}&end={}&step={}", sec(s), sec(e), sec(st)),
+        None => format!("/prometheus/api/v1/query?query={q}&time={}", sec(case.instant_t)),
+    };
+    b.uri(uri).body(Vec::new()).unwrap()
+}
+
+fn fe_limits(sharded: bool) -> Arc<MockLimits> {
+    Arc::new(MockLimits {
+        total_shards: if sharded { 4 } else { 0 },
+        max_query_parallelism: 8,
+        results_cache_ttl: Duration::from_secs(3600),
+        results_cache_out_of_order_window_ttl: Duration::from_secs(3600),
+        ..Default::default()
+    })
+}
+
+fn fe_tripperware(
+    sharded: bool,
+    series: Arc<Vec<GenSeries>>,
+    calls: Arc<AtomicUsize>,
+    cache: Option<Arc<InstrumentedMockCache>>,
+) -> (Arc<dyn RoundTripper>, Arc<parking_lot::Mutex<mimir_frontend::querymiddleware::querysharding::QueryShardingCounters>>) {
+    let config = FeConfig {
+        split_queries_by_interval: if sharded { Duration::from_secs(150) } else { Duration::ZERO },
+        cache_results: sharded && cache.is_some(),
+        sharded_queries: sharded,
+        ..Default::default()
+    };
+    let mut b = TripperwareBuilder::new(
+        config,
+        fe_limits(sharded),
+        Codec::new(Duration::from_secs(300), mimir_frontend::querymiddleware::codec::FORMAT_PROTOBUF, &[]),
+    );
+    if let Some(c) = cache {
+        b = b.with_cache(Some(c));
+    }
+    let counters = b.sharding_counters.clone();
+    let rt = b.build()(fe_downstream(series, calls));
+    (rt, counters)
+}
+
+type FeOutcome = Result<(u16, Vec<u8>), String>;
+
+fn fe_do(rt: &Arc<dyn RoundTripper>, req: &http::Request<Vec<u8>>) -> FeOutcome {
+    match rt.round_trip(req) {
+        Ok(resp) => Ok((resp.status().as_u16(), resp.body().clone())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn fe_num_eq(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Ok(x), Ok(y)) = (a.parse::<f64>(), b.parse::<f64>()) else { return false };
+    if x.is_nan() && y.is_nan() {
+        return true;
+    }
+    if x.is_infinite() || y.is_infinite() {
+        return x == y;
+    }
+    (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0)
+}
+
+/// Sharded responses drop the "(line:col)" suffix of annotations because the positions refer to the
+/// rewritten query; the direct response keeps them.
+fn fe_strip_positions(mut v: Json) -> Json {
+    for key in ["warnings", "infos"] {
+        if let Some(Json::Array(items)) = v.get_mut(key) {
+            for item in items.iter_mut() {
+                if let Json::String(s) = item {
+                    if let Some(idx) = s.rfind(" (") {
+                        if s.ends_with(')') && s[idx + 2..s.len() - 1].split(':').all(|p| p.chars().all(|c| c.is_ascii_digit())) {
+                            s.truncate(idx);
+                        }
+                    }
+                }
+            }
+            // Which operand pair triggers a counter-reset collision depends on how sharding partitions the series.
+            items.retain(|i| !i.as_str().is_some_and(|s| s.contains("conflicting counter resets")));
+            items.sort_by_key(|i| i.to_string());
+            items.dedup();
+            if items.is_empty() {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.remove(key);
+                }
+            }
+        }
+    }
+    v
+}
+
+fn fe_sorted(v: &Json) -> Json {
+    match v {
+        Json::Array(items) => {
+            let mut items: Vec<Json> = items.iter().map(fe_sorted).collect();
+            if items.iter().all(|i| i.get("metric").is_some()) {
+                items.sort_by_key(|i| i["metric"].to_string());
+            }
+            Json::Array(items)
+        }
+        Json::Object(m) => Json::Object(m.iter().map(|(k, v)| (k.clone(), fe_sorted(v))).collect()),
+        other => other.clone(),
+    }
+}
+
+fn fe_json_eq(a: &Json, b: &Json, approx: bool) -> bool {
+    match (a, b) {
+        (Json::String(x), Json::String(y)) => {
+            // Sharding reorders the operands of min/max/sum, so the sign of a zero result is unspecified.
+            let norm = |s: &str| if s == "-0" { "0".to_string() } else { s.to_string() };
+            let (x, y) = (norm(x), norm(y));
+            if approx { fe_num_eq(&x, &y) } else { x == y }
+        }
+        (Json::Array(x), Json::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| fe_json_eq(p, q, approx)),
+        (Json::Object(x), Json::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| fe_json_eq(v, w, approx)))
+        }
+        _ => a == b,
+    }
+}
+
+/// Returns None when equal, otherwise a description of the divergence.
+fn fe_compare(want: &FeOutcome, got: &FeOutcome, exact: bool, ordered: bool) -> Option<String> {
+    match (want, got) {
+        (Ok((ws, wb)), Ok((gs, gb))) => {
+            if ws != gs {
+                return Some(format!("status {ws} != {gs}: want={} got={}", String::from_utf8_lossy(wb), String::from_utf8_lossy(gb)));
+            }
+            if exact && wb == gb {
+                return None;
+            }
+            let (Ok(wj), Ok(gj)) = (serde_json::from_slice::<Json>(wb), serde_json::from_slice::<Json>(gb)) else {
+                return (wb != gb).then(|| "non-JSON bodies differ".to_string());
+            };
+            let (wj, gj) = (fe_strip_positions(wj), fe_strip_positions(gj));
+            let (wj, gj) = if ordered { (wj, gj) } else { (fe_sorted(&wj), fe_sorted(&gj)) };
+            if fe_json_eq(&wj, &gj, !exact) {
+                None
+            } else {
+                Some(format!("body differs:\n want={}\n got ={}", String::from_utf8_lossy(wb).chars().take(900).collect::<String>(), String::from_utf8_lossy(gb).chars().take(900).collect::<String>()))
+            }
+        }
+        (Err(w), Err(g)) => {
+            // The pair of series named in a duplicate-match error depends on operand order.
+            let head = |s: &str| s.split(" [").next().unwrap_or(s).to_string();
+            let dup = w.contains("found duplicate series for the match group");
+            let differs = if dup { head(w) != head(g) } else { w != g };
+            differs.then(|| format!("error text differs:\n want={w}\n got ={g}"))
+        }
+        (w, g) => Some(format!("outcome kind differs: want={:?} got={:?}", w.as_ref().map(|x| x.0).map_err(|e| e.clone()), g.as_ref().map(|x| x.0).map_err(|e| e.clone()))),
+    }
+}
+
+const FE_TEMPLATES: &[(&str, bool)] = &[
+    ("sum(g)", true),
+    ("sum by (job) (g)", true),
+    ("sum without (inst) (g)", true),
+    ("count(g)", true),
+    ("count by (job) (c)", true),
+    ("min(g)", true),
+    ("max by (job) (g)", true),
+    ("group by (job) (g)", true),
+    ("avg(g)", false),
+    ("avg by (job) (g)", false),
+    ("sum(g) / count(g)", false),
+    ("sum(rate(c[2m]))", false),
+    ("sum by (job) (rate(c[2m]))", false),
+    ("sum by (job) (increase(c[3m]))", false),
+    ("max(rate(c[1m]))", false),
+    ("topk(2, rate(c[2m]))", false),
+    ("bottomk(3, rate(c[3m]))", false),
+    ("topk by (job) (1, avg_over_time(g[2m]))", false),
+    ("quantile(0.5, g)", true),
+    ("quantile by (job) (0.9, g)", true),
+    ("stddev(g)", false),
+    ("stdvar by (job) (g)", false),
+    ("count_values(\"v\", g)", true),
+    ("histogram_quantile(0.9, sum by (le) (rate(hb_bucket[2m])))", false),
+    ("histogram_quantile(0.5, sum by (le, job) (rate(hb_bucket[2m])))", false),
+    ("sum(rate(h[2m]))", false),
+    ("histogram_quantile(0.9, sum(rate(h[2m])))", false),
+    ("histogram_sum(sum(rate(h{job=~\"a|b\"}[2m])))", false),
+    ("sum(g offset 1m)", true),
+    ("sum(g @ 300)", true),
+    ("sum(g @ start())", true),
+    ("sum(g offset -30s) + sum(c)", true),
+    ("sum(g) > 10", true),
+    ("sum by (job) (g) > bool 10", true),
+    ("sum by (job) (g) and sum by (job) (c)", true),
+    ("sum by (job) (g) or sum by (job) (c)", true),
+    ("sum by (job) (g) unless on(job) sum by (job) (e)", true),
+    ("sum(max_over_time(g[2m]))", true),
+    ("max_over_time(sum(g)[3m:30s])", true),
+    ("sum_over_time(sum(g)[2m:])", true),
+    ("sum(last_over_time(c[90s]))", true),
+    ("vector(1) + sum(g)", true),
+    ("time() - sum(timestamp(g))", true),
+    ("scalar(sum(g)) * 2", true),
+    ("label_replace(sum by (job) (g), \"x\", \"$1\", \"job\", \"(.*)\")", true),
+    ("clamp_min(sum(g), 3)", true),
+    ("abs(sum(g) - 100)", true),
+    ("sort(sum by (job) (g))", true),
+    ("sort_desc(sum by (job, inst) (c))", true),
+    ("sum(g{job=~\"a|b\"})", true),
+    ("count(g{inst!=\"i1\"}) by (job)", true),
+    ("sum(e)", true),
+    ("max(e)", true),
+    ("min by (kind) (e)", true),
+    ("count(sparse)", true),
+    ("sum(sparse offset 2m)", true),
+    ("sum(empty)", true),
+    ("sum(utf8_指标)", true),
+    ("absent(nonexistent)", true),
+    ("absent(sum(g))", true),
+    ("vector(5)", true),
+    ("time()", true),
+    ("2 + 3", true),
+    ("sum(rate(g[1m])) by (job)", false),
+    ("sum(changes(g[2m]))", true),
+    ("sum(resets(c[3m]))", true),
+    ("sum(deriv(g[3m]))", false),
+    ("avg_over_time(sum(g)[2m:30s])", false),
+    ("sum(g) by (job) / ignoring(job) group_left sum(g)", false),
+];
+
+fn fe_gen_cases(rng: &mut Rng, random_count: usize) -> Vec<FeCase> {
+    let mut cases = Vec::new();
+    let range_for = |rng: &mut Rng| -> (i64, i64, i64) {
+        let step = *rng.pick(&[30_000i64, 60_000]);
+        let start = step * rng.range(0, 4);
+        let end = start + step * rng.range(3, 9);
+        (start, end, step)
+    };
+    for (expr, exact) in FE_TEMPLATES {
+        for instant in [false, true] {
+            let r = range_for(rng);
+            cases.push(FeCase {
+                expr: (*expr).to_string(),
+                range: (!instant).then_some(r),
+                instant_t: *rng.pick(&[0i64, 120_000, 300_000, 450_000, 600_000, 720_000]),
+                no_store: rng.chance(15),
+                exact: *exact,
+            });
+        }
+    }
+    let mut qrng = rng.clone();
+    for _ in 0..random_count {
+        let (expr, matrix_only) = QueryGen { rng: &mut qrng }.top_level();
+        // topk/bottomk/limit* break ties by evaluation order, which sharding legitimately changes.
+        if matrix_only
+            || expr.starts_with('"')
+            || ["topk", "bottomk", "limitk", "limit_ratio"].iter().any(|f| expr.contains(f))
+        {
+            continue;
+        }
+        let r = range_for(rng);
+        cases.push(FeCase {
+            expr,
+            range: rng.chance(60).then_some(r),
+            instant_t: *rng.pick(&[0i64, 120_000, 300_000, 450_000, 600_000]),
+            no_store: rng.chance(15),
+            exact: false,
+        });
+    }
+    cases
+}
+
+fn fe_run(name: &str, seed: u64, random_count: usize) {
+    let mut rng = Rng::new(seed);
+    // The ±Inf / 1e308 edge series make sums depend on operand order, which sharding changes by design.
+    let series = Arc::new(
+        gen_dataset(&mut rng)
+            .into_iter()
+            .filter(|s| !s.labels.iter().any(|(k, v)| k == "__name__" && v == "e"))
+            .collect::<Vec<_>>(),
+    );
+    let cases = fe_gen_cases(&mut rng, random_count);
+    let baseline_calls = Arc::new(AtomicUsize::new(0));
+    let sharded_calls = Arc::new(AtomicUsize::new(0));
+    let cache = Arc::new(InstrumentedMockCache::new());
+    let (direct, _) = fe_tripperware(false, series.clone(), baseline_calls.clone(), None);
+    let (full, counters) = fe_tripperware(true, series.clone(), sharded_calls.clone(), Some(cache.clone()));
+    let mut failures = Vec::new();
+    let mut executed = 0usize;
+    for case in &cases {
+        let ordered = case.expr.trim_start().starts_with("sort");
+        let mut requests = vec![fe_request(case, None)];
+        if let Some((s, e, st)) = case.range {
+            // Same query again (full cache hit), then a shifted, partially overlapping window.
+            requests.push(fe_request(case, None));
+            requests.push(fe_request(case, Some((s + 2 * st, e + 3 * st, st))));
+        }
+        for req in &requests {
+            let want = fe_do(&direct, req);
+            let got = fe_do(&full, req);
+            executed += 1;
+            if let Some(diff) = fe_compare(&want, &got, case.exact, ordered) {
+                failures.push(format!("{name} {:?} {} no_store={}\n{diff}", case.expr, req.uri(), case.no_store));
+            }
+        }
+    }
+    TOTAL_FRONTEND_CASES.fetch_add(executed, Ordering::SeqCst);
+    let c = counters.lock();
+    eprintln!(
+        "{name}: executed={executed} sharding attempts={} successes={} sharded_queries={} downstream: direct={} sharded={} cache fetch={} store={} failures={}",
+        c.sharding_attempts, c.sharding_successes, c.sharded_queries,
+        baseline_calls.load(Ordering::SeqCst), sharded_calls.load(Ordering::SeqCst),
+        cache.count_fetch_calls(), cache.count_store_calls(), failures.len()
+    );
+    assert!(c.sharding_successes > 20, "the harness must actually shard queries, got {}", c.sharding_successes);
+    assert!(cache.count_store_calls() > 5, "the harness must actually populate the results cache");
+    if !failures.is_empty() {
+        let shown: Vec<_> = failures.iter().take(30).cloned().collect();
+        panic!("{} frontend divergence(s):\n{}", failures.len(), shown.join("\n"));
+    }
+}
+
+#[test]
+fn fuzz_frontend_sharded_split_cached_equals_unsharded_seed_a() {
+    fe_run("fe_a", 0xFE01, 60);
+}
+
+#[test]
+fn fuzz_frontend_sharded_split_cached_equals_unsharded_seed_b() {
+    fe_run("fe_b", 0xFE02, 60);
+}
+#[test]
+fn fuzz_frontend_exploratory_sweep() {
+    let n: u64 = std::env::var("W5_FE_SWEEP").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let mut failures = Vec::new();
+    for i in 0..n {
+        let seed = 5000 + i;
+        if let Err(e) = std::panic::catch_unwind(|| fe_run(&format!("fesweep{seed}"), seed, 150)) {
+            failures.push(e.downcast_ref::<String>().cloned().unwrap_or_default());
+        }
+    }
+    if !failures.is_empty() {
+        panic!("{}", failures.join("\n"));
+    }
+}

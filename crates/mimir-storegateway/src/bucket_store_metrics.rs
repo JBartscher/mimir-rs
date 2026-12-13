@@ -1,0 +1,386 @@
+//! Ported from github.com/grafana/mimir/pkg/storegateway/bucket_store_metrics.go
+
+use prometheus::{Counter, CounterVec, Histogram, HistogramOpts, Opts, Registry};
+use std::sync::Arc;
+
+use mimir_ring::kv::Registerer;
+
+use crate::summary::{Summary, SummaryVec};
+
+#[derive(Clone, Copy, Debug)]
+pub enum Stage {
+    FetchPostings,
+    FetchSeries,
+    FetchChunks,
+    Merge,
+}
+
+impl Stage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FetchPostings => "fetch_postings",
+            Self::FetchSeries => "fetch_series",
+            Self::FetchChunks => "fetch_chunks",
+            Self::Merge => "merge",
+        }
+    }
+}
+
+/// Go: BucketStoreMetrics.
+pub struct BucketStoreMetrics {
+    pub block_loads: Counter,
+    pub block_load_failures: Counter,
+    pub block_drops: Counter,
+    pub block_drop_failures: Counter,
+    pub block_discovery_latency: Histogram,
+    pub series_data_touched: SummaryVec,
+    pub series_data_fetched: SummaryVec,
+    pub series_data_size_touched: SummaryVec,
+    pub series_data_size_fetched: SummaryVec,
+    pub series_blocks_queried: SummaryVec,
+    pub result_series_count: Summary,
+    pub chunk_size_bytes: Histogram,
+    pub chunk_size_estimate_type: CounterVec,
+    pub queries_dropped: CounterVec,
+    pub series_refetches: Counter,
+    pub bucket_index_version_diff_seconds: Histogram,
+    pub streaming_series_request_duration_by_stage: prometheus::HistogramVec,
+    pub streaming_series_batch_preloading_load_duration: Histogram,
+    pub streaming_series_batch_preloading_wait_duration: Histogram,
+    pub cached_postings_compressions: CounterVec,
+    pub cached_postings_compression_errors: CounterVec,
+    pub cached_postings_compression_time_seconds: CounterVec,
+    pub cached_postings_original_size_bytes: Counter,
+    pub cached_postings_compressed_size_bytes: Counter,
+    pub series_hash_cache_requests: Counter,
+    pub series_hash_cache_hits: Counter,
+    pub series_fetch_duration: Histogram,
+    pub postings_fetch_duration: Histogram,
+    pub index_header_reader_metrics: Arc<mimir_storage::indexheader::ReaderPoolMetrics>,
+}
+
+fn register<T: prometheus::core::Collector + Clone + 'static>(
+    metric: &T,
+    registry: Option<&Registerer>,
+) {
+    if let Some(reg) = registry {
+        let _ = reg.register(Box::new(metric.clone()));
+    }
+}
+
+fn counter(name: &str, help: &str, registry: Option<&Registerer>) -> Counter {
+    let c = Counter::with_opts(Opts::new(name, help)).unwrap_or_else(|_| {
+        Counter::new(name, help).unwrap_or_else(|_| panic!("invalid metric {name}"))
+    });
+    register(&c, registry);
+    c
+}
+
+fn histogram(
+    name: &str,
+    help: &str,
+    buckets: Vec<f64>,
+    registry: Option<&Registerer>,
+) -> Histogram {
+    let opts = HistogramOpts::new(name, help).buckets(buckets);
+    let h = Histogram::with_opts(opts).unwrap_or_else(|_| {
+        crate::must(
+            Histogram::with_opts(HistogramOpts::new(name, help)),
+            "histogram",
+        )
+    });
+    register(&h, registry);
+    h
+}
+
+fn counter_vec(
+    name: &str,
+    help: &str,
+    labels: &[&str],
+    registry: Option<&Registerer>,
+) -> CounterVec {
+    let c = CounterVec::new(Opts::new(name, help), labels)
+        .unwrap_or_else(|_| panic!("invalid metric {name}"));
+    register(&c, registry);
+    c
+}
+
+fn summary(name: &str, help: &str, registry: Option<&Registerer>) -> Summary {
+    let s = Summary::with_opts(Opts::new(name, help))
+        .unwrap_or_else(|_| panic!("invalid metric {name}"));
+    register(&s, registry);
+    s
+}
+
+fn summary_vec(
+    name: &str,
+    help: &str,
+    labels: &[&str],
+    registry: Option<&Registerer>,
+) -> SummaryVec {
+    let s = SummaryVec::new(Opts::new(name, help), labels)
+        .unwrap_or_else(|_| panic!("invalid metric {name}"));
+    register(&s, registry);
+    s
+}
+
+impl BucketStoreMetrics {
+    /// Go: NewBucketStoreMetrics. `reg` is Mimir's registerer: index-header
+    /// readers get the `cortex_bucket_store_` prefix and everything else its
+    /// own `cortex_bucket_store_` name.
+    pub fn new(registry: Option<&Registry>) -> Self {
+        Self::new_with_index_header_prefix(registry, "cortex_bucket_store_")
+    }
+
+    fn new_with_index_header_prefix(registry: Option<&Registry>, index_header_prefix: &str) -> Self {
+        let registry = registry.map(|r| {
+            Registerer::new(r).wrap_with([("component", "store-gateway")])
+        });
+        let registry = registry.as_ref();
+        let duration = vec![
+            0.001, 0.01, 0.1, 0.3, 0.6, 1.0, 3.0, 6.0, 9.0, 20.0, 30.0, 60.0, 90.0, 120.0,
+        ];
+        let touch_labels = &["data_type", "stage"];
+        let queried_labels = &["source", "level", "out_of_order"];
+        let m = Self {
+            block_loads: counter("cortex_bucket_store_block_loads_total", "Total number of remote block loading attempts.", registry),
+            block_load_failures: counter("cortex_bucket_store_block_load_failures_total", "Total number of failed remote block loading attempts.", registry),
+            block_drops: counter("cortex_bucket_store_block_drops_total", "Total number of local blocks that were dropped.", registry),
+            block_drop_failures: counter("cortex_bucket_store_block_drop_failures_total", "Total number of local blocks that failed to be dropped.", registry),
+            block_discovery_latency: histogram("cortex_bucket_store_block_discovery_latency_seconds", "Time elapsed from when a block was created, based on its ULID timestamp, to when it was discovered.", duration.clone(), registry),
+            bucket_index_version_diff_seconds: histogram("cortex_bucket_store_bucket_index_version_diff_seconds", "Difference in seconds between the store-gateway's and the querier's bucket index version (updated_at). Negative values mean the store-gateway has an older version.", duration.clone(), registry),
+            series_data_touched: summary_vec("cortex_bucket_store_series_data_touched", "How many items of a data type in a block were touched for a single Series/LabelValues/LabelNames request.", touch_labels, registry),
+            series_data_fetched: summary_vec("cortex_bucket_store_series_data_fetched", "How many items of a data type in a block were fetched for a single Series/LabelValues/LabelNames request. This includes chunks from the cache and the object storage.", touch_labels, registry),
+            series_data_size_touched: summary_vec("cortex_bucket_store_series_data_size_touched_bytes", "Size of all items of a data type in a block were touched for a single Series/LabelValues/LabelNames request.", touch_labels, registry),
+            series_data_size_fetched: summary_vec("cortex_bucket_store_series_data_size_fetched_bytes", "Size of all items of a data type in a block were fetched for a single Series/LabelValues/LabelNames request. This includes chunks from the cache and the object storage.", touch_labels, registry),
+            series_blocks_queried: summary_vec("cortex_bucket_store_series_blocks_queried", "Number of blocks in a bucket store that were touched to satisfy a query. level|source=unknown/old_block means that the block was created before we started collecting these statistics in 2.12.0.", queried_labels, registry),
+            series_refetches: counter("cortex_bucket_store_series_refetches_total", "Total number of cases where the built-in max series size was not enough to fetch series from index, resulting in refetch.", registry),
+            result_series_count: summary("cortex_bucket_store_series_result_series", "Number of series observed in the final result of a query after merging identical series from different blocks.", registry),
+            queries_dropped: counter_vec("cortex_bucket_store_queries_dropped_total", "Number of queries that were dropped due to the max chunks per query limit.", &["reason"], registry),
+            cached_postings_compressions: counter_vec("cortex_bucket_store_cached_postings_compressions_total", "Number of postings compressions (op=encode) and decompressions (op=decode) when interacting with the index cache.", &["op"], registry),
+            cached_postings_compression_errors: counter_vec("cortex_bucket_store_cached_postings_compression_errors_total", "Number of postings compression and decompression errors.", &["op"], registry),
+            cached_postings_compression_time_seconds: counter_vec("cortex_bucket_store_cached_postings_compression_time_seconds_total", "Time spent compressing and decompressing postings when storing to / reading from postings cache.", &["op"], registry),
+            cached_postings_original_size_bytes: counter("cortex_bucket_store_cached_postings_original_size_bytes_total", "Original size of postings stored into cache.", registry),
+            cached_postings_compressed_size_bytes: counter("cortex_bucket_store_cached_postings_compressed_size_bytes_total", "Compressed size of postings stored into cache.", registry),
+            series_fetch_duration: histogram("cortex_bucket_store_cached_series_fetch_duration_seconds", "Time it takes to fetch series to respond a request sent to store-gateway. It includes both the time to fetch it from cache and from storage in case of cache misses.", duration.clone(), registry),
+            postings_fetch_duration: histogram("cortex_bucket_store_cached_postings_fetch_duration_seconds", "Time it takes to fetch postings to respond a request sent to store-gateway. It includes both the time to fetch it from cache and from storage in case of cache misses.", duration.clone(), registry),
+            series_hash_cache_requests: counter("cortex_bucket_store_series_hash_cache_requests_total", "Total number of fetch attempts to the in-memory series hash cache.", registry),
+            series_hash_cache_hits: counter("cortex_bucket_store_series_hash_cache_hits_total", "Total number of fetch hits to the in-memory series hash cache.", registry),
+            chunk_size_bytes: histogram("cortex_bucket_store_sent_chunk_size_bytes", "Size in bytes of the chunks for the single series, which is adequate to the gRPC message size sent to querier.", vec![32.0, 256.0, 512.0, 1024.0, 32.0*1024.0, 256.0*1024.0, 512.0*1024.0, 1024.0*1024.0, 32.0*1024.0*1024.0, 256.0*1024.0*1024.0, 512.0*1024.0*1024.0], registry),
+            chunk_size_estimate_type: counter_vec("cortex_bucket_store_chunk_size_estimate_type_total", "Number of time we estimated the size of a chunk with a given type.", &["type"], registry),
+            streaming_series_request_duration_by_stage: prometheus::HistogramVec::new(HistogramOpts::new("cortex_bucket_store_series_request_stage_duration_seconds", "Time it takes to process a Series, LabelNames or LabelValues request split by stages.").buckets(duration.clone()), &["route", "stage"]).unwrap_or_else(|_| crate::must(prometheus::HistogramVec::new(HistogramOpts::new("cortex_bucket_store_series_request_stage_duration_seconds_fallback", "fallback"), &["route", "stage"]), "histogram vec")),
+            streaming_series_batch_preloading_load_duration: histogram("cortex_bucket_store_series_batch_preloading_load_duration_seconds", "Time spent by store-gateway to load batches for a single request. This metric is tracked only if the request is split into 2+ batches.", duration.clone(), registry),
+            streaming_series_batch_preloading_wait_duration: histogram("cortex_bucket_store_series_batch_preloading_wait_duration_seconds", "Time spent by store-gateway waiting until the next batch is loaded, once the store-gateway is ready to send it. This metric is tracked only if the request is split into 2+ batches.", duration.clone(), registry),
+            index_header_reader_metrics: Arc::new(
+                mimir_storage::indexheader::ReaderPoolMetrics::new_with_prefix(
+                    registry.map(|r| r.registry()),
+                    index_header_prefix,
+                ),
+            ),
+        };
+        m.cached_postings_compressions
+            .with_label_values(&["encode"]);
+        m.cached_postings_compressions
+            .with_label_values(&["decode"]);
+        m.cached_postings_compression_errors
+            .with_label_values(&["encode"]);
+        m.cached_postings_compression_errors
+            .with_label_values(&["decode"]);
+        m.cached_postings_compression_time_seconds
+            .with_label_values(&["encode"]);
+        m.cached_postings_compression_time_seconds
+            .with_label_values(&["decode"]);
+        m.queries_dropped.with_label_values(&["chunks"]);
+        m.queries_dropped.with_label_values(&["series"]);
+        if let Some(reg) = registry {
+            let _ = reg.register(Box::new(
+                m.streaming_series_request_duration_by_stage.clone(),
+            ));
+        }
+        m
+    }
+
+    pub fn observe_postings(&self, s: &crate::stats::QueryStats) {
+        self.cached_postings_compressions
+            .with_label_values(&["encode"])
+            .inc_by(s.cached_postings_compressions as f64);
+        self.cached_postings_compression_errors
+            .with_label_values(&["encode"])
+            .inc_by(s.cached_postings_compression_errors as f64);
+        self.cached_postings_compression_time_seconds
+            .with_label_values(&["encode"])
+            .inc_by(s.cached_postings_compression_time_sum.as_secs_f64());
+        self.cached_postings_compressions
+            .with_label_values(&["decode"])
+            .inc_by(s.cached_postings_decompressions as f64);
+        self.cached_postings_compression_errors
+            .with_label_values(&["decode"])
+            .inc_by(s.cached_postings_decompression_errors as f64);
+        self.cached_postings_compression_time_seconds
+            .with_label_values(&["decode"])
+            .inc_by(s.cached_postings_decompression_time_sum.as_secs_f64());
+        self.cached_postings_original_size_bytes
+            .inc_by(s.cached_postings_original_size_sum as f64);
+        self.cached_postings_compressed_size_bytes
+            .inc_by(s.cached_postings_compressed_size_sum as f64);
+    }
+
+    pub fn observe_series(&self, s: &crate::stats::QueryStats) {
+        self.series_refetches.inc_by(s.series_refetches as f64);
+        self.series_hash_cache_requests
+            .inc_by(s.series_hash_cache_requests as f64);
+        self.series_hash_cache_hits
+            .inc_by(s.series_hash_cache_hits as f64);
+        self.result_series_count
+            .observe(s.merged_series_count as f64);
+    }
+
+    pub fn record_postings(&self, s: &crate::stats::QueryStats) {
+        for (data_type, stage, touched, fetched) in [
+            ("postings", "", s.postings_touched, s.postings_fetched),
+            (
+                "series",
+                "processed",
+                s.series_processed,
+                s.series_fetched,
+            ),
+            (
+                "series",
+                "returned",
+                s.series_processed.saturating_sub(s.series_omitted),
+                s.series_fetched,
+            ),
+            (
+                "chunks",
+                "processed",
+                s.chunks_touched,
+                s.chunks_fetched,
+            ),
+            (
+                "chunks",
+                "returned",
+                s.chunks_touched,
+                s.chunks_fetched,
+            ),
+        ] {
+            self.series_data_touched
+                .with_label_values(&[data_type, stage])
+                .observe(touched as f64);
+            self.series_data_fetched
+                .with_label_values(&[data_type, stage])
+                .observe(fetched as f64);
+        }
+        self.series_data_size_touched
+            .with_label_values(&["postings", ""])
+            .observe(s.postings_touched_size_sum as f64);
+        self.series_data_size_fetched
+            .with_label_values(&["postings", ""])
+            .observe(s.postings_fetched_size_sum as f64);
+        self.series_data_size_touched
+            .with_label_values(&["series", ""])
+            .observe(s.series_processed_size_sum as f64);
+        self.series_data_size_fetched
+            .with_label_values(&["series", ""])
+            .observe(s.series_fetched_size_sum as f64);
+        self.series_data_size_touched
+            .with_label_values(&["chunks", "processed"])
+            .observe(s.chunks_touched_size_sum as f64);
+        self.series_data_size_touched
+            .with_label_values(&["chunks", "returned"])
+            .observe(s.chunks_touched_size_sum as f64);
+        self.series_data_size_fetched
+            .with_label_values(&["chunks", "fetched"])
+            .observe(s.chunks_fetched_size_sum as f64);
+        self.series_data_size_fetched
+            .with_label_values(&["chunks", "refetched"])
+            .observe(s.chunks_refetched_size_sum as f64);
+        self.series_data_fetched
+            .with_label_values(&["chunks", "fetched"])
+            .observe(s.chunks_fetched as f64);
+        self.series_data_fetched
+            .with_label_values(&["chunks", "refetched"])
+            .observe(s.chunks_refetched as f64);
+    }
+
+    pub fn record_blocks_queried(&self, s: &crate::stats::QueryStats) {
+        for (meta, count) in &s.blocks_queried_by_block_meta {
+            self.series_blocks_queried
+                .with_label_values(&[
+                    &meta.source,
+                    &meta.level,
+                    if meta.out_of_order { "true" } else { "false" },
+                ])
+                .observe(*count as f64);
+        }
+    }
+
+    pub fn record_streaming(&self, route: &str, s: &crate::stats::QueryStats) {
+        if s.streaming_series_batch_count > 1 {
+            self.streaming_series_batch_preloading_load_duration
+                .observe(s.streaming_series_batch_load_duration.as_secs_f64());
+            self.streaming_series_batch_preloading_wait_duration
+                .observe(
+                    s.streaming_series_wait_batch_loaded_duration
+                        .as_secs_f64(),
+                );
+        }
+        let categorized = s.streaming_series_expand_postings_duration
+            + s.streaming_series_batch_load_duration
+            + s.streaming_series_index_header_load_duration
+            + s.streaming_series_concurrency_limit_wait_duration
+            + s.streaming_series_encode_response_duration
+            + s.streaming_series_send_response_duration;
+        for (stage, duration) in [
+            (
+                "expand_postings",
+                s.streaming_series_expand_postings_duration,
+            ),
+            (
+                "fetch_series_and_chunks",
+                s.streaming_series_batch_load_duration,
+            ),
+            (
+                "load_index_header",
+                s.streaming_series_index_header_load_duration,
+            ),
+            (
+                "other",
+                s.streaming_series_ambient_time
+                    .saturating_sub(categorized),
+            ),
+        ] {
+            self.streaming_series_request_duration_by_stage
+                .with_label_values(&[route, stage])
+                .observe(duration.as_secs_f64());
+        }
+    }
+
+    pub fn record_series_only(&self, route: &str, s: &crate::stats::QueryStats) {
+        self.streaming_series_request_duration_by_stage
+            .with_label_values(&[route, "encode"])
+            .observe(s.streaming_series_encode_response_duration.as_secs_f64());
+        self.streaming_series_request_duration_by_stage
+            .with_label_values(&[route, "send"])
+            .observe(s.streaming_series_send_response_duration.as_secs_f64());
+        self.streaming_series_request_duration_by_stage
+            .with_label_values(&[route, "wait_max_concurrent"])
+            .observe(
+                s.streaming_series_concurrency_limit_wait_duration
+                    .as_secs_f64(),
+            );
+        self.chunk_size_estimate_type
+            .with_label_values(&["inferred"])
+            .inc_by(s.chunks_inferred_size_count as f64);
+        self.chunk_size_estimate_type
+            .with_label_values(&["fallback"])
+            .inc_by(s.chunks_fallback_size_count as f64);
+        self.result_series_count
+            .observe(s.merged_series_count as f64);
+    }
+}
+
+impl Default for BucketStoreMetrics {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}

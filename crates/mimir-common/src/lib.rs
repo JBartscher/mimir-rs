@@ -19,41 +19,58 @@
 //! - github.com/prometheus/prometheus/model/labels
 //! - github.com/prometheus/client_golang/prometheus/histogram.go (native histograms)
 
+pub mod active_groups;
+pub mod active_user;
 pub mod activitytracker;
+pub mod allow_list;
 pub mod atomicfs;
 pub mod backoff;
+pub mod bench;
 pub mod chunkinfologger;
 pub mod compartments;
 pub mod concurrency;
 pub mod errors;
 pub mod filepool;
 pub mod firewall_dialer;
+pub mod go_time;
 pub mod gosort;
+pub mod grpc;
+pub mod grpc_compression;
 pub mod grpc_deadline;
 pub mod grpc_log;
+pub mod grpcstats;
 pub mod gziphandler;
+pub mod http_util;
 pub mod httpgrpcutil;
 pub mod instrument;
 pub mod instrumentation;
 pub mod labels_hash;
 pub mod limiter;
 pub mod logging;
+pub mod matcher_util;
 pub mod math_util;
 pub mod multierror;
 pub mod native_histogram;
 pub mod netutil;
 pub mod noauth;
 pub mod pool;
+pub mod process;
 pub mod propagation;
 pub mod queue;
+pub mod requestbuffers;
 pub mod rootqueryid;
 pub mod rw2util;
 pub mod services;
+pub mod shard;
 pub mod shutdownmarker;
+pub mod slice_ops;
 pub mod sockaddr;
+pub mod summary;
 pub mod sync_util;
 pub mod tenant;
+pub mod test_util;
 pub mod thread_pool;
+pub mod time;
 pub mod timeutil;
 pub mod tls;
 pub mod tracing;
@@ -61,6 +78,7 @@ pub mod usage;
 pub mod usagestats;
 pub mod vault;
 pub mod version_info;
+pub mod workerpool;
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 

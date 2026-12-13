@@ -340,12 +340,32 @@ impl<T> ValidatedLimitsMap<T> {
     }
 }
 
+/// Go `encoding/json` error text for truncated input and an invalid first character
+/// (`scanner.go`); other errors keep serde's text.
+pub fn go_json_error(input: &str, e: &serde_json::Error) -> String {
+    if e.is_eof() {
+        return "unexpected end of JSON input".to_string();
+    }
+    let first = input.trim_start_matches([' ', '\t', '\n', '\r']).chars().next();
+    if let (true, Some(c)) = (e.is_syntax(), first) {
+        if !matches!(c, '{' | '[' | '"' | '-' | '0'..='9' | 't' | 'f' | 'n') {
+            let quoted = match c {
+                '\'' => "'\\''".to_string(),
+                c if c.is_ascii_graphic() || c == ' ' => format!("'{c}'"),
+                c => format!("'{}'", c.escape_default()),
+            };
+            return format!("invalid character {quoted} looking for beginning of value");
+        }
+    }
+    e.to_string()
+}
+
 impl<T> ValidatedLimitsMap<T>
 where
     T: serde::de::DeserializeOwned,
 {
     pub fn set(&mut self, s: &str) -> Result<(), String> {
-        let new_map: BTreeMap<String, T> = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        let new_map: BTreeMap<String, T> = serde_json::from_str(s).map_err(|e| go_json_error(s, &e))?;
         self.update_map(new_map)
     }
 

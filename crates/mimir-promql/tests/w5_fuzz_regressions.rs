@@ -1,0 +1,172 @@
+//! Regression tests for divergences found by the Go-oracle fuzz suite
+//! (crates/mimir-conformance/tests/w5_fuzz_promql_frontend.rs). The expectations below were taken
+//! from the upstream Go engines; the tests themselves are pure Rust.
+
+use std::sync::Arc;
+
+use mimir_promql::engine::engine::{Engine, EngineOpts};
+use mimir_promql::engine::storage::{
+    Sample as StorageSample, Series as StorageSeriesTrait, StaticSeries, StorageSeries,
+};
+use mimir_promql::engine::value::Value;
+use mimir_tsdb::chunkenc::{CounterResetHint, FloatHistogram, HistogramSpan};
+use mimir_tsdb::labels::{Labels, LabelsBuilder};
+
+fn labels(name: &str, extra: &[(&str, &str)]) -> Labels {
+    let mut b = LabelsBuilder::new(Labels::empty());
+    b.set("__name__", name);
+    for (k, v) in extra {
+        b.set(k, v);
+    }
+    b.labels()
+}
+
+fn series(name: &str, extra: &[(&str, &str)], samples: &[(i64, f64)]) -> Box<dyn StorageSeriesTrait> {
+    let pts = samples
+        .iter()
+        .map(|&(t, f)| StorageSample { t, st: 0, f, h: None, fh: None })
+        .collect();
+    Box::new(StorageSeries::new(labels(name, extra), pts))
+}
+
+fn hist(count: f64, hint: CounterResetHint, buckets: Vec<f64>) -> FloatHistogram {
+    FloatHistogram {
+        counter_reset_hint: hint,
+        schema: 0,
+        zero_threshold: 0.001,
+        count,
+        sum: count,
+        positive_spans: vec![HistogramSpan { offset: 0, length: buckets.len() as u32 }],
+        positive_buckets: buckets,
+        ..FloatHistogram::default()
+    }
+}
+
+fn hist_series(name: &str, extra: &[(&str, &str)], h: FloatHistogram, t: i64) -> Box<dyn StorageSeriesTrait> {
+    let pts = vec![StorageSample { t, st: 0, f: 0.0, h: None, fh: Some(h) }];
+    Box::new(StorageSeries::new(labels(name, extra), pts))
+}
+
+fn engine() -> Engine {
+    Engine::new(EngineOpts {
+        enable_experimental_functions: true,
+        no_step_subquery_interval_fn: Arc::new(|_| 60_000),
+        ..EngineOpts::default()
+    })
+}
+
+fn instant(series: Vec<Box<dyn StorageSeriesTrait>>, expr: &str, t: i64) -> mimir_promql::engine::value::QueryResult {
+    let q = Arc::new(StaticSeries::new(series));
+    let result = engine().new_instant_query(q, None, expr, t).unwrap().exec();
+    assert!(result.error.is_none(), "{expr}: {:?}", result.error);
+    result
+}
+
+fn vector(result: mimir_promql::engine::value::QueryResult) -> Vec<(String, f64)> {
+    match result.value.unwrap() {
+        Value::Vector(v) => v.into_iter().map(|s| (s.metric.to_string(), s.f)).collect(),
+        other => panic!("expected vector, got {other:?}"),
+    }
+}
+
+#[test]
+fn incompatible_binop_info_quotes_the_operator_like_go() {
+    let h = hist(4.0, CounterResetHint::UnknownCounterReset, vec![1.0, 3.0]);
+    let mut res = instant(vec![hist_series("h", &[], h, 60_000)], "h - 2", 60_000);
+    let (_, infos) = res.warnings.as_strings("h - 2", 0, 0);
+    assert_eq!(
+        infos,
+        vec![r#"PromQL info: incompatible sample types encountered for binary operator "-": histogram - float (1:1)"#]
+    );
+}
+
+#[test]
+fn limitk_zero_still_evaluates_its_input_and_keeps_the_annotations() {
+    let s = vec![series("c", &[], &[(0, 1.0), (60_000, 5.0)])];
+    let mut res = instant(s, "limitk(0, rate(c[5m]))", 60_000);
+    let (_, infos) = res.warnings.as_strings("", 0, 0);
+    assert!(infos.iter().any(|i| i.contains("might not be a counter")), "{infos:?}");
+}
+
+#[test]
+fn count_values_value_label_is_stripped_by_a_matching_without_clause() {
+    let s = vec![
+        series("m", &[("job", "a")], &[(60_000, 7.0)]),
+        series("m", &[("job", "b")], &[(60_000, 7.0)]),
+    ];
+    let v = vector(instant(s, r#"count_values without (job) ("job", m)"#, 60_000));
+    assert_eq!(v, vec![("{}".to_string(), 2.0)]);
+}
+
+#[test]
+fn absent_labels_follow_go_label_builder_semantics() {
+    let none: Vec<Box<dyn StorageSeriesTrait>> = Vec::new();
+    let v = vector(instant(none, r#"absent(nothing{foo=""})"#, 60_000));
+    assert_eq!(v, vec![("{}".to_string(), 1.0)]);
+    let none: Vec<Box<dyn StorageSeriesTrait>> = Vec::new();
+    let v = vector(instant(none, r#"absent(nothing{a!="1", a="2"})"#, 60_000));
+    assert_eq!(v, vec![(r#"{a="2"}"#.to_string(), 1.0)]);
+}
+
+#[test]
+fn clamp_min_and_max_use_go_math_min_max_semantics() {
+    let s = || vec![series("m", &[], &[(60_000, f64::NEG_INFINITY)])];
+    // math.Min(NaN, -Inf) is -Inf in Go: the infinity wins over NaN.
+    assert_eq!(vector(instant(s(), "clamp_max(m, NaN)", 60_000))[0].1, f64::NEG_INFINITY);
+    let s = vec![series("m", &[], &[(60_000, f64::INFINITY)])];
+    assert_eq!(vector(instant(s, "clamp_min(m, NaN)", 60_000))[0].1, f64::INFINITY);
+}
+
+#[test]
+fn limitk_returns_heap_order_and_topk_breaks_ties_like_go() {
+    let s = || {
+        vec![
+            series("c", &[("i", "1")], &[(60_000, 21.0)]),
+            series("c", &[("i", "2")], &[(60_000, 18.0)]),
+            series("c", &[("i", "3")], &[(60_000, 18.0)]),
+            series("c", &[("i", "4")], &[(60_000, 30.0)]),
+        ]
+    };
+    // container/heap: pushing 18 above 21 sifts it to the root.
+    let v = vector(instant(s(), "limitk(2, c)", 60_000));
+    assert_eq!(v.iter().map(|(_, f)| *f).collect::<Vec<_>>(), vec![18.0, 21.0]);
+    // topk(3): the heap root (the first 18) is the one evicted by 30, so the later tie survives.
+    let v = vector(instant(s(), "topk(3, c)", 60_000));
+    assert_eq!(v.iter().map(|(_, f)| *f).collect::<Vec<_>>(), vec![30.0, 21.0, 18.0]);
+    assert!(v[2].0.contains(r#"i="3""#), "{v:?}");
+}
+
+#[test]
+fn histogram_sum_adopts_the_gauge_hint_of_any_operand() {
+    let s = vec![
+        hist_series("h", &[("j", "a")], hist(4.0, CounterResetHint::UnknownCounterReset, vec![1.0, 3.0]), 60_000),
+        hist_series("h", &[("j", "b")], hist(6.0, CounterResetHint::GaugeType, vec![2.0, 4.0]), 60_000),
+    ];
+    let res = instant(s, "sum(h)", 60_000);
+    match res.value.unwrap() {
+        Value::Vector(v) => {
+            assert_eq!(v.len(), 1);
+            assert_eq!(v[0].h.as_ref().unwrap().counter_reset_hint, CounterResetHint::GaugeType);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn histogram_scaling_compacts_empty_buckets() {
+    let h = hist(4.0, CounterResetHint::UnknownCounterReset, vec![0.0, 4.0, 0.0]);
+    let res = instant(vec![hist_series("h", &[], h, 60_000)], "h * 2", 60_000);
+    match res.value.unwrap() {
+        Value::Vector(v) => assert_eq!(v[0].h.as_ref().unwrap().positive_buckets, vec![8.0]),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn date_functions_wrap_like_go_for_nan_and_infinite_inputs() {
+    // int64(NaN) is math.MinInt64 on amd64; Go's time arithmetic then wraps around.
+    let s = vec![series("m", &[], &[(60_000, f64::NAN)])];
+    assert_eq!(vector(instant(s, "day_of_year(m)", 60_000))[0].1, 339.0);
+    let s = vec![series("m", &[], &[(60_000, f64::NEG_INFINITY)])];
+    assert_eq!(vector(instant(s, "day_of_month(m)", 60_000))[0].1, 4.0);
+}

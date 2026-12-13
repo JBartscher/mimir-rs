@@ -20,6 +20,12 @@ members = [
     "crates/mimir-usagetracker",
     "crates/mimir-blockbuilder",
     "crates/mimir-promql",
+    "crates/mimir-storegateway",
+    "crates/mimir-compactor",
+    "crates/mimir-scheduler",
+    "crates/mimir-frontend",
+    "crates/mimirtool",
+    "crates/mimir-streamingpromql",
 ]
 
 [workspace.package]
@@ -43,7 +49,7 @@ tonic = { version = "0.12", features = ["gzip", "zstd", "tls"] }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
 futures = "0.3"
-axum = "0.7"
+axum = { version = "0.7", features = ["macros"] }
 hyper = { version = "1", features = ["full"] }
 tower = "0.5"
 serde = { version = "1", features = ["derive"] }
@@ -75,6 +81,7 @@ tikv-jemallocator = { version = "0.6", features = ["stats"] }
 criterion = "0.5"
 tempfile = "3"
 base64 = "0.22"
+blake2 = "0.10"
 hex = "0.4"
 md-5 = "0.10"
 async-trait = "0.1"

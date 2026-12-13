@@ -72,6 +72,14 @@ pub enum BucketError {
     UploadOptionNotSupported(u8),
     #[error("filesystem: upload condition not met")]
     FsConditionNotMet,
+    /// objstore filesystem `Upload`: another upload of the object holds its swap file.
+    #[error("upload already in progress for {name}, retry, creating swap file failed: {reason}")]
+    FsUploadInProgress {
+        name: String,
+        reason: String,
+        /// The swap file existed (`fs.ErrExist`, which `IsConditionNotMetErr` matches).
+        exists: bool,
+    },
     #[error("upload option is invalid: {0}")]
     UploadOptionInvalid(String),
 }
@@ -104,6 +112,7 @@ impl BucketError {
     pub fn is_condition_not_met(&self) -> bool {
         match self {
             BucketError::FsConditionNotMet => true,
+            BucketError::FsUploadInProgress { exists, .. } => *exists,
             BucketError::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists => true,
             BucketError::S3(e) => e.is_condition_not_met(),
             BucketError::Store(
@@ -359,6 +368,7 @@ pub struct BucketClient {
     metrics: Option<Arc<metrics::BucketMetrics>>,
     tenant_sse: Option<TenantSse>,
     expected_not_found: bool,
+    upload_lock: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
 impl std::fmt::Debug for BucketClient {
@@ -382,6 +392,7 @@ impl BucketClient {
             metrics: None,
             tenant_sse: None,
             expected_not_found: false,
+            upload_lock: None,
         }
     }
 
@@ -404,6 +415,14 @@ impl BucketClient {
         );
         client.fs_root = Some(abs);
         Ok(client)
+    }
+
+    /// Serializes uploads through this client and its clones, like Mimir's test
+    /// `testutil.PrepareFilesystemBucket` (`serializedUploadBucket`): the filesystem provider fails
+    /// concurrent uploads of one object, where real object storages let the last writer win.
+    pub fn with_serialized_uploads(mut self) -> Self {
+        self.upload_lock = Some(Arc::new(tokio::sync::Mutex::new(())));
+        self
     }
 
     /// Wraps an arbitrary `Arc<dyn ObjectStore>` (useful for decorators/fault injection in tests).
@@ -654,6 +673,10 @@ impl BucketClient {
     }
 
     async fn upload_source(&self, name: &str, source: s3::UploadSource) -> Result<(), BucketError> {
+        let _serialized = match &self.upload_lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
         // Validate per-tenant SSE before starting OpTimer, matching Go SSEBucketClient wrapping
         // InstrumentedBucket from the outside.
         let sse = self.tenant_sse_override()?;
@@ -681,7 +704,7 @@ impl BucketClient {
                 Backend::Filesystem(fs) => {
                     let path = self.object_path(name)?;
                     let store = fs.get_or_create().await?;
-                    filesystem::upload(store.path_to_filesystem(&path)?, source, None).await
+                    filesystem::upload(self.full_name(name), store.path_to_filesystem(&path)?, source, None).await
                 }
             }
         }
@@ -713,6 +736,10 @@ impl BucketClient {
         data: impl Into<Bytes>,
         opts: ObjectUploadOptions,
     ) -> Result<(), BucketError> {
+        let _serialized = match &self.upload_lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
         let data = data.into();
         let len = data.len() as u64;
         let sse = self.tenant_sse_override()?;
@@ -736,7 +763,7 @@ impl BucketClient {
                     filesystem::validate(&opts)?;
                     let path = self.object_path(name)?;
                     let store = fs.get_or_create().await?;
-                    filesystem::upload(store.path_to_filesystem(&path)?, s3::UploadSource::Bytes(data), opts.condition).await
+                    filesystem::upload(self.full_name(name), store.path_to_filesystem(&path)?, s3::UploadSource::Bytes(data), opts.condition).await
                 }.await;
                 if let Some(t) = timer {
                     t.finish_upload(result.is_ok(), if result.is_ok() { len } else { 0 });
@@ -978,6 +1005,75 @@ impl BucketClient {
     pub async fn get_range_from(&self, name: &str, offset: u64) -> Result<Bytes, BucketError> {
         self.read_op(metrics::OP_GET_RANGE, name, Some((offset, None)))
             .await
+    }
+
+    /// Whether this client talks to S3 (the only backend with server-side copy).
+    pub fn is_s3(&self) -> bool {
+        matches!(self.backend, Backend::S3(_))
+    }
+
+    /// Whether both clients are S3 buckets of the same endpoint and region, the only case in
+    /// which one can name the other's objects as a server-side copy source.
+    pub fn same_s3_endpoint(&self, other: &BucketClient) -> bool {
+        match (&self.backend, &other.backend) {
+            (Backend::S3(a), Backend::S3(b)) => a.same_endpoint(b),
+            _ => false,
+        }
+    }
+
+    /// objtools `ServerSideCopy`: copies `name` (a specific version when `source_version_id` is
+    /// not empty) to `dst_name` in `dst` without moving the data through this process. Both
+    /// clients must be S3; objects above 5 GiB are copied with a multipart `UploadPartCopy`.
+    pub async fn server_side_copy(
+        &self,
+        name: &str,
+        dst: &BucketClient,
+        dst_name: &str,
+        source_version_id: &str,
+    ) -> Result<(), BucketError> {
+        self.server_side_copy_with_limit(
+            name,
+            dst,
+            dst_name,
+            source_version_id,
+            s3::MAX_SINGLE_COPY_SIZE,
+        )
+        .await
+    }
+
+    /// [`Self::server_side_copy`] with a configurable single-copy size limit, for tests.
+    #[doc(hidden)]
+    pub async fn server_side_copy_with_limit(
+        &self,
+        name: &str,
+        dst: &BucketClient,
+        dst_name: &str,
+        source_version_id: &str,
+        max_single_copy_size: u64,
+    ) -> Result<(), BucketError> {
+        let (Backend::S3(source), Backend::S3(destination)) = (&self.backend, &dst.backend) else {
+            return Err(BucketError::Config(
+                "server-side copy needs an S3 source and an S3 destination bucket".to_string(),
+            ));
+        };
+        for object in [name, dst_name] {
+            if object.trim().is_empty() {
+                return Err(BucketError::InvalidPath(
+                    object.to_string(),
+                    "object name cannot be empty".to_string(),
+                ));
+            }
+        }
+        source
+            .server_side_copy_with_limit(
+                &self.full_name(name),
+                destination,
+                &dst.full_name(dst_name),
+                source_version_id,
+                max_single_copy_size,
+            )
+            .await
+            .map_err(BucketError::S3)
     }
 
     /// Returns `true` if object `name` exists in the bucket.
@@ -1511,7 +1607,9 @@ impl BucketClient {
                         continue;
                     }
                     futs.push(Box::pin(async move {
-                        self.stream_download_to_file(&name, &child_dst).await
+                        self.stream_download_to_file(&name, &child_dst)
+                            .await
+                            .map(|_| ())
                     }));
                 }
                 if futs.len() >= concurrency {
@@ -1527,7 +1625,14 @@ impl BucketClient {
         })
     }
 
-    async fn stream_download_to_file(&self, name: &str, dst: &Path) -> Result<(), BucketError> {
+    /// Downloads `name` with one streaming GET into `path` (atomically renamed into place) in
+    /// bounded chunks, so a concurrent overwrite can never be spliced into the file. Returns the
+    /// number of bytes written.
+    pub async fn download_to_file(&self, name: &str, path: &Path) -> Result<u64, BucketError> {
+        self.stream_download_to_file(name, path).await
+    }
+
+    async fn stream_download_to_file(&self, name: &str, dst: &Path) -> Result<u64, BucketError> {
         use std::sync::atomic::{AtomicU64, Ordering};
         use tokio::io::AsyncWriteExt as _;
         static DL_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1540,7 +1645,7 @@ impl BucketClient {
         let tmp_path = parent.join(format!(".{file_name}.{pid}.{seq}.tmp"));
 
         let mut total_bytes = 0u64;
-        let result: Result<(), BucketError> = async {
+        let result: Result<u64, BucketError> = async {
             if self.empty_object_name(name) {
                 return Err(BucketError::InvalidPath(
                     name.to_string(),
@@ -1614,7 +1719,7 @@ impl BucketClient {
             writer.flush().await?;
             drop(writer);
             tokio::fs::rename(&tmp_path, dst).await?;
-            Ok(())
+            Ok(total_bytes)
         }
         .await;
 
@@ -1624,7 +1729,7 @@ impl BucketClient {
         if let Some(t) = timer {
             let expected =
                 self.expected_not_found && result.as_ref().is_err_and(BucketError::is_not_found);
-            t.finish_read(result.as_ref().map(|()| total_bytes).map_err(|_| ()), expected);
+            t.finish_read(result.as_ref().copied().map_err(|_| ()), expected);
         }
         result
     }

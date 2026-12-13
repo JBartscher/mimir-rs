@@ -39,6 +39,21 @@ impl Marker {
             .map(|s| s.iter().cloned().collect())
             .unwrap_or_default()
     }
+    /// Go `AlertMarker.Status(fp).State`: unprocessed until the notify
+    /// pipeline marked the alert, then suppressed while silenced or
+    /// inhibited, else active.
+    pub fn state(&self, fp: Fingerprint) -> crate::provider::AlertState {
+        let silenced = self.silenced.read();
+        let inhibited = self.inhibited.read();
+        let muted = |m: &BTreeMap<Fingerprint, BTreeSet<String>>| m.get(&fp).is_some_and(|s| !s.is_empty());
+        if muted(&silenced) || muted(&inhibited) {
+            crate::provider::AlertState::Suppressed
+        } else if silenced.contains_key(&fp) || inhibited.contains_key(&fp) {
+            crate::provider::AlertState::Active
+        } else {
+            crate::provider::AlertState::Unprocessed
+        }
+    }
 }
 
 #[derive(Debug)]

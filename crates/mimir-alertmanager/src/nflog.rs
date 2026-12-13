@@ -137,6 +137,7 @@ pub struct Log {
     inner: parking_lot::RwLock<BTreeMap<String, MeshEntry>>,
     retention: Duration,
     broadcast: parking_lot::RwLock<BroadcastFn>,
+    metrics: parking_lot::RwLock<Option<std::sync::Arc<crate::tenant_metrics::TenantMetrics>>>,
 }
 impl Log {
     pub fn new(retention: Duration) -> Self {
@@ -144,7 +145,14 @@ impl Log {
             inner: parking_lot::RwLock::new(BTreeMap::new()),
             retention,
             broadcast: parking_lot::RwLock::new(std::sync::Arc::new(|_| {})),
+            metrics: parking_lot::RwLock::new(None),
         }
+    }
+    pub fn set_metrics(&self, metrics: std::sync::Arc<crate::tenant_metrics::TenantMetrics>) {
+        *self.metrics.write() = Some(metrics);
+    }
+    fn metrics(&self) -> Option<std::sync::Arc<crate::tenant_metrics::TenantMetrics>> {
+        self.metrics.read().clone()
     }
     pub fn set_broadcast(&self, f: BroadcastFn) {
         *self.broadcast.write() = f;
@@ -211,24 +219,52 @@ impl Log {
     }
     pub fn query_params(&self, params: &[QueryParam]) -> Result<Vec<Entry>> {
         let mut q = NflogQuery::default();
-        for p in params {
-            p(&mut q)?;
+        let parsed = params.iter().try_for_each(|p| p(&mut q));
+        let receiver = parsed.and_then(|_| q.receiver.clone().ok_or(Error::NoQueryParams));
+        match receiver {
+            Ok(receiver) => self.query(&receiver, &q.group_key).map(|e| vec![e]),
+            Err(e) => {
+                if let Some(m) = self.metrics() {
+                    m.nflog.queries_total.inc();
+                    m.nflog.query_errors_total.inc();
+                    m.nflog.query_duration.observe(0.0);
+                }
+                Err(e)
+            }
         }
-        let receiver = q.receiver.ok_or(Error::NoQueryParams)?;
-        self.query(&receiver, &q.group_key).map(|e| vec![e])
     }
+    /// Go `Log.Query`: every query is counted and timed, and any error
+    /// (including not found) is a query error.
     pub fn query(&self, receiver: &Receiver, group_key: &str) -> Result<Entry> {
-        if group_key.is_empty() {
-            return Err(Error::NoQueryParams);
+        let started = std::time::Instant::now();
+        let metrics = self.metrics();
+        if let Some(m) = &metrics {
+            m.nflog.queries_total.inc();
         }
-        self.inner
-            .read()
-            .get(&state_key(group_key, receiver))
-            .and_then(|m| m.entry.clone())
-            .ok_or(Error::NotFound)
+        let result = if group_key.is_empty() {
+            Err(Error::NoQueryParams)
+        } else {
+            self.inner
+                .read()
+                .get(&state_key(group_key, receiver))
+                .and_then(|m| m.entry.clone())
+                .ok_or(Error::NotFound)
+        };
+        if let Some(m) = &metrics {
+            if result.is_err() {
+                m.nflog.query_errors_total.inc();
+            }
+            m.nflog.query_duration.observe(started.elapsed().as_secs_f64());
+        }
+        result
     }
     pub fn gc(&self) -> Result<usize> {
-        self.gc_at(Utc::now())
+        let started = std::time::Instant::now();
+        let result = self.gc_at(Utc::now());
+        if let Some(m) = self.metrics() {
+            m.nflog.gc_duration.observe(started.elapsed().as_secs_f64());
+        }
+        result
     }
     pub fn gc_at(&self, now: DateTime<Utc>) -> Result<usize> {
         let mut inner = self.inner.write();
@@ -244,7 +280,15 @@ impl Log {
         inner.retain(|_, e| ts_time(e.expires_at.as_ref()).is_some_and(|t| t > now));
         Ok(before - inner.len())
     }
-    pub fn snapshot<W: Write>(&self, mut w: W) -> Result<u64> {
+    pub fn snapshot<W: Write>(&self, w: W) -> Result<u64> {
+        let started = std::time::Instant::now();
+        let result = self.write_state(w);
+        if let Some(m) = self.metrics() {
+            m.nflog.snapshot_duration.observe(started.elapsed().as_secs_f64());
+        }
+        result
+    }
+    fn write_state<W: Write>(&self, mut w: W) -> Result<u64> {
         let inner = self.inner.read();
         let mut n = 0;
         for e in inner.values() {
@@ -257,7 +301,7 @@ impl Log {
     }
     pub fn marshal_binary(&self) -> Result<Vec<u8>> {
         let mut v = Vec::new();
-        self.snapshot(&mut v)?;
+        self.write_state(&mut v)?;
         Ok(v)
     }
     pub fn load_snapshot<R: Read>(&mut self, r: R) -> Result<()> {
@@ -287,8 +331,12 @@ impl Log {
         // oversized messages (they already reached every peer).
         if !oversized_message(bytes) {
             let broadcast = self.broadcast.read().clone();
+            let metrics = self.metrics();
             for _ in 0..merged {
                 broadcast(bytes);
+                if let Some(m) = &metrics {
+                    m.nflog.propagated_messages_total.inc();
+                }
             }
         }
         Ok(())

@@ -7,12 +7,14 @@
 
 pub mod bucket;
 pub mod chunk;
+pub mod concurrent_searchresult;
 pub mod indexheader;
 pub mod ingest;
 pub mod lazyquery;
 pub mod series;
 pub mod sharding;
 pub mod shipper;
+pub mod soft_append_error_processor;
 pub mod tsdb_blocks;
 pub mod tsdb_storage;
 

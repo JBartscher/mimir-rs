@@ -42,7 +42,7 @@ mod alertmanager_http_template {
 
     pub fn status_page(state: &str) -> String {
         format!(
-            "<!doctype html>\n<html>\n<head>\n    <meta charset=\"UTF-8\">\n    <title>Alertmanager Status</title>\n</head>\n<body>\n<h1>Alertmanager Status: {state}</h1>\n</body>\n</html>\n"
+            "<!doctype html>\n<html>\n<head>\n    <meta charset=\"UTF-8\">\n    <title>Alertmanager Status</title>\n</head>\n<body>\n<h1>Alertmanager Status: {state}</h1>\n</body>\n</html>"
         )
     }
 }
