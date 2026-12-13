@@ -1998,7 +1998,11 @@ impl QueryRoundTripper for GatedRoundTripper {
     }
 }
 
-fn build_service(frontend: Arc<Frontend>, handler: Arc<Handler>) -> Arc<dyn Service> {
+fn build_service(
+    frontend: Arc<Frontend>,
+    handler: Arc<Handler>,
+    graceful_shutdown_timeout: Duration,
+) -> Arc<dyn Service> {
     let starting_frontend = Arc::clone(&frontend);
     let running_frontend = Arc::clone(&frontend);
     let stopping_frontend = Arc::clone(&frontend);
@@ -2028,7 +2032,7 @@ fn build_service(frontend: Arc<Frontend>, handler: Arc<Handler>) -> Arc<dyn Serv
             let handler = stopping_handler.clone();
             Box::pin(async move {
                 if let Some(handler) = handler.upgrade() {
-                    handler.stop_async().await;
+                    handler.stop_async_with_timeout(graceful_shutdown_timeout).await;
                 }
                 frontend.stop_and_await_terminated().await;
                 Ok(())
@@ -2137,7 +2141,11 @@ pub(crate) fn init(
         Arc::clone(&logger),
         Some(registry),
     ));
-    let service = build_service(Arc::clone(&frontend), Arc::clone(&handler));
+    let service = build_service(
+        Arc::clone(&frontend),
+        Arc::clone(&handler),
+        cfg.server.graceful_shutdown_timeout.as_std().unwrap_or_default(),
+    );
     service_slot
         .set(Arc::clone(&service))
         .map_err(|_| anyhow!("query-frontend service initialized twice"))?;

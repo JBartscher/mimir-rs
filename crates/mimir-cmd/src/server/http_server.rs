@@ -422,7 +422,40 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for TimedIo<T> {
 
 /// Serves `router` on `acceptor` until `shutdown` flips to true, then shuts down gracefully
 /// within `graceful_shutdown_timeout` (Go `http.Server.Shutdown(ctx)`).
-pub async fn serve(acceptor: Acceptor, cfg: HttpServerConfig, router: Router, mut shutdown: watch::Receiver<bool>) {
+pub async fn serve(acceptor: Acceptor, cfg: HttpServerConfig, router: Router, shutdown: watch::Receiver<bool>) {
+    let (_keep_open, accept_stop) = watch::channel(false);
+    serve_with_accept_stop(acceptor, cfg, router, shutdown, accept_stop).await;
+}
+
+async fn join_all(conns: &mut JoinSet<()>) {
+    while conns.join_next().await.is_some() {}
+}
+
+/// Resolves once either flag is set; a closed sender never resolves.
+async fn wait_either(a: &mut watch::Receiver<bool>, b: &mut watch::Receiver<bool>) {
+    tokio::select! {
+        _ = super::wait_shutdown(a) => {}
+        _ = wait_flag(b) => {}
+    }
+}
+
+async fn wait_flag(rx: &mut watch::Receiver<bool>) {
+    let closed = rx.wait_for(|v| *v).await.is_err();
+    if closed {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Like [`serve`], but `accept_stop` closes the listening socket and gracefully closes every
+/// connection (idle ones at once, active ones after their in-flight response) while the
+/// server keeps draining until `shutdown` fires.
+pub async fn serve_with_accept_stop(
+    acceptor: Acceptor,
+    cfg: HttpServerConfig,
+    router: Router,
+    mut shutdown: watch::Receiver<bool>,
+    mut accept_stop: watch::Receiver<bool>,
+) {
     let mut conns: JoinSet<()> = JoinSet::new();
     let mut accept_backoff = Duration::from_millis(5);
     loop {
@@ -430,6 +463,7 @@ pub async fn serve(acceptor: Acceptor, cfg: HttpServerConfig, router: Router, mu
         tokio::select! {
             biased;
             _ = super::wait_shutdown(&mut shutdown) => break,
+            _ = wait_flag(&mut accept_stop) => break,
             res = acceptor.accept() => {
                 let (stream, addr, guard) = match res {
                     Ok(v) => {
@@ -453,6 +487,7 @@ pub async fn serve(acceptor: Acceptor, cfg: HttpServerConfig, router: Router, mu
                 let cfg = cfg.clone();
                 let router = router.clone();
                 let mut shutdown = shutdown.clone();
+                let accept_stop = accept_stop.clone();
                 conns.spawn(async move {
                     let accepted = tokio::select! {
                         biased;
@@ -505,9 +540,9 @@ pub async fn serve(acceptor: Acceptor, cfg: HttpServerConfig, router: Router, mu
                             },
                         };
                         let h2 = tls_stream.get_ref().1.alpn_protocol() == Some(b"h2");
-                        serve_conn(tls_stream, h2, remote, cfg, router, shutdown).await;
+                        serve_conn(tls_stream, h2, remote, cfg, router, shutdown, accept_stop).await;
                     } else {
-                        serve_conn(io, false, remote, cfg, router, shutdown).await;
+                        serve_conn(io, false, remote, cfg, router, shutdown, accept_stop).await;
                     }
                 });
             }
@@ -517,8 +552,13 @@ pub async fn serve(acceptor: Acceptor, cfg: HttpServerConfig, router: Router, mu
     // Drop the acceptor immediately so the listening socket closes before draining in-flight
     // connections (matching Go http.Server.Shutdown).
     drop(acceptor);
-    let drain = async { while conns.join_next().await.is_some() {} };
-    if tokio::time::timeout(cfg.graceful_shutdown_timeout, drain).await.is_err() {
+    if *accept_stop.borrow() && !*shutdown.borrow() {
+        tokio::select! {
+            _ = join_all(&mut conns) => return,
+            _ = super::wait_shutdown(&mut shutdown) => {}
+        }
+    }
+    if tokio::time::timeout(cfg.graceful_shutdown_timeout, join_all(&mut conns)).await.is_err() {
         conns.abort_all();
     }
 }
@@ -572,6 +612,7 @@ async fn serve_conn<T>(
     cfg: HttpServerConfig,
     router: Router,
     mut shutdown: watch::Receiver<bool>,
+    mut accept_stop: watch::Receiver<bool>,
 ) where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -660,7 +701,7 @@ async fn serve_conn<T>(
         tokio::pin!(conn);
         tokio::select! {
             _ = conn.as_mut() => {}
-            _ = super::wait_shutdown(&mut shutdown) => {
+            _ = wait_either(&mut shutdown, &mut accept_stop) => {
                 conn.as_mut().graceful_shutdown();
                 let _ = conn.await;
             }
@@ -673,7 +714,7 @@ async fn serve_conn<T>(
         tokio::pin!(conn);
         tokio::select! {
             _ = conn.as_mut() => {}
-            _ = super::wait_shutdown(&mut shutdown) => {
+            _ = wait_either(&mut shutdown, &mut accept_stop) => {
                 conn.as_mut().graceful_shutdown();
                 let _ = conn.await;
             }
@@ -780,6 +821,100 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), srv)
             .await
             .expect("http server must exit after drain")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_accept_stop_closes_listener_and_idle_conns_but_drains_inflight() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let gauge = prometheus::Gauge::new("test_http_accept_stop_conns", "test").unwrap();
+        let acceptor = Acceptor::new(
+            listener,
+            crate::server::listener::AcceptOptions {
+                conn_limit: 0,
+                connections_gauge: gauge,
+                proxy_protocol: false,
+                proxy_header_timeout: Duration::ZERO,
+            },
+        );
+        let cfg = HttpServerConfig {
+            read_timeout: Duration::from_secs(5),
+            read_header_timeout: Duration::from_secs(5),
+            write_timeout: Duration::from_secs(5),
+            idle_timeout: Duration::from_secs(30),
+            tls: None,
+            graceful_shutdown_timeout: Duration::from_secs(5),
+            zero_response_logger: None,
+        };
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+        let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+        let router = Router::new()
+            .route("/fast", axum::routing::get(|| async { "fast" }))
+            .route(
+                "/slow",
+                axum::routing::get(move || {
+                    let entered_tx = Arc::clone(&entered_tx);
+                    let release_rx = Arc::clone(&release_rx);
+                    async move {
+                        if let Some(tx) = entered_tx.lock().take() {
+                            let _ = tx.send(());
+                        }
+                        if let Some(rx) = release_rx.lock().await.take() {
+                            let _ = rx.await;
+                        }
+                        "drained-ok"
+                    }
+                }),
+            );
+
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let srv = tokio::spawn(serve_with_accept_stop(acceptor, cfg, router, shutdown_rx, stop_rx));
+
+        let mut busy = tokio::net::TcpStream::connect(addr).await.unwrap();
+        busy.write_all(b"GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        entered_rx.await.unwrap();
+
+        let mut idle = tokio::net::TcpStream::connect(addr).await.unwrap();
+        idle.write_all(b"GET /fast HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        let mut buf = [0u8; 512];
+        let n = idle.read(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("fast"));
+
+        let _ = stop_tx.send(true);
+
+        let mut refused = false;
+        for _ in 0..40 {
+            if tokio::net::TcpStream::connect(addr).await.is_err() {
+                refused = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(refused, "listening port must close on accept stop");
+        let n = tokio::time::timeout(Duration::from_secs(1), idle.read(&mut buf))
+            .await
+            .expect("idle keep-alive connection must close")
+            .unwrap_or(0);
+        assert_eq!(n, 0);
+        assert!(!srv.is_finished(), "server must wait for in-flight request");
+
+        let _ = release_tx.send(());
+        let mut out = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), busy.read_to_end(&mut out))
+            .await
+            .expect("in-flight connection must close after its response")
+            .unwrap();
+        let resp = String::from_utf8_lossy(&out);
+        assert!(resp.contains("200 OK") && resp.contains("drained-ok"), "unexpected response: {resp}");
+        tokio::time::timeout(Duration::from_secs(2), srv)
+            .await
+            .expect("serve must return once connections drained")
             .unwrap();
     }
 

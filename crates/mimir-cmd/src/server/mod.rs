@@ -401,29 +401,33 @@ impl Server {
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (stopped_tx, stopped_rx) = watch::channel(false);
+        let (http_accept_stop_tx, http_accept_stop_rx) = watch::channel(false);
         std::thread::Builder::new()
             .name("mimir-rpc-rt".to_string())
             .spawn(move || {
                 rt.block_on(async move {
-                    let mut http = tokio::spawn(http_server::serve(
+                    let graceful_shutdown_timeout = http_cfg.graceful_shutdown_timeout;
+                    let mut http = tokio::spawn(http_server::serve_with_accept_stop(
                         Acceptor::new(http_l, http_accept),
                         http_cfg,
                         http_router,
                         shutdown_rx.clone(),
+                        http_accept_stop_rx.clone(),
                     ));
-                    let mut grpc = tokio::spawn(grpc_server::serve(
+                    let mut grpc = tokio::spawn(grpc_server::serve_with_shutdown_timeout(
                         Acceptor::new(grpc_l, grpc_accept),
                         grpc_cfg,
                         grpc_routes,
                         grpc_ctx,
                         shutdown_rx.clone(),
+                        graceful_shutdown_timeout,
                     ));
                     // Match dskit Server.Run: if EITHER listener exits or panics before shutdown
                     // was requested, notify stopped_tx immediately so the service manager fails
                     // the server module instead of leaving the process half-dead.
                     tokio::select! {
                         _ = &mut http => {
-                            if !*shutdown_rx.borrow() {
+                            if !*shutdown_rx.borrow() && !*http_accept_stop_rx.borrow() {
                                 let _ = stopped_tx.send(true);
                             }
                             let _ = grpc.await;
@@ -442,6 +446,7 @@ impl Server {
 
         Ok(RunningServers {
             shutdown_tx: Arc::new(shutdown_tx),
+            http_accept_stop_tx: Arc::new(http_accept_stop_tx),
             stopped_rx,
             rpc_handle,
         })
@@ -477,6 +482,7 @@ impl ServerShutdownHandle {
 /// Handle to running servers.
 pub struct RunningServers {
     shutdown_tx: Arc<watch::Sender<bool>>,
+    http_accept_stop_tx: Arc<watch::Sender<bool>>,
     stopped_rx: watch::Receiver<bool>,
     rpc_handle: tokio::runtime::Handle,
 }
@@ -488,6 +494,12 @@ impl RunningServers {
 
     pub fn runtime_handle(&self) -> tokio::runtime::Handle {
         self.rpc_handle.clone()
+    }
+
+    /// Closes the HTTP listening socket and gracefully closes HTTP connections; gRPC keeps
+    /// serving until [`RunningServers::shutdown`].
+    pub fn close_http_listener(&self) {
+        let _ = self.http_accept_stop_tx.send(true);
     }
 
     pub fn shutdown_handle(&self) -> ServerShutdownHandle {
