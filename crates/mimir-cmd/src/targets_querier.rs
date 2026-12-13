@@ -70,7 +70,7 @@ use mimir_storage::BucketClient;
 use mimir_storegateway::dynamic_replication::NopDynamicReplication;
 use mimir_streamingpromql::operators::selectors::{
     SelectHints as StorageSelectHints, Storage, StorageQuerier, StorageSample, StorageSeries,
-    StorageSeriesSet,
+    StorageSeriesIterator, StorageSeriesSet,
 };
 use mimir_streamingpromql::{Engine as StreamingEngine, EngineOptions, QueryLimits};
 use mimir_tsdb::matcher::LabelMatcher;
@@ -78,8 +78,8 @@ use prometheus::Registry;
 
 use crate::modules::ModuleStates;
 use crate::targets::{
-    extra_bool, extra_duration, extra_i64, extra_str, module_failure_listener, start_service,
-    stop_service,
+    extra_bool, extra_duration, extra_f64, extra_i64, extra_str, module_failure_listener,
+    start_service, stop_service,
 };
 
 #[path = "querier_config.rs"]
@@ -106,7 +106,6 @@ pub(crate) struct QuerierModule {
     pub ring: Option<Arc<Ring>>,
     pub extra_services: Vec<(String, Arc<dyn Service>)>,
     pub engine: String,
-    #[allow(dead_code)]
     pub fallback: bool,
     pub overrides: Overrides,
     pub distributor: Option<Arc<Distributor>>,
@@ -1521,88 +1520,146 @@ impl StorageQuerier for StreamingQuerier {
             tenant_id: Some(self.tenant_id.clone()),
             propagation: self.propagation.clone()
         };
-        let mut set = self
+        let set = self
             .inner
             .select(&ctx, false, Some(&lazy_hints), matchers);
-        let mut series = Vec::new();
-        while set.next() {
-            if let Some(item) = set.at() {
-                let labels = item.labels();
-                let mut samples = Vec::new();
-                let mut iterator = item.iterator();
-                loop {
-                    match iterator.next() {
-                        ValueType::None => break,
-                        ValueType::Float => {
-                            let (t, f) = iterator.at();
-                            samples.push(StorageSample::Float(
-                                mimir_streamingpromql::types::FPoint::new(t, f),
-                            ));
-                        }
-                        ValueType::Histogram | ValueType::FloatHistogram => {
-                            let (t, h) = iterator.at_float_histogram();
-                            let h = prom_float_histogram_to_tsdb(&h);
-                            samples.push(StorageSample::Histogram(
-                                mimir_streamingpromql::types::HPoint::new(t, Some(Arc::new(h))),
-                            ));
-                        }
-                    }
-                }
-                if let Some(err) = iterator.err() {
-                    return Err(mimir_streamingpromql::types::Error::Message(err));
-                }
-                series.push(Arc::new(StorageSeriesAdapter { labels, samples })
-                    as Arc<dyn StorageSeries>);
-            }
-        }
-        if let Some(err) = set.err() {
-            return Err(mimir_streamingpromql::types::Error::Message(err));
-        }
-        Ok(Box::new(StorageSeriesSetAdapter {
-            series,
-            next_index: None,
+        Ok(Box::new(LazyStorageSeriesSet {
+            inner: set,
+            current: None,
         }))
     }
 }
 
-struct StorageSeriesAdapter {
+struct LazyStorageSeries {
+    series: Arc<dyn mimir_storage::series::Series>,
     labels: Labels,
-    samples: Vec<StorageSample>,
 }
 
-impl StorageSeries for StorageSeriesAdapter {
+impl StorageSeries for LazyStorageSeries {
     fn labels(&self) -> &Labels {
         &self.labels
     }
 
     fn samples(&self) -> &[StorageSample] {
-        &self.samples
+        &[]
+    }
+
+    fn lazy_iterator(&self) -> Option<Box<dyn StorageSeriesIterator>> {
+        Some(Box::new(LazyStorageSeriesIterator {
+            inner: self.series.iterator(),
+            current_type: mimir_streamingpromql::operators::selectors::iterator::ValueType::None,
+        }))
     }
 }
 
-struct StorageSeriesSetAdapter {
-    series: Vec<Arc<dyn StorageSeries>>,
-    next_index: Option<usize>,
+struct LazyStorageSeriesIterator {
+    inner: Box<dyn mimir_storage::series::SeriesIterator>,
+    current_type: mimir_streamingpromql::operators::selectors::iterator::ValueType,
 }
 
-impl StorageSeriesSet for StorageSeriesSetAdapter {
-    fn next(&mut self) -> bool {
-        let next = self.next_index.map_or(0, |index| index + 1);
-        if next >= self.series.len() {
-            self.next_index = Some(next);
-            return false;
+impl LazyStorageSeriesIterator {
+    fn map_value_type(
+        vt: ValueType,
+    ) -> mimir_streamingpromql::operators::selectors::iterator::ValueType {
+        match vt {
+            ValueType::None => {
+                mimir_streamingpromql::operators::selectors::iterator::ValueType::None
+            }
+            ValueType::Float => {
+                mimir_streamingpromql::operators::selectors::iterator::ValueType::Float
+            }
+            ValueType::Histogram | ValueType::FloatHistogram => {
+                mimir_streamingpromql::operators::selectors::iterator::ValueType::FloatHistogram
+            }
         }
-        self.next_index = Some(next);
-        true
+    }
+}
+
+impl StorageSeriesIterator for LazyStorageSeriesIterator {
+    fn next(&mut self) -> mimir_streamingpromql::operators::selectors::iterator::ValueType {
+        self.current_type = Self::map_value_type(self.inner.next());
+        self.current_type
     }
 
-    fn at(&self) -> Option<Arc<dyn StorageSeries>> {
-        self.next_index
-            .and_then(|index| self.series.get(index).cloned())
+    fn seek(
+        &mut self,
+        timestamp: i64,
+    ) -> mimir_streamingpromql::operators::selectors::iterator::ValueType {
+        self.current_type = Self::map_value_type(self.inner.seek(timestamp));
+        self.current_type
+    }
+
+    fn at_t(&self) -> i64 {
+        if self.current_type
+            == mimir_streamingpromql::operators::selectors::iterator::ValueType::None
+        {
+            i64::MIN
+        } else {
+            self.inner.at_t()
+        }
+    }
+
+    fn at_st(&self) -> i64 {
+        let st = self.inner.at_st();
+        if st == 0 {
+            self.at_t()
+        } else {
+            st
+        }
+    }
+
+    fn at(&self) -> (i64, f64) {
+        self.inner.at()
+    }
+
+    fn at_float_histogram(&mut self) -> (i64, Option<Arc<mimir_tsdb::chunkenc::FloatHistogram>>) {
+        if self.current_type
+            != mimir_streamingpromql::operators::selectors::iterator::ValueType::FloatHistogram
+        {
+            return (self.at_t(), None);
+        }
+        let (t, h) = self.inner.at_tsdb_float_histogram();
+        (t, Some(Arc::new(h)))
+    }
+
+    fn current_type(&self) -> mimir_streamingpromql::operators::selectors::iterator::ValueType {
+        self.current_type
     }
 
     fn err(&self) -> Option<mimir_streamingpromql::types::Error> {
-        None
+        self.inner
+            .err()
+            .map(mimir_streamingpromql::types::Error::Message)
+    }
+}
+
+struct LazyStorageSeriesSet {
+    inner: Box<dyn SeriesSet>,
+    current: Option<Arc<dyn StorageSeries>>,
+}
+
+impl StorageSeriesSet for LazyStorageSeriesSet {
+    fn next(&mut self) -> bool {
+        if self.inner.next() {
+            self.current = self.inner.at().map(|series| {
+                let labels = series.labels();
+                Arc::new(LazyStorageSeries { series, labels }) as Arc<dyn StorageSeries>
+            });
+            true
+        } else {
+            self.current = None;
+            false
+        }
+    }
+
+    fn at(&self) -> Option<Arc<dyn StorageSeries>> {
+        self.current.clone()
+    }
+
+    fn err(&self) -> Option<mimir_streamingpromql::types::Error> {
+        self.inner
+            .err()
+            .map(mimir_streamingpromql::types::Error::Message)
     }
 }
 struct WorkerHttpHandler {
@@ -1687,17 +1744,193 @@ impl ProtobufRequestHandler for WorkerProtobufHandler {
 
 fn querier_ring_config(cfg: &MimirConfig, grpc_port: u16) -> mimir_config::ingester::RingConfig {
     let mut rc = mimir_config::ingester::RingConfig::default();
+    if let Some(value) = cfg
+        .extra_sections
+        .get("querier")
+        .and_then(|q| q.get("ring"))
+        .and_then(|r| r.get("kvstore"))
+    {
+        if let Ok(parsed) = serde_yaml::from_value::<mimir_config::ingester::KVStoreConfig>(value.clone()) {
+            rc.kvstore = parsed;
+        }
+    }
     rc.kvstore.store = extra_str(
         cfg,
         &["querier", "ring", "kvstore", "store"],
         "querier.ring.store",
-        "memberlist",
+        &rc.kvstore.store,
     );
     rc.kvstore.prefix = extra_str(
         cfg,
         &["querier", "ring", "kvstore", "prefix"],
         "querier.ring.prefix",
-        "collectors/",
+        &rc.kvstore.prefix,
+    );
+    rc.kvstore.consul.host = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "consul", "host"],
+        "querier.ring.consul.hostname",
+        &rc.kvstore.consul.host,
+    );
+    rc.kvstore.consul.acl_token = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "consul", "acl_token"],
+        "querier.ring.consul.acl-token",
+        &rc.kvstore.consul.acl_token,
+    );
+    rc.kvstore.consul.http_client_timeout = mimir_config::GoDuration::from_nanos(
+        extra_duration(
+            cfg,
+            &["querier", "ring", "kvstore", "consul", "http_client_timeout"],
+            "querier.ring.consul.client-timeout",
+            Duration::from_nanos(rc.kvstore.consul.http_client_timeout.as_nanos().max(0) as u64),
+        )
+        .as_nanos() as i64,
+    );
+    rc.kvstore.consul.consistent_reads = extra_bool(
+        cfg,
+        &["querier", "ring", "kvstore", "consul", "consistent_reads"],
+        "querier.ring.consul.consistent-reads",
+        rc.kvstore.consul.consistent_reads,
+    );
+    rc.kvstore.consul.watch_rate_limit = extra_f64(
+        cfg,
+        &["querier", "ring", "kvstore", "consul", "watch_rate_limit"],
+        "querier.ring.consul.watch-rate-limit",
+        rc.kvstore.consul.watch_rate_limit,
+    );
+    rc.kvstore.consul.watch_burst_size = extra_i64(
+        cfg,
+        &["querier", "ring", "kvstore", "consul", "watch_burst_size"],
+        "querier.ring.consul.watch-burst-size",
+        rc.kvstore.consul.watch_burst_size,
+    );
+    rc.kvstore.consul.cas_retry_delay = mimir_config::GoDuration::from_nanos(
+        extra_duration(
+            cfg,
+            &["querier", "ring", "kvstore", "consul", "cas_retry_delay"],
+            "querier.ring.consul.cas-retry-delay",
+            Duration::from_nanos(rc.kvstore.consul.cas_retry_delay.as_nanos().max(0) as u64),
+        )
+        .as_nanos() as i64,
+    );
+    if let Some(raw) = cfg.extra_cli_flag_value("querier.ring.etcd.endpoints") {
+        rc.kvstore.etcd.endpoints = raw
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+    } else if rc.kvstore.etcd.endpoints.iter().any(|s| s.contains(',')) {
+        rc.kvstore.etcd.endpoints = rc
+            .kvstore
+            .etcd
+            .endpoints
+            .into_iter()
+            .flat_map(|s| s.split(',').map(str::to_string).collect::<Vec<_>>())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    rc.kvstore.etcd.dial_timeout = mimir_config::GoDuration::from_nanos(
+        extra_duration(
+            cfg,
+            &["querier", "ring", "kvstore", "etcd", "dial_timeout"],
+            "querier.ring.etcd.dial-timeout",
+            Duration::from_nanos(rc.kvstore.etcd.dial_timeout.as_nanos().max(0) as u64),
+        )
+        .as_nanos() as i64,
+    );
+    rc.kvstore.etcd.max_retries = extra_i64(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "max_retries"],
+        "querier.ring.etcd.max-retries",
+        rc.kvstore.etcd.max_retries,
+    );
+    rc.kvstore.etcd.tls_enabled = extra_bool(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_enabled"],
+        "querier.ring.etcd.tls-enabled",
+        rc.kvstore.etcd.tls_enabled,
+    );
+    rc.kvstore.etcd.tls_cert_path = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_cert_path"],
+        "querier.ring.etcd.tls-cert-path",
+        &rc.kvstore.etcd.tls_cert_path,
+    );
+    rc.kvstore.etcd.tls_key_path = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_key_path"],
+        "querier.ring.etcd.tls-key-path",
+        &rc.kvstore.etcd.tls_key_path,
+    );
+    rc.kvstore.etcd.tls_ca_path = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_ca_path"],
+        "querier.ring.etcd.tls-ca-path",
+        &rc.kvstore.etcd.tls_ca_path,
+    );
+    rc.kvstore.etcd.tls_server_name = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_server_name"],
+        "querier.ring.etcd.tls-server-name",
+        &rc.kvstore.etcd.tls_server_name,
+    );
+    rc.kvstore.etcd.tls_insecure_skip_verify = extra_bool(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_insecure_skip_verify"],
+        "querier.ring.etcd.tls-insecure-skip-verify",
+        rc.kvstore.etcd.tls_insecure_skip_verify,
+    );
+    rc.kvstore.etcd.tls_cipher_suites = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_cipher_suites"],
+        "querier.ring.etcd.tls-cipher-suites",
+        &rc.kvstore.etcd.tls_cipher_suites,
+    );
+    rc.kvstore.etcd.tls_min_version = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_min_version"],
+        "querier.ring.etcd.tls-min-version",
+        &rc.kvstore.etcd.tls_min_version,
+    );
+    rc.kvstore.etcd.username = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "username"],
+        "querier.ring.etcd.username",
+        &rc.kvstore.etcd.username,
+    );
+    rc.kvstore.etcd.password = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "password"],
+        "querier.ring.etcd.password",
+        &rc.kvstore.etcd.password,
+    );
+    rc.kvstore.multi.primary = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "multi", "primary"],
+        "querier.ring.multi.primary",
+        &rc.kvstore.multi.primary,
+    );
+    rc.kvstore.multi.secondary = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "multi", "secondary"],
+        "querier.ring.multi.secondary",
+        &rc.kvstore.multi.secondary,
+    );
+    rc.kvstore.multi.mirror_enabled = extra_bool(
+        cfg,
+        &["querier", "ring", "kvstore", "multi", "mirror_enabled"],
+        "querier.ring.multi.mirror-enabled",
+        rc.kvstore.multi.mirror_enabled,
+    );
+    rc.kvstore.multi.mirror_timeout = mimir_config::GoDuration::from_nanos(
+        extra_duration(
+            cfg,
+            &["querier", "ring", "kvstore", "multi", "mirror_timeout"],
+            "querier.ring.multi.mirror-timeout",
+            Duration::from_nanos(rc.kvstore.multi.mirror_timeout.as_nanos().max(0) as u64),
+        )
+        .as_nanos() as i64,
     );
     rc.heartbeat_period = mimir_config::GoDuration::from_nanos(
         extra_duration(
@@ -1943,9 +2176,7 @@ pub(crate) fn init(
         engine_registry,
     )?;
     let queryable = Arc::clone(&plane.queryable);
-    let ruler_queryable: Arc<dyn Queryable> = Arc::new(
-        mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(Arc::clone(&queryable)),
-    );
+    let ruler_queryable = wrap_ruler_queryable(Arc::clone(&queryable));
     let label_access_control_enabled = cfg.label_access_control_enabled;
     // Only the querier module depends on TenantFederation; the ruler-only query path
     // (owns_ring=false) builds no federation metrics, like initRuler's querier.New.
@@ -2535,12 +2766,21 @@ pub(crate) fn ruler_query_plane(
         &engine_registries.ruler,
     )?;
     Ok(QueryPlane {
-        queryable: Arc::new(
-            mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(plane.queryable),
-        ),
+        queryable: wrap_ruler_queryable(plane.queryable),
         classic_engine: plane.classic_engine,
         streaming_engine: plane.streaming_engine,
     })
+}
+
+fn wrap_ruler_queryable(queryable: Arc<dyn Queryable>) -> Arc<dyn Queryable> {
+    let federated: Arc<dyn Queryable> = Arc::new(
+        mimir_querier::tenantfederation::merge_queryable::FederatedMergeQueryable::new(
+            queryable,
+            mimir_querier::tenantfederation::DEFAULT_TENANT_LABEL,
+            0,
+        ),
+    );
+    Arc::new(mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(federated))
 }
 
 pub(crate) fn register_modules(module: &QuerierModule, modules: &Arc<ModuleStates>) {
@@ -2688,43 +2928,35 @@ struct RemoteStoreClient {
 }
 
 struct RemoteSeriesStream {
-    responses: std::collections::VecDeque<mimir_proto::storepb::SeriesResponse>,
+    stream: tonic::codec::Streaming<mimir_proto::storepb::SeriesResponse>,
 }
 
 impl SeriesStream for RemoteSeriesStream {
     fn recv(&mut self) -> Result<Option<mimir_proto::storepb::SeriesResponse>, QueryError> {
-        Ok(self.responses.pop_front())
+        block_on(self.stream.message()).map_err(|err| QueryError::new(err.to_string()))
     }
 }
 
 struct RemoteSearchStream {
-    batches: std::collections::VecDeque<mimir_proto::storepb::SearchResultBatch>,
+    stream: tonic::codec::Streaming<mimir_proto::storepb::SearchResultBatch>,
 }
 
 impl SearchStream for RemoteSearchStream {
     fn recv(&mut self) -> Result<Option<mimir_proto::storepb::SearchResultBatch>, QueryError> {
-        Ok(self.batches.pop_front())
+        block_on(self.stream.message()).map_err(|err| QueryError::new(err.to_string()))
     }
 }
 
-fn drain_search_stream(
+fn wrap_search_stream(
     response: std::result::Result<
         tonic::Response<tonic::codec::Streaming<mimir_proto::storepb::SearchResultBatch>>,
         tonic::Status,
     >,
 ) -> Result<Box<dyn SearchStream>, QueryError> {
-    let mut stream = response
+    let stream = response
         .map_err(|e| QueryError::new(e.to_string()))?
         .into_inner();
-    let mut batches = std::collections::VecDeque::new();
-    loop {
-        match block_on(stream.message()) {
-            Ok(Some(batch)) => batches.push_back(batch),
-            Ok(None) => break,
-            Err(err) => return Err(QueryError::new(err.to_string())),
-        }
-    }
-    Ok(Box::new(RemoteSearchStream { batches }))
+    Ok(Box::new(RemoteSearchStream { stream }))
 }
 
 impl BlocksStoreClient for RemoteStoreClient {
@@ -2733,18 +2965,10 @@ impl BlocksStoreClient for RemoteStoreClient {
         request: mimir_proto::storepb::SeriesRequest,
         context: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
     ) -> Result<Box<dyn SeriesStream>, QueryError> {
-        let mut stream = block_on(self.inner.series(request, context))
+        let stream = block_on(self.inner.series(request, context))
             .map_err(|e| QueryError::new(e.to_string()))?
             .into_inner();
-        let mut responses = std::collections::VecDeque::new();
-        loop {
-            match block_on(stream.message()) {
-                Ok(Some(response)) => responses.push_back(response),
-                Ok(None) => break,
-                Err(err) => return Err(QueryError::new(err.to_string())),
-            }
-        }
-        Ok(Box::new(RemoteSeriesStream { responses }))
+        Ok(Box::new(RemoteSeriesStream { stream }))
     }
 
     fn label_names(
@@ -2770,7 +2994,7 @@ impl BlocksStoreClient for RemoteStoreClient {
         request: mimir_proto::storepb::SearchLabelNamesRequest,
         context: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
     ) -> Result<Box<dyn SearchStream>, QueryError> {
-        drain_search_stream(block_on(self.inner.search_label_names(request, context)))
+        wrap_search_stream(block_on(self.inner.search_label_names(request, context)))
     }
 
     fn search_label_values(
@@ -2778,7 +3002,7 @@ impl BlocksStoreClient for RemoteStoreClient {
         request: mimir_proto::storepb::SearchLabelValuesRequest,
         context: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
     ) -> Result<Box<dyn SearchStream>, QueryError> {
-        drain_search_stream(block_on(self.inner.search_label_values(request, context)))
+        wrap_search_stream(block_on(self.inner.search_label_values(request, context)))
     }
 
     fn remote_address(&self) -> String {
@@ -2885,12 +3109,28 @@ pub(crate) fn rule_queryable(
     streaming_engine: Arc<StreamingEngine>,
     queryable: Arc<dyn Queryable>,
 ) -> Arc<dyn mimir_ruler::query::RuleQueryable> {
+    let federated_queryable: Arc<dyn Queryable> = Arc::new(
+        mimir_querier::tenantfederation::merge_queryable::FederatedMergeQueryable::new(
+            Arc::clone(&queryable),
+            mimir_querier::tenantfederation::DEFAULT_TENANT_LABEL,
+            0,
+        ),
+    );
     Arc::new(TenantRuleQueryable {
         engine_name: engine_name.to_string(),
         classic_engine,
         streaming_engine,
         queryable,
+        federated_queryable,
     })
+}
+
+pub(crate) fn normalize_rule_query_tenant(tenant: &str, source_tenants: &[String]) -> String {
+    if source_tenants.is_empty() {
+        tenant.to_string()
+    } else {
+        tenant::join_tenant_ids(&tenant::normalize_tenant_ids(source_tenants.to_vec()))
+    }
 }
 
 struct TenantRuleQueryable {
@@ -2898,19 +3138,21 @@ struct TenantRuleQueryable {
     classic_engine: Arc<classic::Engine>,
     streaming_engine: Arc<StreamingEngine>,
     queryable: Arc<dyn Queryable>,
+    federated_queryable: Arc<dyn Queryable>,
 }
 
-#[async_trait::async_trait]
-impl mimir_ruler::query::RuleQueryable for TenantRuleQueryable {
-    async fn instant_query(
+impl TenantRuleQueryable {
+    async fn eval_instant(
         &self,
+        queryable: Arc<dyn Queryable>,
+        tenant_id: String,
         query: &str,
         timestamp_ms: i64,
     ) -> Result<mimir_ruler::query::QueryResult, String> {
-        let tenant_id = current_rule_tenant();
+        use mimir_ruler::query::RuleQueryable as _;
         if self.engine_name == "prometheus" {
             let storage: Arc<dyn classic::storage::Queryable> = Arc::new(ClassicQueryable {
-                inner: Arc::clone(&self.queryable),
+                inner: queryable,
                 tenant_id,
                 propagation: mimir_common::propagation::Context::background(),
             });
@@ -2921,7 +3163,7 @@ impl mimir_ruler::query::RuleQueryable for TenantRuleQueryable {
             return classic.instant_query(query, timestamp_ms).await;
         }
         let storage: Arc<dyn Storage> = Arc::new(StreamingStorage {
-            inner: Arc::clone(&self.queryable),
+            inner: queryable,
             tenant_id,
             propagation: mimir_common::propagation::Context::background(),
         });
@@ -2929,15 +3171,42 @@ impl mimir_ruler::query::RuleQueryable for TenantRuleQueryable {
             mimir_ruler::query::StreamingRuleQueryable::new(Arc::clone(&self.streaming_engine), storage);
         streaming.instant_query(query, timestamp_ms).await
     }
+}
+
+#[async_trait::async_trait]
+impl mimir_ruler::query::RuleQueryable for TenantRuleQueryable {
+    async fn instant_query(
+        &self,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<mimir_ruler::query::QueryResult, String> {
+        let tenant_id = current_rule_tenant();
+        let queryable = if tenant_id.contains(tenant::TENANT_IDS_SEPARATOR) {
+            Arc::clone(&self.federated_queryable)
+        } else {
+            Arc::clone(&self.queryable)
+        };
+        self.eval_instant(queryable, tenant_id, query, timestamp_ms)
+            .await
+    }
 
     async fn instant_query_for_tenant(
         &self,
         tenant: &str,
-        _source_tenants: &[String],
+        source_tenants: &[String],
         query: &str,
         timestamp_ms: i64,
     ) -> Result<mimir_ruler::query::QueryResult, String> {
-        in_rule_tenant(tenant.to_string(), self.instant_query(query, timestamp_ms)).await
+        let query_tenant = normalize_rule_query_tenant(tenant, source_tenants);
+        let queryable = if !source_tenants.is_empty()
+            || query_tenant.contains(tenant::TENANT_IDS_SEPARATOR)
+        {
+            Arc::clone(&self.federated_queryable)
+        } else {
+            Arc::clone(&self.queryable)
+        };
+        self.eval_instant(queryable, query_tenant, query, timestamp_ms)
+            .await
     }
 
     fn failed_query_reason(&self, err: &str) -> Option<&'static str> {
@@ -2953,16 +3222,29 @@ impl mimir_ruler::query::RuleQueryable for TenantRuleQueryable {
         query: &str,
         timestamp_ms: i64,
     ) -> Result<Vec<mimir_ruler::query::RuleSeries>, String> {
-        let tenant_id = current_rule_tenant();
+        self.select_series_for_tenant(&current_rule_tenant(), query, timestamp_ms)
+            .await
+    }
+
+    async fn select_series_for_tenant(
+        &self,
+        tenant: &str,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<mimir_ruler::query::RuleSeries>, String> {
+        let tenant_id = tenant.to_string();
         if self.engine_name == "prometheus" {
             let storage: Arc<dyn classic::storage::Queryable> = Arc::new(ClassicQueryable {
                 inner: Arc::clone(&self.queryable),
                 tenant_id,
                 propagation: mimir_common::propagation::Context::background(),
             });
-            return mimir_ruler::query::ClassicRuleQueryable::new(Arc::clone(&self.classic_engine), storage)
-                .select_series(query, timestamp_ms)
-                .await;
+            return mimir_ruler::query::ClassicRuleQueryable::new(
+                Arc::clone(&self.classic_engine),
+                storage,
+            )
+            .select_series(query, timestamp_ms)
+            .await;
         }
         let storage: Arc<dyn Storage> = Arc::new(StreamingStorage {
             inner: Arc::clone(&self.queryable),

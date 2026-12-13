@@ -1024,3 +1024,703 @@ fn querier_engine_rejects_invalid_mimir_query_engine_options() {
         "cannot enable subquery splitting in range vector splitting without common subexpression elimination"
     );
 }
+
+// Regression test for Finding #10: querier_ring_config forwards consul, etcd, and multi kvstore sub-configs.
+#[test]
+fn querier_ring_config_forwards_consul_etcd_and_multi_subconfigs() {
+    let mut yaml_cfg = MimirConfig::default();
+    yaml_cfg
+        .load_config_from_bytes(
+            br#"
+querier:
+  ring:
+    kvstore:
+      store: multi
+      prefix: custom/
+      consul:
+        host: consul.internal:8500
+        acl_token: secret-token
+        http_client_timeout: 35s
+        consistent_reads: true
+        watch_rate_limit: 2.5
+        watch_burst_size: 4
+        cas_retry_delay: 2s
+      etcd:
+        endpoints:
+          - https://etcd-1:2379
+          - https://etcd-2:2379
+        dial_timeout: 15s
+        max_retries: 7
+        tls_enabled: true
+        tls_cert_path: /certs/client.crt
+        tls_key_path: /certs/client.key
+        tls_ca_path: /certs/ca.crt
+        tls_server_name: etcd.local
+        tls_insecure_skip_verify: true
+        username: alice
+        password: pw
+      multi:
+        primary: consul
+        secondary: etcd
+        mirror_enabled: true
+        mirror_timeout: 5s
+"#,
+            false,
+        )
+        .unwrap();
+    let rc = querier_ring_config(&yaml_cfg, 9095);
+    assert_eq!(rc.kvstore.store, "multi");
+    assert_eq!(rc.kvstore.prefix, "custom/");
+    assert_eq!(rc.kvstore.consul.host, "consul.internal:8500");
+    assert_eq!(rc.kvstore.consul.acl_token, "secret-token");
+    assert_eq!(rc.kvstore.consul.http_client_timeout.as_nanos(), 35_000_000_000);
+    assert!(rc.kvstore.consul.consistent_reads);
+    assert_eq!(rc.kvstore.consul.watch_rate_limit, 2.5);
+    assert_eq!(rc.kvstore.consul.watch_burst_size, 4);
+    assert_eq!(rc.kvstore.consul.cas_retry_delay.as_nanos(), 2_000_000_000);
+    assert_eq!(
+        rc.kvstore.etcd.endpoints,
+        vec!["https://etcd-1:2379".to_string(), "https://etcd-2:2379".to_string()]
+    );
+    assert_eq!(rc.kvstore.etcd.dial_timeout.as_nanos(), 15_000_000_000);
+    assert_eq!(rc.kvstore.etcd.max_retries, 7);
+    assert!(rc.kvstore.etcd.tls_enabled);
+    assert_eq!(rc.kvstore.etcd.tls_cert_path, "/certs/client.crt");
+    assert_eq!(rc.kvstore.etcd.tls_key_path, "/certs/client.key");
+    assert_eq!(rc.kvstore.etcd.tls_ca_path, "/certs/ca.crt");
+    assert_eq!(rc.kvstore.etcd.tls_server_name, "etcd.local");
+    assert!(rc.kvstore.etcd.tls_insecure_skip_verify);
+    assert_eq!(rc.kvstore.etcd.username, "alice");
+    assert_eq!(rc.kvstore.etcd.password, "pw");
+    assert_eq!(rc.kvstore.multi.primary, "consul");
+    assert_eq!(rc.kvstore.multi.secondary, "etcd");
+    assert!(rc.kvstore.multi.mirror_enabled);
+    assert_eq!(rc.kvstore.multi.mirror_timeout.as_nanos(), 5_000_000_000);
+
+    let cli_args: Vec<String> = [
+        "-querier.ring.store=etcd",
+        "-querier.ring.consul.hostname=consul-cli:8500",
+        "-querier.ring.etcd.endpoints=http://e1:2379,http://e2:2379",
+        "-querier.ring.etcd.username=cli-user",
+        "-querier.ring.multi.primary=etcd",
+        "-querier.ring.multi.secondary=consul",
+        "-querier.ring.multi.mirror-enabled=true",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let cli_cfg = crate::cli::parse_cli_for_run("mimir", &cli_args)
+        .config
+        .unwrap();
+    let cli_rc = querier_ring_config(&cli_cfg, 9095);
+    assert_eq!(cli_rc.kvstore.store, "etcd");
+    assert_eq!(cli_rc.kvstore.consul.host, "consul-cli:8500");
+    assert_eq!(
+        cli_rc.kvstore.etcd.endpoints,
+        vec!["http://e1:2379".to_string(), "http://e2:2379".to_string()]
+    );
+    assert_eq!(cli_rc.kvstore.etcd.username, "cli-user");
+    assert_eq!(cli_rc.kvstore.multi.primary, "etcd");
+    assert_eq!(cli_rc.kvstore.multi.secondary, "consul");
+    assert!(cli_rc.kvstore.multi.mirror_enabled);
+}
+
+// Regression test for Finding #6: StreamingQuerier returns a lazy SeriesSet and streams samples via lazy_iterator.
+#[test]
+fn streaming_querier_select_is_lazy_and_streams_samples() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingIter {
+        samples: Vec<(i64, f64)>,
+        pos: isize,
+        decoded: Arc<AtomicUsize>,
+    }
+    impl SeriesIterator for CountingIter {
+        fn next(&mut self) -> ValueType {
+            self.pos += 1;
+            if (self.pos as usize) < self.samples.len() {
+                self.decoded.fetch_add(1, Ordering::SeqCst);
+                ValueType::Float
+            } else {
+                ValueType::None
+            }
+        }
+        fn seek(&mut self, ts: i64) -> ValueType {
+            while self.pos < 0 || ((self.pos as usize) < self.samples.len() && self.samples[self.pos as usize].0 < ts) {
+                if self.next() == ValueType::None {
+                    return ValueType::None;
+                }
+            }
+            if (self.pos as usize) < self.samples.len() {
+                ValueType::Float
+            } else {
+                ValueType::None
+            }
+        }
+        fn at(&self) -> (i64, f64) {
+            self.samples[self.pos as usize]
+        }
+        fn at_histogram(&self) -> (i64, mimir_proto::compat::PromHistogram) {
+            (0, Default::default())
+        }
+        fn at_float_histogram(&self) -> (i64, mimir_proto::compat::PromFloatHistogram) {
+            (0, Default::default())
+        }
+        fn at_t(&self) -> i64 {
+            self.samples[self.pos as usize].0
+        }
+        fn err(&self) -> Option<String> {
+            None
+        }
+    }
+    struct CountingSeries {
+        labels: Labels,
+        samples: Vec<(i64, f64)>,
+        decoded: Arc<AtomicUsize>,
+    }
+    impl Series for CountingSeries {
+        fn labels(&self) -> Labels {
+            self.labels.clone()
+        }
+        fn iterator(&self) -> Box<dyn SeriesIterator> {
+            Box::new(CountingIter {
+                samples: self.samples.clone(),
+                pos: -1,
+                decoded: Arc::clone(&self.decoded),
+            })
+        }
+    }
+    struct CountingSet {
+        series: Vec<Arc<dyn Series>>,
+        idx: usize,
+        pulled_series: Arc<AtomicUsize>,
+    }
+    impl SeriesSet for CountingSet {
+        fn next(&mut self) -> bool {
+            if self.idx >= self.series.len() {
+                return false;
+            }
+            self.idx += 1;
+            self.pulled_series.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+        fn at(&mut self) -> Option<Arc<dyn Series>> {
+            self.idx.checked_sub(1).and_then(|i| self.series.get(i).cloned())
+        }
+        fn err(&self) -> Option<String> {
+            None
+        }
+        fn warnings(&self) -> Annotations {
+            Annotations::new()
+        }
+    }
+    struct LazyQueryable {
+        series: Vec<Arc<dyn Series>>,
+        pulled_series: Arc<AtomicUsize>,
+    }
+    struct LazyQuerier {
+        series: Vec<Arc<dyn Series>>,
+        pulled_series: Arc<AtomicUsize>,
+    }
+    impl Queryable for LazyQueryable {
+        fn querier(&self, _mint: i64, _maxt: i64) -> Result<Box<dyn Querier>, String> {
+            Ok(Box::new(LazyQuerier {
+                series: self.series.clone(),
+                pulled_series: Arc::clone(&self.pulled_series),
+            }))
+        }
+    }
+    impl Querier for LazyQuerier {
+        fn select(
+            &self,
+            _ctx: &LazyContext,
+            _sort: bool,
+            _hints: Option<&SelectHints>,
+            _matchers: &[LabelMatcher],
+        ) -> Box<dyn SeriesSet> {
+            Box::new(CountingSet {
+                series: self.series.clone(),
+                idx: 0,
+                pulled_series: Arc::clone(&self.pulled_series),
+            })
+        }
+        fn label_values(
+            &self,
+            _ctx: &LazyContext,
+            _name: &str,
+            _hints: Option<&LabelHints>,
+            _matchers: &[LabelMatcher],
+        ) -> Result<(Vec<String>, Annotations), String> {
+            Ok((Vec::new(), Annotations::new()))
+        }
+        fn label_names(
+            &self,
+            _ctx: &LazyContext,
+            _hints: Option<&LabelHints>,
+            _matchers: &[LabelMatcher],
+        ) -> Result<(Vec<String>, Annotations), String> {
+            Ok((Vec::new(), Annotations::new()))
+        }
+        fn close(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let pulled_series = Arc::new(AtomicUsize::new(0));
+    let decoded = Arc::new(AtomicUsize::new(0));
+    let s1 = Arc::new(CountingSeries {
+        labels: Labels::from_pairs([("__name__", "lazy_m")]),
+        samples: vec![(1000, 1.0), (2000, 2.0), (3000, 3.0)],
+        decoded: Arc::clone(&decoded),
+    }) as Arc<dyn Series>;
+    let storage = StreamingStorage {
+        inner: Arc::new(LazyQueryable {
+            series: vec![s1],
+            pulled_series: Arc::clone(&pulled_series),
+        }),
+        tenant_id: "t1".to_string(),
+        propagation: mimir_common::propagation::Context::background(),
+    };
+    let mut q = storage.querier(0, 5000).unwrap();
+    let mut set = q.select(&StorageSelectHints::default(), &[]).unwrap();
+
+    // Neither series nor samples should be materialized during select().
+    assert_eq!(pulled_series.load(Ordering::SeqCst), 0);
+    assert_eq!(decoded.load(Ordering::SeqCst), 0);
+
+    assert!(set.next());
+    assert_eq!(pulled_series.load(Ordering::SeqCst), 1);
+    assert_eq!(decoded.load(Ordering::SeqCst), 0);
+
+    let item = set.at().unwrap();
+    assert!(item.samples().is_empty(), "samples() must not eagerly materialize a Vec");
+    let mut it = item.lazy_iterator().expect("must provide lazy_iterator");
+    assert_eq!(decoded.load(Ordering::SeqCst), 0);
+
+    assert_eq!(
+        it.next(),
+        mimir_streamingpromql::operators::selectors::iterator::ValueType::Float
+    );
+    assert_eq!(it.at(), (1000, 1.0));
+    assert_eq!(decoded.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        it.seek(3000),
+        mimir_streamingpromql::operators::selectors::iterator::ValueType::Float
+    );
+    assert_eq!(it.at(), (3000, 3.0));
+    assert_eq!(decoded.load(Ordering::SeqCst), 3);
+}
+
+// Regression test for Finding #4: RemoteStoreClient::series streams incrementally and stops early when limit is hit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_store_client_series_streams_incrementally_and_stops_early_on_limit() {
+    use mimir_proto::storegatewaypb::store_gateway_server::{StoreGateway, StoreGatewayServer};
+    use mimir_proto::storepb::{
+        LabelNamesRequest, LabelNamesResponse, LabelValuesRequest, LabelValuesResponse,
+        SearchLabelNamesRequest, SearchLabelValuesRequest, SearchResultBatch, SeriesRequest,
+        SeriesResponse,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SlowStoreGateway {
+        total_series: usize,
+        sent: Arc<AtomicUsize>,
+    }
+
+    #[tonic::async_trait]
+    impl StoreGateway for SlowStoreGateway {
+        type SeriesStream = tokio_stream::wrappers::ReceiverStream<Result<SeriesResponse, tonic::Status>>;
+        async fn series(
+            &self,
+            _request: tonic::Request<SeriesRequest>,
+        ) -> Result<tonic::Response<Self::SeriesStream>, tonic::Status> {
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            let total = self.total_series;
+            let sent = Arc::clone(&self.sent);
+            tokio::spawn(async move {
+                for i in 0..total {
+                    // Large payload per message so HTTP/2 backpressure kicks in quickly if not read.
+                    let resp = SeriesResponse {
+                        result: Some(mimir_proto::storepb::series_response::Result::Warning(
+                            format!("series-{i:04}-{}", "x".repeat(32 * 1024)),
+                        )),
+                    };
+                    if tx.send(Ok(resp)).await.is_err() {
+                        break;
+                    }
+                    sent.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            Ok(tonic::Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
+        }
+        async fn label_names(
+            &self,
+            _request: tonic::Request<LabelNamesRequest>,
+        ) -> Result<tonic::Response<LabelNamesResponse>, tonic::Status> {
+            Ok(tonic::Response::new(LabelNamesResponse::default()))
+        }
+        async fn label_values(
+            &self,
+            _request: tonic::Request<LabelValuesRequest>,
+        ) -> Result<tonic::Response<LabelValuesResponse>, tonic::Status> {
+            Ok(tonic::Response::new(LabelValuesResponse::default()))
+        }
+        type SearchLabelNamesStream =
+            tokio_stream::wrappers::ReceiverStream<Result<SearchResultBatch, tonic::Status>>;
+        async fn search_label_names(
+            &self,
+            _request: tonic::Request<SearchLabelNamesRequest>,
+        ) -> Result<tonic::Response<Self::SearchLabelNamesStream>, tonic::Status> {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            Ok(tonic::Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
+        }
+        type SearchLabelValuesStream =
+            tokio_stream::wrappers::ReceiverStream<Result<SearchResultBatch, tonic::Status>>;
+        async fn search_label_values(
+            &self,
+            _request: tonic::Request<SearchLabelValuesRequest>,
+        ) -> Result<tonic::Response<Self::SearchLabelValuesStream>, tonic::Status> {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            Ok(tonic::Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
+        }
+    }
+
+    let sent = Arc::new(AtomicUsize::new(0));
+    let sent_srv = Arc::clone(&sent);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = tonic::transport::Server::builder()
+            .initial_stream_window_size(64 * 1024)
+            .initial_connection_window_size(64 * 1024)
+            .add_service(StoreGatewayServer::new(SlowStoreGateway {
+                total_series: 200,
+                sent: sent_srv,
+            }))
+            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+            .await;
+    });
+
+    let factory = mimir_querier::store_gateway_client::new_store_gateway_client_factory(
+        mimir_proto::grpcclient::Config::default(),
+        None,
+        None,
+    );
+    let inst = mimir_proto::ringpb::InstanceDesc {
+        addr: addr.to_string(),
+        zone: "zone-a".to_string(),
+        ..Default::default()
+    };
+    let inner_client = factory.from_instance(&inst).unwrap();
+    let client = RemoteStoreClient {
+        inner: inner_client,
+        remote_address: addr.to_string(),
+        remote_zone: "zone-a".to_string(),
+    };
+
+    let sent_for_assert = Arc::clone(&sent);
+    let mut stream = client
+        .series(
+            SeriesRequest::default(),
+            mimir_querier::store_gateway_client::StoreGatewayRequestContext::default(),
+        )
+        .unwrap();
+
+    // Pull only 2 series (simulating hitting max_fetched_series_per_query = 2) and drop stream immediately.
+    let first = stream.recv().unwrap();
+    assert!(first.is_some());
+    let second = stream.recv().unwrap();
+    assert!(second.is_some());
+    drop(stream);
+
+    // Give server a brief moment to notice RST_STREAM / channel close and confirm it stopped early.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let total_sent = sent_for_assert.load(Ordering::SeqCst);
+    assert!(
+        total_sent < 200,
+        "expected store-gateway streaming to stop early on drop, but server sent all {total_sent}/200 series"
+    );
+    server.abort();
+}
+
+// Regression test for Finding #2: local ruler supports federated source_tenants (writing to owner) AND restores ALERTS_FOR_STATE.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_ruler_federated_source_tenants_and_alerts_for_state_restore() {
+    use mimir_storage::series::{new_concrete_series, SamplePair};
+
+    struct TenantMapQueryable {
+        data: std::collections::HashMap<String, Vec<(Labels, Vec<SamplePair>)>>,
+    }
+    struct TenantMapQuerier {
+        data: std::collections::HashMap<String, Vec<(Labels, Vec<SamplePair>)>>,
+    }
+    impl Queryable for TenantMapQueryable {
+        fn querier(&self, _mint: i64, _maxt: i64) -> Result<Box<dyn Querier>, String> {
+            Ok(Box::new(TenantMapQuerier {
+                data: self.data.clone(),
+            }))
+        }
+    }
+    impl Querier for TenantMapQuerier {
+        fn select(
+            &self,
+            ctx: &LazyContext,
+            _sort: bool,
+            _hints: Option<&SelectHints>,
+            matchers: &[LabelMatcher],
+        ) -> Box<dyn SeriesSet> {
+            let tenant = ctx.tenant_id.as_deref().unwrap_or("");
+            let mut out: Vec<Arc<dyn Series>> = self
+                .data
+                .get(tenant)
+                .into_iter()
+                .flatten()
+                .filter(|(l, _)| matchers.iter().all(|m| m.matches(l.get(&m.name))))
+                .map(|(l, s)| Arc::new(new_concrete_series(l.clone(), s.clone(), Vec::new())) as Arc<dyn Series>)
+                .collect();
+            out.sort_by_key(|s| s.labels());
+            Box::new(ConcreteSeriesSet::from_sorted_series(out))
+        }
+        fn label_values(
+            &self,
+            _ctx: &LazyContext,
+            _name: &str,
+            _hints: Option<&LabelHints>,
+            _matchers: &[LabelMatcher],
+        ) -> Result<(Vec<String>, Annotations), String> {
+            Ok((Vec::new(), Annotations::new()))
+        }
+        fn label_names(
+            &self,
+            _ctx: &LazyContext,
+            _hints: Option<&LabelHints>,
+            _matchers: &[LabelMatcher],
+        ) -> Result<(Vec<String>, Annotations), String> {
+            Ok((Vec::new(), Annotations::new()))
+        }
+        fn close(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let mut data = std::collections::HashMap::new();
+    data.insert(
+        "tenant-a".to_string(),
+        vec![(
+            Labels::from_pairs([("__name__", "up")]),
+            vec![
+                SamplePair { timestamp: 100_000, value: 2.0 },
+                SamplePair { timestamp: 395_000, value: 2.0 },
+            ],
+        )],
+    );
+    data.insert(
+        "tenant-b".to_string(),
+        vec![(
+            Labels::from_pairs([("__name__", "up")]),
+            vec![
+                SamplePair { timestamp: 100_000, value: 3.0 },
+                SamplePair { timestamp: 395_000, value: 3.0 },
+            ],
+        )],
+    );
+    // ALERTS_FOR_STATE is stored under the rule owner tenant ("owner").
+    data.insert(
+        "owner".to_string(),
+        vec![(
+            Labels::from_pairs([("__name__", "ALERTS_FOR_STATE"), ("alertname", "HighLoad")]),
+            vec![SamplePair { timestamp: 95_000, value: 90.0 }],
+        )],
+    );
+
+    let wrapped = wrap_ruler_queryable(Arc::new(TenantMapQueryable { data }));
+    let classic_engine = Arc::new(classic::Engine::new(classic::engine::EngineOpts::default()));
+    let streaming_engine = Arc::new(
+        StreamingEngine::new(EngineOptions::default(), QueryLimits::default()).unwrap(),
+    );
+
+    for engine in ["mimir", "prometheus"] {
+        let rq = rule_queryable(
+            engine,
+            Arc::clone(&classic_engine),
+            Arc::clone(&streaming_engine),
+            Arc::clone(&wrapped),
+        );
+
+        // 1. Federated evaluation queries normalized source_tenants ("tenant-a|tenant-b"), not owner.
+        let res = rq
+            .instant_query_for_tenant(
+                "owner",
+                &[
+                    "tenant-b".to_string(),
+                    "tenant-a".to_string(),
+                    "tenant-a".to_string(),
+                ],
+                "up",
+                100_000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.samples.len(), 2, "engine={engine}");
+        let mut tenant_vals: Vec<(String, f64)> = res
+            .samples
+            .iter()
+            .map(|s| (s.labels.get("__tenant_id__").to_string(), s.value))
+            .collect();
+        tenant_vals.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            tenant_vals,
+            vec![("tenant-a".to_string(), 2.0), ("tenant-b".to_string(), 3.0)]
+        );
+
+        // 2. RestoreForState via select_series_for_tenant restores ALERTS_FOR_STATE from owner tenant.
+        let restored = rq
+            .select_series_for_tenant("owner", r#"ALERTS_FOR_STATE{alertname="HighLoad"}[5m]"#, 100_000)
+            .await
+            .unwrap();
+        assert_eq!(restored.len(), 1, "engine={engine}");
+        assert_eq!(restored[0].labels.get("alertname"), "HighLoad");
+        assert_eq!(restored[0].labels.get("__tenant_id__"), "");
+        assert_eq!(restored[0].samples, vec![(95_000, 90.0)]);
+
+        // 3. End-to-end RuleGroup evaluation + restart: federated rule queries source_tenants,
+        //    writes recorded series + ALERTS_FOR_STATE to owner, and restores pending for: state across restart.
+        struct RecordingPusher {
+            writes: Arc<Mutex<Vec<(String, mimir_ruler::query::RuleWrite)>>>,
+        }
+        #[async_trait::async_trait]
+        impl mimir_ruler::query::RulePusher for RecordingPusher {
+            async fn push(
+                &self,
+                write: mimir_ruler::query::RuleWrite,
+            ) -> Result<mimir_ruler::query::RuleWriteResponse, String> {
+                self.push_for_tenant("", write).await
+            }
+            async fn push_for_tenant(
+                &self,
+                tenant: &str,
+                write: mimir_ruler::query::RuleWrite,
+            ) -> Result<mimir_ruler::query::RuleWriteResponse, String> {
+                self.writes.lock().unwrap().push((tenant.to_string(), write));
+                Ok(mimir_ruler::query::RuleWriteResponse::default())
+            }
+        }
+
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let pusher = mimir_ruler::query::TenantRulePusher {
+            inner: Arc::new(RecordingPusher {
+                writes: Arc::clone(&writes),
+            }),
+            tenant: "owner".to_string(),
+            metrics: None,
+        };
+        let tenant_rq = mimir_ruler::query::TenantRuleQueryable {
+            inner: Arc::clone(&rq),
+            tenant: "owner".to_string(),
+            source_tenants: vec![
+                "tenant-b".to_string(),
+                "tenant-a".to_string(),
+                "tenant-a".to_string(),
+            ],
+            metrics: None,
+        };
+        let desc = mimir_proto::rulespb::RuleGroupDesc {
+            name: "fed-group".to_string(),
+            namespace: "ns".to_string(),
+            user: "owner".to_string(),
+            source_tenants: vec![
+                "tenant-b".to_string(),
+                "tenant-a".to_string(),
+                "tenant-a".to_string(),
+            ],
+            interval: mimir_proto::well_known::GoDuration(60_000_000_000),
+            rules: vec![
+                mimir_proto::rulespb::RuleDesc {
+                    record: "fed:up:sum".to_string(),
+                    expr: "sum(up)".to_string(),
+                    ..Default::default()
+                },
+                mimir_proto::rulespb::RuleDesc {
+                    alert: "HighLoad".to_string(),
+                    expr: "sum(up) > 0".to_string(),
+                    r#for: mimir_proto::well_known::GoDuration(300_000_000_000),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut group = mimir_ruler::RuleGroup::from_desc(&desc, "ns".to_string(), true);
+        group
+            .eval(
+                &tenant_rq,
+                Some(&pusher),
+                100_000,
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+                "http://ruler",
+            )
+            .await;
+
+        {
+            let recorded_writes = writes.lock().unwrap();
+            assert!(!recorded_writes.is_empty(), "engine={engine}");
+            assert!(
+                recorded_writes.iter().all(|(t, _)| t == "owner"),
+                "federated rule writes must always go to owner tenant, got: {:?}",
+                recorded_writes
+                    .iter()
+                    .map(|(t, _)| t.as_str())
+                    .collect::<Vec<_>>()
+            );
+            let saw_sum_5 = recorded_writes.iter().any(|(_, w)| {
+                w.samples.iter().any(|s| {
+                    s.labels.get("__name__") == "fed:up:sum" && (s.value - 5.0).abs() < 1e-9
+                })
+            });
+            assert!(
+                saw_sum_5,
+                "expected recorded sum(up)=5.0 across tenant-a + tenant-b (engine={engine})"
+            );
+        }
+
+        // Simulate ruler restart: fresh un-restored RuleGroup evaluates once to populate pending alerts,
+        // then calls restore_for_state and recovers active_at=90_000 from owner's ALERTS_FOR_STATE.
+        use mimir_ruler::Rule as _;
+        let mut restarted = mimir_ruler::RuleGroup::from_desc(&desc, "ns".to_string(), false);
+        restarted.outage_tolerance = Duration::from_secs(3600);
+        restarted.for_grace_period = Duration::ZERO;
+        restarted
+            .eval(
+                &tenant_rq,
+                Some(&pusher),
+                100_000,
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+                "http://ruler",
+            )
+            .await;
+        restarted.restore_for_state(&tenant_rq, 100_000).await;
+        // Down at 95_000 with active_at 90_000, restarted at 100_000 -> restored active_at is 95_000.
+        // Evaluating at 395_000 (95_000 + 300_000ms for: duration) must transition to Firing immediately!
+        restarted
+            .eval(
+                &tenant_rq,
+                Some(&pusher),
+                395_000,
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+                "http://ruler",
+            )
+            .await;
+        let alerting = restarted.rules[1].as_alerting().unwrap();
+        assert!(alerting.restored(), "engine={engine}");
+        assert!(
+            alerting
+                .active_alerts()
+                .iter()
+                .any(|a| a.state == mimir_ruler::AlertState::Firing && a.active_at_ms == 95_000),
+            "expected pending alert restored with active_at=95_000 to fire at 395_000 (engine={engine}), got: {:?}",
+            alerting.active_alerts()
+        );
+    }
+}

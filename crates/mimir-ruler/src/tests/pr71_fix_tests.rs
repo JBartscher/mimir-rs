@@ -3819,7 +3819,7 @@ async fn alertmanager_notifier_guards_inflight_tenant_build_against_remove_shutd
         notifier.shutdown(Duration::from_secs(5)).await;
 
         assert_eq!(am1_hits.load(Ordering::Relaxed), 0);
-        assert_eq!(am2_hits.load(Ordering::Relaxed), 2);
+        assert_eq!(am2_hits.load(Ordering::Relaxed), 3);
         srv1.abort();
         srv2.abort();
     }

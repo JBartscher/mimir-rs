@@ -374,6 +374,209 @@ fn streaming_protobuf(value: mimir_streamingpromql::Value) -> protobuf_codec::Pr
     }
 }
 
+type EvalOutcome = (
+    &'static str,
+    EncodedValue,
+    Option<protobuf_codec::PromqlResult>,
+    Vec<String>,
+    Vec<String>,
+);
+
+fn not_supported_reason(err: &str) -> Option<&str> {
+    let prefix = mimir_streamingpromql::compat::NOT_SUPPORTED_BY_STREAMING_ENGINE;
+    if let Some(rest) = err.strip_prefix(prefix) {
+        let reason = rest.strip_prefix(": ").unwrap_or(rest).trim();
+        return Some(if reason.is_empty() { prefix } else { reason });
+    }
+    if let Some(idx) = err.find(prefix) {
+        let rest = &err[idx + prefix.len()..];
+        let reason = rest.strip_prefix(": ").unwrap_or(rest).trim();
+        return Some(if reason.is_empty() { prefix } else { reason });
+    }
+    if err.contains("is not supported") {
+        return Some(err.trim());
+    }
+    None
+}
+
+fn force_fallback_from_headers(headers: &axum::http::HeaderMap) -> Result<bool, ApiError> {
+    let Some(raw) = headers.get(mimir_streamingpromql::compat::FORCE_FALLBACK_HEADER_NAME) else {
+        return Ok(false);
+    };
+    let value = raw.to_str().unwrap_or_default();
+    if value == "true" {
+        Ok(true)
+    } else {
+        Err(ApiError::bad_data(format!(
+            "invalid value '{value}' for '{}' header, must be exactly 'true' or not set",
+            mimir_streamingpromql::compat::FORCE_FALLBACK_HEADER_NAME
+        )))
+    }
+}
+
+fn record_fallback(module: &QuerierModule, reason: &str) {
+    if let Some(counter) = &module.streaming_engine.metrics().unsupported_queries {
+        counter.with_label_values(&[reason]).inc();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_classic(
+    module: &Arc<QuerierModule>,
+    tenant: &str,
+    request: &ApiRequest,
+    range: bool,
+    start: i64,
+    end: i64,
+    step_ms: i64,
+    opts: &QueryOptions,
+    query: &str,
+    protobuf: bool,
+) -> Result<EvalOutcome, ApiError> {
+    let queryable: Arc<dyn classic::storage::Queryable> = Arc::new(ClassicQueryable {
+        inner: Arc::clone(&module.queryable),
+        tenant_id: tenant.to_string(),
+        propagation: request.propagation.clone(),
+    });
+    let classic_opts = classic::engine::QueryOpts {
+        enable_per_step_stats: opts.per_step_stats,
+        lookback_delta: Duration::from_nanos(opts.lookback_delta_ns.max(0) as u64),
+        use_start_timestamps: opts.use_start_timestamps,
+        ..classic::engine::QueryOpts::default()
+    };
+    let built = if range {
+        module
+            .classic_engine
+            .new_range_query(queryable, Some(classic_opts), query, start, end, step_ms)
+    } else {
+        module
+            .classic_engine
+            .new_instant_query(queryable, Some(classic_opts), query, start)
+    };
+    let q = built.map_err(|err| {
+        use classic::engine::EngineError as E;
+        construction_error(
+            err.to_string(),
+            matches!(err, E::QueryTimeout),
+            matches!(err, E::QueryCanceled),
+        )
+    })?;
+    let mut res = block_on(with_query_context(async { q.exec() }));
+    q.close();
+    if let Some(err) = res.error.as_ref() {
+        return Err(classic_exec_error(err));
+    }
+    let (warnings, infos) = res.warnings.as_strings(query, 0, 0);
+    let value = res
+        .value
+        .take()
+        .ok_or_else(|| ApiError::new(ErrorType::Execution, "query returned no result"))?;
+    if protobuf {
+        let result_type = value.value_type().as_str();
+        let pb = classic_protobuf(value);
+        Ok((result_type, EncodedValue::list(Vec::new()), Some(pb), warnings, infos))
+    } else {
+        let (result_type, result) = classic_value(value)?;
+        Ok((result_type, result, None, warnings, infos))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_streaming_with_fallback(
+    module: &Arc<QuerierModule>,
+    tenant: &str,
+    request: &ApiRequest,
+    range: bool,
+    start: i64,
+    end: i64,
+    step_ms: i64,
+    opts: &QueryOptions,
+    query: &str,
+    protobuf: bool,
+) -> Result<EvalOutcome, ApiError> {
+    if module.fallback && force_fallback_from_headers(&request.headers)? {
+        record_fallback(
+            module,
+            mimir_streamingpromql::compat::FALLBACK_FORCED_BY_HTTP_HEADER,
+        );
+        return evaluate_classic(
+            module, tenant, request, range, start, end, step_ms, opts, query, protobuf,
+        );
+    }
+    let storage: Arc<dyn Storage> = Arc::new(StreamingStorage {
+        inner: Arc::clone(&module.queryable),
+        tenant_id: tenant.to_string(),
+        propagation: request.propagation.clone(),
+    });
+    let mimir_opts = mimir_streamingpromql::types::MimirQueryOpts::new(
+        opts.per_step_stats,
+        opts.lookback_delta_ns / 1_000_000,
+        opts.use_start_timestamps,
+        Vec::new(),
+    );
+    let query_context: mimir_streamingpromql::planning::QueryContext = Arc::new(
+        mimir_querier::query_context::TenantQueryContext::new(tenant, &request.propagation, None),
+    );
+    let built = if range {
+        module.streaming_engine.new_range_query_with_context(
+            storage,
+            query,
+            start,
+            end,
+            step_ms,
+            Some(&mimir_opts),
+            query_context,
+        )
+    } else {
+        module.streaming_engine.new_instant_query_with_context(
+            storage,
+            query,
+            start,
+            Some(&mimir_opts),
+            query_context,
+        )
+    };
+    let mut q = match built {
+        Ok(q) => q,
+        Err(err) => {
+            if module.fallback {
+                if let Some(reason) = not_supported_reason(&err) {
+                    record_fallback(module, reason);
+                    clear_error_classification();
+                    return evaluate_classic(
+                        module, tenant, request, range, start, end, step_ms, opts, query, protobuf,
+                    );
+                }
+            }
+            let timeout = err.starts_with("query timed out");
+            let canceled = err.starts_with("query was canceled");
+            return Err(construction_error(err, timeout, canceled));
+        }
+    };
+    let res = block_on(with_query_context(async { q.exec() }));
+    q.close();
+    if let Some(err) = res.error {
+        if module.fallback {
+            if let Some(reason) = not_supported_reason(&err) {
+                record_fallback(module, reason);
+                clear_error_classification();
+                return evaluate_classic(
+                    module, tenant, request, range, start, end, step_ms, opts, query, protobuf,
+                );
+            }
+        }
+        return Err(translated_api_error(err));
+    }
+    if protobuf {
+        let result_type = res.value.value_type().as_str();
+        let pb = streaming_protobuf(res.value);
+        Ok((result_type, EncodedValue::list(Vec::new()), Some(pb), res.warnings, res.infos))
+    } else {
+        let (result_type, result) = streaming_value(res.value)?;
+        Ok((result_type, result, None, res.warnings, res.infos))
+    }
+}
+
 fn evaluate(
     module: &Arc<QuerierModule>,
     tenant: &str,
@@ -383,14 +586,15 @@ fn evaluate(
 ) -> Result<Evaluated, ApiError> {
     let form = &request.form;
     let limit = parse_limit(form.get("limit")).map_err(|err| ApiError::invalid_param(err, "limit"))?;
-    let (start, end, step_ns) = if range {
+    let (start, end, step_ms) = if range {
         let start = parse_time(form.get("start")).map_err(|err| ApiError::invalid_param(err, "start"))?;
         let end = parse_time(form.get("end")).map_err(|err| ApiError::invalid_param(err, "end"))?;
         if end < start {
             return Err(ApiError::invalid_param("end timestamp must not be before start time", "end"));
         }
         let step = parse_duration(form.get("step")).map_err(|err| ApiError::invalid_param(err, "step"))?;
-        if step <= 0 {
+        let step_ms = step / 1_000_000;
+        if step <= 0 || step_ms <= 0 {
             return Err(ApiError::invalid_param(
                 "zero or negative query resolution step widths are not accepted. Try a positive integer",
                 "step",
@@ -401,7 +605,7 @@ fn evaluate(
                 "exceeded maximum resolution of 11,000 points per timeseries. Try decreasing the query resolution (?step=XX)",
             ));
         }
-        (start, end, step)
+        (start, end, step_ms)
     } else {
         let time = parse_time_param(form, "time", form_now()).map_err(|err| ApiError::invalid_param(err, "time"))?;
         (time, time, 0)
@@ -409,104 +613,14 @@ fn evaluate(
     query_timeout(request)?;
     let opts = extract_query_opts(request)?;
     let query = form.get("query");
-    let step_ms = step_ns / 1_000_000;
 
     clear_error_classification();
     let (result_type, mut result, mut pb, mut warnings, infos) = if module.engine == "prometheus" {
-        let queryable: Arc<dyn classic::storage::Queryable> = Arc::new(ClassicQueryable {
-            inner: Arc::clone(&module.queryable),
-            tenant_id: tenant.to_string(),
-            propagation: request.propagation.clone(),
-        });
-        let classic_opts = classic::engine::QueryOpts {
-            enable_per_step_stats: opts.per_step_stats,
-            lookback_delta: Duration::from_nanos(opts.lookback_delta_ns.max(0) as u64),
-            use_start_timestamps: opts.use_start_timestamps,
-            ..classic::engine::QueryOpts::default()
-        };
-        let built = if range {
-            module.classic_engine.new_range_query(queryable, Some(classic_opts), query, start, end, step_ms)
-        } else {
-            module.classic_engine.new_instant_query(queryable, Some(classic_opts), query, start)
-        };
-        let q = built.map_err(|err| {
-            use classic::engine::EngineError as E;
-            construction_error(
-                err.to_string(),
-                matches!(err, E::QueryTimeout),
-                matches!(err, E::QueryCanceled),
-            )
-        })?;
-        let mut res = block_on(with_query_context(async { q.exec() }));
-        q.close();
-        if let Some(err) = res.error.as_ref() {
-            return Err(classic_exec_error(err));
-        }
-        let (warnings, infos) = res.warnings.as_strings(query, 0, 0);
-        let value = res
-            .value
-            .take()
-            .ok_or_else(|| ApiError::new(ErrorType::Execution, "query returned no result"))?;
-        if protobuf {
-            let result_type = value.value_type().as_str();
-            let pb = classic_protobuf(value);
-            (result_type, EncodedValue::list(Vec::new()), Some(pb), warnings, infos)
-        } else {
-            let (result_type, result) = classic_value(value)?;
-            (result_type, result, None, warnings, infos)
-        }
+        evaluate_classic(module, tenant, request, range, start, end, step_ms, &opts, query, protobuf)?
     } else {
-        let storage: Arc<dyn Storage> = Arc::new(StreamingStorage {
-            inner: Arc::clone(&module.queryable),
-            tenant_id: tenant.to_string(),
-            propagation: request.propagation.clone(),
-        });
-        let mimir_opts = mimir_streamingpromql::types::MimirQueryOpts::new(
-            opts.per_step_stats,
-            opts.lookback_delta_ns / 1_000_000,
-            opts.use_start_timestamps,
-            Vec::new(),
-        );
-        let query_context: mimir_streamingpromql::planning::QueryContext = Arc::new(
-            mimir_querier::query_context::TenantQueryContext::new(tenant, &request.propagation, None),
-        );
-        let built = if range {
-            module.streaming_engine.new_range_query_with_context(
-                storage,
-                query,
-                start,
-                end,
-                step_ms,
-                Some(&mimir_opts),
-                query_context,
-            )
-        } else {
-            module.streaming_engine.new_instant_query_with_context(
-                storage,
-                query,
-                start,
-                Some(&mimir_opts),
-                query_context,
-            )
-        };
-        let mut q = built.map_err(|err| {
-            let timeout = err.starts_with("query timed out");
-            let canceled = err.starts_with("query was canceled");
-            construction_error(err, timeout, canceled)
-        })?;
-        let res = block_on(with_query_context(async { q.exec() }));
-        q.close();
-        if let Some(err) = res.error {
-            return Err(translated_api_error(err));
-        }
-        if protobuf {
-            let result_type = res.value.value_type().as_str();
-            let pb = streaming_protobuf(res.value);
-            (result_type, EncodedValue::list(Vec::new()), Some(pb), res.warnings, res.infos)
-        } else {
-            let (result_type, result) = streaming_value(res.value)?;
-            (result_type, result, None, res.warnings, res.infos)
-        }
+        evaluate_streaming_with_fallback(
+            module, tenant, request, range, start, end, step_ms, &opts, query, protobuf,
+        )?
     };
     let len = pb.as_ref().map_or(result.len, pb_len);
     if limit > 0 && len > limit {

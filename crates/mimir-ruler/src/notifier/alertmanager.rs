@@ -885,110 +885,143 @@ impl AlertmanagerNotifier {
         Ok(client)
     }
 
-    fn tenant(&self, user: &str) -> Result<Option<Arc<TenantNotifier>>, String> {
-        let start_gen = {
-            let state = self.tenants.lock();
-            if state.shutdown {
-                return Ok(None);
-            }
-            state.generations.get(user).copied().unwrap_or_default()
-        };
-        let cfg = (self.configs)(user);
-        {
-            let state = self.tenants.lock();
-            if state.shutdown {
-                return Ok(None);
-            }
-            let current_gen = state.generations.get(user).copied().unwrap_or_default();
-            if current_gen.removals != start_gen.removals {
-                return Ok(None);
-            }
-            if let Some(existing) = state.entries.get(user) {
-                if existing.cfg == cfg {
-                    return Ok(Some(Arc::clone(existing)));
+    fn tenant(&self, user: &str) -> Result<Option<(Arc<TenantNotifier>, u64)>, String> {
+        const MAX_CONFIG_UPDATE_RETRIES: usize = 16;
+        for attempt in 0..MAX_CONFIG_UPDATE_RETRIES {
+            let start_gen = {
+                let state = self.tenants.lock();
+                if state.shutdown {
+                    return Ok(None);
                 }
+                state.generations.get(user).copied().unwrap_or_default()
+            };
+            let cfg = (self.configs)(user);
+            let retry_early = {
+                let state = self.tenants.lock();
+                if state.shutdown {
+                    return Ok(None);
+                }
+                let current_gen = state.generations.get(user).copied().unwrap_or_default();
+                if current_gen.removals != start_gen.removals {
+                    return Ok(None);
+                }
+                if let Some(existing) = state.entries.get(user) {
+                    if existing.cfg == cfg {
+                        return Ok(Some((Arc::clone(existing), current_gen.removals)));
+                    }
+                }
+                current_gen.version != start_gen.version
+            };
+            if retry_early {
+                if attempt + 1 == MAX_CONFIG_UPDATE_RETRIES {
+                    return Err(format!(
+                        "concurrent notifier config updates exceeded retry limit for tenant {user}"
+                    ));
+                }
+                continue;
             }
-            if current_gen.version != start_gen.version {
-                return Ok(None);
-            }
-        }
-        let targets = parse_alertmanager_urls(&cfg.alertmanager_url)?;
-        let n = &cfg.notifier;
-        let basic_auth = if !n.basic_auth.username.is_empty() || !n.basic_auth.password.is_empty() {
-            Some((n.basic_auth.username.clone(), n.basic_auth.password.clone()))
-        } else {
-            None
-        };
-        let oauth2_enabled = !n.oauth2.client_id.is_empty() || !n.oauth2.token_url.is_empty();
-        let oauth2 = if oauth2_enabled {
-            if basic_auth.is_some() || targets.iter().any(|t| t.username.is_some()) {
-                return Err(ERR_SIMULTANEOUS_BASIC_AUTH_AND_OAUTH.into());
-            }
-            if n.oauth2.client_id.is_empty() || n.oauth2.token_url.is_empty() {
-                return Err("OAuth2 configuration requires both client_id and token_url".into());
-            }
-            Some(Arc::new(OAuth2TokenManager::new(n.oauth2.clone())))
-        } else {
-            None
-        };
-        let client = self.http_client_for(n)?;
-        let oauth2_client = if oauth2.is_some() {
-            // Do not apply Alertmanager's tls.server_name override to the OAuth2 token endpoint;
-            // verify the token endpoint's certificate against its own hostname.
-            let mut oauth2_cfg = n.clone();
-            oauth2_cfg.tls.server_name.clear();
-            Some(self.http_client_for(&oauth2_cfg)?)
-        } else {
-            None
-        };
-        let tenant = Arc::new(TenantNotifier {
-            cfg: cfg.clone(),
-            client,
-            oauth2_client,
-            targets,
-            basic_auth,
-            oauth2,
-            resolved: Mutex::new(HashMap::new()),
-            loops: Mutex::new(TenantLoops {
-                closed: false,
-                loops: HashMap::new(),
-            }),
-        });
-        let previous = {
-            let mut state = self.tenants.lock();
-            let current_gen = state.generations.get(user).copied().unwrap_or_default();
-            if state.shutdown || current_gen != start_gen {
-                // If no removal happened and a concurrent cold-start inserted the exact same
-                // config, reuse that active entry while discarding our redundant build.
-                let reusable = if !state.shutdown && current_gen.removals == start_gen.removals {
-                    state
-                        .entries
-                        .get(user)
-                        .filter(|existing| existing.cfg == cfg)
-                        .map(Arc::clone)
+            let targets = parse_alertmanager_urls(&cfg.alertmanager_url)?;
+            let n = &cfg.notifier;
+            let basic_auth =
+                if !n.basic_auth.username.is_empty() || !n.basic_auth.password.is_empty() {
+                    Some((n.basic_auth.username.clone(), n.basic_auth.password.clone()))
                 } else {
                     None
                 };
-                drop(state);
-                tenant.cancel_all_loops();
-                drop(tenant);
+            let oauth2_enabled = !n.oauth2.client_id.is_empty() || !n.oauth2.token_url.is_empty();
+            let oauth2 = if oauth2_enabled {
+                if basic_auth.is_some() || targets.iter().any(|t| t.username.is_some()) {
+                    return Err(ERR_SIMULTANEOUS_BASIC_AUTH_AND_OAUTH.into());
+                }
+                if n.oauth2.client_id.is_empty() || n.oauth2.token_url.is_empty() {
+                    return Err(
+                        "OAuth2 configuration requires both client_id and token_url".into(),
+                    );
+                }
+                Some(Arc::new(OAuth2TokenManager::new(n.oauth2.clone())))
+            } else {
+                None
+            };
+            let client = self.http_client_for(n)?;
+            let oauth2_client = if oauth2.is_some() {
+                // Do not apply Alertmanager's tls.server_name override to the OAuth2 token endpoint;
+                // verify the token endpoint's certificate against its own hostname.
+                let mut oauth2_cfg = n.clone();
+                oauth2_cfg.tls.server_name.clear();
+                Some(self.http_client_for(&oauth2_cfg)?)
+            } else {
+                None
+            };
+            let tenant = Arc::new(TenantNotifier {
+                cfg: cfg.clone(),
+                client,
+                oauth2_client,
+                targets,
+                basic_auth,
+                oauth2,
+                resolved: Mutex::new(HashMap::new()),
+                loops: Mutex::new(TenantLoops {
+                    closed: false,
+                    loops: HashMap::new(),
+                }),
+            });
+            let commit_outcome = {
+                let mut state = self.tenants.lock();
+                let current_gen = state.generations.get(user).copied().unwrap_or_default();
+                if state.shutdown || current_gen.removals != start_gen.removals {
+                    Err(None)
+                } else if current_gen.version != start_gen.version {
+                    let reusable = state
+                        .entries
+                        .get(user)
+                        .filter(|existing| existing.cfg == cfg)
+                        .map(|existing| (Arc::clone(existing), current_gen.removals));
+                    Err(Some(reusable))
+                } else {
+                    let gen = state.generations.entry(user.to_string()).or_default();
+                    gen.version = gen.version.wrapping_add(1);
+                    let removals = gen.removals;
+                    let previous = state.entries.insert(user.to_string(), Arc::clone(&tenant));
+                    Ok((previous, removals))
+                }
+            };
+            let (previous, removals) = match commit_outcome {
+                Ok(committed) => committed,
+                Err(None) => {
+                    tenant.cancel_all_loops();
+                    drop(tenant);
+                    self.evict_unused_clients();
+                    return Ok(None);
+                }
+                Err(Some(reusable)) => {
+                    tenant.cancel_all_loops();
+                    drop(tenant);
+                    self.evict_unused_clients();
+                    if let Some(existing) = reusable {
+                        return Ok(Some(existing));
+                    }
+                    if attempt + 1 == MAX_CONFIG_UPDATE_RETRIES {
+                        return Err(format!(
+                            "concurrent notifier config updates exceeded retry limit for tenant {user}"
+                        ));
+                    }
+                    continue;
+                }
+            };
+            self.metrics
+                .queue_capacity
+                .with_label_values(&[user])
+                .set(self.opts.queue_capacity as f64);
+            if let Some(previous) = previous {
+                previous.cancel_all_loops();
+                drop(previous);
                 self.evict_unused_clients();
-                return Ok(reusable);
             }
-            let gen = state.generations.entry(user.to_string()).or_default();
-            gen.version = gen.version.wrapping_add(1);
-            state.entries.insert(user.to_string(), Arc::clone(&tenant))
-        };
-        self.metrics
-            .queue_capacity
-            .with_label_values(&[user])
-            .set(self.opts.queue_capacity as f64);
-        if let Some(previous) = previous {
-            previous.cancel_all_loops();
-            drop(previous);
-            self.evict_unused_clients();
+            return Ok(Some((tenant, removals)));
         }
-        Ok(Some(tenant))
+        Err(format!(
+            "concurrent notifier config updates exceeded retry limit for tenant {user}"
+        ))
     }
 
     async fn urls(&self, tenant: &TenantNotifier) -> Vec<(usize, String)> {
@@ -1148,54 +1181,82 @@ impl AlertmanagerNotifier {
         if alerts.is_empty() {
             return;
         }
-        let Some(tenant) = (match self.tenant(user) {
-            Ok(t) => t,
-            Err(err) => {
-                tracing::error!(user, %err, "unable to create notifier");
+        const MAX_SEND_RETRIES: usize = 16;
+        for _ in 0..MAX_SEND_RETRIES {
+            let Some((tenant, removals)) = (match self.tenant(user) {
+                Ok(t) => t,
+                Err(err) => {
+                    tracing::error!(user, %err, "unable to create notifier");
+                    return;
+                }
+            }) else {
+                return;
+            };
+            let urls = self.urls(&tenant).await;
+            let active_urls: HashSet<&str> = urls.iter().map(|(_, u)| u.as_str()).collect();
+            self.prune_stale_loops(&tenant, &active_urls);
+            self.metrics
+                .alertmanagers_discovered
+                .with_label_values(&[user])
+                .set(urls.len() as f64);
+            let mut enqueued_any = false;
+            let mut superseded = false;
+            for (idx, url) in urls {
+                let Some(l) = self.send_loop(user, &tenant, idx, &url) else {
+                    superseded = true;
+                    break;
+                };
+                enqueued_any = true;
+                let mut dropped = 0usize;
+                {
+                    let mut q = l.queue.lock();
+                    let cap = self.opts.queue_capacity;
+                    let mut batch: Vec<NotifierAlert> = alerts.clone();
+                    if batch.len() > cap {
+                        dropped += batch.len() - cap;
+                        batch.drain(..batch.len() - cap);
+                    }
+                    let over = (q.len() + batch.len()).saturating_sub(cap);
+                    if over > 0 {
+                        dropped += over;
+                        q.drain(..over);
+                    }
+                    q.extend(batch);
+                    self.metrics
+                        .queue_length
+                        .with_label_values(&[user, &url])
+                        .set(q.len() as f64);
+                }
+                if dropped > 0 {
+                    tracing::warn!(
+                        user,
+                        count = dropped,
+                        "Alert notification queue full, dropping alerts"
+                    );
+                    self.metrics
+                        .dropped
+                        .with_label_values(&[user, &url])
+                        .inc_by(dropped as f64);
+                }
+                l.has_work.notify_one();
+            }
+            if !superseded || enqueued_any {
                 return;
             }
-        }) else {
-            return;
-        };
-        let urls = self.urls(&tenant).await;
-        let active_urls: HashSet<&str> = urls.iter().map(|(_, u)| u.as_str()).collect();
-        self.prune_stale_loops(&tenant, &active_urls);
-        self.metrics
-            .alertmanagers_discovered
-            .with_label_values(&[user])
-            .set(urls.len() as f64);
-        for (idx, url) in urls {
-            let Some(l) = self.send_loop(user, &tenant, idx, &url) else {
-                break;
+            let should_retry = {
+                let state = self.tenants.lock();
+                !state.shutdown
+                    && state
+                        .generations
+                        .get(user)
+                        .copied()
+                        .unwrap_or_default()
+                        .removals
+                        == removals
             };
-            let mut dropped = 0usize;
-            {
-                let mut q = l.queue.lock();
-                let cap = self.opts.queue_capacity;
-                let mut batch: Vec<NotifierAlert> = alerts.clone();
-                if batch.len() > cap {
-                    dropped += batch.len() - cap;
-                    batch.drain(..batch.len() - cap);
-                }
-                let over = (q.len() + batch.len()).saturating_sub(cap);
-                if over > 0 {
-                    dropped += over;
-                    q.drain(..over);
-                }
-                q.extend(batch);
-                self.metrics
-                    .queue_length
-                    .with_label_values(&[user, &url])
-                    .set(q.len() as f64);
+            if !should_retry {
+                return;
             }
-            if dropped > 0 {
-                tracing::warn!(user, count = dropped, "Alert notification queue full, dropping alerts");
-                self.metrics
-                    .dropped
-                    .with_label_values(&[user, &url])
-                    .inc_by(dropped as f64);
-            }
-            l.has_work.notify_one();
         }
     }
 
@@ -1279,5 +1340,139 @@ impl AlertNotifier for SharedNotifier {
 
     async fn shutdown(&self, timeout: Duration) {
         self.0.shutdown(timeout).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    async fn spawn_alert_sink() -> (
+        String,
+        Arc<Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let recv_clone = Arc::clone(&received);
+        let app = axum::Router::new().route(
+            "/api/v2/alerts",
+            axum::routing::post(move |body: axum::body::Bytes| {
+                let recv_clone = Arc::clone(&recv_clone);
+                async move {
+                    recv_clone
+                        .lock()
+                        .push(String::from_utf8_lossy(&body).into_owned());
+                    axum::http::StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), received, handle)
+    }
+
+    fn test_alert(name: &str) -> NotifierAlert {
+        NotifierAlert {
+            labels: BTreeMap::from([("alertname".to_string(), name.to_string())]),
+            annotations: BTreeMap::new(),
+            starts_at_ms: 1_700_000_000_000,
+            ends_at_ms: 0,
+            generator_url: "http://example/graph".to_string(),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_config_update_retries_and_delivers_alerts_without_drop() {
+        let (url_old, recv_old, srv_old) = spawn_alert_sink().await;
+        let (url_new, recv_new, srv_new) = spawn_alert_sink().await;
+
+        // First call to configs() blocks while a concurrent caller installs url_new,
+        // forcing the first caller to see current_gen.version != start_gen.version.
+        let entered_old = Arc::new(std::sync::Barrier::new(2));
+        let release_old = Arc::new(std::sync::Barrier::new(2));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let active_url = Arc::new(Mutex::new(url_old.clone()));
+
+        let entered_c = Arc::clone(&entered_old);
+        let release_c = Arc::clone(&release_old);
+        let calls_c = Arc::clone(&calls);
+        let active_url_c = Arc::clone(&active_url);
+
+        let notifier = Arc::new(
+            AlertmanagerNotifier::new(
+                NotifierOptions {
+                    queue_capacity: 100,
+                    max_batch_size: 10,
+                    timeout: Duration::from_secs(5),
+                    refresh_interval: Duration::from_secs(60),
+                    user_agent: "mimir-test".to_string(),
+                },
+                "http://example".to_string(),
+                Arc::new(move |_user: &str| {
+                    let n = calls_c.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        let old = active_url_c.lock().clone();
+                        entered_c.wait();
+                        release_c.wait();
+                        AlertmanagerClientConfig {
+                            alertmanager_url: old,
+                            notifier: NotifierConfig::default(),
+                        }
+                    } else {
+                        AlertmanagerClientConfig {
+                            alertmanager_url: active_url_c.lock().clone(),
+                            notifier: NotifierConfig::default(),
+                        }
+                    }
+                }),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let n1 = Arc::clone(&notifier);
+        let t1 = tokio::spawn(async move {
+            n1.send_notifier_alerts("tenant-a", vec![test_alert("from-concurrent-task")])
+                .await;
+        });
+
+        // Wait until t1 has snapshotted start_gen=0 and fetched old url, then swap config and send.
+        tokio::task::spawn_blocking(move || entered_old.wait())
+            .await
+            .unwrap();
+        *active_url.lock() = url_new.clone();
+        notifier
+            .send_notifier_alerts("tenant-a", vec![test_alert("from-updater-task")])
+            .await;
+
+        // Release t1: it returns url_old, sees version advanced, retries, loads url_new, and delivers!
+        tokio::task::spawn_blocking(move || release_old.wait())
+            .await
+            .unwrap();
+        t1.await.unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let joined = recv_new.lock().join("
+");
+            if joined.contains("from-updater-task") && joined.contains("from-concurrent-task") {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "expected both alerts delivered to new config, got: {joined:?} (old: {:?})",
+                *recv_old.lock()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(recv_old.lock().is_empty(), "stale config should not receive alerts");
+
+        notifier.shutdown(Duration::from_secs(2)).await;
+        srv_old.abort();
+        srv_new.abort();
     }
 }

@@ -359,25 +359,92 @@ async fn dispatch(
     let response = handle(&module, route.endpoint, &tenant, &api_request).await;
     let status = response.status().as_u16().to_string();
     let (response_parts, response_body) = response.into_parts();
-    let response_body = axum::body::to_bytes(response_body, usize::MAX)
-        .await
-        .unwrap_or_default();
-    if route.instrumented {
-        if let Some(metric) = &metrics.sent_message_size {
-            metric
-                .with_label_values(&[&method, &route.name])
-                .observe(response_body.len() as f64);
+    let body = Body::new(InstrumentedBody {
+        inner: response_body,
+        sent_bytes: 0,
+        start,
+        method,
+        route_name: route.name.clone(),
+        status,
+        metrics: route.instrumented.then_some(metrics),
+        inflight,
+        recorded: false,
+    });
+    Response::from_parts(response_parts, body)
+}
+
+struct InstrumentedBody {
+    inner: Body,
+    sent_bytes: usize,
+    start: Instant,
+    method: String,
+    route_name: String,
+    status: String,
+    metrics: Option<Arc<mimir_querier::dispatcher::RequestMetrics>>,
+    inflight: Option<prometheus::Gauge>,
+    recorded: bool,
+}
+
+impl InstrumentedBody {
+    fn finish(&mut self) {
+        if self.recorded {
+            return;
         }
-        if let Some(metric) = &metrics.request_duration {
-            metric
-                .with_label_values(&[&method, &route.name, &status, "false"])
-                .observe(start.elapsed().as_secs_f64());
+        self.recorded = true;
+        if let Some(metrics) = &self.metrics {
+            if let Some(metric) = &metrics.sent_message_size {
+                metric
+                    .with_label_values(&[&self.method, &self.route_name])
+                    .observe(self.sent_bytes as f64);
+            }
+            if let Some(metric) = &metrics.request_duration {
+                metric
+                    .with_label_values(&[&self.method, &self.route_name, &self.status, "false"])
+                    .observe(self.start.elapsed().as_secs_f64());
+            }
+        }
+        if let Some(gauge) = self.inflight.take() {
+            gauge.dec();
         }
     }
-    if let Some(gauge) = &inflight {
-        gauge.dec();
+}
+
+impl Drop for InstrumentedBody {
+    fn drop(&mut self) {
+        self.finish();
     }
-    Response::from_parts(response_parts, Body::from(response_body))
+}
+
+impl http_body::Body for InstrumentedBody {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        let poll = std::pin::Pin::new(&mut self.inner).poll_frame(cx);
+        match &poll {
+            std::task::Poll::Ready(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    self.sent_bytes += data.len();
+                }
+            }
+            std::task::Poll::Ready(None) | std::task::Poll::Ready(Some(Err(_))) => {
+                self.finish();
+            }
+            std::task::Poll::Pending => {}
+        }
+        poll
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
+    }
 }
 
 async fn handle(module: &Arc<QuerierModule>, endpoint: Endpoint, tenant: &str, request: &ApiRequest) -> Response {

@@ -1224,3 +1224,269 @@ mod search_handler {
         );
     }
 }
+
+// Regression test for Finding #1: sub-millisecond step must return 400 Bad Request, never divide-by-zero panic.
+#[tokio::test(flavor = "multi_thread")]
+async fn query_range_rejects_sub_millisecond_step() {
+    for engine in ["mimir", "prometheus"] {
+        let h = harness_with(MimirConfig::default(), LimitsConfig::default(), engine, None, false);
+        let resp = worker(
+            &h,
+            "GET",
+            "/prometheus/api/v1/query_range?query=up&start=1&end=2&step=0.0005",
+            Some("test"),
+        )
+        .await;
+        assert_eq!(resp.status, 400, "engine={engine} body={}", resp.text());
+        assert!(
+            resp.text().contains("bad_data"),
+            "engine={engine} body={}",
+            resp.text()
+        );
+    }
+}
+
+// Regression test for Finding #8: -querier.enable-query-engine-fallback falls back to classic engine.
+#[tokio::test(flavor = "multi_thread")]
+async fn query_engine_fallback_runs_classic_on_unsupported_and_forced_header() {
+    let make_harness = |fallback: bool| {
+        let base = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", None, false);
+        let mut streaming_opts = mimir_streamingpromql::EngineOptions::default();
+        streaming_opts.lookback_delta_ms = 300_000;
+        let streaming = mimir_streamingpromql::Engine::new(
+            streaming_opts,
+            mimir_streamingpromql::QueryLimits::default(),
+        )
+        .unwrap()
+        .with_fallback_metrics(&base.registry)
+        .unwrap();
+        let mut classic_opts = classic::engine::EngineOpts::default();
+        classic_opts.lookback_delta = std::time::Duration::from_secs(300);
+        classic_opts.enable_binop_fill_modifiers = true;
+        let mut module = (*base.module).clone();
+        module.classic_engine = Arc::new(classic::Engine::new(classic_opts));
+        module.streaming_engine = Arc::new(streaming);
+        module.fallback = fallback;
+        Harness {
+            module: Arc::new(module),
+            seen: base.seen,
+            registry: base.registry,
+        }
+    };
+
+    // 'fill' modifier with __name__ in on() is supported by classic PromQL and rejected as unsupported by MQE.
+    let no_fallback = make_harness(false);
+    let err_resp = worker(
+        &no_fallback,
+        "GET",
+        "/prometheus/api/v1/query?query=up+%2B+on(__name__)+fill(0)+up&time=21",
+        Some("test"),
+    )
+    .await;
+    assert_eq!(err_resp.status, 400, "expected error without fallback: {}", err_resp.text());
+    assert!(err_resp.text().contains("not supported by streaming engine"));
+
+    let with_fallback = make_harness(true);
+    let ok_instant = worker(
+        &with_fallback,
+        "GET",
+        "/prometheus/api/v1/query?query=up+%2B+on(__name__)+fill(0)+up&time=21",
+        Some("test"),
+    )
+    .await;
+    assert_eq!(ok_instant.status, 200, "instant fallback failed: {}", ok_instant.text());
+    assert!(ok_instant.text().contains("\"status\":\"success\""));
+
+    let ok_range = worker(
+        &with_fallback,
+        "GET",
+        "/prometheus/api/v1/query_range?query=up+%2B+on(__name__)+fill(0)+up&start=10&end=21&step=10",
+        Some("test"),
+    )
+    .await;
+    assert_eq!(ok_range.status, 200, "range fallback failed: {}", ok_range.text());
+    assert!(ok_range.text().contains("\"status\":\"success\""));
+
+    // Explicit header forces fallback even for supported expressions.
+    let mut forced_req = request("GET", "/prometheus/api/v1/query?query=up&time=21", Some("test"), None);
+    forced_req.headers_mut().insert(
+        mimir_streamingpromql::compat::FORCE_FALLBACK_HEADER_NAME,
+        axum::http::HeaderValue::from_static("true"),
+    );
+    let forced_resp = capture(route_query_request(Arc::clone(&with_fallback.module), forced_req).await).await;
+    assert_eq!(forced_resp.status, 200, "forced fallback failed: {}", forced_resp.text());
+
+    let families = with_fallback.registry.gather();
+    let unsupported_total: f64 = families
+        .iter()
+        .find(|f| f.get_name() == "cortex_mimir_query_engine_unsupported_queries_total")
+        .map(|f| f.get_metric().iter().map(|m| m.get_counter().get_value()).sum())
+        .unwrap_or(0.0);
+    assert!(
+        unsupported_total >= 3.0,
+        "expected >=3 fallback observations, got {unsupported_total}"
+    );
+}
+
+// Regression test for Finding #5: streamed remote read streams frames incrementally without buffering all frames upfront.
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_read_streamed_chunks_streams_incrementally() {
+    use http_body_util::BodyExt;
+    use mimir_querier::remote_read::{Query, ReadRequest, RemoteLabelMatcher};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingSeriesSet {
+        series: Vec<Arc<dyn Series>>,
+        idx: usize,
+        pulled: Arc<AtomicUsize>,
+    }
+    impl SeriesSet for CountingSeriesSet {
+        fn next(&mut self) -> bool {
+            if self.idx >= self.series.len() {
+                return false;
+            }
+            self.idx += 1;
+            self.pulled.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+        fn at(&mut self) -> Option<Arc<dyn Series>> {
+            self.idx.checked_sub(1).and_then(|i| self.series.get(i).cloned())
+        }
+        fn err(&self) -> Option<String> {
+            None
+        }
+        fn warnings(&self) -> Annotations {
+            Annotations::new()
+        }
+    }
+    struct CountingQuerier {
+        series: Vec<Arc<dyn Series>>,
+        pulled: Arc<AtomicUsize>,
+    }
+    impl Querier for CountingQuerier {
+        fn select(
+            &self,
+            _ctx: &LazyContext,
+            _sort: bool,
+            _hints: Option<&SelectHints>,
+            _matchers: &[LabelMatcher],
+        ) -> Box<dyn SeriesSet> {
+            Box::new(CountingSeriesSet {
+                series: self.series.clone(),
+                idx: 0,
+                pulled: Arc::clone(&self.pulled),
+            })
+        }
+        fn label_values(
+            &self,
+            _ctx: &LazyContext,
+            _name: &str,
+            _hints: Option<&LabelHints>,
+            _matchers: &[LabelMatcher],
+        ) -> Result<(Vec<String>, Annotations), String> {
+            Ok((Vec::new(), Annotations::new()))
+        }
+        fn label_names(
+            &self,
+            _ctx: &LazyContext,
+            _hints: Option<&LabelHints>,
+            _matchers: &[LabelMatcher],
+        ) -> Result<(Vec<String>, Annotations), String> {
+            Ok((Vec::new(), Annotations::new()))
+        }
+        fn close(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    struct CountingQueryable {
+        series: Vec<Arc<dyn Series>>,
+        pulled: Arc<AtomicUsize>,
+    }
+    impl Queryable for CountingQueryable {
+        fn querier(&self, _mint: i64, _maxt: i64) -> Result<Box<dyn Querier>, String> {
+            Ok(Box::new(CountingQuerier {
+                series: self.series.clone(),
+                pulled: Arc::clone(&self.pulled),
+            }))
+        }
+    }
+
+    let pulled = Arc::new(AtomicUsize::new(0));
+    let series: Vec<Arc<dyn Series>> = (0..12)
+        .map(|i| {
+            let inst = format!("inst-{i:02}");
+            Arc::new(new_concrete_series(
+                Labels::from_pairs([("__name__", "stream_metric"), ("instance", inst.as_str())]),
+                vec![
+                    SamplePair { timestamp: 10_000, value: i as f64 },
+                    SamplePair { timestamp: 20_000, value: (i + 1) as f64 },
+                ],
+                Vec::new(),
+            )) as Arc<dyn Series>
+        })
+        .collect();
+    let q = Arc::new(CountingQueryable {
+        series,
+        pulled: Arc::clone(&pulled),
+    });
+    let h = harness_from(
+        MimirConfig::default(),
+        LimitsConfig::default(),
+        "mimir",
+        q,
+        Arc::new(Seen::default()),
+        false,
+        false,
+    );
+
+    let req_pb = ReadRequest {
+        queries: vec![Query {
+            start_timestamp_ms: 0,
+            end_timestamp_ms: 30_000,
+            matchers: vec![RemoteLabelMatcher {
+                r#type: 0,
+                name: "__name__".to_string(),
+                value: "stream_metric".to_string(),
+            }],
+            hints: None,
+        }],
+        accepted_response_types: vec![1], // STREAMED_XOR_CHUNKS
+    };
+    let compressed = snap::raw::Encoder::new()
+        .compress_vec(&req_pb.encode_to_vec())
+        .unwrap();
+    let req = request(
+        "POST",
+        "/prometheus/api/v1/read",
+        Some("test"),
+        Some(("application/x-protobuf", compressed)),
+    );
+
+    let resp = route_query_request(Arc::clone(&h.module), req).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    // Handler must return immediately with a streaming body without draining all 12 series upfront.
+    assert_eq!(
+        pulled.load(Ordering::SeqCst),
+        0,
+        "remote_read eagerly buffered series before streaming body was polled"
+    );
+
+    let mut body = resp.into_body();
+    let first_frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert!(!first_frame.is_empty());
+    let pulled_after_first = pulled.load(Ordering::SeqCst);
+    assert!(
+        pulled_after_first < 12,
+        "first streamed body chunk should not drain all 12 series (pulled={pulled_after_first})"
+    );
+
+    let mut all_bytes = first_frame.to_vec();
+    while let Some(frame) = body.frame().await {
+        if let Ok(data) = frame.unwrap().into_data() {
+            all_bytes.extend_from_slice(&data);
+        }
+    }
+    assert_eq!(pulled.load(Ordering::SeqCst), 12);
+    let frames = mimir_querier::remote_read::read_chunked_frames(&all_bytes, 1 << 20).unwrap();
+    assert_eq!(frames.len(), 12);
+}

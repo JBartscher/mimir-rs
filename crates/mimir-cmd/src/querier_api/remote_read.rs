@@ -1,8 +1,10 @@
 //! Ported from github.com/grafana/mimir/pkg/querier/remote_read.go (RemoteReadHandler) and
 //! github.com/prometheus/prometheus/storage/series.go (NewSeriesSetToChunkSet).
 
+use std::io::Read;
 use std::sync::Arc;
 
+use axum::body::{Body, Bytes};
 use axum::http::HeaderValue;
 use axum::response::Response;
 use mimir_querier::remote_read::{
@@ -208,20 +210,48 @@ pub(crate) fn handle_remote_read(module: &Arc<QuerierModule>, tenant: &str, requ
     };
     let concurrency = max_concurrency(module);
     let body = request.body.clone();
-    let result = block_on(with_query_context(async move {
-        mimir_querier::remote_read::handle_remote_read(
+    let (mut result, query_ctx) = block_on(with_query_context(async move {
+        let query_ctx = mimir_proto::client::streaming::QueryContextSnapshot::capture();
+        let response = mimir_querier::remote_read::handle_remote_read_streaming(
             &body,
             &queryable,
             MAX_REMOTE_READ_FRAME_BYTES,
             concurrency,
             None,
-        )
+        );
+        (response, query_ctx)
     }));
     if result.status != 200 {
         let message = String::from_utf8_lossy(&result.body).into_owned();
         return http_error(result.status, message.strip_suffix('\n').unwrap_or(&message));
     }
-    let mut resp = response(200, None, result.body);
+    let body = if let Some(stream_body) = result.body_stream.take() {
+        let stream = futures::stream::try_unfold(
+            (stream_body, query_ctx),
+            |(mut body, query_ctx)| async move {
+                let (res, body, query_ctx) = tokio::task::spawn_blocking(move || {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    let res = query_ctx.sync_scope(|| body.read(&mut buf));
+                    let chunk = res.map(|n| {
+                        buf.truncate(n);
+                        Bytes::from(buf)
+                    });
+                    (chunk, body, query_ctx)
+                })
+                .await
+                .map_err(|err| std::io::Error::other(err.to_string()))?;
+                match res {
+                    Ok(chunk) if chunk.is_empty() => Ok(None),
+                    Ok(chunk) => Ok(Some((chunk, (body, query_ctx)))),
+                    Err(err) => Err(err),
+                }
+            },
+        );
+        Body::from_stream(stream)
+    } else {
+        Body::from(result.body)
+    };
+    let mut resp = response(200, None, body);
     for (name, value) in &result.headers {
         if let (Ok(name), Ok(value)) = (
             axum::http::HeaderName::from_bytes(name.as_bytes()),

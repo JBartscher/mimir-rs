@@ -2,7 +2,7 @@
 //!
 //! Ported from github.com/grafana/mimir/pkg/storage/ingest/writer_client.go
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -280,6 +280,21 @@ struct QueuedItem {
     on_done: Box<dyn FnOnce(WriterRecord, Result<i64, ProducerError>) + Send>,
 }
 
+type ProduceFuture = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<Result<i64, KafkaClientError>, tokio::time::error::Elapsed>,
+            > + Send,
+    >,
+>;
+
+enum SubmittedProduceAttempt {
+    InFlight(ProduceFuture),
+    Completed(Result<Result<i64, KafkaClientError>, tokio::time::error::Elapsed>),
+    TimedOut,
+    Closed,
+}
+
 #[derive(Default)]
 struct PartitionQueue {
     batches: VecDeque<Vec<QueuedItem>>,
@@ -304,6 +319,9 @@ pub struct KafkaWriterClient {
     closed: Arc<AtomicBool>,
     close_tx: watch::Sender<bool>,
     extended_metrics: Option<KafkaClientExtendedMetrics>,
+    wire_metrics: KafkaClientExtendedMetrics,
+    warmed_topics: SyncMutex<HashSet<String>>,
+    produce_submit_lock: Arc<tokio::sync::Mutex<()>>,
     #[cfg(test)]
     test_tracing: SyncMutex<Option<mimir_common::tracing::TracingRuntime>>,
 }
@@ -325,14 +343,11 @@ impl KafkaWriterClient {
         registry: Option<&Registry>,
         opts: KafkaWriterClientOptions,
     ) -> Result<Arc<Self>, KafkaClientError> {
-        let extended_metrics = if registry.is_some() {
-            Some(KafkaClientExtendedMetrics::new(metrics_prefix, registry, None))
-        } else {
-            None
-        };
+        let wire_metrics = KafkaClientExtendedMetrics::new(metrics_prefix, registry, None);
+        let extended_metrics = registry.is_some().then(|| wire_metrics.clone());
         let inner = Arc::new(IngestKafkaClient::from_config_for_producer(
             cfg,
-            extended_metrics.clone(),
+            Some(wire_metrics.clone()),
         )?);
         let compression =
             kafka_producer_compression_from_config(&cfg.producer_compression)
@@ -372,6 +387,9 @@ impl KafkaWriterClient {
             closed: Arc::new(AtomicBool::new(false)),
             close_tx,
             extended_metrics,
+            wire_metrics,
+            warmed_topics: SyncMutex::new(HashSet::new()),
+            produce_submit_lock: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
             test_tracing: SyncMutex::new(None),
         });
@@ -650,43 +668,131 @@ impl KafkaWriterClient {
                 this.fail_items_with_err(items, ProducerError::Closed);
                 continue;
             }
-            let permit = match initial_permit.take() {
-                Some(p) => p,
-                None => {
-                    let earliest_enqueue = items
-                        .iter()
-                        .map(|i| i.enqueued_at)
-                        .min()
-                        .unwrap_or_else(Instant::now);
-                    let deadline = earliest_enqueue + this.write_timeout;
-                    tokio::select! {
-                        res = sem.clone().acquire_owned() => match res {
-                            Ok(p) => p,
-                            Err(_) => {
-                                this.fail_items_with_err(items, ProducerError::Closed);
+            let sub_batches = this.split_partition_sub_batches(items);
+            for sub_batch in sub_batches {
+                if this.closed.load(Ordering::SeqCst) {
+                    drop(initial_permit.take());
+                    this.fail_items_with_err(sub_batch, ProducerError::Closed);
+                    continue;
+                }
+                let earliest_enqueue = sub_batch
+                    .iter()
+                    .map(|i| i.enqueued_at)
+                    .min()
+                    .unwrap_or_else(Instant::now);
+                let permit = match initial_permit.take() {
+                    Some(p) => p,
+                    None => {
+                        let deadline = earliest_enqueue + this.write_timeout;
+                        tokio::select! {
+                            res = sem.clone().acquire_owned() => match res {
+                                Ok(p) => p,
+                                Err(_) => {
+                                    this.fail_items_with_err(sub_batch, ProducerError::Closed);
+                                    continue;
+                                }
+                            },
+                            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                                this.fail_items_with_err(sub_batch, ProducerError::RecordTimeout);
                                 continue;
                             }
-                        },
-                        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
-                            this.fail_items_with_err(items, ProducerError::RecordTimeout);
-                            continue;
                         }
                     }
+                };
+                if this.closed.load(Ordering::SeqCst) {
+                    this.fail_items_with_err(sub_batch, ProducerError::Closed);
+                    drop(permit);
+                    continue;
                 }
-            };
-            if this.closed.load(Ordering::SeqCst) {
-                this.fail_items_with_err(items, ProducerError::Closed);
-            } else {
                 // franz-go with idempotency disabled keeps up to MaxProduceRequestsInflightPerBroker
-                // produce requests in flight, several of them for the same partition; the permit
-                // bounds that, so the next batch must not wait for this one's response.
-                let topic = topic.clone();
+                // produce requests in flight, several of them for the same partition, while strictly
+                // serializing wire writes in FIFO order before awaiting broker responses asynchronously.
+                let records: Vec<ProduceRecord> = sub_batch
+                    .iter()
+                    .map(|i| ProduceRecord {
+                        key: Some(i.record.key.clone()),
+                        value: Some(i.record.value.clone()),
+                        headers: i.record.headers.clone(),
+                        timestamp_ms: i.record.timestamp_ms,
+                    })
+                    .collect();
+                let submitted = this
+                    .submit_single_partition_batch_fifo(&topic, partition, records, earliest_enqueue)
+                    .await;
+                let this_spawn = Arc::clone(&this);
+                let topic_spawn = topic.clone();
                 tokio::spawn(async move {
-                    this.send_partition_batch(topic, partition, items).await;
+                    this_spawn
+                        .finish_single_partition_batch(
+                            &topic_spawn,
+                            partition,
+                            sub_batch,
+                            earliest_enqueue,
+                            submitted,
+                        )
+                        .await;
                     drop(permit);
                 });
             }
         }
+    }
+
+    fn tracked_write_count(metrics: &KafkaClientExtendedMetrics) -> u64 {
+        metrics
+            .kafka_write_time_seconds
+            .collect()
+            .first()
+            .and_then(|mf| mf.get_metric().first())
+            .map_or(0, |m| m.get_histogram().get_sample_count())
+    }
+
+    fn split_partition_sub_batches(&self, items: Vec<QueuedItem>) -> Vec<Vec<QueuedItem>> {
+        let max_batch_bytes = self.batch_max_bytes.load(Ordering::Relaxed);
+        let mut valid_items = Vec::with_capacity(items.len());
+        for mut item in items {
+            let rec_bytes = item.record.key.len() + item.record.value.len();
+            if rec_bytes > max_batch_bytes {
+                let bytes = Self::record_buf_bytes(&item.record);
+                self.buffered_bytes.fetch_sub(bytes, Ordering::SeqCst);
+                self.buffered_records.fetch_sub(1, Ordering::SeqCst);
+                self.update_buffered_gauges();
+                item.record.offset = -1;
+                (item.on_done)(
+                    item.record,
+                    Err(ProducerError::MessageTooLargeDetail {
+                        uncompressed_bytes: rec_bytes,
+                        compressed_bytes: None,
+                    }),
+                );
+            } else {
+                valid_items.push(item);
+            }
+        }
+        if valid_items.is_empty() {
+            return Vec::new();
+        }
+
+        // Split into sub-batches that fit within PRODUCER_BATCH_MAX_BYTES (matching kgo ProducerBatchMaxBytes).
+        let mut sub_batches: Vec<Vec<QueuedItem>> = Vec::new();
+        let mut curr_batch: Vec<QueuedItem> = Vec::new();
+        let mut curr_bytes: usize = Self::RECORD_BATCH_V2_OVERHEAD;
+        for item in valid_items {
+            let rec_wire = Self::v2_record_wire_bytes(&item.record, curr_batch.len() as i32);
+            if !curr_batch.is_empty() && curr_bytes + rec_wire > max_batch_bytes {
+                sub_batches.push(curr_batch);
+                curr_batch = Vec::new();
+                curr_bytes = Self::RECORD_BATCH_V2_OVERHEAD
+                    + Self::v2_record_wire_bytes(&item.record, 0);
+                curr_batch.push(item);
+            } else {
+                curr_bytes += rec_wire;
+                curr_batch.push(item);
+            }
+        }
+        if !curr_batch.is_empty() {
+            sub_batches.push(curr_batch);
+        }
+        sub_batches
     }
 
     const RECORD_BATCH_V2_OVERHEAD: usize = 61;
@@ -726,104 +832,145 @@ impl KafkaWriterClient {
         Self::zigzag_varint_len(body_len as i64) + body_len
     }
 
-    async fn send_partition_batch(
+    /// Advances the first produce attempt while holding `produce_submit_lock` until the
+    /// ProduceRequest frame has been written and flushed to the broker TCP stream (or the attempt
+    /// finishes immediately), preserving strict FIFO wire-send order per partition while allowing
+    /// responses to overlap in flight.
+    async fn submit_single_partition_batch_fifo(
         &self,
-        topic: String,
+        topic: &str,
         partition: i32,
-        items: Vec<QueuedItem>,
-    ) {
-        let max_batch_bytes = self.batch_max_bytes.load(Ordering::Relaxed);
-        let mut valid_items = Vec::with_capacity(items.len());
-        for mut item in items {
-            let rec_bytes = item.record.key.len() + item.record.value.len();
-            if rec_bytes > max_batch_bytes {
-                let bytes = Self::record_buf_bytes(&item.record);
-                self.buffered_bytes.fetch_sub(bytes, Ordering::SeqCst);
-                self.buffered_records.fetch_sub(1, Ordering::SeqCst);
-                self.update_buffered_gauges();
-                item.record.offset = -1;
-                (item.on_done)(
-                    item.record,
-                    Err(ProducerError::MessageTooLargeDetail {
-                        uncompressed_bytes: rec_bytes,
-                        compressed_bytes: None,
-                    }),
-                );
-            } else {
-                valid_items.push(item);
+        records: Vec<ProduceRecord>,
+        earliest_enqueue: Instant,
+    ) -> SubmittedProduceAttempt {
+        let elapsed = earliest_enqueue.elapsed();
+        if elapsed >= self.write_timeout {
+            return SubmittedProduceAttempt::TimedOut;
+        }
+        let remaining_wait = self.write_timeout.saturating_sub(elapsed);
+        let Ok(_submit_guard) =
+            tokio::time::timeout(remaining_wait, self.produce_submit_lock.lock()).await
+        else {
+            return SubmittedProduceAttempt::TimedOut;
+        };
+        if self.closed.load(Ordering::SeqCst) {
+            return SubmittedProduceAttempt::Closed;
+        }
+        if !self.warmed_topics.lock().contains(topic) {
+            let remaining = self.write_timeout.saturating_sub(earliest_enqueue.elapsed());
+            if remaining.is_zero() {
+                return SubmittedProduceAttempt::TimedOut;
+            }
+            if matches!(
+                tokio::time::timeout(remaining, self.inner.refresh_metadata(&[topic])).await,
+                Ok(Ok(()))
+            ) {
+                self.warmed_topics.lock().insert(topic.to_string());
             }
         }
-        if valid_items.is_empty() {
-            return;
+        let remaining = self.write_timeout.saturating_sub(earliest_enqueue.elapsed());
+        if remaining.is_zero() {
+            return SubmittedProduceAttempt::TimedOut;
         }
-
-        // Split into sub-batches that fit within PRODUCER_BATCH_MAX_BYTES (matching kgo ProducerBatchMaxBytes).
-        let mut sub_batches: Vec<Vec<QueuedItem>> = Vec::new();
-        let mut curr_batch: Vec<QueuedItem> = Vec::new();
-        let mut curr_bytes: usize = Self::RECORD_BATCH_V2_OVERHEAD;
-        for item in valid_items {
-            let rec_wire = Self::v2_record_wire_bytes(&item.record, curr_batch.len() as i32);
-            if !curr_batch.is_empty() && curr_bytes + rec_wire > max_batch_bytes {
-                sub_batches.push(curr_batch);
-                curr_batch = Vec::new();
-                curr_bytes = Self::RECORD_BATCH_V2_OVERHEAD
-                    + Self::v2_record_wire_bytes(&item.record, 0);
-                curr_batch.push(item);
-            } else {
-                curr_bytes += rec_wire;
-                curr_batch.push(item);
+        let inner = Arc::clone(&self.inner);
+        let produce_topic = topic.to_string();
+        let compression = self.compression;
+        let mut produce_fut: ProduceFuture = Box::pin(async move {
+            tokio::time::timeout(
+                remaining,
+                inner.produce(&produce_topic, partition, compression, records),
+            )
+            .await
+        });
+        let writes_before = Self::tracked_write_count(&self.wire_metrics);
+        let mut yields = 0u8;
+        let mut sleep_dur = Duration::from_micros(50);
+        loop {
+            if Self::tracked_write_count(&self.wire_metrics) > writes_before {
+                return SubmittedProduceAttempt::InFlight(produce_fut);
             }
-        }
-        if !curr_batch.is_empty() {
-            sub_batches.push(curr_batch);
-        }
-
-        for sub_batch in sub_batches {
-            self.send_single_partition_batch(&topic, partition, sub_batch)
-                .await;
+            if self.closed.load(Ordering::SeqCst) {
+                return SubmittedProduceAttempt::Closed;
+            }
+            if yields < 2 {
+                yields += 1;
+                tokio::select! {
+                    biased;
+                    res = &mut produce_fut => {
+                        return SubmittedProduceAttempt::Completed(res);
+                    }
+                    _ = tokio::task::yield_now() => {}
+                }
+            } else {
+                tokio::select! {
+                    biased;
+                    res = &mut produce_fut => {
+                        return SubmittedProduceAttempt::Completed(res);
+                    }
+                    _ = tokio::time::sleep(sleep_dur) => {
+                        sleep_dur = (sleep_dur * 2).min(Duration::from_millis(2));
+                    }
+                }
+            }
         }
     }
 
-    async fn send_single_partition_batch(
+    async fn finish_single_partition_batch(
         &self,
         topic: &str,
         partition: i32,
         mut items: Vec<QueuedItem>,
+        earliest_enqueue: Instant,
+        first_attempt: SubmittedProduceAttempt,
     ) {
-        let earliest_enqueue = items
-            .iter()
-            .map(|i| i.enqueued_at)
-            .min()
-            .unwrap_or_else(Instant::now);
-
+        let mut pending_first = Some(first_attempt);
         let mut last_err;
         let mut retry_backoff = Duration::from_millis(25);
         loop {
-            let elapsed = earliest_enqueue.elapsed();
-            if elapsed >= self.write_timeout {
-                last_err = Some(ProducerError::RecordTimeout);
-                self.drain_partition_with_err(topic, partition, ProducerError::RecordTimeout);
-                break;
-            }
+            let produce_res = match pending_first.take() {
+                Some(SubmittedProduceAttempt::Completed(res)) => res,
+                Some(SubmittedProduceAttempt::InFlight(fut)) => fut.await,
+                Some(SubmittedProduceAttempt::Closed) => {
+                    last_err = Some(ProducerError::Closed);
+                    break;
+                }
+                Some(SubmittedProduceAttempt::TimedOut) => {
+                    last_err = Some(ProducerError::RecordTimeout);
+                    self.drain_partition_with_err(topic, partition, ProducerError::RecordTimeout);
+                    break;
+                }
+                None => {
+                    let elapsed = earliest_enqueue.elapsed();
+                    if elapsed >= self.write_timeout {
+                        last_err = Some(ProducerError::RecordTimeout);
+                        self.drain_partition_with_err(
+                            topic,
+                            partition,
+                            ProducerError::RecordTimeout,
+                        );
+                        break;
+                    }
 
-            let records: Vec<ProduceRecord> = items
-                .iter()
-                .map(|i| ProduceRecord {
-                    key: Some(i.record.key.clone()),
-                    value: Some(i.record.value.clone()),
-                    headers: i.record.headers.clone(),
-                    timestamp_ms: i.record.timestamp_ms,
-                })
-                .collect();
+                    let records: Vec<ProduceRecord> = items
+                        .iter()
+                        .map(|i| ProduceRecord {
+                            key: Some(i.record.key.clone()),
+                            value: Some(i.record.value.clone()),
+                            headers: i.record.headers.clone(),
+                            timestamp_ms: i.record.timestamp_ms,
+                        })
+                        .collect();
 
-            let remaining_wait = self.write_timeout.saturating_sub(elapsed);
+                    let remaining_wait = self.write_timeout.saturating_sub(elapsed);
 
-            let produce_res = tokio::time::timeout(
-                remaining_wait,
-                self.inner
-                    .produce(topic, partition, self.compression, records),
-            )
-            .await;
+                    tokio::time::timeout(
+                        remaining_wait,
+                        self.inner
+                            .produce(topic, partition, self.compression, records),
+                    )
+                    .await
+                }
+            };
 
             match produce_res {
                 Ok(Ok(base_offset)) => {
@@ -853,7 +1000,10 @@ impl KafkaWriterClient {
                     if earliest_enqueue.elapsed() >= unknown_limit {
                         break;
                     }
-                    let _ = self.inner.refresh_metadata(&[topic]).await;
+                    let remaining_meta = self.write_timeout.saturating_sub(earliest_enqueue.elapsed());
+                    if let Ok(_guard) = tokio::time::timeout(remaining_meta, self.produce_submit_lock.lock()).await {
+                        let _ = self.inner.refresh_metadata(&[topic]).await;
+                    }
                     if earliest_enqueue.elapsed() >= unknown_limit {
                         break;
                     }
@@ -1972,6 +2122,201 @@ mod tests {
         client.close();
         let _ = first.await;
         let _ = second.await;
+        srv.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn pipelined_same_partition_batches_preserve_exact_fifo_wire_order() {
+        const TOTAL_BATCHES: usize = 20;
+        let arrived = Arc::new(SyncMutex::new(Vec::<String>::new()));
+        let arrived_srv = Arc::clone(&arrived);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let arrived = Arc::clone(&arrived_srv);
+                let port = addr.port() as i32;
+                tokio::spawn(async move {
+                    let (mut rd, mut wr) = stream.into_split();
+                    let mut len_buf = [0u8; 4];
+                    let mut deferred_responses: Vec<Vec<u8>> = Vec::new();
+                    let mut next_offset = 0i64;
+                    while rd.read_exact(&mut len_buf).await.is_ok() {
+                        let sz = u32::from_be_bytes(len_buf) as usize;
+                        let mut payload = vec![0u8; sz];
+                        if rd.read_exact(&mut payload).await.is_err() {
+                            break;
+                        }
+                        let mut buf = Bytes::from(payload);
+                        let key_i16 = i16::from_be_bytes([buf[0], buf[1]]);
+                        let ver = i16::from_be_bytes([buf[2], buf[3]]);
+                        let Ok(api_key) = ApiKey::try_from(key_i16) else {
+                            break;
+                        };
+                        let hdr_ver = match api_key {
+                            ApiKey::ApiVersions => ApiVersionsRequest::header_version(ver),
+                            ApiKey::Metadata => MetadataRequest::header_version(ver),
+                            ApiKey::Produce => ProduceRequest::header_version(ver),
+                            _ => break,
+                        };
+                        let Ok(req_hdr) = RequestHeader::decode(&mut buf, hdr_ver) else {
+                            break;
+                        };
+                        let mut out = BytesMut::new();
+                        out.put_u32(0);
+                        let mut resp_hdr = ResponseHeader::default();
+                        resp_hdr.correlation_id = req_hdr.correlation_id;
+                        resp_hdr
+                            .encode(&mut out, api_key.response_header_version(ver))
+                            .unwrap();
+
+                        match api_key {
+                            ApiKey::ApiVersions => {
+                                let _ = ApiVersionsRequest::decode(&mut buf, ver);
+                                let mut resp = ApiVersionsResponse::default();
+                                for (k, mn, mx) in [
+                                    (ApiKey::ApiVersions as i16, 0, 3),
+                                    (ApiKey::Metadata as i16, 1, 12),
+                                    (ApiKey::Produce as i16, 3, 9),
+                                ] {
+                                    let mut av = ApiVersion::default();
+                                    av.api_key = k;
+                                    av.min_version = mn;
+                                    av.max_version = mx;
+                                    resp.api_keys.push(av);
+                                }
+                                resp.encode(&mut out, ver).unwrap();
+                            }
+                            ApiKey::Metadata => {
+                                let _ = MetadataRequest::decode(&mut buf, ver);
+                                let mut resp = MetadataResponse::default();
+                                let mut b = MetadataResponseBroker::default();
+                                b.node_id = BrokerId(0);
+                                b.host = StrBytes::from_static_str("127.0.0.1");
+                                b.port = port;
+                                resp.brokers.push(b);
+                                resp.controller_id = BrokerId(0);
+                                let mut mt = MetadataResponseTopic::default();
+                                mt.name = Some(TopicName(StrBytes::from_static_str("ingest")));
+                                let mut mp = MetadataResponsePartition::default();
+                                mp.partition_index = 0;
+                                mp.leader_id = BrokerId(0);
+                                mt.partitions.push(mp);
+                                resp.topics.push(mt);
+                                resp.encode(&mut out, ver).unwrap();
+                            }
+                            ApiKey::Produce => {
+                                let req = ProduceRequest::decode(&mut buf, ver).unwrap();
+                                let mut resp = ProduceResponse::default();
+                                for rt in &req.topic_data {
+                                    let mut tr = TopicProduceResponse::default();
+                                    tr.name = rt.name.clone();
+                                    for rp in &rt.partition_data {
+                                        let mut rec_bytes = rp.records.clone().unwrap();
+                                        let decoded = kafka_protocol::records::RecordBatchDecoder::decode_with_custom_compression(
+                                            &mut rec_bytes,
+                                            None::<fn(&mut Bytes, kafka_protocol::records::Compression) -> anyhow::Result<Bytes>>,
+                                        )
+                                        .unwrap();
+                                        let base = next_offset;
+                                        for rec in &decoded {
+                                            let key = String::from_utf8(
+                                                rec.key.as_ref().unwrap().to_vec(),
+                                            )
+                                            .unwrap();
+                                            arrived.lock().push(key);
+                                            next_offset += 1;
+                                        }
+                                        let mut pr = PartitionProduceResponse::default();
+                                        pr.index = rp.index;
+                                        pr.error_code = 0;
+                                        pr.base_offset = base;
+                                        tr.partition_responses.push(pr);
+                                    }
+                                    resp.responses.push(tr);
+                                }
+                                resp.encode(&mut out, ver).unwrap();
+                                let frame_len = (out.len() - 4) as u32;
+                                out[0..4].copy_from_slice(&frame_len.to_be_bytes());
+                                deferred_responses.push(out.to_vec());
+                                // Hold every response until all 20 batches have overlapped in flight.
+                                if deferred_responses.len() == TOTAL_BATCHES {
+                                    for frame in deferred_responses.drain(..) {
+                                        if wr.write_all(&frame).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                            _ => {}
+                        }
+                        let frame_len = (out.len() - 4) as u32;
+                        out[0..4].copy_from_slice(&frame_len.to_be_bytes());
+                        if wr.write_all(&out).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut cfg = KafkaConfig {
+            address: StringSliceCSV(vec![addr.to_string()]),
+            topic: "ingest".to_string(),
+            producer_compression: "none".to_string(),
+            write_timeout: GoDuration::from_secs(5),
+            ..Default::default()
+        };
+        cfg.dial_timeout = GoDuration::from_secs(2);
+        let client = KafkaWriterClient::new(
+            &cfg,
+            TOTAL_BATCHES,
+            None,
+            KafkaWriterClientOptions {
+                disable_default_topic: false,
+                disable_linger: true,
+            },
+        )
+        .unwrap();
+        // Force 1 record per sub-batch so all 20 records become 20 distinct pipelined Produce requests.
+        client.batch_max_bytes.store(96, Ordering::Relaxed);
+
+        let mut receivers = Vec::with_capacity(TOTAL_BATCHES);
+        for i in 0..TOTAL_BATCHES {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            client.produce(
+                WriterRecord {
+                    topic: "ingest".to_string(),
+                    partition: 0,
+                    key: Bytes::from(format!("seq-{i:02}")),
+                    value: Bytes::from(vec![b'x'; 24]),
+                    ..Default::default()
+                },
+                Box::new(move |_rec, res| {
+                    let _ = tx.send(res);
+                }),
+            );
+            receivers.push(rx);
+        }
+
+        for (i, rx) in receivers.into_iter().enumerate() {
+            let offset = tokio::time::timeout(Duration::from_secs(5), rx)
+                .await
+                .expect("produce timed out — pipelining stalled")
+                .expect("callback dropped")
+                .expect("produce failed");
+            assert_eq!(offset, i as i64);
+        }
+
+        let expected: Vec<String> = (0..TOTAL_BATCHES).map(|i| format!("seq-{i:02}")).collect();
+        assert_eq!(*arrived.lock(), expected);
+
+        client.close();
         srv.abort();
     }
 

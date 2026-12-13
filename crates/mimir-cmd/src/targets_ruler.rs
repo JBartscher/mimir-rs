@@ -47,6 +47,7 @@ pub(crate) struct RulerModule {
     pub service: Arc<dyn Service>,
     pub ring: Option<Arc<RulerRing>>,
     pub extra_services: Vec<(String, Arc<dyn Service>)>,
+    pub prometheus_http_prefix: String,
 }
 
 fn split_csv(value: String) -> Vec<String> {
@@ -900,6 +901,12 @@ pub(crate) async fn init(
         notifier: Arc::new(notifier),
         task: parking_lot::Mutex::new(None),
     });
+    let prometheus_http_prefix = extra_str(
+        cfg,
+        &["api", "prometheus_http_prefix"],
+        "http.prometheus-http-prefix",
+        "/prometheus",
+    );
     Ok(Some(RulerModule {
         ruler,
         store,
@@ -907,6 +914,7 @@ pub(crate) async fn init(
         service,
         ring,
         extra_services: services,
+        prometheus_http_prefix,
     }))
 }
 
@@ -1103,17 +1111,12 @@ impl RemoteRuleQueryable {
         })
     }
 
-    async fn query(
-        &self,
-        tenant: String,
-        query: &str,
-        timestamp_ms: i64,
-    ) -> Result<mimir_ruler::query::QueryResult, String> {
+    fn build_querier(&self, tenant: String) -> Result<RemoteQuerier<FrontendRoundTripper>, String> {
         if tenant.is_empty() {
             return Err("no org id".to_string());
         }
         let org = tenant.clone();
-        let querier = RemoteQuerier::new(
+        Ok(RemoteQuerier::new(
             FrontendRoundTripper {
                 transport: Arc::clone(&self.transport),
                 tenant,
@@ -1128,7 +1131,16 @@ impl RemoteRuleQueryable {
         .with_middleware(Box::new(move |req: &mut RemoteHttpRequest| {
             req.headers.insert("X-Scope-OrgID".to_string(), org.clone());
             Ok(())
-        }));
+        })))
+    }
+
+    async fn query(
+        &self,
+        tenant: String,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<mimir_ruler::query::QueryResult, String> {
+        let querier = self.build_querier(tenant)?;
         let query = query.to_string();
         let samples = tokio::task::spawn_blocking(move || querier.query(&query, timestamp_ms))
             .await
@@ -1154,11 +1166,38 @@ impl RuleQueryable for RemoteRuleQueryable {
     async fn instant_query_for_tenant(
         &self,
         tenant: &str,
-        _source_tenants: &[String],
+        source_tenants: &[String],
         query: &str,
         timestamp_ms: i64,
     ) -> Result<mimir_ruler::query::QueryResult, String> {
-        self.query(tenant.to_string(), query, timestamp_ms).await
+        let query_tenant =
+            crate::targets_querier::normalize_rule_query_tenant(tenant, source_tenants);
+        self.query(query_tenant, query, timestamp_ms).await
+    }
+
+    async fn select_series(
+        &self,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<mimir_ruler::query::RuleSeries>, String> {
+        let tenant = crate::targets_querier::current_rule_tenant();
+        self.select_series_for_tenant(&tenant, query, timestamp_ms)
+            .await
+    }
+
+    async fn select_series_for_tenant(
+        &self,
+        tenant: &str,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<mimir_ruler::query::RuleSeries>, String> {
+        let querier = self.build_querier(tenant.to_string())?;
+        let delegate = mimir_ruler::query_utils::remote_querier::RemoteRuleQueryable {
+            querier: Arc::new(querier),
+        };
+        delegate
+            .select_series_for_tenant(tenant, query, timestamp_ms)
+            .await
     }
 
     fn failed_query_reason(&self, err: &str) -> Option<&'static str> {
@@ -1359,12 +1398,13 @@ pub(crate) fn router(module: &RulerModule, serve_buildinfo: bool) -> Router {
             }),
         );
     }
+    let normalized_prefix = normalize_http_prefix(&module.prometheus_http_prefix);
     let api = Arc::clone(&module.api);
     let api_rules = Arc::clone(&api);
     let api_alerts = Arc::clone(&api);
     router = router
         .route(
-            "/prometheus/api/v1/rules",
+            &join_http_route(&normalized_prefix, "/api/v1/rules"),
             get(move |headers: HeaderMap, RawQuery(query): RawQuery| {
                 let api = Arc::clone(&api_rules);
                 async move {
@@ -1375,7 +1415,7 @@ pub(crate) fn router(module: &RulerModule, serve_buildinfo: bool) -> Router {
             }),
         )
         .route(
-            "/prometheus/api/v1/alerts",
+            &join_http_route(&normalized_prefix, "/api/v1/alerts"),
             get(move |headers: HeaderMap| {
                 let api = Arc::clone(&api_alerts);
                 async move {
@@ -1386,21 +1426,24 @@ pub(crate) fn router(module: &RulerModule, serve_buildinfo: bool) -> Router {
         );
     if serve_buildinfo {
         router = router.route(
-            "/prometheus/api/v1/status/buildinfo",
+            &join_http_route(&normalized_prefix, "/api/v1/status/buildinfo"),
             get(|| async { crate::http::buildinfo_response(&MimirConfig::default()) }),
         );
     }
     if module.ruler.cfg.enable_api {
+        let prefix_for_config = Arc::new(normalized_prefix.clone());
         for path in [
-            "/prometheus/config/v1/rules",
-            "/prometheus/config/v1/rules/*path",
+            join_http_route(&normalized_prefix, "/config/v1/rules"),
+            join_http_route(&normalized_prefix, "/config/v1/rules/*path"),
         ] {
             let api = Arc::clone(&api);
+            let prefix_for_config = Arc::clone(&prefix_for_config);
             router = router.route(
-                path,
+                &path,
                 any(move |req: Request| {
                     let api = Arc::clone(&api);
-                    async move { route_ruler_config(api, req).await }
+                    let prefix_for_config = Arc::clone(&prefix_for_config);
+                    async move { route_ruler_config(api, &prefix_for_config, req).await }
                 }),
             );
         }
@@ -1447,7 +1490,7 @@ pub(crate) fn router(module: &RulerModule, serve_buildinfo: bool) -> Router {
             }),
         )
         .route(
-            "/ruler/tenant/{tenant}/rule_groups",
+            "/ruler/tenant/:tenant/rule_groups",
             get({
                 let store = Arc::clone(&module.store);
                 move |AxumPath(tenant): AxumPath<String>| {
@@ -1476,14 +1519,45 @@ pub(crate) fn router(module: &RulerModule, serve_buildinfo: bool) -> Router {
         )
 }
 
-async fn route_ruler_config(api: Arc<API>, req: Request) -> Response {
+fn normalize_http_prefix(prefix: &str) -> String {
+    let trimmed = prefix.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        String::new()
+    } else if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else {
+        format!("/{trimmed}")
+    }
+}
+
+fn join_http_route(prefix: &str, suffix: &str) -> String {
+    if prefix.is_empty() {
+        suffix.to_string()
+    } else {
+        format!("{prefix}{suffix}")
+    }
+}
+
+async fn route_ruler_config(
+    api: Arc<API>,
+    prometheus_http_prefix: &str,
+    req: Request,
+) -> Response {
     let (parts, body) = req.into_parts();
     let body = axum::body::to_bytes(body, usize::MAX)
         .await
         .unwrap_or_default();
     let body = String::from_utf8_lossy(&body).into_owned();
-    let path = parts.uri.path().to_string();
-    mimir_ruler::api::handle_request(api, &parts.method, &path, &parts.headers, &body).await
+    let raw_path = parts.uri.path();
+    let path = if !prometheus_http_prefix.is_empty() {
+        raw_path
+            .strip_prefix(prometheus_http_prefix)
+            .filter(|rest| rest.starts_with('/'))
+            .unwrap_or(raw_path)
+    } else {
+        raw_path
+    };
+    mimir_ruler::api::handle_request(api, &parts.method, path, &parts.headers, &body).await
 }
 
 pub(crate) struct RulerGrpc {
@@ -1695,5 +1769,302 @@ mod tests {
         let captured = captured.lock().clone();
         assert_eq!(captured.len(), 1);
         assert_eq!(captured[0].0, "tenant-b");
+    }
+
+    // Regression test for Finding #2 (remote): RemoteRuleQueryable normalizes source_tenants and restores ALERTS_FOR_STATE.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_rule_queryable_source_tenants_and_select_series_for_tenant() {
+        use prost::Message as _;
+
+        let captured_query_orgs = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let captured_read_orgs = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let q_orgs = Arc::clone(&captured_query_orgs);
+        let r_orgs = Arc::clone(&captured_read_orgs);
+
+        let app = Router::new()
+            .route(
+                "/prometheus/api/v1/query",
+                post(move |headers: HeaderMap| {
+                    let q_orgs = Arc::clone(&q_orgs);
+                    async move {
+                        let org = headers
+                            .get("X-Scope-OrgID")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        q_orgs.lock().push(org);
+                        let body = r#"{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","__tenant_id__":"tenant-a"},"value":[1700000000,"1"]}]}}"#;
+                        axum::http::Response::builder()
+                            .status(StatusCode::OK)
+                            .header("Content-Type", "application/json")
+                            .body(Body::from(body))
+                            .unwrap()
+                    }
+                }),
+            )
+            .route(
+                "/prometheus/api/v1/read",
+                post(move |headers: HeaderMap| {
+                    let r_orgs = Arc::clone(&r_orgs);
+                    async move {
+                        let org = headers
+                            .get("X-Scope-OrgID")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        r_orgs.lock().push(org);
+                        let resp = mimir_ruler::query_utils::remote_querier::prompb::ReadResponse {
+                            results: vec![mimir_ruler::query_utils::remote_querier::prompb::QueryResult {
+                                timeseries: vec![mimir_ruler::query_utils::remote_querier::prompb::TimeSeries {
+                                    labels: vec![
+                                        mimir_ruler::query_utils::remote_querier::prompb::Label {
+                                            name: "__name__".to_string(),
+                                            value: "ALERTS_FOR_STATE".to_string(),
+                                        },
+                                        mimir_ruler::query_utils::remote_querier::prompb::Label {
+                                            name: "alertname".to_string(),
+                                            value: "HighLoad".to_string(),
+                                        },
+                                    ],
+                                    samples: vec![mimir_ruler::query_utils::remote_querier::prompb::Sample {
+                                        value: 1_699_999_940.0,
+                                        timestamp: 1_699_999_990_000,
+                                    }],
+                                }],
+                            }],
+                        };
+                        let compressed = snap::raw::Encoder::new()
+                            .compress_vec(&resp.encode_to_vec())
+                            .unwrap();
+                        axum::http::Response::builder()
+                            .status(StatusCode::OK)
+                            .header("Content-Type", "application/x-protobuf")
+                            .header("Content-Encoding", "snappy")
+                            .body(Body::from(compressed))
+                            .unwrap()
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let qf = QueryFrontendConfig {
+            address: format!("http://{addr}/prometheus"),
+            query_result_response_format: "json".to_string(),
+            ..Default::default()
+        };
+        let q = RemoteRuleQueryable::new(&MimirConfig::default(), &qf).unwrap();
+
+        let eval = q
+            .instant_query_for_tenant(
+                "owner",
+                &[
+                    "tenant-b".to_string(),
+                    "tenant-a".to_string(),
+                    "tenant-a".to_string(),
+                ],
+                "up",
+                1_700_000_000_000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(eval.samples.len(), 1);
+        assert_eq!(*captured_query_orgs.lock(), vec!["tenant-a|tenant-b".to_string()]);
+
+        let restored = q
+            .select_series_for_tenant(
+                "owner",
+                r#"ALERTS_FOR_STATE{alertname="HighLoad"}[5m]"#,
+                1_700_000_000_000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].labels.get("alertname"), "HighLoad");
+        assert_eq!(restored[0].samples, vec![(1_699_999_990_000, 1_699_999_940.0)]);
+        assert_eq!(*captured_read_orgs.lock(), vec!["owner".to_string()]);
+
+        srv.abort();
+    }
+
+    // Regression test for Finding #7: Axum 0.7 :tenant route and configured prometheus_http_prefix.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ruler_router_respects_prometheus_http_prefix_and_tenant_rule_groups_route() {
+        use tower::ServiceExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = cfg_from_yaml(&format!(
+            "api:
+  prometheus_http_prefix: /prom
+ruler:
+  enable_api: true
+  ring:
+    instance_id: \"\"
+    instance_addr: \"\"
+    kvstore:
+      store: inmemory
+ruler_storage:
+  backend: filesystem
+  filesystem:
+    dir: {}
+",
+            dir.path().display()
+        ));
+        let overrides = Overrides::new(mimir_config::LimitsConfig::default());
+        let registry = Registry::new();
+        let logger: Arc<dyn Logger> = Arc::new(NopTestLogger);
+
+        let dummy_queryable: Arc<dyn mimir_storage::lazyquery::Queryable> = Arc::new(
+            mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(Arc::new(
+                EmptyTestQueryable,
+            )),
+        );
+        let classic = Arc::new(mimir_promql::engine::Engine::new(
+            mimir_promql::engine::EngineOpts::default(),
+        ));
+        let streaming = Arc::new(
+            mimir_streamingpromql::Engine::new(
+                mimir_streamingpromql::EngineOptions::default(),
+                mimir_streamingpromql::QueryLimits::default(),
+            )
+            .unwrap(),
+        );
+        let module = init(
+            &cfg,
+            overrides,
+            None,
+            None,
+            None,
+            Some(dummy_queryable),
+            Some(classic),
+            Some(streaming),
+            logger,
+            &registry,
+            9095,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        module.ruler.start();
+        let group_yaml = "name: grp1
+rules:
+  - record: job:up:sum
+    expr: sum(up)
+";
+        let app = router(&module, true);
+
+        // Create rule group under configured /prom prefix.
+        let create_req = Request::builder()
+            .method("POST")
+            .uri("/prom/config/v1/rules/ns1")
+            .header("X-Scope-OrgID", "tenant-a")
+            .body(Body::from(group_yaml))
+            .unwrap();
+        let create_resp = app.clone().oneshot(create_req).await.unwrap();
+        assert_eq!(create_resp.status(), StatusCode::ACCEPTED);
+
+        // /prom/api/v1/rules, /prom/api/v1/alerts, /prom/api/v1/status/buildinfo, /prom/config/v1/rules all resolve.
+        for (uri, org) in [
+            ("/prom/api/v1/rules", Some("tenant-a")),
+            ("/prom/api/v1/alerts", Some("tenant-a")),
+            ("/prom/api/v1/status/buildinfo", None),
+            ("/prom/config/v1/rules", Some("tenant-a")),
+        ] {
+            let mut req = Request::builder().method("GET").uri(uri);
+            if let Some(o) = org {
+                req = req.header("X-Scope-OrgID", o);
+            }
+            let resp = app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
+        }
+
+        // Old hardcoded /prometheus prefix must NOT be registered when /prom is configured.
+        let old_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/prometheus/api/v1/rules")
+                    .header("X-Scope-OrgID", "tenant-a")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(old_resp.status(), StatusCode::NOT_FOUND);
+
+        // Axum 0.7 :tenant path parameter must match /ruler/tenant/tenant-a/rule_groups (not 404).
+        let tenant_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/ruler/tenant/tenant-a/rule_groups")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tenant_resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(tenant_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("grp1"), "expected grp1 in response: {text}");
+    }
+
+    struct NopTestLogger;
+    impl Logger for NopTestLogger {
+        fn log(&self, _level: mimir_common::logging::LogLevel, _kvs: &[(&str, &str)]) {}
+    }
+
+    struct EmptyTestQueryable;
+    struct EmptyTestQuerier;
+    impl mimir_storage::lazyquery::Queryable for EmptyTestQueryable {
+        fn querier(
+            &self,
+            _mint: i64,
+            _maxt: i64,
+        ) -> Result<Box<dyn mimir_storage::lazyquery::Querier>, String> {
+            Ok(Box::new(EmptyTestQuerier))
+        }
+    }
+    impl mimir_storage::lazyquery::Querier for EmptyTestQuerier {
+        fn select(
+            &self,
+            _ctx: &mimir_storage::lazyquery::Context,
+            _sort: bool,
+            _hints: Option<&mimir_storage::lazyquery::SelectHints>,
+            _matchers: &[mimir_tsdb::matcher::LabelMatcher],
+        ) -> Box<dyn mimir_storage::series::SeriesSet> {
+            Box::new(mimir_storage::series::ConcreteSeriesSet::from_sorted_series(
+                Vec::new(),
+            ))
+        }
+        fn label_values(
+            &self,
+            _ctx: &mimir_storage::lazyquery::Context,
+            _name: &str,
+            _hints: Option<&mimir_storage::lazyquery::LabelHints>,
+            _matchers: &[mimir_tsdb::matcher::LabelMatcher],
+        ) -> Result<(Vec<String>, mimir_storage::series::Annotations), String> {
+            Ok((Vec::new(), mimir_storage::series::Annotations::new()))
+        }
+        fn label_names(
+            &self,
+            _ctx: &mimir_storage::lazyquery::Context,
+            _hints: Option<&mimir_storage::lazyquery::LabelHints>,
+            _matchers: &[mimir_tsdb::matcher::LabelMatcher],
+        ) -> Result<(Vec<String>, mimir_storage::series::Annotations), String> {
+            Ok((Vec::new(), mimir_storage::series::Annotations::new()))
+        }
+        fn close(&self) -> Result<(), String> {
+            Ok(())
+        }
     }
 }
