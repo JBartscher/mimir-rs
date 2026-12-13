@@ -1360,6 +1360,76 @@ async fn multipart_copy_without_version_id_or_etag_is_refused_before_initiating(
 }
 
 #[tokio::test]
+async fn multipart_copy_refuses_the_mutable_null_version_without_an_etag() {
+    for supplied in ["", "null"] {
+        let fake = FakeS3::start("us-east-1").await;
+        let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+        fake.put_object("src", (0..25u8).collect());
+        fake.set_head_headers("src", &[("x-amz-version-id", "null")]);
+        fake.omit_etag();
+        let err = b
+            .server_side_copy_with_limit("src", &b, "dst", supplied, 10)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("cannot be pinned"), "{supplied:?}: {err}");
+        let seen = fake.seen();
+        assert!(multipart_initiations(&seen).is_empty(), "{seen:?}");
+        assert!(fake.object("dst").is_none());
+    }
+}
+
+#[tokio::test]
+async fn multipart_copy_preserves_cdata_tag_keys_and_values() {
+    let fake = FakeS3::start("us-east-1").await;
+    let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+    fake.put_object("src", (0..25u8).collect());
+    fake.omit_tagging_count();
+    fake.fail_tagging(
+        200,
+        "<Tagging><TagSet><Tag><Key><![CDATA[a b]]></Key><Value><![CDATA[x&y]]></Value></Tag></TagSet></Tagging>",
+    );
+    b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
+    let seen = fake.seen();
+    assert_eq!(multipart_initiations(&seen)[0].h("x-amz-tagging"), "a%20b=x%26y");
+}
+
+#[tokio::test]
+async fn multipart_copy_accepts_an_empty_tag_set() {
+    let fake = FakeS3::start("us-east-1").await;
+    let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+    fake.put_object("src", (0..25u8).collect());
+    fake.omit_tagging_count();
+    fake.fail_tagging(200, "<Tagging><TagSet/></Tagging>");
+    b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
+    assert_eq!(multipart_initiations(&fake.seen())[0].h("x-amz-tagging"), "");
+}
+
+#[tokio::test]
+async fn multipart_copy_fails_on_truncated_or_foreign_tagging_xml_before_initiating() {
+    for body in [
+        "<Tagging><TagSet><Tag><Key>env</Key><Value>pr",
+        "<Tagging><TagSet><Tag><Key>env</Key><Value>prod</Value></Tag>",
+        "<Tagging></Tagging>",
+        "<Error><Code>Oops</Code></Error>",
+        "",
+    ] {
+        let fake = FakeS3::start("us-east-1").await;
+        let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+        fake.put_object("src", (0..25u8).collect());
+        fake.omit_tagging_count();
+        fake.fail_tagging(200, body);
+        let err = b
+            .server_side_copy_with_limit("src", &b, "dst", "", 10)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("GetObjectTagging"), "{body:?}: {err}");
+        let seen = fake.seen();
+        assert!(multipart_initiations(&seen).is_empty(), "{body:?}: {seen:?}");
+        assert!(fake.object("dst").is_none());
+    }
+}
+
+#[tokio::test]
 async fn multipart_copy_fetches_tags_when_head_omits_the_tagging_count() {
     let fake = FakeS3::start("us-east-1").await;
     let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));

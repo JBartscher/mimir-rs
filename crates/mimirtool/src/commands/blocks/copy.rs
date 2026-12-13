@@ -934,7 +934,7 @@ async fn copy_object(
         dest.upload(to, data).await?;
         return Ok(());
     }
-    let spool = tempfile::tempdir()?;
+    let spool = create_private_spool_dir()?;
     let spool_path = spool.path().join("object");
     let written = source.download_to_file(from, &spool_path).await?;
     if written != size {
@@ -944,6 +944,14 @@ async fn copy_object(
     }
     dest.upload_file(to, &spool_path).await?;
     Ok(())
+}
+
+/// The spool holds a full copy of tenant data, so no other local user may traverse it.
+fn create_private_spool_dir() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    builder.tempdir()
 }
 
 async fn upload_copied_marker(
@@ -1285,6 +1293,97 @@ mod tests {
         copy_object(&source, &dest, "t/small", "u/small", 16).await.unwrap();
         assert_eq!(payload, dest.download("u/index").await.unwrap().to_vec());
         assert_eq!(b"abc".to_vec(), dest.download("u/small").await.unwrap().to_vec());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spool_dir_is_private_to_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let spool = create_private_spool_dir().unwrap();
+        let mode = std::fs::metadata(spool.path()).unwrap().permissions().mode();
+        assert_eq!(0o700, mode & 0o7777);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn copy_object_fails_and_keeps_dest_when_the_size_changes_between_head_and_get() {
+        #[derive(Debug)]
+        struct GrowingHeadStore(object_store::memory::InMemory);
+        impl std::fmt::Display for GrowingHeadStore {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("GrowingHeadStore")
+            }
+        }
+        #[async_trait::async_trait]
+        impl object_store::ObjectStore for GrowingHeadStore {
+            async fn put_opts(
+                &self,
+                location: &object_store::path::Path,
+                payload: object_store::PutPayload,
+                opts: object_store::PutOptions,
+            ) -> object_store::Result<object_store::PutResult> {
+                self.0.put_opts(location, payload, opts).await
+            }
+            async fn put_multipart_opts(
+                &self,
+                location: &object_store::path::Path,
+                opts: object_store::PutMultipartOpts,
+            ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+                self.0.put_multipart_opts(location, opts).await
+            }
+            async fn get_opts(
+                &self,
+                location: &object_store::path::Path,
+                options: object_store::GetOptions,
+            ) -> object_store::Result<object_store::GetResult> {
+                let head = options.head;
+                let mut result = self.0.get_opts(location, options).await?;
+                if head {
+                    result.meta.size += 5;
+                }
+                Ok(result)
+            }
+            async fn delete(&self, location: &object_store::path::Path) -> object_store::Result<()> {
+                self.0.delete(location).await
+            }
+            fn list(
+                &self,
+                prefix: Option<&object_store::path::Path>,
+            ) -> futures::stream::BoxStream<'_, object_store::Result<object_store::ObjectMeta>> {
+                self.0.list(prefix)
+            }
+            async fn list_with_delimiter(
+                &self,
+                prefix: Option<&object_store::path::Path>,
+            ) -> object_store::Result<object_store::ListResult> {
+                self.0.list_with_delimiter(prefix).await
+            }
+            async fn copy(
+                &self,
+                from: &object_store::path::Path,
+                to: &object_store::path::Path,
+            ) -> object_store::Result<()> {
+                self.0.copy(from, to).await
+            }
+            async fn copy_if_not_exists(
+                &self,
+                from: &object_store::path::Path,
+                to: &object_store::path::Path,
+            ) -> object_store::Result<()> {
+                self.0.copy_if_not_exists(from, to).await
+            }
+        }
+
+        let source = BucketClient::from_object_store(
+            Arc::new(GrowingHeadStore(object_store::memory::InMemory::new())),
+            "src",
+            "INMEMORY",
+        );
+        let dest = BucketClient::new_in_memory("dst");
+        source.upload("t/index", (0..100u32).map(|i| i as u8).collect::<Vec<_>>()).await.unwrap();
+        dest.upload("u/index", b"keep".to_vec()).await.unwrap();
+        let err = copy_object(&source, &dest, "t/index", "u/index", 16).await.unwrap_err();
+        assert!(err.to_string().contains("changed while copying"), "{err}");
+        assert_eq!(b"keep".to_vec(), dest.download("u/index").await.unwrap().to_vec());
     }
 
     #[tokio::test(flavor = "current_thread")]

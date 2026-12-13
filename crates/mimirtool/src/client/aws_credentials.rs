@@ -36,8 +36,11 @@ struct Chain<'a> {
 }
 
 pub(crate) fn resolve_default_chain(config: &SigV4Config, env: &Env) -> Result<Credentials, String> {
+    let chain = Chain::load(config, env);
+    // The SDK validates this at config load, before any provider (even static keys) is chosen.
+    chain.imds_v1_disabled()?;
     if !config.profile.is_empty() {
-        return Chain::load(config, env).resolve_profile(&config.profile, &mut Vec::new(), false);
+        return chain.resolve_profile(&config.profile, &mut Vec::new(), false);
     }
     if let Some(credentials) = environment_credentials(env) {
         return Ok(credentials);
@@ -46,13 +49,8 @@ pub(crate) fn resolve_default_chain(config: &SigV4Config, env: &Env) -> Result<C
         let role_arn = env("AWS_ROLE_ARN").ok_or_else(|| {
             "AWS_WEB_IDENTITY_TOKEN_FILE is set but AWS_ROLE_ARN is missing".to_string()
         })?;
-        return Chain::load(config, env).web_identity(
-            &token_file,
-            &role_arn,
-            env("AWS_ROLE_SESSION_NAME").as_deref(),
-        );
+        return chain.web_identity(&token_file, &role_arn, env("AWS_ROLE_SESSION_NAME").as_deref());
     }
-    let chain = Chain::load(config, env);
     match env("AWS_PROFILE").or_else(|| env("AWS_DEFAULT_PROFILE")) {
         Some(profile) => chain.resolve_profile(&profile, &mut Vec::new(), false),
         None if chain.profiles.contains_key("default") => {
@@ -1300,5 +1298,38 @@ mod tests {
         let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
         assert!(err.contains("invalid boolean value \"nope\""), "{err}");
         assert!(imds.requests().iter().all(|r| r.method == "PUT"), "{:?}", imds.requests());
+    }
+
+    #[test]
+    fn invalid_imds_v1_disabled_is_an_error_even_with_static_credentials() {
+        let home = Home::new();
+        let bad_profile = home.write(
+            "config",
+            "[profile bad]\naws_access_key_id = AKIDP\naws_secret_access_key = secretp\nec2_metadata_v1_disabled = nope\n",
+        );
+        let env = env_of(&[
+            ("HOME", &home.path("")),
+            ("AWS_ACCESS_KEY_ID", "AKID"),
+            ("AWS_SECRET_ACCESS_KEY", "secret"),
+            ("AWS_EC2_METADATA_V1_DISABLED", "maybe"),
+        ]);
+        let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
+        assert!(err.contains("invalid boolean value \"maybe\""), "{err}");
+
+        let env = env_of(&[
+            ("HOME", &home.path("")),
+            ("AWS_CONFIG_FILE", &bad_profile),
+            ("AWS_PROFILE", "bad"),
+        ]);
+        let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
+        assert!(err.contains("invalid boolean value \"nope\""), "{err}");
+
+        let env = env_of(&[
+            ("HOME", &home.path("")),
+            ("AWS_ACCESS_KEY_ID", "AKID"),
+            ("AWS_SECRET_ACCESS_KEY", "secret"),
+            ("AWS_EC2_METADATA_V1_DISABLED", "TRUE"),
+        ]);
+        assert_eq!("AKID", resolve_default_chain(&config("us-east-1"), &env).unwrap().access_key_id);
     }
 }

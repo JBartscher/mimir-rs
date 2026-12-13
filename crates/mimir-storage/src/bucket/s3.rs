@@ -465,14 +465,18 @@ fn marshal_copy_source_ssec(sse: &ServerSideEncryption, h: &mut HeaderMap) -> Re
     Ok(())
 }
 
-/// `GetObjectTagging` XML as an `x-amz-tagging` query string.
-fn render_tagging(body: &[u8]) -> String {
+/// `GetObjectTagging` XML as an `x-amz-tagging` query string. Anything but a complete
+/// `<Tagging>` document with a `<TagSet>` is an error: a truncated body must not become "no tags".
+fn render_tagging(body: &[u8]) -> Result<String, S3Error> {
     use quick_xml::events::Event;
+    let bad = |e: &dyn std::fmt::Display| S3Error::Other(format!("invalid GetObjectTagging response: {e}"));
     let mut reader = quick_xml::Reader::from_reader(body);
+    reader.config_mut().check_end_names = true;
     let mut buf = Vec::new();
     let mut field: Option<String> = None;
     let (mut key, mut value) = (String::new(), String::new());
     let mut pairs = Vec::new();
+    let (mut depth, mut tagging, mut tag_set) = (0usize, false, false);
     let encode = |s: &str| {
         let mut out = String::new();
         for b in s.bytes() {
@@ -488,17 +492,38 @@ fn render_tagging(body: &[u8]) -> String {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
                 let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                match (depth, name.as_str()) {
+                    (0, "Tagging") => tagging = true,
+                    (0, _) => return Err(bad(&format!("unexpected root element {name}"))),
+                    (1, "TagSet") => tag_set = true,
+                    _ => {}
+                }
                 if name == "Tag" {
                     key.clear();
                     value.clear();
                 }
+                depth += 1;
                 field = Some(name);
             }
+            Ok(Event::Empty(e)) => match (depth, e.local_name().as_ref()) {
+                (0, b"Tagging") => tagging = true,
+                (0, _) => return Err(bad(&"unexpected root element")),
+                (1, b"TagSet") => tag_set = true,
+                _ => {}
+            },
             Ok(Event::Text(t)) => {
-                let text = t.unescape().map(|t| t.into_owned()).unwrap_or_default();
+                let text = t.unescape().map_err(|e| bad(&e))?;
                 match field.as_deref() {
                     Some("Key") => key.push_str(&text),
                     Some("Value") => value.push_str(&text),
+                    _ => {}
+                }
+            }
+            Ok(Event::CData(c)) => {
+                let text = std::str::from_utf8(&c).map_err(|e| bad(&e))?;
+                match field.as_deref() {
+                    Some("Key") => key.push_str(text),
+                    Some("Value") => value.push_str(text),
                     _ => {}
                 }
             }
@@ -506,14 +531,19 @@ fn render_tagging(body: &[u8]) -> String {
                 if e.local_name().as_ref() == b"Tag" {
                     pairs.push(format!("{}={}", encode(&key), encode(&value)));
                 }
+                depth = depth.saturating_sub(1);
                 field = None;
             }
-            Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(bad(&e)),
             _ => {}
         }
         buf.clear();
     }
-    pairs.join("&")
+    if depth != 0 || !tagging || !tag_set {
+        return Err(bad(&"incomplete Tagging document"));
+    }
+    Ok(pairs.join("&"))
 }
 
 /// minio-go `trimEtag`.
@@ -1363,7 +1393,7 @@ impl S3Bucket {
         if resp.status != 200 {
             return Err(response_error(&resp, &self.name, name));
         }
-        Ok(render_tagging(&resp.body))
+        render_tagging(&resp.body)
     }
 
     /// objtools `s3Bucket.ServerSideCopy`: copies `name` (optionally a specific version) from
@@ -1435,9 +1465,10 @@ impl S3Bucket {
         } else {
             source_version_id
         };
-        if pinned_version.is_empty() && head.info.etag.is_empty() {
+        // "null" is the mutable pre-versioning revision of a versioning-suspended bucket.
+        if (pinned_version.is_empty() || pinned_version == "null") && head.info.etag.is_empty() {
             return Err(S3Error::Other(format!(
-                "refusing multipart copy of {name}: the source reports neither a version id nor an ETag, so its revision cannot be pinned"
+                "refusing multipart copy of {name}: the source reports neither an immutable version id nor an ETag, so its revision cannot be pinned"
             )));
         }
         let source = copy_source(&self.name, name, pinned_version);

@@ -222,9 +222,9 @@ impl EtcdKv {
             max_retries: 0,
         });
         let mut reauthenticated = false;
-        // Stale-token rejections since the last token refresh or delivered message; the watch is
-        // only abandoned once every peer has rejected a freshly refreshed token.
-        let mut stale_streak = 0usize;
+        // Distinct peers that rejected the token since the last refresh or delivered message; the
+        // watch is only abandoned once every peer has rejected a freshly refreshed token.
+        let mut stale_peers = std::collections::BTreeSet::<usize>::new();
         while !cancel.is_canceled() {
             let req = WatchCreateRequest {
                 key: watch_key.clone(),
@@ -249,7 +249,7 @@ impl EtcdKv {
                         let stale = rpc.has_credentials() && rpc::stale_token(&e);
                         open_err = Some(e);
                         if stale {
-                            stale_streak += 1;
+                            stale_peers.insert(peer_idx);
                             if !reauthenticated {
                                 idx = (peer_idx + 1) % peer_count;
                                 break;
@@ -272,7 +272,7 @@ impl EtcdKv {
                             Err(e) => {
                                 rpc.peers[peer_idx].invalidate_channel(generation);
                                 if rpc.has_credentials() && rpc::stale_token(&e) {
-                                    stale_streak += 1;
+                                    stale_peers.insert(peer_idx);
                                 }
                                 break Some(e);
                             }
@@ -302,7 +302,7 @@ impl EtcdKv {
                             break None;
                         }
                         reauthenticated = false;
-                        stale_streak = 0;
+                        stale_peers.clear();
                         backoff.reset();
                         // A resumed creation acknowledges a subscription, not replay of the backlog.
                         // client/v3/watch.go uses the final event before considering a store header.
@@ -335,7 +335,7 @@ impl EtcdKv {
             if let Some(status) = status {
                 if rpc.has_credentials() && rpc::stale_token(&status) {
                     if reauthenticated {
-                        if stale_streak >= peer_count {
+                        if stale_peers.len() >= peer_count {
                             return;
                         }
                         warn!(key, err = %status, "etcd watch token rejected by a peer");
@@ -346,7 +346,7 @@ impl EtcdKv {
                     match refresh {
                         Ok(()) => {
                             reauthenticated = true;
-                            stale_streak = 0;
+                            stale_peers.clear();
                             continue;
                         }
                         Err(e)
