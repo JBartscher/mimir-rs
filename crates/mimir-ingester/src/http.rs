@@ -311,7 +311,11 @@ async fn flush_handler(AxumState(st): AxumState<HttpState>, req: Request) -> Res
         }
         tracing::info!("finished compacting TSDB blocks");
 
-        let ship_tx_opt = ing.ship_tx.read().clone();
+        let ship_tx_opt = if matches!(ing.shipping_service_state(), State::Running | State::New) {
+            ing.ship_tx.read().clone()
+        } else {
+            None
+        };
         if let Some(ship_tx) = ship_tx_opt {
             tracing::info!("flushing TSDB blocks: triggering shipping");
             let (scb_tx, scb_rx) = oneshot::channel();
@@ -1506,6 +1510,7 @@ mod tests {
         cfg.ring.instance_id = "test-0".to_string();
         let mut blocks_cfg = mimir_config::BlocksStorageConfig::default();
         blocks_cfg.tsdb.dir = tmp.path().to_string_lossy().into_owned();
+        blocks_cfg.bucket.backend_cfg.filesystem.dir = tmp.path().join("bucket").to_string_lossy().into_owned();
         Ingester::new(
             cfg,
             blocks_cfg,
@@ -1687,6 +1692,7 @@ mod tests {
         cfg.label_churn_enabled = true;
         let mut blocks_cfg = mimir_config::BlocksStorageConfig::default();
         blocks_cfg.tsdb.dir = tmp.path().to_string_lossy().into_owned();
+        blocks_cfg.bucket.backend_cfg.filesystem.dir = tmp.path().join("bucket").to_string_lossy().into_owned();
         Ingester::new(
             cfg,
             blocks_cfg,
@@ -1848,6 +1854,159 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NO_CONTENT);
         assert_eq!(ing.num_compactions_in_progress.load(Ordering::Acquire), 0);
 
+        ing.stop().await.unwrap();
+    }
+
+    fn stall_write_req(prefix: &str, count: usize, ts_ms: i64) -> mimir_proto::cortexpb::WriteRequest {
+        use mimir_proto::cortexpb;
+        cortexpb::WriteRequest {
+            timeseries: (0..count)
+                .map(|i| cortexpb::TimeSeries {
+                    labels: vec![
+                        cortexpb::LabelPair {
+                            name: "__name__".into(),
+                            value: format!("{prefix}_metric").into(),
+                        },
+                        cortexpb::LabelPair {
+                            name: "pod".into(),
+                            value: format!("pod-{i:05}").into(),
+                        },
+                    ],
+                    samples: vec![cortexpb::Sample {
+                        value: i as f64,
+                        timestamp_ms: ts_ms,
+                    }],
+                    ..Default::default()
+                })
+                .collect(),
+            source: cortexpb::write_request::SourceEnum::Api as i32,
+            ..Default::default()
+        }
+    }
+
+    fn stall_query_req() -> mimir_proto::ingesterpb::QueryRequest {
+        mimir_proto::ingesterpb::QueryRequest {
+            start_timestamp_ms: 0,
+            end_timestamp_ms: 20_000_000,
+            matchers: vec![mimir_proto::ingesterpb::LabelMatcher {
+                r#type: mimir_proto::ingesterpb::MatchType::Equal as i32,
+                name: "__name__".into(),
+                value: "stall_metric".into(),
+            }],
+            streaming_chunks_batch_size: 16,
+        }
+    }
+
+    async fn ingester_with_head_and_block(tmp: &tempfile::TempDir, user: &str) -> Arc<Ingester> {
+        let ing = test_ingester(tmp);
+        ing.start().await.unwrap();
+        ing.push_to_storage(user, &stall_write_req("stall", 1200, 1_000_000))
+            .unwrap();
+        ing.get_tsdb(user)
+            .unwrap()
+            .db
+            .compact_head_all()
+            .unwrap()
+            .expect("block compacted");
+        ing.push_to_storage(user, &stall_write_req("stall", 1200, 10_000_000))
+            .unwrap();
+        ing
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn stop_completes_with_stalled_query_streams_holding_read_guards() {
+        use std::time::{Duration, Instant};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ing = ingester_with_head_and_block(&tmp, "t-stall").await;
+        let md = tonic::metadata::MetadataMap::new();
+        let _bimodal = ing
+            .handle_query_stream_bimodal(&md, "t-stall", stall_query_req())
+            .await
+            .unwrap();
+        let _raw = ing
+            .handle_query_stream_raw(&md, "t-stall", stall_query_req())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let started = Instant::now();
+        tokio::time::timeout(Duration::from_secs(10), ing.stop())
+            .await
+            .expect("stop must not hang on stalled QueryStream producers")
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "stop took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn flush_wait_returns_204_once_stalled_query_stream_hits_its_deadline() {
+        use crate::grpc::{RpcDeadlineContext, RPC_DEADLINE_CONTEXT};
+        use std::time::{Duration, Instant};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ing = ingester_with_head_and_block(&tmp, "t-stall").await;
+        let md = tonic::metadata::MetadataMap::new();
+        let dctx = RpcDeadlineContext::new(Some(Instant::now() + Duration::from_millis(150)));
+        let _stalled = RPC_DEADLINE_CONTEXT
+            .scope(dctx, ing.handle_query_stream_bimodal(&md, "t-stall", stall_query_req()))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let app = ingester_router(Arc::clone(&ing));
+        let started = Instant::now();
+        let resp = tokio::time::timeout(
+            Duration::from_secs(10),
+            app.oneshot(
+                axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri("/ingester/flush?wait=true")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            ),
+        )
+        .await
+        .expect("flush?wait=true must not hang on a stalled QueryStream")
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "flush took {:?}",
+            started.elapsed()
+        );
+        ing.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn flush_wait_skips_shipping_when_shipping_service_not_running() {
+        use std::time::Duration;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ing = test_ingester(&tmp);
+        ing.start().await.unwrap();
+        ing.set_shipping_service_state(State::Starting);
+        let (ship_tx, _ship_rx) = tokio::sync::mpsc::channel::<TriggerRequest>(1);
+        *ing.ship_tx.write() = Some(ship_tx);
+
+        let app = ingester_router(Arc::clone(&ing));
+        let resp = tokio::time::timeout(
+            Duration::from_secs(5),
+            app.oneshot(
+                axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri("/ingester/flush?wait=true")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            ),
+        )
+        .await
+        .expect("flush must not block on ship_tx while shipping is not running")
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
         ing.stop().await.unwrap();
     }
 }

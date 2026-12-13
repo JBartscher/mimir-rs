@@ -389,6 +389,144 @@ pub fn remove_shard_from_matchers(
     Ok((None, matchers))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SendOutcome {
+    Sent,
+    ReceiverClosed,
+    Canceled,
+    DeadlineExceeded,
+}
+
+async fn sleep_until_opt(deadline: Option<Instant>) {
+    match deadline {
+        Some(d) => tokio::time::sleep(d.saturating_duration_since(Instant::now())).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// Blocking-thread send that gives up on shutdown cancel or RPC deadline instead of waiting on a
+/// receiver that is no longer polled while the caller holds TSDB read guards.
+pub(crate) fn send_blocking_cancellable<T>(
+    rt: &tokio::runtime::Handle,
+    tx: &mpsc::Sender<T>,
+    item: T,
+    cancel: &mimir_common::services::ServiceContext,
+    deadline: Option<Instant>,
+) -> SendOutcome {
+    rt.block_on(async {
+        tokio::select! {
+            biased;
+            _ = cancel.canceled() => SendOutcome::Canceled,
+            _ = sleep_until_opt(deadline) => SendOutcome::DeadlineExceeded,
+            res = tx.send(item) => {
+                if res.is_ok() { SendOutcome::Sent } else { SendOutcome::ReceiverClosed }
+            }
+        }
+    })
+}
+
+pub(crate) struct CancellableTx<T> {
+    tx: mpsc::Sender<Result<T, Status>>,
+    rt: tokio::runtime::Handle,
+    cancel: mimir_common::services::ServiceContext,
+    deadline: Option<Instant>,
+    stopped: std::sync::atomic::AtomicU8,
+}
+
+impl<T> CancellableTx<T> {
+    const RUNNING: u8 = 0;
+    const CLOSED: u8 = 1;
+    const CANCELED: u8 = 2;
+    const DEADLINE: u8 = 3;
+
+    fn latched(&self) -> Option<SendOutcome> {
+        match self.stopped.load(AtomicOrdering::Acquire) {
+            Self::CLOSED => Some(SendOutcome::ReceiverClosed),
+            Self::CANCELED => Some(SendOutcome::Canceled),
+            Self::DEADLINE => Some(SendOutcome::DeadlineExceeded),
+            _ => None,
+        }
+    }
+
+    fn latch(&self, outcome: SendOutcome) {
+        let v = match outcome {
+            SendOutcome::Sent => return,
+            SendOutcome::ReceiverClosed => Self::CLOSED,
+            SendOutcome::Canceled => Self::CANCELED,
+            SendOutcome::DeadlineExceeded => Self::DEADLINE,
+        };
+        if self
+            .stopped
+            .compare_exchange(Self::RUNNING, v, AtomicOrdering::AcqRel, AtomicOrdering::Acquire)
+            .is_ok()
+        {
+            let status = match outcome {
+                SendOutcome::Canceled => Some(Status::unavailable("ingester is shutting down")),
+                SendOutcome::DeadlineExceeded => {
+                    Some(Status::deadline_exceeded("context deadline exceeded"))
+                }
+                _ => None,
+            };
+            if let Some(s) = status {
+                let _ = self.tx.try_send(Err(s));
+            }
+        }
+    }
+
+    /// True once the stream must stop producing (receiver gone, shutdown, or deadline passed).
+    pub(crate) fn should_stop(&self) -> bool {
+        if self.latched().is_some() {
+            return true;
+        }
+        if self.cancel.is_canceled() {
+            self.latch(SendOutcome::Canceled);
+            return true;
+        }
+        if self.deadline.is_some_and(|d| Instant::now() >= d) {
+            self.latch(SendOutcome::DeadlineExceeded);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn deadline_exceeded(&self) -> bool {
+        self.stopped.load(AtomicOrdering::Acquire) == Self::DEADLINE
+    }
+
+    pub(crate) fn blocking_send(&self, item: Result<T, Status>) -> Result<(), SendOutcome> {
+        if let Some(o) = self.latched() {
+            return Err(o);
+        }
+        match send_blocking_cancellable(&self.rt, &self.tx, item, &self.cancel, self.deadline) {
+            SendOutcome::Sent => Ok(()),
+            o => {
+                self.latch(o);
+                Err(o)
+            }
+        }
+    }
+}
+
+impl Ingester {
+    pub(crate) fn cancellable_channel<T>(
+        &self,
+        capacity: usize,
+    ) -> (CancellableTx<T>, mpsc::Receiver<Result<T, Status>>) {
+        let (tx, rx) = mpsc::channel(capacity);
+        let deadline = crate::grpc::current_rpc_deadline_context().and_then(|d| d.deadline);
+        (
+            CancellableTx {
+                tx,
+                rt: tokio::runtime::Handle::current(),
+                cancel: self.read_cancel_context(),
+                deadline,
+                stopped: std::sync::atomic::AtomicU8::new(CancellableTx::<T>::RUNNING),
+            },
+            rx,
+        )
+    }
+}
+
 /// Go `client.FromLabelMatchers`. Its errors are plain errors, which the read RPCs return as
 /// `codes.Internal` (`mapReadErrorToErrorWithStatus`) with the Go text: `invalid matcher type` or
 /// the Prometheus regex error (`error parsing regexp: ...`).
@@ -1004,7 +1142,7 @@ impl Ingester {
                     };
                     // Large or lock-contended query: stream lazily in O(1) chunk memory on a
                     // blocking worker using a bounded mpsc::channel(4).
-                    let (tx, rx) = mpsc::channel(4);
+                    let (tx, rx) = self.cancellable_channel(4);
                     let ingester = Arc::clone(self);
                     let db_c = Arc::clone(&db);
                     let user_c = user_id.to_owned();
@@ -1020,6 +1158,10 @@ impl Ingester {
                             Arc::clone(&select_stats),
                             shard_stats_filter(shard),
                         );
+                        if tx.should_stop() {
+                            permit.finish(tx.deadline_exceeded());
+                            return;
+                        }
                         let prepared = match prepared_opt {
                             Some(p) => p,
                             None => match cq_b.prepare_select(&matchers) {
@@ -1050,6 +1192,10 @@ impl Ingester {
                             shard,
                             None,
                             |ev| match ev {
+                                _ if tx.should_stop() => {
+                                    receiver_closed = true;
+                                    Ok(false)
+                                }
                                 LazyStreamEvent::Series(labels, chunk_count) => {
                                     num_series += 1;
                                     series_batch.push(ingesterpb::QueryStreamSeries {
@@ -1161,7 +1307,7 @@ impl Ingester {
                                 let _ = tx.blocking_send(Err(err_sink.map_read_error(err)));
                             }
                         }
-                        permit.finish(false);
+                        permit.finish(tx.deadline_exceeded());
                     });
 
                     return Ok(Box::pin(ReceiverStream::new(rx)));
@@ -1413,7 +1559,7 @@ impl Ingester {
                         None => None,
                         Some(Ok(_)) => unreachable!(),
                     };
-                    let (tx, rx) = mpsc::channel(4);
+                    let (tx, rx) = self.cancellable_channel(4);
                     let ingester = Arc::clone(self);
                     let db_c = Arc::clone(&db);
                     let user_c = user_id.to_owned();
@@ -1429,6 +1575,10 @@ impl Ingester {
                             Arc::clone(&select_stats),
                             shard_stats_filter(shard),
                         );
+                        if tx.should_stop() {
+                            permit.finish(tx.deadline_exceeded());
+                            return;
+                        }
                         let prepared = match prepared_opt {
                             Some(p) => p,
                             None => match cq_b.prepare_select(&matchers) {
@@ -1457,6 +1607,10 @@ impl Ingester {
                             shard,
                             None,
                             |ev| match ev {
+                                _ if tx.should_stop() => {
+                                    receiver_closed = true;
+                                    Ok(false)
+                                }
                                 LazyStreamEvent::Series(labels, chunk_count) => {
                                     num_series += 1;
                                     if builder
@@ -1549,7 +1703,7 @@ impl Ingester {
                                 let _ = tx.blocking_send(Err(err_sink.map_read_error(err)));
                             }
                         }
-                        permit.finish(false);
+                        permit.finish(tx.deadline_exceeded());
                     });
 
                     return Ok(Box::pin(ReceiverStream::new(rx)));
@@ -2985,7 +3139,7 @@ impl Ingester {
                 });
             }
         };
-        let (tx, rx) = mpsc::channel(8);
+        let (tx, rx) = self.cancellable_channel(8);
         tokio::task::spawn_blocking(move || {
             let head = db.db.head();
             let base_refs_arc = if !matchers.is_empty() {
@@ -3107,7 +3261,7 @@ impl Ingester {
             if !resp.items.is_empty() {
                 let _ = tx.blocking_send(Ok(resp));
             }
-            permit.finish(false);
+            permit.finish(tx.deadline_exceeded());
         });
         Ok(ReceiverStream::new(rx))
     }
@@ -3332,7 +3486,7 @@ impl Ingester {
         let pool = Arc::clone(&self.compute_worker_pool);
         let chunk_size = self.cfg.label_values_count.chunk_size.max(1) as usize;
         let tenant_id = user_id.to_string();
-        let (tx, rx) = mpsc::channel(8);
+        let (tx, rx) = self.cancellable_channel(8);
         tokio::task::spawn_blocking(move || {
             struct CancelOnDrop(Arc<AtomicBool>);
             impl Drop for CancelOnDrop {
@@ -3511,7 +3665,7 @@ impl Ingester {
             if !resp.items.is_empty() {
                 let _ = tx.blocking_send(Ok(resp));
             }
-            permit.finish(false);
+            permit.finish(tx.deadline_exceeded());
         });
         Ok(ReceiverStream::new(rx))
     }
@@ -3784,7 +3938,7 @@ impl Ingester {
             }
         };
 
-        let (tx, rx) = mpsc::channel(8);
+        let (tx, rx) = self.cancellable_channel(8);
         let is_native_histogram = req.r#type
             == ingesterpb::active_series_request::RequestType::NativeHistogramSeries as i32;
 
@@ -3853,7 +4007,7 @@ impl Ingester {
             if !resp.metric.is_empty() {
                 let _ = tx.blocking_send(Ok(resp));
             }
-            permit.finish(false);
+            permit.finish(tx.deadline_exceeded());
         });
 
         Ok(ReceiverStream::new(rx))
@@ -4016,7 +4170,7 @@ impl Ingester {
         };
         let start_ts = req.start_timestamp_ms;
         let end_ts = req.end_timestamp_ms;
-        let (tx, rx) = mpsc::channel(8);
+        let (tx, rx) = self.cancellable_channel(8);
         tokio::task::spawn_blocking(move || {
             let q = db.db.querier(start_ts, end_ts);
             let results = match q.search_label_names(&hints, &matchers) {
@@ -4047,7 +4201,7 @@ impl Ingester {
                     let _ = tx.blocking_send(Err(err_sink.map_read_error(err)));
                 }
             }
-            permit.finish(false);
+            permit.finish(tx.deadline_exceeded());
         });
         Ok(ReceiverStream::new(rx))
     }
@@ -4161,7 +4315,7 @@ impl Ingester {
         let start_ts = req.start_timestamp_ms;
         let end_ts = req.end_timestamp_ms;
         let name = req.name;
-        let (tx, rx) = mpsc::channel(8);
+        let (tx, rx) = self.cancellable_channel(8);
         tokio::task::spawn_blocking(move || {
             let q = db.db.querier(start_ts, end_ts);
             let results = match q.search_label_values(&name, &hints, &matchers) {
@@ -4192,7 +4346,7 @@ impl Ingester {
                     let _ = tx.blocking_send(Err(err_sink.map_read_error(err)));
                 }
             }
-            permit.finish(false);
+            permit.finish(tx.deadline_exceeded());
         });
         Ok(ReceiverStream::new(rx))
     }

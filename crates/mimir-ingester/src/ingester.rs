@@ -205,6 +205,8 @@ pub struct Ingester {
     pub usage_stats: Mutex<UsageStatsSnapshot>,
 
     compaction_service_state: AtomicU8,
+    shipping_service_state: AtomicU8,
+    read_cancel_ctx: RwLock<ServiceContext>,
     owned_series_service_state: AtomicU8,
     owned_series_initial_ring_check_succeeded: AtomicBool,
     owned_series_paused: AtomicBool,
@@ -553,6 +555,8 @@ impl Ingester {
             subservice_failure: tokio::sync::watch::channel(None).0,
             usage_stats: Mutex::new(UsageStatsSnapshot::default()),
             compaction_service_state: AtomicU8::new(State::New as u8),
+            shipping_service_state: AtomicU8::new(State::New as u8),
+            read_cancel_ctx: RwLock::new(ServiceContext::background()),
             owned_series_service_state: AtomicU8::new(State::New as u8),
             owned_series_initial_ring_check_succeeded: AtomicBool::new(false),
             owned_series_paused: AtomicBool::new(false),
@@ -750,6 +754,19 @@ impl Ingester {
 
     pub fn compaction_service_state(&self) -> State {
         Self::state_from_u8(self.compaction_service_state.load(Ordering::Acquire))
+    }
+
+    pub fn set_shipping_service_state(&self, s: State) {
+        self.shipping_service_state.store(s as u8, Ordering::Release);
+    }
+
+    pub fn shipping_service_state(&self) -> State {
+        Self::state_from_u8(self.shipping_service_state.load(Ordering::Acquire))
+    }
+
+    /// Canceled at the start of shutdown so streaming reads release their TSDB read guards.
+    pub fn read_cancel_context(&self) -> ServiceContext {
+        self.read_cancel_ctx.read().clone()
     }
 
     pub fn set_owned_series_service_state(&self, s: State) {
@@ -1538,6 +1555,7 @@ impl Ingester {
         *st = State::Starting;
         self.startup_done_tx.send_replace(None);
         *self.service_ctx.write() = Some(ctx.clone());
+        *self.read_cancel_ctx.write() = ServiceContext::background();
 
         let ing = Arc::clone(self);
         let handle = tokio::spawn(async move {
@@ -2015,6 +2033,7 @@ impl Ingester {
         }
 
         // 2. Cancel service context & await startup task (if still starting).
+        self.read_cancel_ctx.read().cancel();
         let ctx_opt = self.service_ctx.write().take();
         if let Some(ctx) = ctx_opt {
             ctx.cancel();

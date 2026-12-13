@@ -43,6 +43,19 @@ impl Ingester {
         forced_compaction_max_time: i64,
         allowed: Option<&HashSet<String>>,
     ) {
+        self.compact_blocks_until_canceled(force, forced_compaction_max_time, allowed, None)
+            .await;
+    }
+
+    /// Periodic runs pass the loop's context so a stopping ingester does not start compacting
+    /// further tenants; explicit flushes pass `None` and always run to completion.
+    async fn compact_blocks_until_canceled(
+        &self,
+        force: bool,
+        forced_compaction_max_time: i64,
+        allowed: Option<&HashSet<String>>,
+        ctx: Option<&ServiceContext>,
+    ) {
         // Go `concurrency.ForEachUser(..., HeadCompactionConcurrency, ...)`.
         let concurrency = self.blocks_cfg.tsdb.head_compaction_concurrency.max(1) as usize;
         let user_ids: Vec<String> = self
@@ -52,6 +65,9 @@ impl Ingester {
             .collect();
         futures::stream::iter(user_ids)
             .for_each_concurrent(concurrency, |user_id| async move {
+                if ctx.is_some_and(ServiceContext::is_canceled) {
+                    return;
+                }
                 self.compact_user_blocks(&user_id, force, forced_compaction_max_time)
                     .await;
             })
@@ -127,6 +143,14 @@ impl Ingester {
     }
 
     pub async fn ship_blocks(&self, allowed: Option<&HashSet<String>>) {
+        self.ship_blocks_until_canceled(allowed, None).await;
+    }
+
+    async fn ship_blocks_until_canceled(
+        &self,
+        allowed: Option<&HashSet<String>>,
+        ctx: Option<&ServiceContext>,
+    ) {
         // Go `concurrency.ForEachUser(..., ShipConcurrency, ...)`: the number of concurrent
         // workers is limited to avoid syncing a lot of tenants at once.
         let concurrency = self.blocks_cfg.tsdb.ship_concurrency.max(1) as usize;
@@ -137,6 +161,9 @@ impl Ingester {
             .collect();
         futures::stream::iter(user_ids)
             .for_each_concurrent(concurrency, |user_id| async move {
+                if ctx.is_some_and(ServiceContext::is_canceled) {
+                    return;
+                }
                 self.ship_user_blocks(&user_id).await;
             })
             .await;
@@ -1047,7 +1074,7 @@ pub fn spawn_compaction_loop(
                 _ = ticker.tick() => {
                     let iter_start = Instant::now();
                     ingester.num_compactions_in_progress.fetch_add(1, Ordering::AcqRel);
-                    ingester.compact_blocks(false, 0, None).await;
+                    ingester.compact_blocks_until_canceled(false, 0, None, Some(&ctx)).await;
                     ingester.compact_blocks_to_reduce_in_memory_series(SystemTime::now()).await;
                     ingester.compact_blocks_to_reduce_per_tenant_owned_series(SystemTime::now()).await;
                     ingester.compact_blocks_due_to_non_owned_series(non_owned_jitter).await;
@@ -1145,6 +1172,7 @@ pub fn spawn_shipping_loop(
             .max(10_000_000) as u64,
     );
     let interval = duration_with_jitter(raw_interval, 0.01).max(Duration::from_millis(10));
+    ingester.set_shipping_service_state(State::Running);
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1153,7 +1181,7 @@ pub fn spawn_shipping_loop(
             tokio::select! {
                 _ = ctx.canceled() => break,
                 _ = ticker.tick() => {
-                    ingester.ship_blocks(None).await;
+                    ingester.ship_blocks_until_canceled(None, Some(&ctx)).await;
                 }
                 req_opt = ship_rx.recv() => {
                     let Some(req) = req_opt else { break; };
@@ -1162,6 +1190,8 @@ pub fn spawn_shipping_loop(
                 }
             }
         }
+        ingester.set_shipping_service_state(State::Terminated);
+        *ingester.ship_tx.write() = None;
     })
 }
 

@@ -1094,6 +1094,7 @@ impl UserTsdb {
 
         let db = Arc::clone(&self.db);
         let block_duration_ms = self.block_duration_ms;
+        let user_id = self.user_id.clone();
         let (res, state_guard) = tokio::task::spawn_blocking(move || {
             let inner = || -> Result<(), TsdbError> {
                 let head = db.head();
@@ -1117,6 +1118,10 @@ impl UserTsdb {
                     };
                     db.compact_head_range_inclusive(mint, maxt_incl)?;
                     if is_last {
+                        break;
+                    }
+                    if head.min_time() <= h_min {
+                        warn!(user = %user_id, h_min, mint, maxt_incl, "forced head compaction made no progress, stopping");
                         break;
                     }
                 }
@@ -2415,5 +2420,66 @@ mod tests {
             TsdbState::Active,
             "dropped compact_head future must restore TsdbState::Active via TsdbStateGuard"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn compact_head_forced_compaction_makes_monotonic_progress() {
+        use mimir_proto::cortexpb;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = mimir_config::IngesterConfig::default();
+        cfg.ring.instance_id = "test-0".to_string();
+        let mut blocks_cfg = mimir_config::BlocksStorageConfig::default();
+        blocks_cfg.tsdb.dir = tmp.path().to_string_lossy().into_owned();
+        let ing = crate::ingester::Ingester::new(
+            cfg,
+            blocks_cfg,
+            mimir_config::IngestStorageConfig::default(),
+            Overrides::new(mimir_config::LimitsConfig::default()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        ing.start().await.unwrap();
+
+        let hour_ms = 3_600_000i64;
+        let req = cortexpb::WriteRequest {
+            timeseries: [0, 3 * hour_ms, 7 * hour_ms]
+                .into_iter()
+                .map(|ts| cortexpb::TimeSeries {
+                    labels: vec![
+                        cortexpb::LabelPair {
+                            name: "__name__".into(),
+                            value: "progress_metric".into(),
+                        },
+                        cortexpb::LabelPair {
+                            name: "ts".into(),
+                            value: ts.to_string().into(),
+                        },
+                    ],
+                    samples: vec![cortexpb::Sample {
+                        value: 1.0,
+                        timestamp_ms: ts,
+                    }],
+                    ..Default::default()
+                })
+                .collect(),
+            source: cortexpb::write_request::SourceEnum::Api as i32,
+            ..Default::default()
+        };
+        ing.push_to_storage("t-progress", &req).unwrap();
+        let db = ing.get_tsdb("t-progress").unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(10), db.compact_head(i64::MAX))
+            .await
+            .expect("compact_head must terminate")
+            .unwrap();
+        assert!(db.db.block_ulids().len() >= 2);
+        assert_eq!(db.db.head().num_series(), 0);
+        ing.stop().await.unwrap();
     }
 }
