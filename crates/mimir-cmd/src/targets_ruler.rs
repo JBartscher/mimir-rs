@@ -707,10 +707,8 @@ impl RulePusher for RulerPusher {
         };
         let pusher = DistributorRulePusher::new(tenant.clone(), {
             let distributor = Arc::clone(&self.distributor);
-            let user = tenant.clone();
-            move |request| {
+            move |user, request| {
                 let distributor = Arc::clone(&distributor);
-                let user = user.clone();
                 async move {
                     distributor
                         .push_request(&user, request)
@@ -735,11 +733,9 @@ impl RulePusher for RulerPusher {
         let client_error = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let pusher = DistributorRulePusher::new(tenant.to_string(), {
             let distributor = Arc::clone(&self.distributor);
-            let user = tenant.to_string();
             let client_error = Arc::clone(&client_error);
-            move |request| {
+            move |user, request| {
                 let distributor = Arc::clone(&distributor);
-                let user = user.clone();
                 let client_error = Arc::clone(&client_error);
                 async move {
                     distributor.push_request(&user, request).await.map(|_| ()).map_err(|e| {

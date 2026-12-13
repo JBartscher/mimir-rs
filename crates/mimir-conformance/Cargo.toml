@@ -39,6 +39,7 @@ zstd = { workspace = true }
 
 [dev-dependencies]
 mimir-alertmanager = { path = "../mimir-alertmanager" }
+mimir-usagetracker = { path = "../mimir-usagetracker" }
 mimir-compactor = { path = "../mimir-compactor" }
 mimir-storegateway = { path = "../mimir-storegateway" }
 libc = { workspace = true }
