@@ -132,7 +132,7 @@ async fn call(
                 path: Some(path),
             }),
             headers,
-            body_bytes,
+            Body::from(body_bytes),
         )
         .await;
         let status = resp.status();

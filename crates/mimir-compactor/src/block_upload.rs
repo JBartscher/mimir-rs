@@ -7,11 +7,13 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use bytes::BytesMut;
+use futures::StreamExt;
 use mimir_common::tenant::valid_tenant_id;
 use mimir_storage::shipper::{BlockMeta, META_FILENAME};
 use mimir_storage::tsdb_blocks::block::validation::{
@@ -915,7 +917,7 @@ pub async fn upload_block_file_handler(
     Path(block): Path<String>,
     Query(query): Query<UploadFileQuery>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     if !state.ready {
         return HttpError::new(StatusCode::SERVICE_UNAVAILABLE, "compactor not ready")
@@ -942,7 +944,8 @@ pub async fn upload_block_file_handler(
         return HttpError::new(StatusCode::BAD_REQUEST, format!("invalid path: {path:?}"))
             .into_response();
     }
-    if body.is_empty() {
+    let declared_len = content_length(&headers);
+    if declared_len == Some(0) {
         return HttpError::new(StatusCode::BAD_REQUEST, "file cannot be empty").into_response();
     }
     let user_bucket = state.user_bucket(&tenant_id);
@@ -953,24 +956,45 @@ pub async fn upload_block_file_handler(
     let Some(meta) = meta else {
         return HttpError::internal("internal error").into_response();
     };
-    let mut found = false;
+    let size_mismatch = || {
+        HttpError::new(
+            StatusCode::BAD_REQUEST,
+            format!("file size doesn't match {META_FILENAME}"),
+        )
+        .into_response()
+    };
+    let mut expected_size = None;
     for file in &meta.thanos.files {
         if file.rel_path == path {
-            found = true;
-            if body.len() as i64 != file.size_bytes {
-                return HttpError::new(
-                    StatusCode::BAD_REQUEST,
-                    format!("file size doesn't match {META_FILENAME}"),
-                )
-                .into_response();
+            expected_size = Some(file.size_bytes);
+            if declared_len.is_some_and(|len| i64::try_from(len).ok() != Some(file.size_bytes)) {
+                return size_mismatch();
             }
         }
     }
-    if !found {
+    let Some(expected_size) = expected_size else {
         return HttpError::new(StatusCode::BAD_REQUEST, "unexpected file").into_response();
+    };
+    let Ok(expected_size) = usize::try_from(expected_size) else {
+        return size_mismatch();
+    };
+    let data = match read_bounded_body(body, expected_size).await {
+        Ok(BoundedBody::Complete(data)) => data,
+        Ok(BoundedBody::TooLarge) => return size_mismatch(),
+        Err(err) => {
+            warn!(block = %block_id, path, "failed reading block file request body: {err}");
+            return HttpError::new(StatusCode::BAD_REQUEST, "failed reading request body")
+                .into_response();
+        }
+    };
+    if data.is_empty() {
+        return HttpError::new(StatusCode::BAD_REQUEST, "file cannot be empty").into_response();
+    }
+    if data.len() != expected_size {
+        return size_mismatch();
     }
     if let Err(err) = user_bucket
-        .upload(&format!("{block_id}/{path}"), body)
+        .upload(&format!("{block_id}/{path}"), data)
         .await
     {
         error!(block = %block_id, path, "failed uploading block file to bucket: {err}");
@@ -981,6 +1005,36 @@ pub async fn upload_block_file_handler(
         .into_response();
     }
     StatusCode::OK.into_response()
+}
+
+fn content_length(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(axum::http::header::CONTENT_LENGTH)?
+        .to_str()
+        .ok()?
+        .parse()
+        .ok()
+}
+
+enum BoundedBody {
+    Complete(Bytes),
+    TooLarge,
+}
+
+/// Reads the request body frame by frame, never buffering more than
+/// `limit + 1` bytes: the limit is the size the block's meta.json authorizes
+/// for this file, not an arbitrary framework default.
+async fn read_bounded_body(body: Body, limit: usize) -> Result<BoundedBody, axum::Error> {
+    let mut stream = body.into_data_stream();
+    let mut buf = BytesMut::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if buf.len() + chunk.len() > limit {
+            return Ok(BoundedBody::TooLarge);
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(BoundedBody::Complete(buf.freeze()))
 }
 
 pub async fn finish_block_upload_handler(
@@ -1133,7 +1187,7 @@ pub fn block_upload_routes() -> axum::Router<Arc<BlockUploadState>> {
         )
         .route(
             "/api/v1/upload/block/:block/files",
-            post(upload_block_file_handler),
+            post(upload_block_file_handler).layer(DefaultBodyLimit::disable()),
         )
         .route(
             "/api/v1/upload/block/:block/finish",
