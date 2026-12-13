@@ -621,6 +621,27 @@ pub(crate) mod mock {
             return;
         }
 
+        if method == "GET" && param("list-type").is_some() {
+            let prefix = param("prefix").unwrap_or_default();
+            let mut xml = String::from(
+                "<ListBucketResult><Name>bucket</Name><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated>",
+            );
+            for (name, entries) in &state.objects {
+                let Some(latest) = entries.last().filter(|e| !e.delete_marker) else {
+                    continue;
+                };
+                if name.starts_with(&prefix) {
+                    xml.push_str(&format!(
+                        "<Contents><Key>{name}</Key><LastModified>2006-01-02T15:04:05.000Z</LastModified><Size>{}</Size></Contents>",
+                        latest.body.len()
+                    ));
+                }
+            }
+            xml.push_str("</ListBucketResult>");
+            respond(&mut stream, "200 OK", "application/xml", xml.as_bytes());
+            return;
+        }
+
         match method.as_str() {
             "HEAD" => {
                 let entries = state.objects.get(key);
@@ -694,7 +715,13 @@ pub(crate) mod mock {
                 let body = state
                     .objects
                     .get(&source_key)
-                    .and_then(|entries| entries.iter().find(|e| e.version_id == version))
+                    .and_then(|entries| {
+                        if version.is_empty() {
+                            entries.last()
+                        } else {
+                            entries.iter().find(|e| e.version_id == version)
+                        }
+                    })
                     .filter(|e| !e.delete_marker)
                     .map(|e| e.body.clone());
                 let Some(mut body) = body else {

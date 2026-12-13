@@ -467,6 +467,7 @@ struct Copier {
     name: String,
     dest: Option<BucketClient>,
     backfill: Option<BackfillTarget>,
+    server_side: bool,
 }
 
 #[derive(Clone)]
@@ -497,15 +498,15 @@ async fn make_copier(
                     auth_token: cfg.backfill_auth_token.clone(),
                     sleep_time: cfg.backfill_sleep_time,
                 }),
+                server_side: false,
             },
         ));
     }
     let dest = objtools_bucket(ctx, "destination")?;
-    if !cfg.client_side_copy && cfg.same_backend {
-        // objtools selects ServerSideCopy here; BucketClient has no copy operation yet, so the
-        // objects are streamed through this process instead of being copied in the backend.
+    let server_side = use_server_side_copy(cfg, &source, &dest);
+    if !cfg.client_side_copy && cfg.same_backend && !server_side {
         logger.warn(
-            "server-side copy is not available in this build, copying objects client-side",
+            "server-side copy is only implemented for the s3 backend, copying objects client-side",
             &[("backend", cfg.destination_backend.clone())],
         );
     }
@@ -515,6 +516,7 @@ async fn make_copier(
             name: dest.name().to_string(),
             dest: Some(dest),
             backfill: None,
+            server_side,
         },
     ))
 }
@@ -850,9 +852,16 @@ impl Copier {
             destination_tenant,
             block_id,
             markers,
+            self.server_side,
         )
         .await
     }
+}
+
+/// objtools `CopyFunc`: server-side copy unless `-client-side-copy` is set or the buckets are of
+/// different backends. Only S3 has a server-side implementation.
+fn use_server_side_copy(cfg: &CopyConfig, source: &BucketClient, dest: &BucketClient) -> bool {
+    !cfg.client_side_copy && cfg.same_backend && source.is_s3() && dest.is_s3()
 }
 
 async fn copy_single_block(
@@ -862,6 +871,7 @@ async fn copy_single_block(
     destination_tenant: &str,
     block_id: Ulid,
     markers: &BlockMarkers,
+    server_side: bool,
 ) -> Result<()> {
     let prefix = format!("{source_tenant}/{block_id}");
     let mut paths = source.list_all(&prefix).await.map_err(|err| {
@@ -892,9 +902,15 @@ async fn copy_single_block(
         } else {
             full_path.clone()
         };
-        copy_object(source, dest, &full_path, &destination_name, COPY_PART_SIZE)
-            .await
-            .map_err(|err| anyhow!("copySingleBlock: failed to copy {full_path}: {err}"))?;
+        let copied = if server_side {
+            source
+                .server_side_copy(&full_path, dest, &destination_name, "")
+                .await
+                .map_err(anyhow::Error::from)
+        } else {
+            copy_object(source, dest, &full_path, &destination_name, COPY_PART_SIZE).await
+        };
+        copied.map_err(|err| anyhow!("copySingleBlock: failed to copy {full_path}: {err}"))?;
     }
     Ok(())
 }
@@ -1350,6 +1366,7 @@ mod tests {
                     auth_token: String::new(),
                     sleep_time: Duration::from_millis(0),
                 }),
+                server_side: false,
             };
             copier
                 .copy_block(&source, "tenant", "tenant", block_id, &BlockMarkers::default())
@@ -1369,5 +1386,93 @@ mod tests {
             is_copied_to_bucket_mark_filename("01ARZ3NDEKTSV4RRFFQ69G5FAV-copied-b"),
             Some((id, "b".to_string()))
         );
+    }
+
+    fn s3_client(mock: &super::super::s3_versions::mock::MockS3) -> BucketClient {
+        BucketClient::from_s3(
+            mimir_storage::bucket::s3::S3Bucket::new(
+                &mimir_config::S3Config {
+                    endpoint: mock.endpoint.clone(),
+                    region: "us-east-1".to_string(),
+                    bucket_name: "bkt".to_string(),
+                    access_key_id: "AKIDEXAMPLE".to_string(),
+                    secret_access_key: "secret".to_string(),
+                    insecure: true,
+                    ..Default::default()
+                },
+                "mimirtool",
+            )
+            .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn s3_to_s3_block_copy_is_a_server_side_copy_that_never_reads_the_objects() {
+        let mock = super::super::s3_versions::mock::MockS3::start("bkt", 0);
+        let block_id = Ulid::from_string("01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        mock.put(&format!("src/{block_id}/meta.json"), b"{}", 10);
+        mock.put(&format!("src/{block_id}/index"), b"index-bytes", 10);
+        mock.put(&format!("src/{block_id}/chunks/000001"), b"chunk-bytes", 10);
+        mock.put(&format!("src/markers/{block_id}-no-compact-mark.json"), b"mark", 10);
+        let client = s3_client(&mock);
+        let markers = BlockMarkers {
+            no_compact: true,
+            ..Default::default()
+        };
+        copy_single_block(&client, &client, "src", "dst", block_id, &markers, true)
+            .await
+            .unwrap();
+        assert_eq!(Some(b"{}".to_vec()), mock.current(&format!("dst/{block_id}/meta.json")));
+        assert_eq!(Some(b"index-bytes".to_vec()), mock.current(&format!("dst/{block_id}/index")));
+        assert_eq!(Some(b"chunk-bytes".to_vec()), mock.current(&format!("dst/{block_id}/chunks/000001")));
+        assert_eq!(
+            Some(b"mark".to_vec()),
+            mock.current(&format!("dst/markers/{block_id}-no-compact-mark.json"))
+        );
+        let mutations = mock.mutations();
+        assert_eq!(4, mutations.len(), "{mutations:?}");
+        assert!(mutations.iter().all(|line| line.starts_with("PUT dst/")), "{mutations:?}");
+        assert!(mutations[2].contains("meta.json"), "meta.json goes last of the block files: {mutations:?}");
+        let log = mock.state.lock().unwrap().log.clone();
+        assert!(
+            log.iter().all(|line| !line.starts_with("GET ") || line.starts_with("GET  ")),
+            "object contents must not be downloaded: {log:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_server_side_copy_fails_the_block_copy() {
+        let mock = super::super::s3_versions::mock::MockS3::start("bkt", 0);
+        let block_id = Ulid::from_string("01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        mock.put(&format!("src/{block_id}/index"), b"index-bytes", 10);
+        mock.put(&format!("src/{block_id}/meta.json"), b"{}", 10);
+        let client = s3_client(&mock);
+        // The no-compact marker is listed in the markers but missing from the bucket.
+        let markers = BlockMarkers {
+            no_compact: true,
+            ..Default::default()
+        };
+        let err = copy_single_block(&client, &client, "src", "dst", block_id, &markers, true)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("copySingleBlock: failed to copy src/markers/"), "{err}");
+    }
+
+    #[test]
+    fn server_side_copy_is_selected_only_for_two_s3_buckets_without_client_side_copy() {
+        let mock = super::super::s3_versions::mock::MockS3::start("bkt", 0);
+        let s3 = s3_client(&mock);
+        let memory = BucketClient::new_in_memory("mem");
+        let cfg = |client_side_copy, same_backend| CopyConfig {
+            client_side_copy,
+            same_backend,
+            ..Default::default()
+        };
+        assert!(use_server_side_copy(&cfg(false, true), &s3, &s3));
+        assert!(!use_server_side_copy(&cfg(true, true), &s3, &s3), "-client-side-copy wins");
+        assert!(!use_server_side_copy(&cfg(false, false), &s3, &s3), "different backends");
+        assert!(!use_server_side_copy(&cfg(false, true), &memory, &memory), "no server-side copy outside s3");
+        assert!(!use_server_side_copy(&cfg(false, true), &s3, &memory));
     }
 }
