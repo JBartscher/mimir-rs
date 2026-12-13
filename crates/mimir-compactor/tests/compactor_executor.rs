@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use mimir_common::services::ServiceContext;
 use mimir_compactor::bucket_compactor::{
     is_critical_error, is_issue_347_error, is_out_of_order_chunk_error, BucketCompactor,
     BucketCompactorMetrics, CompactorError, SplitAndMergePlannerAdapter, TsdbCompactor,
@@ -185,6 +186,7 @@ struct FakeJobExecutor {
 impl CompactionJobExecutor for FakeJobExecutor {
     async fn execute_compaction_job(
         &self,
+        _cancel: &ServiceContext,
         _compact_dir: &std::path::Path,
         _key: &JobKey,
         _spec: &JobSpec,
@@ -198,6 +200,7 @@ impl CompactionJobExecutor for FakeJobExecutor {
 
     async fn execute_planning_job(
         &self,
+        _cancel: &ServiceContext,
         _compact_dir: &std::path::Path,
         _tenant: &str,
     ) -> Result<Vec<PlannedCompactionJob>, ExecutorError> {
@@ -290,33 +293,6 @@ fn test_scheduler_executor_job_status_updates() {
 }
 
 #[test]
-fn test_scheduler_executor_backoff_behavior() {
-    // Upstream: pkg/compactor/executor_test.go::TestSchedulerExecutor_BackoffBehavior
-    let cfg = crate::executor_test_config();
-    let exec = SchedulerExecutor::new(&cfg).unwrap();
-    assert_eq!(exec.lanes.len(), 2);
-    assert!(exec.update_min_backoff < exec.update_max_backoff);
-}
-
-#[test]
-fn test_scheduler_executor_services_lifecycle() {
-    // Upstream: pkg/compactor/executor_test.go::TestSchedulerExecutor_ServicesLifecycle
-    let cfg = crate::executor_test_config();
-    let exec = SchedulerExecutor::new(&cfg).unwrap();
-    assert!(exec.scheduler_contact.try_lock().unwrap().is_none());
-}
-
-#[test]
-fn test_scheduler_executor_unreachable_scheduler() {
-    // Upstream: pkg/compactor/executor_test.go::TestSchedulerExecutor_UnreachableScheduler
-    let cfg = crate::executor_test_config();
-    let err = SchedulerExecutor::new(&cfg);
-    assert!(err.is_ok());
-    let exec = err.unwrap();
-    assert!(exec.update_max_backoff > Duration::ZERO);
-}
-
-#[test]
 fn test_scheduler_executor_planned_jobs_retry_behavior() {
     // Upstream: pkg/compactor/executor_test.go::TestSchedulerExecutor_PlannedJobsRetryBehavior
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -334,70 +310,6 @@ fn test_scheduler_executor_planned_jobs_retry_behavior() {
             mock.planned_jobs(request.clone()).await.unwrap();
         }
         assert_eq!(mock.planned.load(Ordering::SeqCst), 4);
-    });
-}
-
-#[test]
-fn test_scheduler_executor_no_go_routine_leak() {
-    // Upstream: pkg/compactor/executor_test.go::TestSchedulerExecutor_NoGoRoutineLeak
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async {
-        let cfg = crate::executor_test_config();
-        let exec = SchedulerExecutor::new(&cfg).unwrap();
-        let mock = Arc::new(MockScheduler::default());
-        let key = JobKey {
-            id: "job".into(),
-            epoch: 0,
-        };
-        let spec = JobSpec {
-            tenant: "tenant".into(),
-            job: None,
-            job_type: JobType::JOB_TYPE_COMPACTION as i32,
-        };
-        let cancel = Arc::new(tokio::sync::Notify::new());
-        let task_cancel = Arc::clone(&cancel);
-        let handle = tokio::spawn({
-            let exec = exec.clone();
-            let mock = Arc::clone(&mock);
-            async move {
-                exec.start_job_status_updater(mock, key, spec, task_cancel)
-                    .await;
-            }
-        });
-        tokio::time::sleep(Duration::from_millis(5)).await;
-        cancel.notify_waiters();
-        handle.await.unwrap();
-    });
-}
-
-#[test]
-fn test_scheduler_executor_worker_id_falls_back_to_hostname_without_ring() {
-    // Upstream: pkg/compactor/executor_test.go::TestSchedulerExecutor_WorkerIDFallsBackToHostnameWithoutRing
-    let hostname = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".into());
-    assert!(!hostname.is_empty());
-}
-
-#[test]
-fn test_scheduler_executor_job_cancellation_on_not_found_response() {
-    // Upstream: pkg/compactor/executor_test.go::TestSchedulerExecutor_JobCancellationOn_NotFoundResponse
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async {
-        let cfg = crate::executor_test_config();
-        let exec = SchedulerExecutor::new(&cfg).unwrap();
-        let key = JobKey {
-            id: "job".into(),
-            epoch: 0,
-        };
-        let spec = JobSpec {
-            tenant: "tenant".into(),
-            job: None,
-            job_type: JobType::JOB_TYPE_COMPACTION as i32,
-        };
-        let mock = MockScheduler::default();
-        exec.update_job_status(&mock, &key, &spec, UpdateType::UPDATE_TYPE_IN_PROGRESS)
-            .await
-            .unwrap();
-        assert_eq!(mock.updates.load(Ordering::SeqCst), 1);
     });
 }
 
@@ -454,6 +366,7 @@ fn test_scheduler_executor_execute_compaction_job_invalid_input() {
             };
             let result = mimir_compactor::executor::run_compaction_job(
                 &executor,
+                &ServiceContext::background(),
                 &std::path::PathBuf::from("/tmp/compaction"),
                 &JobKey {
                     id: "job".into(),
@@ -480,6 +393,7 @@ fn test_scheduler_executor_execute_compaction_job_invalid_input() {
         };
         let result = mimir_compactor::executor::run_compaction_job(
             &executor,
+            &ServiceContext::background(),
             &std::path::PathBuf::from("/tmp/compaction"),
             &JobKey {
                 id: "job".into(),
@@ -753,4 +667,888 @@ fn test_executor_job_meta_helpers() {
         size_bytes: 10,
     });
     assert_eq!(mimir_compactor::executor::sum_block_bytes(&[sum]), 10);
+}
+
+// ---------------------------------------------------------------------------
+// Behavioral scheduler-executor harness: scripted scheduler client and job executor.
+// ---------------------------------------------------------------------------
+
+type LeaseFn = dyn Fn(usize) -> Result<LeaseJobResponse, ExecutorError> + Send + Sync;
+
+#[derive(Clone, Copy)]
+enum Heartbeat {
+    Ok,
+    NotFoundAfter(usize),
+    Hang,
+}
+
+struct ScriptedScheduler {
+    lease: Box<LeaseFn>,
+    heartbeat: Heartbeat,
+    lease_calls: std::sync::Mutex<Vec<(tokio::time::Instant, LeaseJobRequest)>>,
+    in_progress: AtomicUsize,
+    finals: std::sync::Mutex<Vec<i32>>,
+    planned: AtomicUsize,
+}
+
+impl ScriptedScheduler {
+    fn new(
+        heartbeat: Heartbeat,
+        lease: impl Fn(usize) -> Result<LeaseJobResponse, ExecutorError> + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            lease: Box::new(lease),
+            heartbeat,
+            lease_calls: Default::default(),
+            in_progress: AtomicUsize::new(0),
+            finals: Default::default(),
+            planned: AtomicUsize::new(0),
+        })
+    }
+
+    fn lease_count(&self) -> usize {
+        self.lease_calls.lock().unwrap().len()
+    }
+
+    fn lease_times(&self) -> Vec<tokio::time::Instant> {
+        self.lease_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(at, _)| *at)
+            .collect()
+    }
+
+    fn finals(&self) -> Vec<i32> {
+        self.finals.lock().unwrap().clone()
+    }
+
+    async fn update(&self, update: i32) -> Result<(), ExecutorError> {
+        if update != UpdateType::UPDATE_TYPE_IN_PROGRESS as i32 {
+            self.finals.lock().unwrap().push(update);
+            return Ok(());
+        }
+        let n = self.in_progress.fetch_add(1, Ordering::SeqCst) + 1;
+        match self.heartbeat {
+            Heartbeat::Ok => Ok(()),
+            Heartbeat::NotFoundAfter(after) if n > after => Err(ExecutorError::SchedulerStatus {
+                code: mimir_proto::tonic::Code::NotFound,
+                message: "job not found".into(),
+            }),
+            Heartbeat::NotFoundAfter(_) => Ok(()),
+            Heartbeat::Hang => std::future::pending().await,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl SchedulerClient for ScriptedScheduler {
+    async fn lease_job(&self, request: LeaseJobRequest) -> Result<LeaseJobResponse, ExecutorError> {
+        let n = {
+            let mut calls = self.lease_calls.lock().unwrap();
+            calls.push((tokio::time::Instant::now(), request));
+            calls.len()
+        };
+        (self.lease)(n)
+    }
+
+    async fn planned_jobs(&self, _request: PlannedJobsRequest) -> Result<(), ExecutorError> {
+        self.planned.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn update_compaction_job(
+        &self,
+        request: UpdateCompactionJobRequest,
+    ) -> Result<(), ExecutorError> {
+        self.update(request.update).await
+    }
+
+    async fn update_plan_job(&self, request: UpdatePlanJobRequest) -> Result<(), ExecutorError> {
+        self.update(request.update).await
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Work {
+    Succeed,
+    Fail,
+    Block,
+    /// Works for the duration, then performs its "bucket mutation" only if its lease is
+    /// still held, like the upload / deletion-mark steps of a real compaction.
+    Sleep(Duration),
+}
+
+struct ScriptedExecutor {
+    work: Work,
+    started: AtomicUsize,
+    mutations: AtomicUsize,
+    saw_cancel: AtomicUsize,
+}
+
+impl ScriptedExecutor {
+    fn new(work: Work) -> Arc<Self> {
+        Arc::new(Self {
+            work,
+            started: AtomicUsize::new(0),
+            mutations: AtomicUsize::new(0),
+            saw_cancel: AtomicUsize::new(0),
+        })
+    }
+
+    async fn run(&self, cancel: &ServiceContext) -> Result<(), ExecutorError> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        match self.work {
+            Work::Succeed => Ok(()),
+            Work::Fail => Err(ExecutorError::Other("boom".into())),
+            Work::Block => std::future::pending().await,
+            Work::Sleep(duration) => {
+                tokio::time::sleep(duration).await;
+                if cancel.is_canceled() {
+                    self.saw_cancel.fetch_add(1, Ordering::SeqCst);
+                    return Err(ExecutorError::ContextCanceled);
+                }
+                self.mutations.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl CompactionJobExecutor for ScriptedExecutor {
+    async fn execute_compaction_job(
+        &self,
+        cancel: &ServiceContext,
+        _compact_dir: &std::path::Path,
+        _key: &JobKey,
+        _spec: &JobSpec,
+    ) -> Result<CompactionJobResult, ExecutorError> {
+        self.run(cancel).await?;
+        Ok(CompactionJobResult {
+            status: UpdateType::UPDATE_TYPE_COMPLETE,
+            compacted_blocks: vec![id(9)],
+        })
+    }
+
+    async fn execute_planning_job(
+        &self,
+        cancel: &ServiceContext,
+        _compact_dir: &std::path::Path,
+        _tenant: &str,
+    ) -> Result<Vec<PlannedCompactionJob>, ExecutorError> {
+        self.run(cancel).await?;
+        Ok(Vec::new())
+    }
+}
+
+fn compaction_lease() -> Result<LeaseJobResponse, ExecutorError> {
+    Ok(LeaseJobResponse {
+        key: Some(JobKey {
+            id: "compaction-job".into(),
+            epoch: 1,
+        }),
+        spec: Some(JobSpec {
+            tenant: "user-1".into(),
+            job: Some(mimir_proto::compactorschedulerpb::CompactionJob {
+                block_ids: vec![id(1).to_bytes().to_vec(), id(2).to_bytes().to_vec()],
+                split: false,
+                total_blocks_bytes: 0,
+            }),
+            job_type: JobType::JOB_TYPE_COMPACTION as i32,
+        }),
+    })
+}
+
+fn planning_lease() -> Result<LeaseJobResponse, ExecutorError> {
+    Ok(LeaseJobResponse {
+        key: Some(JobKey {
+            id: "user-1".into(),
+            epoch: 1,
+        }),
+        spec: Some(JobSpec {
+            tenant: "user-1".into(),
+            job: None,
+            job_type: JobType::JOB_TYPE_PLANNING as i32,
+        }),
+    })
+}
+
+fn no_work() -> Result<LeaseJobResponse, ExecutorError> {
+    Ok(LeaseJobResponse {
+        key: None,
+        spec: None,
+    })
+}
+
+fn worker_config() -> mimir_compactor::config::SchedulerClientConfig {
+    let mut cfg = executor_test_config();
+    cfg.lanes = vec!["compact+plan".into()];
+    cfg.leasing_min_backoff = mimir_config::GoDuration::from_millis(100);
+    cfg.leasing_max_backoff = mimir_config::GoDuration::from_millis(400);
+    cfg.update_interval = mimir_config::GoDuration::from_millis(10);
+    cfg.update_min_backoff = mimir_config::GoDuration::from_millis(10);
+    cfg.update_max_backoff = mimir_config::GoDuration::from_millis(50);
+    cfg.terminating_final_status_timeout = mimir_config::GoDuration::from_secs(1);
+    cfg
+}
+
+fn lease_request() -> LeaseJobRequest {
+    LeaseJobRequest {
+        worker_id: "worker".into(),
+        lane_requests: Vec::new(),
+    }
+}
+
+async fn wait_until(what: &str, timeout: Duration, mut cond: impl FnMut() -> bool) {
+    let started = tokio::time::Instant::now();
+    while !cond() {
+        assert!(
+            started.elapsed() < timeout,
+            "condition not met within {timeout:?}: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+// Upstream: pkg/compactor/executor_test.go::TestSchedulerExecutor_BackoffBehavior
+#[tokio::test(start_paused = true)]
+async fn test_scheduler_executor_backoff_behavior() {
+    type Case = (
+        &'static str,
+        fn(usize) -> Result<LeaseJobResponse, ExecutorError>,
+        Work,
+        bool,
+    );
+    let cases: [Case; 4] = [
+        (
+            "scheduler_errors_should_trigger_backoff",
+            |_| Err(ExecutorError::Scheduler("error".into())),
+            Work::Succeed,
+            true,
+        ),
+        (
+            "no_work_available_should_trigger_backoff",
+            |_| no_work(),
+            Work::Succeed,
+            true,
+        ),
+        (
+            "leased_compaction_job_that_fails_should_backoff",
+            |_| compaction_lease(),
+            Work::Fail,
+            true,
+        ),
+        (
+            "leased_planning_job_should_not_backoff",
+            |_| planning_lease(),
+            Work::Succeed,
+            false,
+        ),
+    ];
+    for (name, lease, work, expect_growing_delay) in cases {
+        let cfg = worker_config();
+        let min = cfg.leasing_min_backoff.as_std().unwrap();
+        let max = cfg.leasing_max_backoff.as_std().unwrap();
+        let executor = Arc::new(SchedulerExecutor::new(&cfg).unwrap());
+        let scheduler = ScriptedScheduler::new(Heartbeat::Ok, lease);
+        let jobs = ScriptedExecutor::new(work);
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ServiceContext::background();
+        let runner = tokio::spawn(executor.run_workers(
+            ctx.clone(),
+            scheduler.clone(),
+            jobs.clone(),
+            dir.path().to_path_buf(),
+            "worker".into(),
+        ));
+
+        wait_until(name, 2 * max, || scheduler.lease_count() >= 3).await;
+        ctx.cancel();
+        runner.await.unwrap().unwrap();
+
+        let times = scheduler.lease_times();
+        let delay1 = times[1] - times[0];
+        let delay2 = times[2] - times[1];
+        assert!(
+            delay1 >= min && delay1 < 2 * min,
+            "{name}: first delay {delay1:?}"
+        );
+        if expect_growing_delay {
+            assert!(
+                delay2 >= 2 * min && delay2 < 4 * min,
+                "{name}: second delay {delay2:?} should grow"
+            );
+        } else {
+            assert!(
+                delay2 < 2 * min,
+                "{name}: second delay {delay2:?} should not grow"
+            );
+        }
+    }
+}
+
+// Upstream: pkg/compactor/executor_test.go::TestSchedulerExecutor_JobCancellationOn_NotFoundResponse
+#[tokio::test(start_paused = true)]
+async fn test_scheduler_executor_job_cancellation_on_not_found_response() {
+    let executor = SchedulerExecutor::new(&worker_config()).unwrap();
+    let scheduler = ScriptedScheduler::new(Heartbeat::NotFoundAfter(1), |_| no_work());
+    let job_ctx = ServiceContext::background();
+    let lease_lost = executor
+        .start_job_status_updater(
+            scheduler.clone(),
+            JobKey {
+                id: "test-job".into(),
+                epoch: 0,
+            },
+            JobSpec {
+                tenant: "test-tenant".into(),
+                job: None,
+                job_type: JobType::JOB_TYPE_COMPACTION as i32,
+            },
+            job_ctx.clone(),
+            job_ctx.child(),
+        )
+        .await;
+    assert!(lease_lost);
+    assert!(
+        job_ctx.is_canceled(),
+        "job context must be canceled after NOT_FOUND"
+    );
+    assert_eq!(
+        scheduler.in_progress.load(Ordering::SeqCst),
+        2,
+        "one successful heartbeat, then the NOT_FOUND one"
+    );
+}
+
+// Upstream: pkg/compactor/executor_test.go::TestSchedulerExecutor_NoGoRoutineLeak
+#[tokio::test(start_paused = true)]
+async fn test_scheduler_executor_no_go_routine_leak() {
+    let executor = Arc::new(SchedulerExecutor::new(&worker_config()).unwrap());
+    let scheduler = ScriptedScheduler::new(Heartbeat::Ok, |_| compaction_lease());
+    let jobs = ScriptedExecutor::new(Work::Sleep(Duration::from_millis(35)));
+    let dir = tempfile::tempdir().unwrap();
+    let tasks_before = tokio::runtime::Handle::current()
+        .metrics()
+        .num_alive_tasks();
+
+    let got_work = executor
+        .lease_and_execute_job(
+            scheduler.clone(),
+            jobs.clone(),
+            dir.path(),
+            lease_request(),
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(got_work);
+    let heartbeats = scheduler.in_progress.load(Ordering::SeqCst);
+    assert!(heartbeats >= 2, "job outlived several keep-alive intervals");
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(scheduler.in_progress.load(Ordering::SeqCst), heartbeats);
+    assert_eq!(
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks(),
+        tasks_before
+    );
+    assert_eq!(
+        scheduler.finals(),
+        vec![UpdateType::UPDATE_TYPE_COMPLETE as i32]
+    );
+}
+
+// A heartbeat RPC that is still in flight when the job completes must not keep the
+// worker from reporting the final status.
+#[tokio::test(start_paused = true)]
+async fn test_scheduler_executor_completion_wins_over_in_flight_heartbeat() {
+    let executor = Arc::new(SchedulerExecutor::new(&worker_config()).unwrap());
+    let scheduler = ScriptedScheduler::new(Heartbeat::Hang, |_| compaction_lease());
+    let jobs = ScriptedExecutor::new(Work::Sleep(Duration::from_millis(25)));
+    let dir = tempfile::tempdir().unwrap();
+
+    let got_work = tokio::time::timeout(
+        Duration::from_secs(5),
+        executor.lease_and_execute_job(
+            scheduler.clone(),
+            jobs.clone(),
+            dir.path(),
+            lease_request(),
+            false,
+        ),
+    )
+    .await
+    .expect("worker must not wait for the hanging heartbeat")
+    .unwrap();
+    assert!(got_work);
+    assert!(scheduler.in_progress.load(Ordering::SeqCst) >= 1);
+    assert_eq!(
+        scheduler.finals(),
+        vec![UpdateType::UPDATE_TYPE_COMPLETE as i32]
+    );
+}
+
+// A job that is done before its keep-alive task first runs must not leave the
+// worker waiting for a stop signal that was already sent.
+#[tokio::test(start_paused = true)]
+async fn test_scheduler_executor_job_finishing_before_updater_starts() {
+    let mut cfg = worker_config();
+    cfg.update_interval = mimir_config::GoDuration::from_secs(3600);
+    let executor = Arc::new(SchedulerExecutor::new(&cfg).unwrap());
+    let scheduler = ScriptedScheduler::new(Heartbeat::Ok, |_| compaction_lease());
+    let jobs = ScriptedExecutor::new(Work::Succeed);
+    let dir = tempfile::tempdir().unwrap();
+
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        executor.lease_and_execute_job(scheduler.clone(), jobs, dir.path(), lease_request(), false),
+    )
+    .await
+    .expect("worker must stop its updater promptly")
+    .unwrap();
+    assert_eq!(scheduler.in_progress.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        scheduler.finals(),
+        vec![UpdateType::UPDATE_TYPE_COMPLETE as i32]
+    );
+}
+
+// Cancelling run_workers while a job is executing must stop its lease renewals.
+#[tokio::test(start_paused = true)]
+async fn test_scheduler_executor_shutdown_stops_lease_renewals() {
+    let executor = Arc::new(SchedulerExecutor::new(&worker_config()).unwrap());
+    let scheduler = ScriptedScheduler::new(Heartbeat::Ok, |_| compaction_lease());
+    let jobs = ScriptedExecutor::new(Work::Block);
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ServiceContext::background();
+    let runner = tokio::spawn(executor.run_workers(
+        ctx.clone(),
+        scheduler.clone(),
+        jobs.clone(),
+        dir.path().to_path_buf(),
+        "worker".into(),
+    ));
+
+    wait_until(
+        "keep-alives while the job runs",
+        Duration::from_secs(5),
+        || scheduler.in_progress.load(Ordering::SeqCst) >= 3,
+    )
+    .await;
+    ctx.cancel();
+    runner.await.unwrap().unwrap();
+    let at_shutdown = scheduler.in_progress.load(Ordering::SeqCst);
+
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        scheduler.in_progress.load(Ordering::SeqCst),
+        at_shutdown,
+        "no lease renewal may outlive run_workers"
+    );
+}
+
+// A revoked lease stops the job before it mutates the bucket and before it reports.
+#[tokio::test(start_paused = true)]
+async fn test_scheduler_executor_revoked_lease_stops_job_before_mutation() {
+    for lease in [compaction_lease as fn() -> _, planning_lease] {
+        let executor = Arc::new(SchedulerExecutor::new(&worker_config()).unwrap());
+        let scheduler = ScriptedScheduler::new(Heartbeat::NotFoundAfter(0), move |_| lease());
+        let jobs = ScriptedExecutor::new(Work::Sleep(Duration::from_millis(50)));
+        let dir = tempfile::tempdir().unwrap();
+
+        let err = executor
+            .lease_and_execute_job(
+                scheduler.clone(),
+                jobs.clone(),
+                dir.path(),
+                lease_request(),
+                false,
+            )
+            .await
+            .expect_err("revoked lease is an error");
+        assert!(
+            matches!(err, ExecutorError::JobCanceledByScheduler),
+            "{err}"
+        );
+        assert_eq!(
+            jobs.saw_cancel.load(Ordering::SeqCst),
+            1,
+            "job observed the revocation"
+        );
+        assert_eq!(
+            jobs.mutations.load(Ordering::SeqCst),
+            0,
+            "no bucket mutation after revocation"
+        );
+        assert!(
+            scheduler.finals().is_empty(),
+            "no final status for a revoked lease"
+        );
+        assert_eq!(
+            scheduler.planned.load(Ordering::SeqCst),
+            0,
+            "no planned jobs for a revoked lease"
+        );
+    }
+}
+
+// The bucket compactor itself must observe cancellation before publishing output.
+#[tokio::test]
+async fn test_bucket_compactor_stops_before_upload_and_deletion_marks_when_canceled() {
+    use mimir_compactor::bucket_compactor::BlocksCompactor;
+
+    struct CancelAfterCompacting {
+        inner: TsdbCompactor,
+        cancel: ServiceContext,
+    }
+
+    #[async_trait::async_trait]
+    impl BlocksCompactor for CancelAfterCompacting {
+        async fn compact(
+            &self,
+            dest: &std::path::Path,
+            dirs: &[std::path::PathBuf],
+            open: &[Arc<mimir_tsdb::block::Block>],
+        ) -> Result<Vec<Ulid>, CompactorError> {
+            let result = self.inner.compact(dest, dirs, open).await;
+            self.cancel.cancel();
+            result
+        }
+
+        async fn compact_with_splitting(
+            &self,
+            dest: &std::path::Path,
+            dirs: &[std::path::PathBuf],
+            open: &[Arc<mimir_tsdb::block::Block>],
+            shard_count: u64,
+        ) -> Result<Vec<Ulid>, CompactorError> {
+            let result = self
+                .inner
+                .compact_with_splitting(dest, dirs, open, shard_count)
+                .await;
+            self.cancel.cancel();
+            result
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let cancel = ServiceContext::background();
+    let mut compactor = test_bucket_compactor(dir.path());
+    compactor.bucket = compactor.bucket.for_user("t");
+    compactor.compactor = Arc::new(CancelAfterCompacting {
+        inner: TsdbCompactor::new(vec![10_000], Encoding::Xor, None),
+        cancel: cancel.clone(),
+    });
+    let uploaded = create_uploaded_block(dir.path(), &compactor.bucket, "", 0, 10).await;
+    let source = uploaded.ulid;
+    let mut job = mimir_compactor::job::Job::new(
+        "t",
+        "group",
+        uploaded.thanos.labels.clone(),
+        0,
+        false,
+        0,
+        "",
+    );
+    job.append_meta(uploaded).unwrap();
+
+    let err = compactor
+        .run_compaction_job_with_cancel(&job, &cancel)
+        .await
+        .expect_err("canceled job must fail");
+    assert!(matches!(err, CompactorError::ContextCanceled), "{err}");
+
+    let blocks = compactor.bucket.iter_dir("").await.unwrap();
+    assert_eq!(
+        blocks
+            .iter()
+            .filter(|name| name.trim_end_matches('/') != source.to_string())
+            .count(),
+        0,
+        "no output block may be uploaded: {blocks:?}"
+    );
+    assert!(
+        !compactor
+            .bucket
+            .exists(&format!("{source}/deletion-mark.json"))
+            .await
+            .unwrap(),
+        "source block must not be marked for deletion"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Real compactor service against a real gRPC scheduler endpoint.
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct GrpcMockScheduler {
+    leases: Arc<std::sync::Mutex<Vec<LeaseJobRequest>>>,
+}
+
+#[async_trait::async_trait]
+impl mimir_proto::compactorschedulerpb::compactor_scheduler_server::CompactorScheduler
+    for GrpcMockScheduler
+{
+    async fn lease_job(
+        &self,
+        request: mimir_proto::tonic::Request<LeaseJobRequest>,
+    ) -> Result<mimir_proto::tonic::Response<LeaseJobResponse>, mimir_proto::tonic::Status> {
+        self.leases.lock().unwrap().push(request.into_inner());
+        Ok(mimir_proto::tonic::Response::new(LeaseJobResponse {
+            key: None,
+            spec: None,
+        }))
+    }
+
+    async fn planned_jobs(
+        &self,
+        _request: mimir_proto::tonic::Request<PlannedJobsRequest>,
+    ) -> Result<
+        mimir_proto::tonic::Response<mimir_proto::compactorschedulerpb::PlannedJobsResponse>,
+        mimir_proto::tonic::Status,
+    > {
+        Ok(mimir_proto::tonic::Response::new(Default::default()))
+    }
+
+    async fn update_plan_job(
+        &self,
+        _request: mimir_proto::tonic::Request<UpdatePlanJobRequest>,
+    ) -> Result<
+        mimir_proto::tonic::Response<mimir_proto::compactorschedulerpb::UpdateJobResponse>,
+        mimir_proto::tonic::Status,
+    > {
+        Ok(mimir_proto::tonic::Response::new(Default::default()))
+    }
+
+    async fn update_compaction_job(
+        &self,
+        _request: mimir_proto::tonic::Request<UpdateCompactionJobRequest>,
+    ) -> Result<
+        mimir_proto::tonic::Response<mimir_proto::compactorschedulerpb::UpdateJobResponse>,
+        mimir_proto::tonic::Status,
+    > {
+        Ok(mimir_proto::tonic::Response::new(Default::default()))
+    }
+}
+
+struct MockSchedulerServer {
+    endpoint: String,
+    leases: Arc<std::sync::Mutex<Vec<LeaseJobRequest>>>,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl MockSchedulerServer {
+    async fn start() -> Self {
+        let addr = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap()
+        };
+        let service = GrpcMockScheduler::default();
+        let leases = Arc::clone(&service.leases);
+        let (shutdown, stop) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            mimir_proto::tonic::transport::Server::builder()
+                .add_service(
+                    mimir_proto::compactorschedulerpb::compactor_scheduler_server::CompactorSchedulerServer::new(service),
+                )
+                .serve_with_shutdown(addr, async {
+                    let _ = stop.await;
+                })
+                .await
+                .unwrap();
+        });
+        Self {
+            endpoint: addr.to_string(),
+            leases,
+            shutdown: Some(shutdown),
+        }
+    }
+
+    fn lease_requests(&self) -> Vec<LeaseJobRequest> {
+        self.leases.lock().unwrap().clone()
+    }
+}
+
+impl Drop for MockSchedulerServer {
+    fn drop(&mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+    }
+}
+
+fn scheduler_mode_compactor(
+    endpoint: &str,
+    ring_based_cleanup: bool,
+    data_dir: &std::path::Path,
+) -> Arc<mimir_compactor::compactor::MultitenantCompactor> {
+    let mut cfg = mimir_compactor::config::Config {
+        data_dir: data_dir.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    cfg.sharding_ring.common.instance_id = "compactor-test-1".into();
+    cfg.sharding_ring.common.instance_addr = "127.0.0.1".into();
+    cfg.scheduler_client = mimir_compactor::config::SchedulerClientConfig {
+        enabled: true,
+        enable_ring_based_cleanup: ring_based_cleanup,
+        scheduler_endpoint: endpoint.into(),
+        lanes: vec!["compact+plan".into()],
+        leasing_min_backoff: mimir_config::GoDuration::from_millis(10),
+        leasing_max_backoff: mimir_config::GoDuration::from_millis(50),
+        ..Default::default()
+    };
+    let deps = mimir_compactor::compactor::MultitenantCompactorDeps::new(
+        BucketClient::new_in_memory("test"),
+        Arc::new(mimir_compactor::compactor::StaticMultitenantConfigProvider::default()),
+    );
+    mimir_compactor::compactor::MultitenantCompactor::new(
+        cfg,
+        Arc::new(prometheus::Registry::new()),
+        deps,
+    )
+    .unwrap()
+}
+
+async fn start_service(compactor: &Arc<mimir_compactor::compactor::MultitenantCompactor>) {
+    use mimir_common::services::start_and_await_running;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        start_and_await_running(ServiceContext::background(), compactor.service().as_ref()),
+    )
+    .await
+    .expect("compactor start timed out")
+    .expect("compactor failed to start");
+}
+
+async fn stop_service(compactor: &Arc<mimir_compactor::compactor::MultitenantCompactor>) {
+    use mimir_common::services::stop_and_await_terminated;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        stop_and_await_terminated(ServiceContext::background(), compactor.service().as_ref()),
+    )
+    .await
+    .expect("compactor stop timed out")
+    .expect("compactor failed to stop");
+}
+
+fn os_hostname() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_else(|_| std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".into()))
+}
+
+// Upstream: pkg/compactor/executor_test.go::TestSchedulerExecutor_ServicesLifecycle
+#[tokio::test]
+async fn test_scheduler_executor_services_lifecycle() {
+    let scheduler = MockSchedulerServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let compactor = scheduler_mode_compactor(&scheduler.endpoint, true, dir.path());
+
+    assert!(
+        compactor.scheduler_executor.read().is_none(),
+        "no executor before start"
+    );
+    start_service(&compactor).await;
+
+    assert!(
+        compactor.scheduler_executor.read().is_some(),
+        "executor initialized by starting"
+    );
+    assert!(
+        compactor.scheduler_client.read().is_some(),
+        "scheduler client initialized"
+    );
+    assert!(
+        compactor.scheduler_job_executor.read().is_some(),
+        "job executor initialized"
+    );
+    assert!(
+        compactor.ring().is_some(),
+        "ring joined when ring-based cleanup is enabled"
+    );
+    assert!(
+        compactor.blocks_cleaner.read().is_some(),
+        "blocks cleaner created"
+    );
+
+    let started = tokio::time::Instant::now();
+    while scheduler.lease_requests().is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "service never leased a job"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(scheduler.lease_requests()[0].worker_id, "compactor-test-1");
+
+    stop_service(&compactor).await;
+    assert!(
+        compactor.scheduler_executor.read().is_none(),
+        "executor released on stop"
+    );
+    assert!(compactor.scheduler_client.read().is_none());
+    assert!(compactor.scheduler_job_executor.read().is_none());
+}
+
+// Upstream: pkg/compactor/executor_test.go::TestSchedulerExecutor_UnreachableScheduler
+#[tokio::test]
+async fn test_scheduler_executor_unreachable_scheduler() {
+    let dir = tempfile::tempdir().unwrap();
+    let compactor =
+        scheduler_mode_compactor("unreachable-scheduler.invalid:9095", true, dir.path());
+
+    start_service(&compactor).await;
+    let client = compactor
+        .scheduler_client
+        .read()
+        .clone()
+        .expect("scheduler client should be created even if the scheduler is unreachable");
+    assert!(compactor.scheduler_executor.read().is_some());
+
+    let lease = tokio::time::timeout(
+        Duration::from_millis(500),
+        client.lease_job(LeaseJobRequest {
+            worker_id: "test".into(),
+            lane_requests: Vec::new(),
+        }),
+    )
+    .await;
+    assert!(
+        !matches!(lease, Ok(Ok(_))),
+        "LeaseJob should fail when the scheduler is unreachable"
+    );
+
+    stop_service(&compactor).await;
+}
+
+// Upstream: pkg/compactor/executor_test.go::TestSchedulerExecutor_WorkerIDFallsBackToHostnameWithoutRing
+#[tokio::test]
+async fn test_scheduler_executor_worker_id_falls_back_to_hostname_without_ring() {
+    let scheduler = MockSchedulerServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let compactor = scheduler_mode_compactor(&scheduler.endpoint, false, dir.path());
+    assert!(compactor.ring_lifecycler().is_none());
+
+    start_service(&compactor).await;
+    assert!(
+        compactor.ring().is_none(),
+        "no ring without ring-based cleanup"
+    );
+    assert!(compactor.blocks_cleaner.read().is_none());
+
+    let started = tokio::time::Instant::now();
+    while scheduler.lease_requests().is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "service never leased a job"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    stop_service(&compactor).await;
+
+    assert_eq!(scheduler.lease_requests()[0].worker_id, os_hostname());
 }

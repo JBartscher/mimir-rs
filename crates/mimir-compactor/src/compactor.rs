@@ -41,7 +41,10 @@ use crate::bucket_compactor::{
     NoCompactionMarkFilter, Planner, ShardAwareDeduplicateFilter,
 };
 use crate::config::Config;
-use crate::executor::{CompactionJobExecutor, SchedulerClient, SchedulerExecutor};
+use crate::executor::{
+    CompactionExecutorContext, CompactionJobExecutor, GrpcSchedulerClient, SchedulerClient,
+    SchedulerExecutor,
+};
 use crate::job::Job;
 use crate::job_sorting::{get_jobs_order_function, JobsOrderFunc};
 use crate::job_wait_period_filter::JobWaitPeriodFilter;
@@ -568,6 +571,7 @@ pub struct MultitenantCompactor {
     /// Go: c.blocksPlanner.
     blocks_planner: Arc<dyn Planner>,
     run_ctx: RwLock<Option<ServiceContext>>,
+    weak_self: std::sync::Weak<MultitenantCompactor>,
 }
 
 impl MultitenantCompactor {
@@ -666,6 +670,7 @@ impl MultitenantCompactor {
                 blocks_compactor_provider,
                 blocks_planner,
                 run_ctx: RwLock::new(None),
+                weak_self: weak.clone(),
                 service,
                 planner_factory: initial_planner_factory.clone(),
                 compactor_ops: initial_compactor_ops.clone(),
@@ -745,6 +750,9 @@ impl MultitenantCompactor {
     }
 
     async fn starting(&self, ctx: ServiceContext) -> Result<(), String> {
+        if self.cfg.scheduler_client.enabled {
+            self.init_scheduler_executor()?;
+        }
         if self.ring_based_cleanup_disabled() {
             warn!(
                 "compactor will not run the blocks cleaner and will not join the ring, because -compactor.scheduler-client.enable-ring-based-cleanup is disabled."
@@ -799,6 +807,69 @@ impl MultitenantCompactor {
             *self.blocks_cleaner_service.write() = Some(cleaner_service);
         }
         Ok(())
+    }
+
+    /// Go: newSchedulerExecutor, called before the ring decision in starting().
+    /// Leases planning and compaction jobs from the compaction scheduler.
+    fn init_scheduler_executor(&self) -> Result<(), String> {
+        let client = GrpcSchedulerClient::new(&self.cfg.scheduler_client)
+            .map_err(|err| format!("failed to create scheduler executor: {err}"))?;
+        let provider = self.cfg_provider.clone();
+        let bucket = self.bucket.clone();
+        let weak = self.weak_self.clone();
+        let context = CompactionExecutorContext {
+            user_bucket: Arc::new({
+                let provider = provider.clone();
+                move |tenant| new_user_bucket_client(&bucket, tenant, &provider)
+            }),
+            compactor_for_tenant: Arc::new(move |tenant, bucket, _registry| {
+                let compactor = weak.upgrade().ok_or_else(|| {
+                    CompactorError::other("compactor is no longer running".to_string())
+                })?;
+                compactor
+                    .new_bucket_compactor_for_user(tenant, bucket)
+                    .map(Arc::new)
+            }),
+            split_shards: Arc::new({
+                let provider = provider.clone();
+                move |tenant| provider.compactor_split_and_merge_shards(tenant).max(0) as u32
+            }),
+            max_lookback: Arc::new(move |tenant| {
+                if provider.compactor_block_upload_enabled(tenant) {
+                    Duration::ZERO
+                } else {
+                    provider.compactor_max_lookback(tenant)
+                }
+            }),
+            meta_sync_concurrency: self.cfg.meta_sync_concurrency.max(1) as usize,
+            metafile_content_ttl: self
+                .cfg
+                .scheduler_client
+                .metadata_cache
+                .metafile_content_ttl
+                .as_std()
+                .unwrap_or(Duration::from_secs(24 * 3600)),
+            cache_bucket_id: self.cache_bucket_id(),
+        };
+        let executor = SchedulerExecutor::new(&self.cfg.scheduler_client)
+            .map_err(|err| format!("failed to create scheduler executor: {err}"))?
+            .with_context(context.clone());
+        *self.scheduler_client.write() = Some(Arc::new(client));
+        *self.scheduler_job_executor.write() = Some(Arc::new(context));
+        *self.scheduler_executor.write() = Some(Arc::new(executor));
+        Ok(())
+    }
+
+    /// Go: cacheBucketID. Must match the store-gateway's metadata-cache bucket ID.
+    fn cache_bucket_id(&self) -> String {
+        if self.cfg.compartments_enabled {
+            mimir_common::compartments::with_read_compartment_suffix(
+                "blocks",
+                self.cfg.read_compartment_id.max(0) as usize,
+            )
+        } else {
+            String::new()
+        }
     }
 
     async fn start_ring(&self, ctx: ServiceContext) -> Result<(), String> {
@@ -956,14 +1027,14 @@ impl MultitenantCompactor {
             .read()
             .clone()
             .ok_or_else(|| "scheduler executor was not initialized".to_string())?;
-        let worker_id = self
-            .ring_lifecycler()
-            .map(|lifecycler| lifecycler.instance_id().to_string())
-            .unwrap_or_else(|| self.cfg.sharding_ring.common.instance_id.clone());
+        let worker_id = self.scheduler_worker_id();
         info!(
             scheduler_endpoint = self.cfg.scheduler_client.scheduler_endpoint,
             worker_id, "compactor running in scheduler mode"
         );
+        // Scheduler mode compactors work on arbitrary tenants, so no metadata is
+        // cached locally; also remove meta sync directories left over from standalone mode.
+        self.delete_unowned_meta_sync_dirs(&BTreeSet::new());
         scheduler_executor
             .run_workers(
                 ctx,
@@ -976,9 +1047,16 @@ impl MultitenantCompactor {
             .map_err(|err| err.to_string())
     }
 
+    /// Go: the ring instance ID, or os.Hostname() when the ring is not used.
+    pub fn scheduler_worker_id(&self) -> String {
+        self.ring_lifecycler()
+            .map(|lifecycler| lifecycler.instance_id().to_string())
+            .unwrap_or_else(mimir_config::ingester::default_hostname)
+    }
+
     async fn stopping(&self) {
         if let Some(executor) = self.scheduler_executor.read().clone() {
-            executor.canceled.notify_waiters();
+            executor.canceled.cancel();
         }
         let cleaner_service = self.blocks_cleaner_service.write().take();
         if let Some(cleaner_service) = cleaner_service {
@@ -1216,17 +1294,7 @@ impl MultitenantCompactor {
             dedup,
             self.metrics.blocks_marked_for_deletion.clone(),
         );
-        let mut bc = self.new_bucket_compactor(user_id, user_bucket)?;
-        if let Some(planner_factory) = &self.planner_factory {
-            let (planner, compactor) = planner_factory();
-            bc.planner = planner;
-            bc.compactor = compactor;
-        }
-        bc.grouper = Some((self.grouper_factory)(
-            user_id,
-            &self.cfg,
-            self.cfg_provider.clone(),
-        ));
+        let bc = self.new_bucket_compactor_for_user(user_id, user_bucket)?;
         // Go: defer c.syncerMetrics.gatherThanosSyncerMetrics(reg, userLogger) in compactUser.
         let result = bc
             .compact(
@@ -1237,6 +1305,26 @@ impl MultitenantCompactor {
         self.syncer_metrics.gather_thanos_syncer_metrics(&registry);
         result?;
         Ok(())
+    }
+
+    /// Go: newBucketCompactor, including the per-user grouper from blocksGrouperFactory.
+    fn new_bucket_compactor_for_user(
+        &self,
+        user_id: &str,
+        bucket: BucketClient,
+    ) -> Result<BucketCompactor, CompactorError> {
+        let mut bc = self.new_bucket_compactor(user_id, bucket)?;
+        if let Some(planner_factory) = &self.planner_factory {
+            let (planner, compactor) = planner_factory();
+            bc.planner = planner;
+            bc.compactor = compactor;
+        }
+        bc.grouper = Some((self.grouper_factory)(
+            user_id,
+            &self.cfg,
+            self.cfg_provider.clone(),
+        ));
+        Ok(bc)
     }
 
     fn new_bucket_compactor(

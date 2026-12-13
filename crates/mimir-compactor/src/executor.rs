@@ -23,8 +23,8 @@ use mimir_storage::BucketClient;
 use mimir_storage::BucketError;
 use prometheus::Registry;
 use thiserror::Error;
-use tokio::sync::{Mutex, Notify};
-use tokio::task::JoinSet;
+use tokio::sync::Mutex;
+use tokio::task::{JoinHandle, JoinSet};
 use tracing::warn;
 use ulid::Ulid;
 
@@ -416,7 +416,7 @@ pub struct SchedulerExecutor {
     pub update_min_backoff: Duration,
     pub update_max_backoff: Duration,
     pub scheduler_contact: Arc<Mutex<Option<Instant>>>,
-    pub canceled: Arc<Notify>,
+    pub canceled: ServiceContext,
     pub leasing_min_backoff: Duration,
     pub leasing_max_backoff: Duration,
     pub compaction_dir_cleanup_interval: Duration,
@@ -450,7 +450,7 @@ impl SchedulerExecutor {
                 .as_std()
                 .unwrap_or(Duration::from_secs(32)),
             scheduler_contact: Arc::new(Mutex::new(None)),
-            canceled: Arc::new(Notify::new()),
+            canceled: ServiceContext::background(),
             compaction_context: None,
             leasing_min_backoff: cfg
                 .leasing_min_backoff
@@ -561,48 +561,49 @@ impl SchedulerExecutor {
             return Err(ExecutorError::UnsupportedJobType(spec.job_type));
         }
 
-        let job_cancel = Arc::new(Notify::new());
-        let updater = {
-            let executor = Arc::clone(self);
-            let client = Arc::clone(&client);
-            let key = key.clone();
-            let spec = spec.clone();
-            let cancel = Arc::clone(&job_cancel);
-            tokio::spawn(async move {
-                executor
-                    .start_job_status_updater(client, key, spec, cancel)
-                    .await;
-            })
-        };
-        let result = match job_type {
+        let job_ctx = ServiceContext::background();
+        let updater = JobUpdater::spawn(
+            Arc::clone(self),
+            Arc::clone(&client),
+            key.clone(),
+            spec.clone(),
+            job_ctx.clone(),
+        );
+        match job_type {
             JobType::JOB_TYPE_COMPACTION => {
-                let status = match run_compaction_job(executor.as_ref(), compact_dir, &key, &spec)
-                    .await
-                {
-                    Ok(res) => res.status,
+                let outcome =
+                    run_compaction_job(executor.as_ref(), &job_ctx, compact_dir, &key, &spec).await;
+                if updater.finish().await {
+                    warn!(job_id = %key.id, tenant = %spec.tenant, "job canceled by scheduler, dropping its result");
+                    return Err(ExecutorError::JobCanceledByScheduler);
+                }
+                let (status, failure) = match outcome {
+                    Ok(res) => (res.status, None),
                     Err(err) => {
                         warn!(%err, "failed to execute job");
-                        UpdateType::UPDATE_TYPE_REASSIGN
+                        (UpdateType::UPDATE_TYPE_REASSIGN, Some(err))
                     }
                 };
-                job_cancel.notify_waiters();
-                let _ = updater.await;
-                self.send_final_job_status(
-                    client.as_ref(),
-                    &key,
-                    &spec,
-                    status,
-                    parent_canceled,
-                )
-                .await;
-                Ok(true)
+                self.send_final_job_status(client.as_ref(), &key, &spec, status, parent_canceled)
+                    .await;
+                // Like Go, only a COMPLETE job counts as work done: abandoned and
+                // reassigned jobs are errors, so the worker keeps backing off.
+                match (status, failure) {
+                    (UpdateType::UPDATE_TYPE_COMPLETE, None) => Ok(true),
+                    (_, Some(err)) => Err(err),
+                    (status, None) => Err(ExecutorError::Other(format!(
+                        "job finished with status {status:?}"
+                    ))),
+                }
             }
             JobType::JOB_TYPE_PLANNING => {
                 let planned = executor
-                    .execute_planning_job(compact_dir, &spec.tenant)
+                    .execute_planning_job(&job_ctx, compact_dir, &spec.tenant)
                     .await;
-                job_cancel.notify_waiters();
-                let _ = updater.await;
+                if updater.finish().await {
+                    warn!(job_id = %key.id, tenant = %spec.tenant, "planning job canceled by scheduler, dropping its result");
+                    return Err(ExecutorError::JobCanceledByScheduler);
+                }
                 match planned {
                     Ok(jobs) => self
                         .send_planned_jobs(client.as_ref(), &key, &spec, jobs)
@@ -624,9 +625,7 @@ impl SchedulerExecutor {
                 }
             }
             _ => unreachable!("job type was validated above"),
-        };
-        let _ = compact_dir;
-        result
+        }
     }
 
     /// Runs one leasing worker until the context is canceled, with the same backoff policy as
@@ -766,6 +765,7 @@ impl SchedulerExecutor {
         }
         let result = tokio::select! {
             _ = ctx.canceled() => Ok(()),
+            _ = self.canceled.canceled() => Ok(()),
             res = workers.join_next() => {
                 match res {
                     Some(Ok(())) | None => Ok(()),
@@ -781,38 +781,93 @@ impl SchedulerExecutor {
         result
     }
 
+    /// Sends IN_PROGRESS keep-alives until `stop` is canceled. Returns true when the
+    /// scheduler reported the lease as gone; `job_ctx` is canceled in that case so the
+    /// job stops touching the bucket. Cancellation is sticky and is also observed while a
+    /// keep-alive RPC is in flight.
     pub async fn start_job_status_updater(
         &self,
         client: Arc<dyn SchedulerClient>,
         key: JobKey,
         spec: JobSpec,
-        cancel: Arc<Notify>,
-    ) {
+        job_ctx: ServiceContext,
+        stop: ServiceContext,
+    ) -> bool {
         let mut ticker = tokio::time::interval(self.update_interval);
         ticker.tick().await;
         loop {
             tokio::select! {
-                _ = ticker.tick() => {
-                    let result = self
-                        .update_job_status(
-                            client.as_ref(),
-                            &key,
-                            &spec,
-                            UpdateType::UPDATE_TYPE_IN_PROGRESS,
-                        )
-                        .await;
-                    if let Err(err) = &result {
-                        if scheduler_not_found(err) {
-                            cancel.notify_waiters();
-                            return;
-                        }
-                    }
-                    if result.is_ok() {
-                        *self.scheduler_contact.lock().await = Some(Instant::now());
-                    }
-                }
-                _ = cancel.notified() => return,
+                biased;
+                _ = stop.canceled() => return false,
+                _ = ticker.tick() => {}
             }
+            let result = tokio::select! {
+                biased;
+                _ = stop.canceled() => return false,
+                result = self.update_job_status(
+                    client.as_ref(),
+                    &key,
+                    &spec,
+                    UpdateType::UPDATE_TYPE_IN_PROGRESS,
+                ) => result,
+            };
+            match result {
+                Ok(()) => *self.scheduler_contact.lock().await = Some(Instant::now()),
+                Err(err) if scheduler_not_found(&err) => {
+                    job_ctx.cancel();
+                    return true;
+                }
+                Err(err) => {
+                    warn!(job_id = %key.id, tenant = %spec.tenant, %err, "failed to send keep-alive update");
+                }
+            }
+        }
+    }
+}
+
+/// Keep-alive task of one leased job. Dropping it aborts the task, so no lease
+/// renewal outlives the job execution it belongs to.
+struct JobUpdater {
+    stop: ServiceContext,
+    handle: Option<JoinHandle<bool>>,
+}
+
+impl JobUpdater {
+    fn spawn(
+        executor: Arc<SchedulerExecutor>,
+        client: Arc<dyn SchedulerClient>,
+        key: JobKey,
+        spec: JobSpec,
+        job_ctx: ServiceContext,
+    ) -> Self {
+        let stop = job_ctx.child();
+        let task_stop = stop.clone();
+        let handle = tokio::spawn(async move {
+            executor
+                .start_job_status_updater(client, key, spec, job_ctx, task_stop)
+                .await
+        });
+        Self {
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    /// Stops the keep-alives and reports whether the scheduler revoked the lease.
+    async fn finish(mut self) -> bool {
+        self.stop.cancel();
+        match self.handle.take() {
+            Some(handle) => handle.await.unwrap_or(false),
+            None => false,
+        }
+    }
+}
+
+impl Drop for JobUpdater {
+    fn drop(&mut self) {
+        self.stop.cancel();
+        if let Some(handle) = &self.handle {
+            handle.abort();
         }
     }
 }
@@ -825,12 +880,14 @@ pub type CompactorForTenant = Arc<
 
 #[derive(Clone)]
 pub struct CompactionExecutorContext {
-    pub bucket: BucketClient,
+    /// Per-tenant bucket client (Go: bucket.NewUserBucketClient).
+    pub user_bucket: Arc<dyn Fn(&str) -> BucketClient + Send + Sync>,
     /// Builds the fully-configured bucket compactor for one tenant (Go: newBucketCompactor).
     pub compactor_for_tenant: CompactorForTenant,
     /// Compactions shard count for split jobs, per tenant.
     pub split_shards: Arc<dyn Fn(&str) -> u32 + Send + Sync>,
-    pub max_lookback: Duration,
+    /// Metadata lookback for planning, per tenant.
+    pub max_lookback: Arc<dyn Fn(&str) -> Duration + Send + Sync>,
     pub meta_sync_concurrency: usize,
     pub metafile_content_ttl: Duration,
     pub cache_bucket_id: String,
@@ -838,7 +895,7 @@ pub struct CompactionExecutorContext {
 
 impl CompactionExecutorContext {
     pub fn user_bucket(&self, tenant: &str) -> BucketClient {
-        self.bucket.for_user(tenant)
+        (self.user_bucket)(tenant)
     }
 
     pub fn tenant_bucket(&self, tenant: &str) -> BucketClient {
@@ -850,11 +907,12 @@ impl CompactionExecutorContext {
 impl CompactionJobExecutor for CompactionExecutorContext {
     async fn execute_compaction_job(
         &self,
+        cancel: &ServiceContext,
         _compact_dir: &Path,
         key: &JobKey,
         spec: &JobSpec,
     ) -> ExecutorResult<CompactionJobResult> {
-        let (status, compacted_blocks) = execute_compaction_job(self, key, spec).await?;
+        let (status, compacted_blocks) = execute_compaction_job(self, cancel, key, spec).await?;
         Ok(CompactionJobResult {
             status,
             compacted_blocks,
@@ -863,18 +921,24 @@ impl CompactionJobExecutor for CompactionExecutorContext {
 
     async fn execute_planning_job(
         &self,
+        cancel: &ServiceContext,
         _compact_dir: &Path,
         tenant: &str,
     ) -> ExecutorResult<Vec<PlannedCompactionJob>> {
-        execute_planning_job(self, tenant).await
+        execute_planning_job(self, cancel, tenant).await
     }
 }
 
+/// Executes one leased compaction job. `cancel` is canceled when the scheduler
+/// revokes the lease; the job then stops before it uploads output blocks, marks
+/// sources for deletion or reports a status.
 pub async fn execute_compaction_job(
     context: &CompactionExecutorContext,
+    cancel: &ServiceContext,
     key: &JobKey,
     spec: &JobSpec,
 ) -> ExecutorResult<(UpdateType, Vec<Ulid>)> {
+    check_canceled(cancel)?;
     let Some(job) = &spec.job else {
         return Ok((UpdateType::UPDATE_TYPE_ABANDON, Vec::new()));
     };
@@ -937,7 +1001,8 @@ pub async fn execute_compaction_job(
     .map_err(ExecutorError::Compaction)?;
 
     compactor.metrics.group_compaction_runs_started.inc();
-    match compactor.run_compaction_job(&job).await {
+    check_canceled(cancel)?;
+    match compactor.run_compaction_job_with_cancel(&job, cancel).await {
         Ok((_, compacted)) => {
             compactor.metrics.group_compaction_runs_completed.inc();
             if has_non_zero_ulids(&compacted) {
@@ -947,6 +1012,7 @@ pub async fn execute_compaction_job(
         }
         Err(err) => {
             compactor.metrics.group_compaction_runs_failed.inc();
+            check_canceled(cancel)?;
             if is_block_file_not_found_error(&err).is_some() {
                 return Ok((UpdateType::UPDATE_TYPE_ABANDON, Vec::new()));
             }
@@ -966,10 +1032,19 @@ fn user_bucket_for_compaction(context: &CompactionExecutorContext, tenant: &str)
     context.user_bucket(tenant)
 }
 
+fn check_canceled(cancel: &ServiceContext) -> ExecutorResult<()> {
+    if cancel.is_canceled() {
+        return Err(ExecutorError::ContextCanceled);
+    }
+    Ok(())
+}
+
 pub async fn execute_planning_job(
     context: &CompactionExecutorContext,
+    cancel: &ServiceContext,
     tenant: &str,
 ) -> ExecutorResult<Vec<PlannedCompactionJob>> {
+    check_canceled(cancel)?;
     let user_bucket = context.user_bucket(tenant);
     let dedup = Arc::new(ShardAwareDeduplicateFilter::new());
     let label_remover: Arc<dyn MetadataFilter> = Arc::new(LabelRemoverFilter::new(
@@ -989,8 +1064,9 @@ pub async fn execute_planning_job(
         context.cache_bucket_id.clone(),
     );
     let mut metas = fetcher
-        .fetch_compactable_metas_from_listing(context.max_lookback, &filters, &metrics)
+        .fetch_compactable_metas_from_listing((context.max_lookback)(tenant), &filters, &metrics)
         .await?;
+    check_canceled(cancel)?;
 
     let gc_metrics = BucketSyncerMetrics::new(counter_or_default(
         "cortex_compactor_blocks_marked_for_deletion_total",
@@ -1029,8 +1105,10 @@ pub async fn execute_planning_job(
         compactor.metrics.blocks_max_time_delta.observe(delta);
     }
 
+    check_canceled(cancel)?;
     let mut planned = Vec::new();
     for job in jobs {
+        check_canceled(cancel)?;
         let to_compact: Vec<BlockMeta> = match compactor.planner.plan(job.metas()).await {
             Ok(metas) => metas,
             Err(_) => continue,
@@ -1047,6 +1125,7 @@ pub async fn execute_planning_job(
             }),
         });
     }
+    check_canceled(cancel)?;
     Ok(planned)
 }
 
@@ -1116,6 +1195,7 @@ impl ExecutorError {
 pub trait CompactionJobExecutor: Send + Sync {
     async fn execute_compaction_job(
         &self,
+        cancel: &ServiceContext,
         compact_dir: &Path,
         key: &JobKey,
         spec: &JobSpec,
@@ -1123,6 +1203,7 @@ pub trait CompactionJobExecutor: Send + Sync {
 
     async fn execute_planning_job(
         &self,
+        cancel: &ServiceContext,
         compact_dir: &Path,
         tenant: &str,
     ) -> ExecutorResult<Vec<PlannedCompactionJob>>;
@@ -1130,6 +1211,7 @@ pub trait CompactionJobExecutor: Send + Sync {
 
 pub async fn run_compaction_job<E: CompactionJobExecutor + ?Sized>(
     executor: &E,
+    cancel: &ServiceContext,
     compact_dir: &Path,
     key: &JobKey,
     spec: &JobSpec,
@@ -1145,7 +1227,9 @@ pub async fn run_compaction_job<E: CompactionJobExecutor + ?Sized>(
             compacted_blocks: Vec::new(),
         });
     }
-    executor.execute_compaction_job(compact_dir, key, spec).await
+    executor
+        .execute_compaction_job(cancel, compact_dir, key, spec)
+        .await
 }
 
 pub fn status_is_success(status: UpdateType) -> bool {

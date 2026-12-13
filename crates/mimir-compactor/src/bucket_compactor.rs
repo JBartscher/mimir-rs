@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use mimir_common::services::ServiceContext;
 use mimir_storage::indexheader::index::{
     indexheaderpb, sparse_postings_offsets_table_to_proto, sparse_symbols_to_proto,
     sparse_values_from_postings_offsets_table, sparse_values_from_symbols_table,
@@ -184,6 +185,13 @@ impl CompactorError {
 }
 
 pub type Result<T> = std::result::Result<T, CompactorError>;
+
+fn check_job_canceled(cancel: &ServiceContext) -> Result<()> {
+    if cancel.is_canceled() {
+        return Err(CompactorError::ContextCanceled);
+    }
+    Ok(())
+}
 
 pub fn default_group_key(resolution: i64, labels: &BTreeMap<String, String>) -> String {
     let labels = Labels::from_map(labels.iter().map(|(k, v)| (k.as_str(), v.as_str())));
@@ -901,6 +909,18 @@ impl BucketCompactor {
     }
 
     pub async fn run_compaction_job(&self, job: &Job) -> Result<(bool, Vec<Ulid>)> {
+        self.run_compaction_job_with_cancel(job, &ServiceContext::background())
+            .await
+    }
+
+    /// Like [`Self::run_compaction_job`], but stops with `ContextCanceled` as soon as
+    /// `cancel` fires and before any step that mutates the bucket (uploading an output
+    /// block, marking a source block for deletion).
+    pub async fn run_compaction_job_with_cancel(
+        &self,
+        job: &Job,
+        cancel: &ServiceContext,
+    ) -> Result<(bool, Vec<Ulid>)> {
         let job_start = Instant::now();
         let job_type = if job.use_splitting() {
             "split"
@@ -912,7 +932,7 @@ impl BucketCompactor {
             std::fs::remove_dir_all(&sub_dir)?;
         }
         std::fs::create_dir_all(&sub_dir)?;
-        let result = self.run_compaction_job_inner(job, &sub_dir).await;
+        let result = self.run_compaction_job_inner(job, &sub_dir, cancel).await;
         let elapsed = job_start.elapsed().as_secs_f64();
         if result.is_ok() {
             self.metrics
@@ -932,7 +952,9 @@ impl BucketCompactor {
         &self,
         job: &Job,
         sub_dir: &Path,
+        cancel: &ServiceContext,
     ) -> Result<(bool, Vec<Ulid>)> {
+        check_job_canceled(cancel)?;
         let to_compact = self.planner.plan(job.metas()).await?;
         if to_compact.is_empty() {
             return Ok((false, Vec::new()));
@@ -941,6 +963,7 @@ impl BucketCompactor {
         let source_max_time = max_time(&to_compact);
         let mut dirs = Vec::with_capacity(to_compact.len());
         for meta in &to_compact {
+            check_job_canceled(cancel)?;
             let dir = sub_dir.join(meta.ulid.to_string());
             download_block(&self.bucket, meta.ulid, &dir).await?;
             dirs.push(dir);
@@ -1090,10 +1113,12 @@ impl BucketCompactor {
             upload_health.push(stats);
         }
 
+        check_job_canceled(cancel)?;
         self.metrics
             .block_uploads_started
             .inc_by(uploads.len() as f64);
         for (idx, block) in uploads.iter().enumerate() {
+            check_job_canceled(cancel)?;
             let block_dir = sub_dir.join(block.ulid.to_string());
             let begin = Instant::now();
             let meta = block_meta_from_tsdb_dir(&block_dir)?;
@@ -1127,6 +1152,7 @@ impl BucketCompactor {
 
         let _ = health;
         for meta in &to_compact {
+            check_job_canceled(cancel)?;
             let source_dir = sub_dir.join(meta.ulid.to_string());
             let _ = std::fs::remove_dir_all(&source_dir);
             mark_block_for_deletion(
