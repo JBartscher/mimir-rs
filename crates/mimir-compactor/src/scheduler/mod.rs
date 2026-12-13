@@ -4,6 +4,7 @@
 
 #![allow(clippy::module_inception)]
 
+mod bbolt_format;
 pub mod config;
 pub mod job;
 pub mod job_tracker;

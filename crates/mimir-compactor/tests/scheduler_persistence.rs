@@ -64,10 +64,11 @@ fn bbolt_job_persistence_manager_recover_all_cleanup() {
     let test = TestManager::open(1);
     let manager = test.manager;
 
-    let invalid_name = b"@".to_vec();
-    let mut raw = std::collections::BTreeMap::new();
-    raw.insert(b"k".to_vec(), b"v".to_vec());
-    write_raw_bucket(&test.shard_dir, 0, &invalid_name, raw).expect("invalid tenant bucket");
+    manager
+        .create_bucket_on_shard(0, "@")
+        .expect("invalid tenant bucket");
+    manager.put_raw_job("@", b"k", b"v").expect("raw job");
+    assert!(shard_file_path(&test.shard_dir, 0).exists());
     manager
         .create_bucket_on_shard(0, "disallowed")
         .expect("disallowed tenant bucket");
@@ -91,10 +92,7 @@ fn bbolt_job_persistence_manager_recover_all_cleanup() {
     assert_eq!(tenant.compaction_jobs[0].id(), "id");
 
     assert!(!manager.tenant_in_shard(0, "@"));
-    assert_eq!(
-        read_raw_bucket(&test.shard_dir, 0, b"@").expect("raw"),
-        None
-    );
+    assert_eq!(manager.raw_job_in_shard(0, "@", b"k").expect("raw"), None);
     assert!(!manager.tenant_in_shard(0, "disallowed"));
     assert!(manager.tenant_in_shard(0, "valid-tenant"));
     assert_eq!(
@@ -270,11 +268,11 @@ fn migration_preserves_non_utf8_bucket_names() {
     let manager = open_bbolt_job_persistence_manager(dir.path(), 2).expect("reopen");
     let tenant = String::from_utf8_lossy(&bucket_name).into_owned();
     let target = shard_for_tenant(&tenant, 2);
+    manager.close().expect("close");
     assert_eq!(
         read_raw_bucket(dir.path(), target, &bucket_name).expect("read"),
         Some(bucket)
     );
-    manager.close().expect("close");
 }
 
 // Upstream: pkg/compactor/scheduler/persistence_bbolt_test.go::TestBboltJobPersister_WriteReadDelete

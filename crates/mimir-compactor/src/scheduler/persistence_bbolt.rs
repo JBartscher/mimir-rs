@@ -2,13 +2,15 @@
 //!
 //! Ported from github.com/grafana/mimir/pkg/compactor/scheduler/persistence_bbolt.go
 //!
-//! The Go implementation uses bbolt. This port uses a small durable bucket store
-//! with the same on-disk shard layout names, bucket names, protobuf payloads,
-//! metadata, and migration semantics. It intentionally has no bbolt dependency.
+//! Shard files are real bbolt databases (see `bbolt_format`): a Go compactor
+//! scheduler and this port can take over each other's volumes. Like
+//! `bbolt.Open`, every shard holds an exclusive `flock` for as long as it is
+//! open, so two schedulers can never write the same shard.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::Read;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -19,6 +21,7 @@ use prost::Message;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
+use super::bbolt_format::{self, Buckets, Commit, Meta};
 use super::job::{
     deserialize_compaction_job, deserialize_plan_job, TrackedCompactionJob, TrackedPlanJob,
 };
@@ -30,8 +33,6 @@ use super::persistence::{
 pub const METADATA_BUCKET_NAME: &str = ".";
 pub const METADATA_KEY: &str = "metadata";
 pub const SHARD_FILE_PREFIX: &str = "bbolt_shard_";
-
-const FILE_MAGIC: &[u8; 8] = b"MIMIRSH1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -65,155 +66,128 @@ impl BboltConfig {
     }
 }
 
-type Bucket = BTreeMap<Vec<u8>, Vec<u8>>;
+type Bucket = bbolt_format::Bucket;
 type OptionalBucket = Option<Bucket>;
-type Buckets = BTreeMap<Vec<u8>, Bucket>;
 pub(crate) type JobRecovery = (
     Vec<TrackedCompactionJob>,
     Option<TrackedPlanJob>,
     Vec<(Vec<u8>, PersistenceError)>,
 );
 
-#[derive(Debug, Clone, Default)]
-struct Snapshot {
+#[derive(Debug)]
+struct ShardState {
+    file: Option<File>,
+    page_size: usize,
+    meta: Meta,
+    used: Vec<bool>,
     buckets: Buckets,
-}
-
-impl Snapshot {
-    fn decode(bytes: &[u8]) -> Result<Self, PersistenceError> {
-        if bytes.is_empty() {
-            return Ok(Self::default());
-        }
-        if bytes.len() < FILE_MAGIC.len() || &bytes[..FILE_MAGIC.len()] != FILE_MAGIC {
-            return Err(PersistenceError::CorruptJob(
-                "invalid scheduler shard file header".to_owned(),
-            ));
-        }
-        let mut pos = FILE_MAGIC.len();
-        let bucket_count = read_u32(bytes, &mut pos)? as usize;
-        let mut buckets = Buckets::new();
-        for _ in 0..bucket_count {
-            let name = read_bytes(bytes, &mut pos)?;
-            let pair_count = read_u32(bytes, &mut pos)? as usize;
-            let mut bucket = Bucket::new();
-            for _ in 0..pair_count {
-                let key = read_bytes(bytes, &mut pos)?;
-                let value = read_bytes(bytes, &mut pos)?;
-                bucket.insert(key, value);
-            }
-            buckets.insert(name, bucket);
-        }
-        Ok(Self { buckets })
-    }
-
-    fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(FILE_MAGIC);
-        out.extend_from_slice(&(self.buckets.len() as u32).to_le_bytes());
-        for (name, bucket) in &self.buckets {
-            write_bytes(&mut out, name);
-            out.extend_from_slice(&(bucket.len() as u32).to_le_bytes());
-            for (key, value) in bucket {
-                write_bytes(&mut out, key);
-                write_bytes(&mut out, value);
-            }
-        }
-        out
-    }
-}
-
-fn read_u32(bytes: &[u8], pos: &mut usize) -> Result<u32, PersistenceError> {
-    let end = pos
-        .checked_add(4)
-        .ok_or_else(|| PersistenceError::CorruptJob("shard offset overflow".to_owned()))?;
-    let raw: [u8; 4] = bytes
-        .get(*pos..end)
-        .ok_or_else(|| PersistenceError::CorruptJob("truncated shard file".to_owned()))?
-        .try_into()
-        .map_err(|_| PersistenceError::CorruptJob("truncated shard file".to_owned()))?;
-    *pos = end;
-    Ok(u32::from_le_bytes(raw))
-}
-
-fn read_bytes(bytes: &[u8], pos: &mut usize) -> Result<Vec<u8>, PersistenceError> {
-    let len = read_u32(bytes, pos)? as usize;
-    let end = pos
-        .checked_add(len)
-        .ok_or_else(|| PersistenceError::CorruptJob("shard length overflow".to_owned()))?;
-    let value = bytes
-        .get(*pos..end)
-        .ok_or_else(|| PersistenceError::CorruptJob("truncated shard value".to_owned()))?
-        .to_vec();
-    *pos = end;
-    Ok(value)
-}
-
-fn write_bytes(out: &mut Vec<u8>, value: &[u8]) {
-    out.extend_from_slice(&(value.len() as u32).to_le_bytes());
-    out.extend_from_slice(value);
 }
 
 #[derive(Debug)]
 struct ShardStore {
     path: PathBuf,
-    snapshot: RwLock<Snapshot>,
+    state: RwLock<ShardState>,
 }
 
 impl ShardStore {
     fn open(path: PathBuf) -> Result<Self, PersistenceError> {
-        let snapshot = match fs::read(&path) {
-            Ok(bytes) => Snapshot::decode(&bytes)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let snapshot = Snapshot::default();
-                atomic_write(&path, &snapshot.encode())?;
-                snapshot
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&path)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(PersistenceError::Message(format!(
+                    "failed to open shard {}: locked by another scheduler",
+                    path.display()
+                )));
             }
-            Err(e) => return Err(PersistenceError::Io(e)),
-        };
+            Err(TryLockError::Error(err)) => return Err(PersistenceError::Io(err)),
+        }
+        if file.metadata()?.len() == 0 {
+            file.write_all_at(
+                &bbolt_format::initial_file(bbolt_format::DEFAULT_PAGE_SIZE),
+                0,
+            )?;
+            file.sync_all()?;
+        }
+        let mut bytes = Vec::new();
+        (&file).read_to_end(&mut bytes)?;
+        let loaded = bbolt_format::load(&bytes).map_err(|err| {
+            PersistenceError::Message(format!("failed to open shard {}: {err}", path.display()))
+        })?;
         Ok(Self {
             path,
-            snapshot: RwLock::new(snapshot),
+            state: RwLock::new(ShardState {
+                file: Some(file),
+                page_size: loaded.page_size,
+                meta: loaded.meta,
+                used: loaded.used,
+                buckets: loaded.buckets,
+            }),
         })
     }
 
     fn read<R>(&self, f: impl FnOnce(&Buckets) -> R) -> R {
-        f(&self.snapshot.read().buckets)
+        f(&self.state.read().buckets)
     }
 
     fn update<R>(
         &self,
         f: impl FnOnce(&mut Buckets) -> Result<R, PersistenceError>,
     ) -> Result<R, PersistenceError> {
-        let mut snapshot = self.snapshot.write();
-        let mut next = snapshot.buckets.clone();
-        let result = f(&mut next)?;
-        let encoded = Snapshot {
-            buckets: next.clone(),
+        let mut state = self.state.write();
+        if state.file.is_none() {
+            return Err(PersistenceError::Message(format!(
+                "shard {} is closed",
+                self.path.display()
+            )));
         }
-        .encode();
-        atomic_write(&self.path, &encoded)?;
-        snapshot.buckets = next;
+        let mut next = state.buckets.clone();
+        let result = f(&mut next)?;
+        let commit = bbolt_format::plan_commit(state.page_size, &state.meta, &state.used, &next);
+        if let Some(file) = state.file.as_ref() {
+            write_commit(file, state.page_size, &commit)?;
+        }
+        state.meta = commit.meta;
+        state.used = commit.used;
+        state.buckets = next;
         Ok(result)
+    }
+
+    /// Releases the file lock; later writes fail.
+    fn close(&self) {
+        if let Some(file) = self.state.write().file.take() {
+            let _ = file.unlock();
+        }
     }
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), PersistenceError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
+/// Copy-on-write commit: data pages first, then the alternate meta page, so a
+/// crash leaves the previous meta (and its pages) intact.
+fn write_commit(file: &File, page_size: usize, commit: &Commit) -> Result<(), PersistenceError> {
+    let old_len = file.metadata()?.len();
+    let new_len = commit.meta.pgid * page_size as u64;
+    if old_len < new_len {
+        file.set_len(new_len)?;
     }
-    fs::rename(&tmp, path)?;
-    sync_dir(parent)?;
+    for (id, bytes) in &commit.pages {
+        file.write_all_at(bytes, id * page_size as u64)?;
+    }
+    file.sync_data()?;
+    file.write_all_at(
+        &commit.meta.encode_page(),
+        commit.meta.page_id() * page_size as u64,
+    )?;
+    file.sync_data()?;
+    if old_len > new_len {
+        file.set_len(new_len)?;
+        file.sync_data()?;
+    }
     Ok(())
 }
 
@@ -530,7 +504,7 @@ impl JobPersister for BboltJobPersister {
     }
 }
 
-/// Open shard files in [begin, end), creating durable empty shard files.
+/// Opens (creating if needed) and locks shard files [existing.len(), end).
 fn append_open_shards(
     existing: &mut Vec<Arc<ShardStore>>,
     dir: &Path,
@@ -538,13 +512,7 @@ fn append_open_shards(
 ) -> Result<(), PersistenceError> {
     while existing.len() < end {
         let index = existing.len();
-        let path = shard_file_path(dir, index);
-        let existed = path.exists();
-        let store = Arc::new(ShardStore::open(path.clone())?);
-        if !existed {
-            atomic_write(&path, &Snapshot::default().encode())?;
-        }
-        existing.push(store);
+        existing.push(Arc::new(ShardStore::open(shard_file_path(dir, index))?));
     }
     Ok(())
 }
@@ -558,7 +526,8 @@ fn close_and_delete_extra_shards(
         let shard = shards
             .pop()
             .ok_or_else(|| PersistenceError::Message("missing shard".to_owned()))?;
-        let _ = fs::remove_file(&shard.path);
+        shard.close();
+        fs::remove_file(&shard.path)?;
     }
     sync_dir(dir)
 }
@@ -773,13 +742,7 @@ impl JobPersistenceManager for BboltJobPersistenceManager {
 
     fn close(&self) -> Result<(), PersistenceError> {
         for shard in &self.shards {
-            let bytes = shard.read(|buckets| {
-                Snapshot {
-                    buckets: buckets.clone(),
-                }
-                .encode()
-            });
-            atomic_write(&shard.path, &bytes)?;
+            shard.close();
         }
         Ok(())
     }
@@ -843,20 +806,13 @@ fn write_shard_metadata(
 }
 
 fn open_shards(dir: &Path, end: usize) -> Result<Vec<Arc<ShardStore>>, PersistenceError> {
-    (0..end)
-        .map(|index| {
-            let path = shard_file_path(dir, index);
-            let existed = path.exists();
-            let store = Arc::new(ShardStore::open(path.clone())?);
-            if !existed {
-                atomic_write(&path, &Snapshot::default().encode())?;
-            }
-            Ok(store)
-        })
-        .collect()
+    let mut shards = Vec::with_capacity(end);
+    append_open_shards(&mut shards, dir, end)?;
+    Ok(shards)
 }
 
-/// Reads a raw key-value bucket snapshot from a shard file.
+/// Reads a raw key-value bucket snapshot from a shard file. Fails while another
+/// open manager (or process) holds the shard lock.
 pub fn read_raw_bucket(
     dir: impl AsRef<Path>,
     shard_index: usize,
@@ -867,6 +823,7 @@ pub fn read_raw_bucket(
 }
 
 /// Persists a raw key-value bucket to a shard file, replacing any existing bucket.
+/// Fails while another open manager (or process) holds the shard lock.
 pub fn write_raw_bucket(
     dir: impl AsRef<Path>,
     shard_index: usize,
@@ -1005,6 +962,7 @@ fn run_migration_shards(
 ) -> Result<Vec<Arc<ShardStore>>, PersistenceError> {
     let mut shards = existing;
     append_open_shards(&mut shards, dir, target_count)?;
+    sync_dir(dir)?;
     if shards.len() > target_count {
         // Open all existing shards, including those that will be removed.
         append_open_shards(&mut shards, dir, meta.shard_count as usize)?;
@@ -1107,6 +1065,122 @@ mod tests {
                 assert!(shard_for_tenant(tenant, shards) < shards);
             }
         }
+    }
+
+    const LOCK_HOLDER_ENV: &str = "MIMIR_BBOLT_LOCK_HOLDER";
+
+    #[test]
+    fn shard_files_are_bbolt_databases() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manager = open_bbolt_job_persistence_manager(dir.path(), 1).expect("open");
+        manager.initialize_tenant("tenant").expect("tenant");
+        manager.close().expect("close");
+
+        let bytes = fs::read(shard_file_path(dir.path(), 0)).expect("read shard");
+        assert_eq!(&bytes[16..20], &[0xED, 0xDA, 0x0C, 0xED]);
+        let loaded = bbolt_format::load(&bytes).expect("bbolt load");
+        assert!(loaded.buckets.contains_key(b"tenant".as_slice()));
+        assert!(loaded.buckets.contains_key(METADATA_BUCKET_NAME.as_bytes()));
+    }
+
+    #[test]
+    fn second_open_of_a_live_shard_is_rejected_until_close() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = open_bbolt_job_persistence_manager(dir.path(), 2).expect("open");
+        let persister = first.initialize_tenant("tenant").expect("tenant");
+
+        let err = open_bbolt_job_persistence_manager(dir.path(), 2).expect_err("must be locked");
+        assert!(err.to_string().contains("locked"), "{err}");
+        assert!(read_raw_bucket(dir.path(), 0, b"tenant").is_err());
+        assert!(persistence_metadata_for_dir(dir.path()).is_err());
+
+        drop(persister);
+        first.close().expect("close");
+        let second = open_bbolt_job_persistence_manager(dir.path(), 2).expect("reopen");
+        assert!(second.has_tenant_bucket("tenant"));
+        assert!(
+            first.initialize_tenant("late").is_err(),
+            "closed manager must not write"
+        );
+    }
+
+    #[test]
+    fn dropping_a_manager_releases_its_locks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        drop(open_bbolt_job_persistence_manager(dir.path(), 3).expect("open"));
+        open_bbolt_job_persistence_manager(dir.path(), 3).expect("reopen after drop");
+    }
+
+    #[test]
+    fn migration_holds_every_shard_lock_until_it_finishes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manager = open_bbolt_job_persistence_manager(dir.path(), 1).expect("open");
+        manager.initialize_tenant("tenant").expect("tenant");
+        let scaled = run_migration(&manager, 3).expect("scale up");
+        assert_eq!(scaled.shard_count(), 3);
+        for index in 0..3 {
+            assert!(
+                ShardStore::open(shard_file_path(dir.path(), index)).is_err(),
+                "shard {index} must stay locked while the manager is alive"
+            );
+        }
+        let shrunk = run_migration(&scaled, 1).expect("scale down");
+        assert!(ShardStore::open(shard_file_path(dir.path(), 0)).is_err());
+        assert!(!shard_file_path(dir.path(), 1).exists());
+        assert!(shrunk.has_tenant_bucket("tenant"));
+    }
+
+    #[test]
+    fn lock_holder_child() {
+        let Ok(path) = std::env::var(LOCK_HOLDER_ENV) else {
+            return;
+        };
+        let store = ShardStore::open(PathBuf::from(path)).expect("child open");
+        println!("LOCKED");
+        let mut sink = Vec::new();
+        let _ = std::io::stdin().read_to_end(&mut sink);
+        drop(store);
+    }
+
+    #[test]
+    fn shard_lock_excludes_another_process() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = shard_file_path(dir.path(), 0);
+        let mut child = Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "scheduler::persistence_bbolt::tests::lock_holder_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(LOCK_HOLDER_ENV, &path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn lock holder");
+        let mut stdout = BufReader::new(child.stdout.take().expect("child stdout"));
+        let mut locked = false;
+        let mut line = String::new();
+        while stdout.read_line(&mut line).expect("child line") > 0 {
+            if line.contains("LOCKED") {
+                locked = true;
+                break;
+            }
+            line.clear();
+        }
+        assert!(locked, "child never reported holding the lock");
+
+        let err = open_bbolt_job_persistence_manager(dir.path(), 1).expect_err("child holds lock");
+        assert!(err.to_string().contains("locked"), "{err}");
+
+        drop(child.stdin.take());
+        let mut rest = String::new();
+        stdout.read_to_string(&mut rest).expect("child output");
+        assert!(child.wait().expect("child exit").success(), "{rest}");
+        open_bbolt_job_persistence_manager(dir.path(), 1).expect("open after child exit");
     }
 
     #[test]
