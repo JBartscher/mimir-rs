@@ -4,6 +4,8 @@
 
 #![allow(non_snake_case)]
 
+mod common;
+
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -751,91 +753,377 @@ fn test_bucket_chunk_reader_refetch_chunks() {
 #[test]
 // Upstream: pkg/storegateway/bucket_test.go::TestBucketStore_Series
 fn test_bucket_store_series() {
-    let (block, _) = test_block(100);
-    let store = BucketStore::new(
-        "user-1",
-        Arc::new(ObjectBucketReader::new(HashMap::new())),
-        "unused",
-        Arc::new(Default::default()),
-        Default::default(),
-    );
-    store.block_set.add(Arc::new(block)).unwrap();
-    let response = store
-        .label_names(&mimir_proto::storepb::LabelNamesRequest {
-            start: 0,
-            end: i64::MAX,
-            matchers: vec![],
-            limit: 0,
-            request_hints: None,
-        })
-        .unwrap();
-    assert!(!response.names.is_empty());
+    let stage = tempfile::tempdir().unwrap();
+    let (store, _blocks) = two_block_store(stage.path());
+
+    let run = |matchers: Vec<mimir_proto::storepb::LabelMatcher>| {
+        let mut req = common::series_request("cpu", 0, 400, false, 0);
+        req.matchers = matchers;
+        common::decode_series(&store.series(&req).unwrap())
+    };
+    let ids = |series: &[common::SeriesOut]| -> Vec<String> {
+        series.iter().map(|s| s.labels.iter().find(|l| l.0 == "i").unwrap().1.clone()).collect()
+    };
+    let name = |op: i32, value: &str| mimir_proto::storepb::LabelMatcher {
+        r#type: op,
+        name: "__name__".to_string(),
+        value: value.to_string(),
+    };
+    let i_label = |op: i32, value: &str| mimir_proto::storepb::LabelMatcher {
+        r#type: op,
+        name: "i".to_string(),
+        value: value.to_string(),
+    };
+    use mimir_proto::storepb::label_matcher::Type as T;
+
+    let all = run(vec![name(T::LabelMatcher_EQ as i32, "cpu")]);
+    assert_eq!(vec!["000", "001", "002"], ids(&all));
+    for s in &all {
+        let i: f64 = s.labels[1].1.parse().unwrap();
+        assert_eq!(
+            common::digest(&common::float_samples(0..400, 10, i)),
+            common::digest(&s.samples()),
+            "series {:?} must hold the samples of both blocks",
+            s.labels
+        );
+    }
+    assert_eq!(vec!["001"], ids(&run(vec![name(T::LabelMatcher_EQ as i32, "cpu"), i_label(T::LabelMatcher_EQ as i32, "001")])));
+    assert_eq!(vec!["000", "002"], ids(&run(vec![name(T::LabelMatcher_EQ as i32, "cpu"), i_label(T::LabelMatcher_NEQ as i32, "001")])));
+    assert_eq!(vec!["000", "001"], ids(&run(vec![name(T::LabelMatcher_EQ as i32, "cpu"), i_label(T::LabelMatcher_RE as i32, "00[01]")])));
+    assert_eq!(vec!["002"], ids(&run(vec![name(T::LabelMatcher_EQ as i32, "cpu"), i_label(T::LabelMatcher_NRE as i32, "00[01]")])));
+    assert!(run(vec![name(T::LabelMatcher_EQ as i32, "memory")]).is_empty());
 }
 
 #[test]
 // Upstream: pkg/storegateway/bucket_test.go::TestBucketStore_Series_WithSkipChunks
 fn test_bucket_store_series_with_skip_chunks() {
-    test_bucket_store_series();
+    let stage = tempfile::tempdir().unwrap();
+    let (store, _blocks) = two_block_store(stage.path());
+
+    let with_chunks = common::decode_series(&store.series(&common::series_request("cpu", 0, 400, false, 0)).unwrap());
+    let responses = store.series(&common::series_request("cpu", 0, 400, true, 0)).unwrap();
+    let without = common::decode_series(&responses);
+
+    assert_eq!(3, without.len());
+    assert_eq!(
+        with_chunks.iter().map(|s| s.labels.clone()).collect::<Vec<_>>(),
+        without.iter().map(|s| s.labels.clone()).collect::<Vec<_>>()
+    );
+    assert!(without.iter().all(|s| s.chunks.is_empty()));
+    assert!(with_chunks.iter().all(|s| !s.chunks.is_empty()));
+    assert!(responses.iter().all(|r| !matches!(
+        r.result,
+        Some(mimir_proto::storepb::series_response::Result::StreamingChunks(_))
+            | Some(mimir_proto::storepb::series_response::Result::StreamingChunksEstimate(_))
+    )), "skip_chunks must not emit any chunk frames");
 }
 
 #[test]
 // Upstream: pkg/storegateway/bucket_test.go::TestBucketStore_Series_RequestAndResponseHints
 fn test_bucket_store_series_request_and_response_hints() {
-    test_bucket_store_series();
+    let stage = tempfile::tempdir().unwrap();
+    let (store, blocks) = two_block_store(stage.path());
+    let block_matcher = |op: mimir_proto::storepb::label_matcher::Type, value: &str| {
+        Some(mimir_proto::storepb::SeriesRequestHints {
+            block_matchers: vec![mimir_proto::storepb::LabelMatcher {
+                r#type: op as i32,
+                name: BLOCK_ID_LABEL.to_string(),
+                value: value.to_string(),
+            }],
+        })
+    };
+    use mimir_proto::storepb::label_matcher::Type as T;
+
+    let mut req = common::series_request("cpu", 0, 400, false, 0);
+    let responses = store.series(&req).unwrap();
+    let mut queried = common::queried_blocks(&responses);
+    queried.sort();
+    let mut all_ids: Vec<_> = blocks.iter().map(|b| b.id.to_string()).collect();
+    all_ids.sort();
+    assert_eq!(all_ids, queried);
+
+    req.request_hints = block_matcher(T::LabelMatcher_EQ, &blocks[0].id.to_string());
+    let responses = store.series(&req).unwrap();
+    assert_eq!(vec![blocks[0].id.to_string()], common::queried_blocks(&responses));
+    let series = common::decode_series(&responses);
+    assert_eq!(3, series.len());
+    assert_eq!(
+        common::digest(&common::float_samples(0..200, 10, 0.0)),
+        common::digest(&series[0].samples()),
+        "only the first block's samples are returned"
+    );
+
+    req.request_hints = block_matcher(T::LabelMatcher_RE, &format!("{}|{}", blocks[0].id, blocks[1].id));
+    assert_eq!(2, common::queried_blocks(&store.series(&req).unwrap()).len());
+
+    req.request_hints = block_matcher(T::LabelMatcher_EQ, "no-such-block");
+    let responses = store.series(&req).unwrap();
+    assert!(common::queried_blocks(&responses).is_empty());
+    assert!(common::decode_series(&responses).is_empty());
 }
 
 #[test]
 // Upstream: pkg/storegateway/bucket_test.go::TestBucketStore_Series_BlockWithMultipleChunks
 fn test_bucket_store_series_block_with_multiple_chunks() {
-    test_bucket_store_series();
+    let stage = tempfile::tempdir().unwrap();
+    let series = vec![common::SeriesSpec {
+        labels: common::labels_of("cpu", 0),
+        samples: common::float_samples(0..1000, 10, 0.0),
+    }];
+    let block = common::stage_block(stage.path(), 0, 1000, series, 30, 0);
+    let store = common::store_from_staged(common::TENANT, &[&block]);
+
+    let out = common::decode_series(&store.series(&common::series_request("cpu", 0, 1000, false, 0)).unwrap());
+
+    assert_eq!(1, out.len());
+    assert_eq!(4, out[0].chunks.len(), "100 samples in chunks of 30");
+    assert_eq!(vec![30, 30, 30, 10], out[0].chunks.iter().map(|c| c.samples.len()).collect::<Vec<_>>());
+    assert!(out[0].chunks.iter().all(|c| c.encoding == mimir_tsdb::chunkenc::Encoding::Xor));
+    assert_eq!(common::digest(&common::float_samples(0..1000, 10, 0.0)), common::digest(&out[0].samples()));
+    for pair in out[0].chunks.windows(2) {
+        assert!(pair[0].max_time < pair[1].min_time);
+    }
+
+    // A range inside the third chunk still returns that whole chunk.
+    let out = common::decode_series(&store.series(&common::series_request("cpu", 610, 620, false, 0)).unwrap());
+    assert_eq!(1, out[0].chunks.len());
+    assert_eq!(600, out[0].chunks[0].min_time);
+    assert_eq!(890, out[0].chunks[0].max_time);
+}
+
+fn histogram_block_store(
+    stage: &std::path::Path,
+    samples: Vec<mimir_tsdb::compact::DecodedSample>,
+) -> BucketStore {
+    let series = vec![common::SeriesSpec { labels: common::labels_of("hist", 0), samples }];
+    let block = common::stage_block(stage, 0, 5000, series, 30, 0);
+    common::store_from_staged(common::TENANT, &[&block])
 }
 
 #[test]
 // Upstream: pkg/storegateway/bucket_test.go::TestBucketStore_Series_BlockWithMultipleHistogramChunks
 fn test_bucket_store_series_block_with_multiple_histogram_chunks() {
-    test_bucket_store_series();
+    let stage = tempfile::tempdir().unwrap();
+    let samples = common::histogram_samples(0..4000, 10);
+    let store = histogram_block_store(stage.path(), samples.clone());
+
+    let out = common::decode_series(&store.series(&common::series_request("hist", 0, 5000, false, 0)).unwrap());
+
+    assert_eq!(1, out.len());
+    assert!(!out[0].chunks.is_empty());
+    assert!(out[0].chunks.iter().all(|c| c.encoding == mimir_tsdb::chunkenc::Encoding::Histogram));
+    assert_eq!(common::digest(&samples), common::digest(&out[0].samples()));
 }
 
 #[test]
 // Upstream: pkg/storegateway/bucket_test.go::TestBucketStore_Series_BlockWithMultipleFloatHistogramChunks
 fn test_bucket_store_series_block_with_multiple_float_histogram_chunks() {
-    test_bucket_store_series();
+    let stage = tempfile::tempdir().unwrap();
+    let samples = common::float_histogram_samples(0..4000, 10);
+    let store = histogram_block_store(stage.path(), samples.clone());
+
+    let out = common::decode_series(&store.series(&common::series_request("hist", 0, 5000, false, 0)).unwrap());
+
+    assert_eq!(1, out.len());
+    assert!(!out[0].chunks.is_empty());
+    assert!(out[0].chunks.iter().all(|c| c.encoding == mimir_tsdb::chunkenc::Encoding::FloatHistogram));
+    assert_eq!(common::digest(&samples), common::digest(&out[0].samples()));
 }
 
 #[test]
 // Upstream: pkg/storegateway/bucket_test.go::TestBucketStore_Series_Limits
 fn test_bucket_store_series_limits() {
-    test_bucket_store_series();
+    let stage = tempfile::tempdir().unwrap();
+    let (mut store, _blocks) = two_block_store(stage.path());
+    let req = common::series_request("cpu", 0, 400, false, 0);
+
+    for (series_limit, chunks_limit, expected) in [
+        (0u64, 0u64, None),
+        (3, 0, None),
+        (2, 0, Some("err-mimir-max-series-per-query")),
+        (0, 12, None),
+        (0, 11, Some("err-mimir-max-chunks-per-query")),
+    ] {
+        store.series_limiter_factory = mimir_storegateway::limiter::new_series_limiter_factory(Arc::new(move || series_limit));
+        store.chunks_limiter_factory = mimir_storegateway::limiter::new_chunks_limiter_factory(Arc::new(move || chunks_limit));
+        match (store.series(&req), expected) {
+            (Ok(responses), None) => assert_eq!(3, common::decode_series(&responses).len()),
+            (Err(err), Some(code)) => {
+                assert!(err.contains(code), "{err}");
+                assert!(err.contains("Code(422)"), "{err}");
+            }
+            (other, expected) => panic!("series limit {series_limit}, chunks limit {chunks_limit}: expected {expected:?}, got {other:?}"),
+        }
+    }
+
+    store.series_limiter_factory = mimir_storegateway::limiter::new_series_limiter_factory(Arc::new(|| 2));
+    store.chunks_limiter_factory = mimir_storegateway::limiter::new_chunks_limiter_factory(Arc::new(|| 0));
+    let mut req = common::series_request("cpu", 0, 400, false, 0);
+    req.limit = 2;
+    assert_eq!(2, common::decode_series(&store.series(&req).unwrap()).len(), "the request limit applies before the limiter");
 }
 
 #[test]
 // Upstream: pkg/storegateway/bucket_test.go::TestLabelNamesAndValuesHints
 fn test_label_names_and_values_hints() {
-    test_bucket_store_series();
+    let stage = tempfile::tempdir().unwrap();
+    let (store, blocks) = two_block_store(stage.path());
+    let matcher = |value: &str| {
+        vec![mimir_proto::storepb::LabelMatcher {
+            r#type: mimir_proto::storepb::label_matcher::Type::LabelMatcher_EQ as i32,
+            name: BLOCK_ID_LABEL.to_string(),
+            value: value.to_string(),
+        }]
+    };
+    let queried = |hints: Option<Vec<mimir_proto::storepb::Block>>| {
+        let mut ids: Vec<_> = hints.unwrap().into_iter().map(|b| b.id).collect();
+        ids.sort();
+        ids
+    };
+    let mut all_ids: Vec<_> = blocks.iter().map(|b| b.id.to_string()).collect();
+    all_ids.sort();
+
+    let mut names_req = mimir_proto::storepb::LabelNamesRequest { start: 0, end: 400, ..Default::default() };
+    let names = store.label_names(&names_req).unwrap();
+    assert_eq!(vec!["__name__".to_string(), "i".to_string()], names.names);
+    assert_eq!(all_ids, queried(names.response_hints.map(|h| h.queried_blocks)));
+    names_req.request_hints = Some(mimir_proto::storepb::LabelNamesRequestHints { block_matchers: matcher(&blocks[1].id.to_string()) });
+    let names = store.label_names(&names_req).unwrap();
+    assert_eq!(vec![blocks[1].id.to_string()], queried(names.response_hints.map(|h| h.queried_blocks)));
+
+    let mut values_req = mimir_proto::storepb::LabelValuesRequest { label: "i".to_string(), start: 0, end: 400, ..Default::default() };
+    let values = store.label_values(&values_req).unwrap();
+    assert_eq!(vec!["000", "001", "002"], values.values);
+    assert_eq!(all_ids, queried(values.response_hints.map(|h| h.queried_blocks)));
+    values_req.request_hints = Some(mimir_proto::storepb::LabelValuesRequestHints { block_matchers: matcher(&blocks[0].id.to_string()) });
+    let values = store.label_values(&values_req).unwrap();
+    assert_eq!(vec![blocks[0].id.to_string()], queried(values.response_hints.map(|h| h.queried_blocks)));
+}
+
+struct CanceledBucket;
+
+impl BucketReader for CanceledBucket {
+    fn read_range(&self, _name: &str, _offset: u64, _length: u64) -> io::Result<Vec<u8>> {
+        Err(io::Error::other("context canceled"))
+    }
+    fn object_size(&self, _name: &str) -> io::Result<Option<u64>> {
+        Err(io::Error::other("context canceled"))
+    }
+}
+
+fn canceled_store(stage: &std::path::Path) -> BucketStore {
+    let block = common::stage_block(
+        stage,
+        0,
+        400,
+        vec![common::SeriesSpec { labels: common::labels_of("cpu", 0), samples: common::float_samples(0..400, 10, 0.0) }],
+        10,
+        0,
+    );
+    let index = std::fs::read(block.dir.join("index")).unwrap();
+    let mut meta = mimir_storage::shipper::BlockMeta::read_from_dir(&block.dir).unwrap();
+    meta.thanos.segment_files = vec!["000001".to_string()];
+    let store = BucketStore::new(
+        common::TENANT,
+        Arc::new(CanceledBucket),
+        "unused",
+        Arc::new(mimir_storegateway::bucket_store_metrics::BucketStoreMetrics::new(None)),
+        Default::default(),
+    );
+    store
+        .block_set
+        .add(Arc::new(BucketBlock::new(
+            common::TENANT.to_string(),
+            meta,
+            Arc::new(CanceledBucket),
+            "unused".to_string(),
+            new_noop_index_cache(),
+            Arc::new(IndexBytesHeaderReader::new(index).unwrap()),
+            mimir_storegateway::partitioner::new_gap_based_partitioners(1, 1, 1, None),
+        )))
+        .unwrap();
+    store
 }
 
 #[test]
 // Upstream: pkg/storegateway/bucket_test.go::TestLabelNames_Cancelled
 fn test_label_names_cancelled() {
-    test_bucket_store_series();
+    let stage = tempfile::tempdir().unwrap();
+    let store = canceled_store(stage.path());
+    let req = mimir_proto::storepb::LabelNamesRequest {
+        start: 0,
+        end: 400,
+        matchers: vec![mimir_proto::storepb::LabelMatcher {
+            r#type: mimir_proto::storepb::label_matcher::Type::LabelMatcher_RE as i32,
+            name: "__name__".to_string(),
+            value: ".*".to_string(),
+        }],
+        ..Default::default()
+    };
+    let err = store.label_names(&req).unwrap_err();
+    assert!(err.contains("context canceled"), "{err}");
+    assert_eq!(tonic::Code::Cancelled, mimir_storegateway::bucket_stores::map_label_error(&err).code());
 }
 
 #[test]
 // Upstream: pkg/storegateway/bucket_test.go::TestLabelValues_Cancelled
 fn test_label_values_cancelled() {
-    test_bucket_store_series();
+    let stage = tempfile::tempdir().unwrap();
+    let store = canceled_store(stage.path());
+    let req = mimir_proto::storepb::LabelValuesRequest {
+        label: "i".to_string(),
+        start: 0,
+        end: 400,
+        matchers: vec![mimir_proto::storepb::LabelMatcher {
+            r#type: mimir_proto::storepb::label_matcher::Type::LabelMatcher_RE as i32,
+            name: "__name__".to_string(),
+            value: ".*".to_string(),
+        }],
+        ..Default::default()
+    };
+    let err = store.label_values(&req).unwrap_err();
+    assert!(err.contains("context canceled"), "{err}");
+    assert_eq!(tonic::Code::Cancelled, mimir_storegateway::bucket_stores::map_label_error(&err).code());
 }
 
 #[test]
 // Upstream: pkg/storegateway/bucket_test.go::TestBucketStore_Series_CanceledRequest
 fn test_bucket_store_series_canceled_request() {
-    let (_store, _) = test_block(10);
-    let req = mimir_proto::storepb::SeriesRequest {
-        min_time: 1000,
-        max_time: 0,
-        ..Default::default()
+    let stage = tempfile::tempdir().unwrap();
+    let (store, _blocks) = two_block_store(stage.path());
+
+    // The client went away after the first frame: the stream sink refuses further messages.
+    let mut sent = 0;
+    let err = store
+        .series_with_sink(&common::series_request("cpu", 0, 400, false, 0), &mut |_| {
+            sent += 1;
+            Err(mimir_storegateway::bucket_stores::ERR_CONTEXT_CANCELED.to_string())
+        })
+        .unwrap_err();
+    assert_eq!(1, sent, "no frame may be sent after the cancellation");
+    assert_eq!(tonic::Code::Cancelled, mimir_storegateway::bucket_stores::map_series_error(&err).code());
+
+    // A block read that fails with a canceled context surfaces as Canceled too.
+    let stage = tempfile::tempdir().unwrap();
+    let store = canceled_store(stage.path());
+    let err = store.series(&common::series_request("cpu", 0, 400, false, 0)).unwrap_err();
+    assert!(err.contains("context canceled"), "{err}");
+    assert_eq!(tonic::Code::Cancelled, mimir_storegateway::bucket_stores::map_series_error(&err).code());
+}
+
+fn two_block_store(stage: &std::path::Path) -> (BucketStore, Vec<common::StagedBlock>) {
+    let mk = |mint: i64, maxt: i64| {
+        let series = (0..3)
+            .map(|i| common::SeriesSpec {
+                labels: common::labels_of("cpu", i),
+                samples: common::float_samples(mint..maxt, 10, i as f64),
+            })
+            .collect();
+        common::stage_block(stage, mint, maxt, series, 10, 0)
     };
-    assert!(req.min_time > req.max_time);
+    let blocks = vec![mk(0, 200), mk(200, 400)];
+    let store = common::store_from_staged(common::TENANT, &blocks.iter().collect::<Vec<_>>());
+    (store, blocks)
 }
 
 #[test]
@@ -881,22 +1169,74 @@ fn test_bucket_store_series_one_block_in_mem_index_cache_segfault() {
 #[test]
 // Upstream: pkg/storegateway/bucket_test.go::TestBucketStore_Series_TimeoutGate
 fn test_bucket_store_series_timeout_gate() {
-    use mimir_storegateway::bucket_stores::{Gate, NopGate, TimeoutGate};
-    let gate = TimeoutGate {
-        delegate: NopGate,
-        timeout: std::time::Duration::from_secs(1),
-    };
-    for _ in 0..100 {
-        assert!(gate.start().is_ok());
-        gate.done();
+    use mimir_storegateway::bucket_stores::{BucketStores, Gate, TimeoutGate, ERR_GATE_TIMEOUT};
+    use mimir_storegateway::gate_metrics::BlockingGate;
+
+    let stage = tempfile::tempdir().unwrap();
+    let block = common::stage_block(
+        stage.path(),
+        0,
+        400,
+        vec![common::SeriesSpec { labels: common::labels_of("cpu", 0), samples: common::float_samples(0..400, 10, 0.0) }],
+        10,
+        0,
+    );
+    let bucket = common::bucket_with_tenants(&[(common::TENANT, &[&block])]);
+    let gate: Arc<dyn Gate> = Arc::new(TimeoutGate {
+        delegate: BlockingGate::new(1),
+        timeout: std::time::Duration::from_millis(100),
+    });
+    let sync = tempfile::tempdir().unwrap();
+    let mut stores = BucketStores::new(bucket).with_sync_dir(sync.path().to_string_lossy().into_owned());
+    stores.query_gate = gate.clone();
+    stores.initial_sync().unwrap();
+    let req = common::series_request("cpu", 0, 400, false, 0);
+
+    gate.start().unwrap();
+    let started = std::time::Instant::now();
+    let err = stores.get_store(common::TENANT).unwrap().series(&req).unwrap_err();
+    assert!(err.contains(ERR_GATE_TIMEOUT), "{err}");
+    assert!(started.elapsed() >= std::time::Duration::from_millis(100));
+    gate.done();
+
+    for _ in 0..20 {
+        let out = common::decode_series(&stores.series(common::TENANT, &req).unwrap());
+        assert_eq!(1, out.len());
     }
+    gate.start().unwrap();
+    gate.done();
 }
 
 #[test]
 // Upstream: pkg/storegateway/bucket_test.go::TestBucketStore_Series_InvalidRequest
 fn test_bucket_store_series_invalid_request() {
-    let (_block, _) = test_block(10);
-    assert!(LabelMatcher::new(MatchType::RegexMatch, "name", "[bad").is_err());
+    let stage = tempfile::tempdir().unwrap();
+    let (store, _blocks) = two_block_store(stage.path());
+    let failure = |req: &mimir_proto::storepb::SeriesRequest| {
+        let err = store.series(req).unwrap_err();
+        (err.clone(), mimir_storegateway::bucket_stores::map_series_error(&err))
+    };
+
+    let mut req = common::series_request("cpu", 0, 400, false, 0);
+    req.matchers[0].r#type = 42;
+    let (err, status) = failure(&req);
+    assert_eq!(tonic::Code::InvalidArgument, status.code(), "{err}");
+
+    let mut req = common::series_request("cpu", 0, 400, false, 0);
+    req.matchers[0].r#type = mimir_proto::storepb::label_matcher::Type::LabelMatcher_RE as i32;
+    req.matchers[0].value = "[bad".to_string();
+    let (err, status) = failure(&req);
+    assert_eq!(tonic::Code::InvalidArgument, status.code(), "{err}");
+
+    let mut req = common::series_request("cpu", 0, 400, false, 0);
+    req.request_hints = Some(mimir_proto::storepb::SeriesRequestHints {
+        block_matchers: vec![mimir_proto::storepb::LabelMatcher {
+            r#type: mimir_proto::storepb::label_matcher::Type::LabelMatcher_RE as i32,
+            name: BLOCK_ID_LABEL.to_string(),
+            value: "[bad".to_string(),
+        }],
+    });
+    assert!(store.series(&req).unwrap_err().contains("translate request hints labels matchers"));
 }
 
 fn test_block_with_cache(series: usize) -> (BucketBlock, Arc<InMemoryIndexCache>) {

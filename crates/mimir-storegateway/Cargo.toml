@@ -36,5 +36,6 @@ ulid = { workspace = true }
 
 [dev-dependencies]
 crc32c = { workspace = true }
+object_store = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
