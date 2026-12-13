@@ -1,6 +1,6 @@
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/operators/aggregations/aggregation.go.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use mimir_promql::lex::ItemType;
@@ -100,69 +100,60 @@ impl Aggregator {
             .map(|series| series.labels.get(METRIC_NAME).to_string())
             .collect();
 
-        let mut groups: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+        let mut groups: HashMap<Vec<u8>, usize> = HashMap::new();
         let group_key = self.group_labels_bytes_func();
         let group_labels = self.group_labels_func();
         self.remaining_inner_series_to_group.clear();
         self.remaining_inner_series_to_group
             .reserve(inner_series.len());
 
+        // One pass like upstream ComputeGroups: a group's labels come from its first series and
+        // it drops the metric name if any of its series does.
+        let first_group = self.groups.len();
+        let mut group_metadata: Vec<SeriesMetadata> = Vec::new();
         for (series_idx, series) in inner_series.iter().enumerate() {
             let key = group_key(&series.labels);
-            let group_idx = *groups.entry(key).or_insert_with(|| {
-                let idx = self.groups.len();
-                self.groups.push(Group {
-                    remaining_series_count: 0,
-                    last_series_index: 0,
-                    aggregation: self.aggregation_group_factory.create(),
-                });
-                idx
-            });
+            let group_idx = match groups.get(&key) {
+                Some(idx) => *idx,
+                None => {
+                    let idx = self.groups.len();
+                    self.groups.push(Group {
+                        remaining_series_count: 0,
+                        last_series_index: 0,
+                        aggregation: self.aggregation_group_factory.create(),
+                    });
+                    group_metadata.push(SeriesMetadata {
+                        labels: group_labels(&series.labels),
+                        drop_name: series.drop_name,
+                    });
+                    groups.insert(key, idx);
+                    idx
+                }
+            };
+            if series.drop_name {
+                group_metadata[group_idx - first_group].drop_name = true;
+            }
             let group = &mut self.groups[group_idx];
             group.remaining_series_count += 1;
             group.last_series_index = series_idx;
             self.remaining_inner_series_to_group.push(group_idx);
-            let _ = &group_labels;
         }
 
-        let mut metadata =
-            crate::types::pool::get_series_metadata_slice(groups.len(), &self.memory_tracker)?;
-        for key in groups.keys() {
-            let labels = first_labels_for_key(inner_series, &group_key, key);
-            crate::types::data::append_series_metadata(
-                &mut metadata,
-                &[SeriesMetadata {
-                    labels: group_labels(&labels),
-                    drop_name: false,
-                }],
-                &self.memory_tracker,
-            )?;
-        }
-        for series in inner_series {
-            if series.drop_name {
-                let key = group_key(&series.labels);
-                if let Some(position) = groups.keys().position(|k| *k == key) {
-                    metadata[position].drop_name = true;
-                }
-            }
-        }
-
-        let mut order: Vec<usize> = (0..self.groups.len()).collect();
+        let mut order: Vec<usize> = (first_group..self.groups.len()).collect();
         order.sort_by_key(|idx| self.groups[*idx].last_series_index);
         let mut sorted_metadata =
-            crate::types::pool::get_series_metadata_slice(metadata.len(), &self.memory_tracker)?;
+            crate::types::pool::get_series_metadata_slice(order.len(), &self.memory_tracker)?;
         self.remaining_groups.clear();
         self.remaining_groups.reserve(order.len());
         for idx in order {
-            let position = groups.values().position(|v| *v == idx).unwrap_or(0);
+            let metadata = std::mem::take(&mut group_metadata[idx - first_group]);
             crate::types::data::append_series_metadata(
                 &mut sorted_metadata,
-                std::slice::from_ref(&metadata[position]),
+                std::slice::from_ref(&metadata),
                 &self.memory_tracker,
             )?;
             self.remaining_groups.push(idx);
         }
-        crate::types::pool::put_series_metadata_slice(&mut metadata, &self.memory_tracker);
         Ok(sorted_metadata)
     }
 
@@ -267,18 +258,6 @@ impl Aggregator {
 thread_local! {
     static AGGREGATION_ANNOTATIONS: std::cell::RefCell<Vec<crate::types::annotations::Annotation>> =
         const { std::cell::RefCell::new(Vec::new()) };
-}
-
-fn first_labels_for_key(
-    inner_series: &[SeriesMetadata],
-    group_key: &super::common::SeriesToGroupLabelsBytesFunc,
-    key: &[u8],
-) -> mimir_tsdb::labels::Labels {
-    inner_series
-        .iter()
-        .find(|series| group_key(&series.labels) == key)
-        .map(|series| series.labels.clone())
-        .unwrap_or_default()
 }
 
 pub struct Aggregation {
