@@ -172,16 +172,22 @@ fn test_remote_read_handler_samples() {
         let select_calls = Arc::clone(&calls);
         let queryable = boxed_queryable(
             Arc::new(move || {
-                let index = select_calls.fetch_add(1, Ordering::SeqCst);
+                select_calls.fetch_add(1, Ordering::SeqCst);
                 let series = Arc::clone(&series);
                 let expected_ranges = Arc::clone(&expected_ranges);
                 Ok(Box::new(MockQuerier {
                     select_fn: Arc::new(move |_, hints, _| {
-                        let (expected_start, expected_end) = expected_ranges[index];
-                        assert_eq!(hints.start, expected_start);
-                        assert_eq!(hints.end, expected_end);
-                        let selected = if expected_ranges.len() > 1 && index == 1 {
-                            series[1].clone()
+                        let pos = expected_ranges
+                            .iter()
+                            .position(|&(s, e)| s == hints.start && e == hints.end)
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "unexpected query range ({}, {}), expected one of {:?}",
+                                    hints.start, hints.end, expected_ranges
+                                )
+                            });
+                        let selected = if series.len() > 1 {
+                            series[pos].clone()
                         } else {
                             series[0].clone()
                         };

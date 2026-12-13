@@ -175,6 +175,9 @@ fn resolve_credentials(config: &SigV4Config, env: &Env) -> Result<Credentials, S
 
 /// Static config keys, else the AWS default credential chain (see [`aws_credentials`]).
 pub(crate) fn resolve_base_credentials(config: &SigV4Config, env: &Env) -> Result<Credentials, String> {
+    // Match AWS SDK Go LoadDefaultConfig: NewEnvConfig validates AWS_EC2_METADATA_V1_DISABLED
+    // even when explicit static keys are configured.
+    aws_credentials::validate_imds_v1_disabled_env(env)?;
     if !config.access_key.is_empty() && !config.secret_key.is_empty() {
         return Ok(Credentials {
             access_key_id: config.access_key.clone(),
@@ -660,5 +663,22 @@ mod tests {
         cfg.assume_role_arn = "arn:aws:iam::123456789012:role/test-role".to_string();
         let err = SigV4Signer::with_env(&cfg, env).unwrap_err();
         assert!(err.contains("failed to assume role"), "{err}");
+    }
+
+    #[test]
+    fn static_keys_still_validate_aws_ec2_metadata_v1_disabled_env() {
+        let mut cfg = config("us-east-1");
+        cfg.access_key = "STATICKEY".to_string();
+        cfg.secret_key = "STATICSECRET".to_string();
+
+        let bad_env = map_env(&[("AWS_EC2_METADATA_V1_DISABLED", "maybe")]);
+        let err = SigV4Signer::with_env(&cfg, bad_env).unwrap_err();
+        assert!(err.contains(r#"invalid boolean value "maybe""#), "{err}");
+
+        let ok_env = map_env(&[("AWS_EC2_METADATA_V1_DISABLED", "TRUE")]);
+        let signer = SigV4Signer::with_env(&cfg, ok_env).unwrap();
+        let mut request = build(reqwest::Method::GET, "https://example.com/");
+        signer.sign_request(&mut request).unwrap();
+        assert!(header(&request, "authorization").contains("Credential=STATICKEY/"));
     }
 }

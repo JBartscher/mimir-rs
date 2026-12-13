@@ -747,6 +747,7 @@ struct TenantLoops {
 struct TenantNotifier {
     cfg: AlertmanagerClientConfig,
     client: Arc<reqwest::Client>,
+    oauth2_client: Option<Arc<reqwest::Client>>,
     targets: Vec<AlertmanagerTarget>,
     basic_auth: Option<(String, String)>,
     oauth2: Option<Arc<OAuth2TokenManager>>,
@@ -771,6 +772,19 @@ pub type ClientConfigProvider = Arc<dyn Fn(&str) -> AlertmanagerClientConfig + S
 
 pub type DnsResolveFn = Arc<dyn Fn(&str, &str) -> Result<Vec<String>, String> + Send + Sync>;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct TenantGen {
+    version: u64,
+    removals: u64,
+}
+
+#[derive(Default)]
+struct TenantsState {
+    shutdown: bool,
+    entries: HashMap<String, Arc<TenantNotifier>>,
+    generations: HashMap<String, TenantGen>,
+}
+
 /// The ruler's per-tenant notifier manager.
 pub struct AlertmanagerNotifier {
     opts: NotifierOptions,
@@ -778,7 +792,7 @@ pub struct AlertmanagerNotifier {
     external_url: String,
     metrics: NotifierMetrics,
     clients: Mutex<HashMap<HttpClientCacheKey, Weak<reqwest::Client>>>,
-    tenants: Mutex<HashMap<String, Arc<TenantNotifier>>>,
+    tenants: Mutex<TenantsState>,
     dns: Arc<mimir_ring::dns::Provider>,
     dns_override: Option<DnsResolveFn>,
     active_loops: Arc<AtomicUsize>,
@@ -786,7 +800,12 @@ pub struct AlertmanagerNotifier {
 
 impl Drop for AlertmanagerNotifier {
     fn drop(&mut self) {
-        for (_, tenant) in self.tenants.lock().drain() {
+        let drained: Vec<Arc<TenantNotifier>> = {
+            let mut state = self.tenants.lock();
+            state.shutdown = true;
+            state.entries.drain().map(|(_, t)| t).collect()
+        };
+        for tenant in drained {
             tenant.cancel_all_loops();
         }
         self.clients.lock().clear();
@@ -814,7 +833,7 @@ impl AlertmanagerNotifier {
             external_url,
             metrics: NotifierMetrics::new(registry),
             clients: Mutex::new(HashMap::new()),
-            tenants: Mutex::new(HashMap::new()),
+            tenants: Mutex::new(TenantsState::default()),
             dns: Arc::new(dns),
             dns_override: None,
             active_loops: Arc::new(AtomicUsize::new(0)),
@@ -844,7 +863,7 @@ impl AlertmanagerNotifier {
 
     /// Returns whether `user` currently has an active tenant notifier entry.
     pub fn has_tenant(&self, user: &str) -> bool {
-        self.tenants.lock().contains_key(user)
+        self.tenants.lock().entries.contains_key(user)
     }
 
     fn evict_unused_clients(&self) {
@@ -866,11 +885,31 @@ impl AlertmanagerNotifier {
         Ok(client)
     }
 
-    fn tenant(&self, user: &str) -> Result<Arc<TenantNotifier>, String> {
+    fn tenant(&self, user: &str) -> Result<Option<Arc<TenantNotifier>>, String> {
+        let start_gen = {
+            let state = self.tenants.lock();
+            if state.shutdown {
+                return Ok(None);
+            }
+            state.generations.get(user).copied().unwrap_or_default()
+        };
         let cfg = (self.configs)(user);
-        if let Some(existing) = self.tenants.lock().get(user) {
-            if existing.cfg == cfg {
-                return Ok(Arc::clone(existing));
+        {
+            let state = self.tenants.lock();
+            if state.shutdown {
+                return Ok(None);
+            }
+            let current_gen = state.generations.get(user).copied().unwrap_or_default();
+            if current_gen.removals != start_gen.removals {
+                return Ok(None);
+            }
+            if let Some(existing) = state.entries.get(user) {
+                if existing.cfg == cfg {
+                    return Ok(Some(Arc::clone(existing)));
+                }
+            }
+            if current_gen.version != start_gen.version {
+                return Ok(None);
             }
         }
         let targets = parse_alertmanager_urls(&cfg.alertmanager_url)?;
@@ -893,13 +932,19 @@ impl AlertmanagerNotifier {
             None
         };
         let client = self.http_client_for(n)?;
-        self.metrics
-            .queue_capacity
-            .with_label_values(&[user])
-            .set(self.opts.queue_capacity as f64);
+        let oauth2_client = if oauth2.is_some() {
+            // Do not apply Alertmanager's tls.server_name override to the OAuth2 token endpoint;
+            // verify the token endpoint's certificate against its own hostname.
+            let mut oauth2_cfg = n.clone();
+            oauth2_cfg.tls.server_name.clear();
+            Some(self.http_client_for(&oauth2_cfg)?)
+        } else {
+            None
+        };
         let tenant = Arc::new(TenantNotifier {
             cfg: cfg.clone(),
             client,
+            oauth2_client,
             targets,
             basic_auth,
             oauth2,
@@ -910,20 +955,40 @@ impl AlertmanagerNotifier {
             }),
         });
         let previous = {
-            let mut tenants = self.tenants.lock();
-            if let Some(existing) = tenants.get(user) {
-                if existing.cfg == cfg {
-                    return Ok(Arc::clone(existing));
-                }
+            let mut state = self.tenants.lock();
+            let current_gen = state.generations.get(user).copied().unwrap_or_default();
+            if state.shutdown || current_gen != start_gen {
+                // If no removal happened and a concurrent cold-start inserted the exact same
+                // config, reuse that active entry while discarding our redundant build.
+                let reusable = if !state.shutdown && current_gen.removals == start_gen.removals {
+                    state
+                        .entries
+                        .get(user)
+                        .filter(|existing| existing.cfg == cfg)
+                        .map(Arc::clone)
+                } else {
+                    None
+                };
+                drop(state);
+                tenant.cancel_all_loops();
+                drop(tenant);
+                self.evict_unused_clients();
+                return Ok(reusable);
             }
-            tenants.insert(user.to_string(), Arc::clone(&tenant))
+            let gen = state.generations.entry(user.to_string()).or_default();
+            gen.version = gen.version.wrapping_add(1);
+            state.entries.insert(user.to_string(), Arc::clone(&tenant))
         };
+        self.metrics
+            .queue_capacity
+            .with_label_values(&[user])
+            .set(self.opts.queue_capacity as f64);
         if let Some(previous) = previous {
             previous.cancel_all_loops();
             drop(previous);
             self.evict_unused_clients();
         }
-        Ok(tenant)
+        Ok(Some(tenant))
     }
 
     async fn urls(&self, tenant: &TenantNotifier) -> Vec<(usize, String)> {
@@ -1035,6 +1100,11 @@ impl AlertmanagerNotifier {
                         .map(|u| (u, target.password.clone().unwrap_or_default()))
                 });
                 let base_client = (*tenant.client).clone();
+                let oauth2_client = tenant
+                    .oauth2_client
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_else(|| base_client.clone());
                 let (client, request_url, host_header) =
                     match sni_rewrite_for_url(&tenant.cfg.notifier, url) {
                         Some((sni_host, target_host, rewritten, host_hdr)) => {
@@ -1051,7 +1121,7 @@ impl AlertmanagerNotifier {
                     };
                 let worker = SendLoopWorker {
                     client,
-                    oauth2_client: base_client,
+                    oauth2_client,
                     request_url,
                     host_header,
                     opts: self.opts.clone(),
@@ -1078,12 +1148,14 @@ impl AlertmanagerNotifier {
         if alerts.is_empty() {
             return;
         }
-        let tenant = match self.tenant(user) {
+        let Some(tenant) = (match self.tenant(user) {
             Ok(t) => t,
             Err(err) => {
                 tracing::error!(user, %err, "unable to create notifier");
                 return;
             }
+        }) else {
+            return;
         };
         let urls = self.urls(&tenant).await;
         let active_urls: HashSet<&str> = urls.iter().map(|(_, u)| u.as_str()).collect();
@@ -1129,7 +1201,14 @@ impl AlertmanagerNotifier {
 
     /// Drops the tenant's notifier and cancels its background send loops.
     pub fn remove_tenant(&self, user: &str) {
-        if let Some(tenant) = self.tenants.lock().remove(user) {
+        let removed = {
+            let mut state = self.tenants.lock();
+            let gen = state.generations.entry(user.to_string()).or_default();
+            gen.version = gen.version.wrapping_add(1);
+            gen.removals = gen.removals.wrapping_add(1);
+            state.entries.remove(user)
+        };
+        if let Some(tenant) = removed {
             tenant.cancel_all_loops();
             drop(tenant);
             self.evict_unused_clients();
@@ -1139,8 +1218,11 @@ impl AlertmanagerNotifier {
     /// Gracefully drains all queued alert notifications and joins every
     /// background `send_loop` task, bounded by `timeout`.
     pub async fn shutdown(&self, timeout: Duration) {
-        let tenants: Vec<Arc<TenantNotifier>> =
-            self.tenants.lock().drain().map(|(_, t)| t).collect();
+        let tenants: Vec<Arc<TenantNotifier>> = {
+            let mut state = self.tenants.lock();
+            state.shutdown = true;
+            state.entries.drain().map(|(_, t)| t).collect()
+        };
         let mut handles = Vec::new();
         let mut stop_txs = Vec::new();
         let mut abort_handles: Vec<AbortHandle> = Vec::new();

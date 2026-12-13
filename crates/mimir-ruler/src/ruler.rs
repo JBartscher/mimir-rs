@@ -401,7 +401,9 @@ impl Ruler {
                         err = %msg,
                         "failed to check if the ruler replica owns the rule group"
                     );
-                    return Err(msg);
+                    if reason == RuleSyncReason::Initial {
+                        return Err(msg);
+                    }
                 }
             }
         }

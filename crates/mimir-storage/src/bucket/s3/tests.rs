@@ -1405,6 +1405,23 @@ async fn multipart_copy_accepts_an_empty_tag_set() {
 }
 
 #[tokio::test]
+async fn multipart_copy_accepts_empty_tag_value_elements() {
+    for body in [
+        "<Tagging><TagSet><Tag><Key>env</Key><Value/></Tag></TagSet></Tagging>",
+        "<Tagging><TagSet><Tag><Key>env</Key><Value></Value></Tag></TagSet></Tagging>",
+    ] {
+        let fake = FakeS3::start("us-east-1").await;
+        let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+        fake.put_object("src", (0..25u8).collect());
+        fake.omit_tagging_count();
+        fake.fail_tagging(200, body);
+        b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
+        let seen = fake.seen();
+        assert_eq!(multipart_initiations(&seen)[0].h("x-amz-tagging"), "env=", "{body:?}");
+    }
+}
+
+#[tokio::test]
 async fn multipart_copy_fails_on_truncated_or_foreign_tagging_xml_before_initiating() {
     for body in [
         "<Tagging><TagSet><Tag><Key>env</Key><Value>pr",
@@ -1412,6 +1429,15 @@ async fn multipart_copy_fails_on_truncated_or_foreign_tagging_xml_before_initiat
         "<Tagging></Tagging>",
         "<Error><Code>Oops</Code></Error>",
         "",
+        "<Tagging><TagSet/></Tagging><Tagging><TagSet/></Tagging>",
+        "<Tagging><TagSet/></Tagging><Tagging/>",
+        "<Tagging><Tag><Key>env</Key><Value>prod</Value></Tag><TagSet/></Tagging>",
+        "<Tagging><Other><Tag><Key>env</Key><Value>prod</Value></Tag></Other><TagSet/></Tagging>",
+        "<Tagging><TagSet><Tag/></TagSet></Tagging>",
+        "<Tagging><TagSet><Tag><Key>env</Key></Tag></TagSet></Tagging>",
+        "<Tagging><TagSet><Tag><Value>prod</Value></Tag></TagSet></Tagging>",
+        "<Tagging><TagSet><Tag><Key>a</Key><Key>b</Key><Value>v</Value></Tag></TagSet></Tagging>",
+        "<Tagging><TagSet><Tag><Key>a</Key><Value>v1</Value><Value>v2</Value></Tag></TagSet></Tagging>",
     ] {
         let fake = FakeS3::start("us-east-1").await;
         let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));

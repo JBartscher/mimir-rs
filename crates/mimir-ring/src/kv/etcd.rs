@@ -222,9 +222,10 @@ impl EtcdKv {
             max_retries: 0,
         });
         let mut reauthenticated = false;
-        // Distinct peers that rejected the token since the last refresh or delivered message; the
-        // watch is only abandoned once every peer has rejected a freshly refreshed token.
+        // Distinct peers that rejected stale_token_value since the last refresh or delivered
+        // message; the watch is only abandoned once every peer has rejected the same current token.
         let mut stale_peers = std::collections::BTreeSet::<usize>::new();
+        let mut stale_token_value: Option<String> = None;
         while !cancel.is_canceled() {
             let req = WatchCreateRequest {
                 key: watch_key.clone(),
@@ -232,6 +233,14 @@ impl EtcdKv {
                 start_revision: revision,
             };
             let token = tokio::select! { _ = cancel.canceled() => return, t = rpc.token() => t };
+            let token_value = token
+                .as_ref()
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            if token_value != stale_token_value {
+                stale_peers.clear();
+                stale_token_value = token_value;
+            }
             // Sweep every peer before backing off so a dead peer cannot burn the backoff
             // while a healthy one is ready.
             let peer_count = rpc.peers.len();
@@ -303,6 +312,7 @@ impl EtcdKv {
                         }
                         reauthenticated = false;
                         stale_peers.clear();
+                        stale_token_value = None;
                         backoff.reset();
                         // A resumed creation acknowledges a subscription, not replay of the backlog.
                         // client/v3/watch.go uses the final event before considering a store header.
@@ -335,6 +345,13 @@ impl EtcdKv {
             if let Some(status) = status {
                 if rpc.has_credentials() && rpc::stale_token(&status) {
                     if reauthenticated {
+                        let current_token =
+                            tokio::select! { _ = cancel.canceled() => return, t = rpc.token() => t };
+                        if current_token != token {
+                            stale_peers.clear();
+                            stale_token_value = None;
+                            continue;
+                        }
                         if stale_peers.len() >= peer_count {
                             return;
                         }
@@ -347,6 +364,7 @@ impl EtcdKv {
                         Ok(()) => {
                             reauthenticated = true;
                             stale_peers.clear();
+                            stale_token_value = None;
                             continue;
                         }
                         Err(e)
