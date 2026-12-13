@@ -4,6 +4,7 @@ pub mod bucket_config;
 pub mod copy;
 pub mod list;
 pub mod mark;
+pub mod s3_versions;
 pub mod split;
 pub mod undelete;
 

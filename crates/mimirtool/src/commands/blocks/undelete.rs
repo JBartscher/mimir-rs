@@ -16,8 +16,18 @@ use ulid::Ulid;
 use crate::env_var::EnvVarNames;
 use crate::kingpin::Context;
 
-use super::bucket_config::{logger, objtools_backend, objtools_bucket, validate_objtools};
+use super::bucket_config::{
+    logger, objtools_backend, objtools_bucket, objtools_bucket_config, validate_objtools,
+};
 use super::list::block_on;
+use super::s3_versions::{S3Versions, S3VersionsConfig};
+
+/// The bucket `blocks undelete` works on: plain object operations through `BucketClient` plus
+/// version-aware operations that `BucketClient` cannot express.
+pub struct UndeleteBucket {
+    pub bucket: BucketClient,
+    pub versions: S3Versions,
+}
 
 #[derive(Clone, Debug)]
 struct UndeleteConfig {
@@ -184,7 +194,7 @@ pub fn build_restore(
 }
 
 pub async fn restore<'a>(
-    bucket: impl Into<Option<&'a BucketClient>>,
+    bucket: impl Into<Option<&'a UndeleteBucket>>,
     restore_info: &RestoreInfo,
     dry_run: bool,
 ) -> Result<()> {
@@ -205,7 +215,7 @@ pub async fn restore<'a>(
 }
 
 pub async fn handle_delete_markers<'a>(
-    bucket: impl Into<Option<&'a BucketClient>>,
+    bucket: impl Into<Option<&'a UndeleteBucket>>,
     tenant_id: &str,
     block_id: Ulid,
     global_state: &GlobalMarkerState,
@@ -234,14 +244,14 @@ pub async fn handle_delete_markers<'a>(
 
     for object_name in &delete_targets {
         if !dry_run {
-            required_bucket(bucket)?.delete(object_name).await?;
+            required_bucket(bucket)?.bucket.delete(object_name).await?;
         }
     }
     Ok(!delete_targets.is_empty())
 }
 
 pub async fn handle_no_compact_marker<'a>(
-    bucket: impl Into<Option<&'a BucketClient>>,
+    bucket: impl Into<Option<&'a UndeleteBucket>>,
     tenant_id: &str,
     block_id: Ulid,
     global_state: &GlobalMarkerState,
@@ -271,7 +281,7 @@ pub async fn handle_no_compact_marker<'a>(
     }
 
     if !global_state.no_compact_marker_exists && !dry_run {
-        let bucket = required_bucket(bucket)?;
+        let bucket = &required_bucket(bucket)?.bucket;
         let global_path = format!("{tenant_id}/{}", no_compact_mark_filepath(block_id));
         let body = bucket.download(&local_path).await?;
         bucket.upload(&global_path, body).await?;
@@ -326,22 +336,36 @@ pub fn targets_to_restore(
     Ok(restores)
 }
 
-fn required_bucket(bucket: Option<&BucketClient>) -> Result<&BucketClient> {
+fn required_bucket(bucket: Option<&UndeleteBucket>) -> Result<&UndeleteBucket> {
     bucket.ok_or_else(|| anyhow!("a bucket is required when not performing a dry run"))
 }
 
-async fn restore_version(_bucket: &BucketClient, version: &Version) -> Result<()> {
-    Err(anyhow!(
-        "restoring object versions is only supported by versioned object stores (object {} version {})",
-        version.object_name, version.info.version_id
-    ))
+async fn restore_version(bucket: &UndeleteBucket, version: &Version) -> Result<()> {
+    bucket
+        .versions
+        .restore_version(&version.object_name, &version.info, version.size)
+        .await
+        .map_err(|err| {
+            anyhow!(
+                "failed to restore object {} with version {}: {err}",
+                version.object_name,
+                version.info.version_id
+            )
+        })
 }
 
-async fn delete_version(_bucket: &BucketClient, version: &Version) -> Result<()> {
-    Err(anyhow!(
-        "deleting object versions is only supported by versioned object stores (object {} version {})",
-        version.object_name, version.info.version_id
-    ))
+async fn delete_version(bucket: &UndeleteBucket, version: &Version) -> Result<()> {
+    bucket
+        .versions
+        .delete_version(&version.object_name, &version.info.version_id)
+        .await
+        .map_err(|err| {
+            anyhow!(
+                "failed to remove an S3 delete marker from object {} with version {}: {err}",
+                version.object_name,
+                version.info.version_id
+            )
+        })
 }
 
 fn unix_time(seconds: i64, nanos: u32) -> SystemTime {
@@ -384,17 +408,31 @@ pub fn run(ctx: &Context, _env: &EnvVarNames) -> Result<()> {
         dry_run: ctx.bool("dry-run"),
     };
     validate_objtools(ctx, "", false)?;
+    if backend != "s3" {
+        return Err(anyhow!(
+            "blocks undelete needs object versions, which are only supported for the s3 backend (got {backend:?})"
+        ));
+    }
     let logger = logger(ctx);
     let bucket = objtools_bucket(ctx, "")?;
+    let s3 = objtools_bucket_config(ctx, "").backend_cfg.s3;
+    let versions = S3Versions::new(&S3VersionsConfig {
+        bucket_name: s3.bucket_name,
+        endpoint: s3.endpoint,
+        secure: !s3.insecure,
+        access_key_id: s3.access_key_id,
+        secret_access_key: s3.secret_access_key,
+    })?;
+    let bucket = UndeleteBucket { bucket, versions };
     block_on(async move { run_inner(bucket, cfg, logger).await })
 }
 
 async fn run_inner(
-    bucket: BucketClient,
+    bucket: UndeleteBucket,
     cfg: UndeleteConfig,
     logger: crate::log::Logger,
 ) -> Result<()> {
-    let blocks = get_blocks(&bucket, &cfg)
+    let blocks = get_blocks(&bucket.bucket, &cfg)
         .await
         .map_err(|err| anyhow!("failed to get blocks: {err}"))?;
     undelete_blocks(
@@ -485,7 +523,7 @@ async fn list_blocks_for_tenant(bucket: &BucketClient, tenant: &str) -> Result<V
 }
 
 async fn undelete_blocks(
-    bucket: &BucketClient,
+    bucket: &UndeleteBucket,
     blocks: BTreeMap<String, Vec<Ulid>>,
     allow_version_delete: bool,
     dry_run: bool,
@@ -495,7 +533,7 @@ async fn undelete_blocks(
     let mut not_needed = 0usize;
     let mut failed = 0usize;
     for (tenant, block_ids) in blocks {
-        let markers = match list_global_markers(bucket, &tenant).await {
+        let markers = match list_global_markers(&bucket.bucket, &tenant).await {
             Ok(markers) => markers,
             Err(err) => {
                 logger.error(
@@ -560,7 +598,7 @@ async fn undelete_blocks(
 }
 
 async fn undelete_block(
-    bucket: &BucketClient,
+    bucket: &UndeleteBucket,
     tenant: &str,
     block_id: Ulid,
     global_state: GlobalMarkerState,
@@ -568,33 +606,27 @@ async fn undelete_block(
     dry_run: bool,
 ) -> Result<bool> {
     let block_prefix = format!("{tenant}/{block_id}");
-    let objects = bucket
-        .list_all(&block_prefix)
+    let listed = bucket
+        .versions
+        .list_versions(&block_prefix)
         .await
         .map_err(|err| anyhow!("failed listing versions: {err}"))?;
     let mut obj_versions: HashMap<String, Vec<Version>> = HashMap::new();
-    for name in objects {
-        obj_versions.entry(name.clone()).or_default().push(Version {
-            object_name: name,
-            last_modified: UNIX_EPOCH,
-            size: 0,
-            info: VersionInfo {
-                version_id: String::new(),
-                is_current: true,
-                is_delete_marker: false,
-            },
-        });
+    for version in listed {
+        obj_versions
+            .entry(version.object_name.clone())
+            .or_default()
+            .push(version);
     }
     let meta_name = format!("{block_prefix}/{META_FILENAME}");
     let meta_versions = obj_versions.get(&meta_name).cloned().unwrap_or_default();
-    let meta = get_meta(bucket, &meta_name, &meta_versions).await?;
+    let (meta, meta_version) = get_meta(bucket, &meta_name, &meta_versions)
+        .await
+        .map_err(|err| anyhow!("failed reading the block meta file: {err}"))?;
     let mut restore_infos =
-        targets_to_restore(&meta, &obj_versions, &block_prefix, allow_version_delete)?;
-    if let Some(meta_version) = meta_versions
-        .iter()
-        .find(|v| !v.info.is_current && !v.info.is_delete_marker)
-        .cloned()
-    {
+        targets_to_restore(&meta, &obj_versions, &block_prefix, allow_version_delete)
+            .map_err(|err| anyhow!("failed getting target versions to restore: {err}"))?;
+    if let Some(meta_version) = meta_version {
         restore_infos.push(build_restore(
             &meta_versions,
             meta_version,
@@ -616,7 +648,11 @@ async fn undelete_block(
     Ok(!restore_infos.is_empty() || markers_modified)
 }
 
-async fn get_meta(bucket: &BucketClient, path: &str, versions: &[Version]) -> Result<BlockMeta> {
+async fn get_meta(
+    bucket: &UndeleteBucket,
+    path: &str,
+    versions: &[Version],
+) -> Result<(BlockMeta, Option<Version>)> {
     let (meta_version, ok) = version_to_restore(versions, None);
     if !ok {
         return Err(anyhow!(
@@ -626,16 +662,17 @@ async fn get_meta(bucket: &BucketClient, path: &str, versions: &[Version]) -> Re
     let version_id = meta_version
         .map(|v| v.info.version_id.clone())
         .unwrap_or_default();
-    let bytes = bucket.download(path).await.map_err(|err| {
+    let bytes = bucket.versions.get(path, &version_id).await.map_err(|err| {
         anyhow!("failed to get metadata at {path} with version {version_id}: {err}")
     })?;
-    serde_json::from_slice(&bytes).map_err(|err| {
+    let meta = serde_json::from_slice(&bytes).map_err(|err| {
         anyhow!("failed to decode metadata at {path} with version {version_id}: {err}")
-    })
+    })?;
+    Ok((meta, meta_version.cloned()))
 }
 
 async fn handle_markers(
-    bucket: &BucketClient,
+    bucket: &UndeleteBucket,
     tenant: &str,
     block_id: Ulid,
     global_state: &GlobalMarkerState,
@@ -666,4 +703,118 @@ async fn handle_markers(
 #[allow(dead_code)]
 fn _keep_time_constructor_used() -> SystemTime {
     unix_time(0, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::s3_versions::mock::MockS3;
+    use super::*;
+
+    const BLOCK: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    fn meta_json(index_size: i64) -> Vec<u8> {
+        format!(
+            r#"{{"ulid":"{BLOCK}","minTime":0,"maxTime":10,"version":1,"thanos":{{"files":[{{"rel_path":"index","size_bytes":{index_size}}},{{"rel_path":"chunks/000001","size_bytes":7}},{{"rel_path":"meta.json"}}]}}}}"#
+        )
+        .into_bytes()
+    }
+
+    /// A block whose meta.json, index and chunk are all hidden behind delete markers.
+    fn deleted_block(mock: &MockS3, index_size: i64) {
+        mock.put(&format!("t/{BLOCK}/index"), b"12345", 10);
+        mock.put(&format!("t/{BLOCK}/chunks/000001"), b"1234567", 10);
+        mock.put(&format!("t/{BLOCK}/meta.json"), &meta_json(index_size), 10);
+        for name in ["index", "chunks/000001", "meta.json"] {
+            mock.put_delete_marker(&format!("t/{BLOCK}/{name}"), 30);
+        }
+    }
+
+    fn bucket(mock: &MockS3) -> UndeleteBucket {
+        UndeleteBucket {
+            bucket: BucketClient::new_in_memory("unused"),
+            versions: S3Versions::new(&S3VersionsConfig {
+                bucket_name: "bkt".to_string(),
+                endpoint: mock.endpoint.clone(),
+                secure: false,
+                access_key_id: "AKIDEXAMPLE".to_string(),
+                secret_access_key: "secret".to_string(),
+            })
+            .unwrap(),
+        }
+    }
+
+    async fn undelete(mock: &MockS3, allow_version_delete: bool, dry_run: bool) -> Result<bool> {
+        undelete_block(
+            &bucket(mock),
+            "t",
+            Ulid::from_string(BLOCK).unwrap(),
+            GlobalMarkerState::default(),
+            allow_version_delete,
+            dry_run,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn removes_the_delete_markers_hiding_a_block() {
+        let mock = MockS3::start("bkt", 3);
+        deleted_block(&mock, 5);
+        assert!(mock.current(&format!("t/{BLOCK}/meta.json")).is_none());
+        assert!(undelete(&mock, true, false).await.unwrap());
+        assert_eq!(Some(b"12345".to_vec()), mock.current(&format!("t/{BLOCK}/index")));
+        assert_eq!(Some(b"1234567".to_vec()), mock.current(&format!("t/{BLOCK}/chunks/000001")));
+        assert_eq!(Some(meta_json(5)), mock.current(&format!("t/{BLOCK}/meta.json")));
+        let mutations = mock.mutations();
+        assert_eq!(3, mutations.len(), "{mutations:?}");
+        assert!(mutations.iter().all(|m| m.starts_with("DELETE ")), "{mutations:?}");
+        assert!(mutations.last().unwrap().contains("meta.json"), "meta is restored last: {mutations:?}");
+    }
+
+    #[tokio::test]
+    async fn restores_versions_by_copy_when_marker_deletion_is_not_allowed() {
+        let mock = MockS3::start("bkt", 0);
+        deleted_block(&mock, 5);
+        assert!(undelete(&mock, false, false).await.unwrap());
+        assert_eq!(Some(b"12345".to_vec()), mock.current(&format!("t/{BLOCK}/index")));
+        assert_eq!(Some(meta_json(5)), mock.current(&format!("t/{BLOCK}/meta.json")));
+        let mutations = mock.mutations();
+        assert_eq!(3, mutations.len(), "{mutations:?}");
+        assert!(mutations.iter().all(|m| m.starts_with("PUT ")), "{mutations:?}");
+        assert!(mutations.last().unwrap().contains("meta.json"), "{mutations:?}");
+    }
+
+    #[tokio::test]
+    async fn dry_run_changes_nothing() {
+        let mock = MockS3::start("bkt", 0);
+        deleted_block(&mock, 5);
+        assert!(undelete(&mock, true, true).await.unwrap());
+        assert!(mock.mutations().is_empty());
+        assert!(mock.current(&format!("t/{BLOCK}/meta.json")).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_version_with_the_wrong_size_is_not_restorable() {
+        let mock = MockS3::start("bkt", 0);
+        deleted_block(&mock, 99);
+        let err = undelete(&mock, true, false).await.unwrap_err().to_string();
+        assert!(err.contains("none were restorable"), "{err}");
+        assert!(mock.mutations().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_block_without_any_versions_is_an_error() {
+        let mock = MockS3::start("bkt", 0);
+        let err = undelete(&mock, true, false).await.unwrap_err().to_string();
+        assert!(err.contains("restorable meta file"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_intact_block_needs_no_undelete() {
+        let mock = MockS3::start("bkt", 0);
+        mock.put(&format!("t/{BLOCK}/index"), b"12345", 10);
+        mock.put(&format!("t/{BLOCK}/chunks/000001"), b"1234567", 10);
+        mock.put(&format!("t/{BLOCK}/meta.json"), &meta_json(5), 10);
+        assert!(!undelete(&mock, true, false).await.unwrap());
+        assert!(mock.mutations().is_empty());
+    }
 }

@@ -76,9 +76,9 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
-type Env = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+pub(crate) type Env = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-fn process_env() -> Env {
+pub(crate) fn process_env() -> Env {
     std::sync::Arc::new(|key: &str| std::env::var(key).ok().filter(|value| !value.is_empty()))
 }
 
@@ -155,7 +155,7 @@ fn resolve_credentials(config: &SigV4Config, env: &Env) -> Result<Credentials, S
         .map_err(|err| format!("could not get SigV4 credentials: failed to assume role {}: {err}", config.assume_role_arn))
 }
 
-fn resolve_base_credentials(config: &SigV4Config, env: &Env) -> Result<Credentials, String> {
+pub(crate) fn resolve_base_credentials(config: &SigV4Config, env: &Env) -> Result<Credentials, String> {
     if !config.access_key.is_empty() && !config.secret_key.is_empty() {
         return Ok(Credentials {
             access_key_id: config.access_key.clone(),
@@ -345,33 +345,73 @@ pub(crate) fn sign_at(
             .ok_or_else(|| "cannot SigV4-sign a streaming request body".to_string())?
             .to_vec(),
     };
+    let method = request.method().clone();
+    let url = request.url().clone();
+    sign_parts(
+        &method,
+        &url,
+        request.headers_mut(),
+        &payload,
+        credentials,
+        region,
+        service,
+        now,
+        false,
+    )
+}
+
+/// Signs a request described by its parts, inserting `x-amz-date`, `x-amz-security-token` and
+/// `Authorization` into `headers`. `s3` selects the S3 flavour: the payload hash travels in
+/// `x-amz-content-sha256` and the already encoded path is not encoded a second time.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sign_parts(
+    method: &reqwest::Method,
+    url: &reqwest::Url,
+    headers: &mut reqwest::header::HeaderMap,
+    payload: &[u8],
+    credentials: &Credentials,
+    region: &str,
+    service: &str,
+    now: chrono::DateTime<chrono::Utc>,
+    s3: bool,
+) -> Result<(), String> {
     let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
     let date = now.format("%Y%m%d").to_string();
-    let payload_hash = hex(sha256(&payload));
-    request.headers_mut().insert(
+    let payload_hash = hex(sha256(payload));
+    headers.insert(
         "x-amz-date",
         reqwest::header::HeaderValue::from_str(&amz_date).map_err(|err| err.to_string())?,
     );
+    if s3 {
+        headers.insert(
+            "x-amz-content-sha256",
+            reqwest::header::HeaderValue::from_str(&payload_hash).map_err(|err| err.to_string())?,
+        );
+    }
     if !credentials.session_token.is_empty() {
         let mut token = reqwest::header::HeaderValue::from_str(&credentials.session_token)
             .map_err(|err| err.to_string())?;
         token.set_sensitive(true);
-        request.headers_mut().insert("x-amz-security-token", token);
+        headers.insert("x-amz-security-token", token);
     }
-    let host = request
-        .url()
+    let host = url
         .host_str()
-        .map(|host| match request.url().port() {
+        .map(|host| match url.port() {
             Some(port) => format!("{host}:{port}"),
             None => host.to_string(),
         })
         .unwrap_or_default();
-    let (signed_headers, canonical_headers) = canonical_headers(request.headers(), &host);
+    let (signed_headers, canonical_headers) = canonical_headers(headers, &host);
+    let path = if s3 {
+        url.path().to_string()
+    } else {
+        canonical_path(url)
+    };
     let canonical_request = format!(
         "{}\n{}\n{}\n{}\n{}\n{}",
-        request.method().as_str(),
-        canonical_path(request.url()),
-        canonical_query(request.url()),
+        method.as_str(),
+        path,
+        canonical_query(url),
         canonical_headers,
         signed_headers,
         payload_hash
@@ -393,7 +433,7 @@ pub(crate) fn sign_at(
         "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}",
         credentials.access_key_id
     );
-    request.headers_mut().insert(
+    headers.insert(
         reqwest::header::AUTHORIZATION,
         reqwest::header::HeaderValue::from_str(&authorization).map_err(|err| err.to_string())?,
     );
