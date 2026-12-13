@@ -1057,3 +1057,57 @@ fn test_dispatcher_nodes_share_duplicate_from_go_encoded_plan() {
             .load(std::sync::atomic::Ordering::SeqCst)
     );
 }
+
+#[test]
+fn test_dispatcher_storage_error_type_by_error_id() {
+    let cases = [
+        (
+            "failed to fetch some blocks (err-mimir-store-consistency-check-failed). The failed blocks are: x",
+            QueryErrorType::Internal,
+        ),
+        (
+            "the bucket index is too old (err-mimir-bucket-index-too-old)",
+            QueryErrorType::Internal,
+        ),
+        (
+            "the query exceeded the maximum number of chunks (err-mimir-max-chunks-per-query)",
+            QueryErrorType::Execution,
+        ),
+    ];
+    let (engine, planner, _) = test_engine();
+    for (storage_error, expected) in cases {
+        let req = query_request(
+            &planner,
+            "my_series",
+            QueryTimeRange::new_instant(0),
+            false,
+            true,
+            1,
+            &[&[]],
+        );
+        let (_registry, request_metrics, server_metrics) = new_metrics();
+        let stream = Arc::new(MockStream::new(Registry::new()));
+        let dispatcher = Dispatcher::new(
+            Some(Arc::new(engine.clone())),
+            Some(Arc::new(ErrorQueryable {
+                err: storage_error.to_string(),
+            })),
+            request_metrics,
+            server_metrics,
+            Arc::new(NoopExtractor),
+            Arc::new(NopLogger),
+        );
+        dispatcher.handle_protobuf(
+            &tenant_context("tenant-1"),
+            Some(&req),
+            None,
+            stream.clone(),
+        );
+        let messages = stream.messages();
+        assert_eq!(1, messages.len(), "{storage_error}: {messages:#?}");
+        let Some(Data::Error(error)) = &messages[0].data else {
+            panic!("{storage_error}: expected error, got {messages:#?}");
+        };
+        assert_eq!(expected as i32, error.r#type, "{storage_error}");
+    }
+}

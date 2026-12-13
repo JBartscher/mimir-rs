@@ -324,3 +324,81 @@ fn test_last_error_classification_is_not_shared_between_concurrent_queries() {
     let classification = take_last_error_classification().expect("classification survives other queries");
     assert_eq!(classification.error_type, "internal");
 }
+
+const BUCKET_INDEX_TOO_OLD_MSG: &str = "the bucket index is too old (err-mimir-bucket-index-too-old)";
+
+fn store_consistency_message() -> String {
+    mimir_querier::blocks_store_queryable::new_store_consistency_check_failed_error(&[
+        ulid::Ulid::new(),
+    ])
+    .to_string()
+}
+
+#[test]
+fn test_store_consistency_check_failed_is_internal_500() {
+    let err = mimir_querier::blocks_store_queryable::new_store_consistency_check_failed_error(&[
+        ulid::Ulid::new(),
+    ]);
+    let translated = translate_to_promql_api_error(&err);
+    assert!(matches!(
+        translated,
+        mimir_querier::error_translate_queryable::PromqlApiError::Storage(_)
+    ));
+    assert_eq!(translated.status_code(), 500);
+    assert_eq!(translated.error_type(), "internal");
+    let expected = format!(
+        "{{\"status\":\"error\",\"errorType\":\"internal\",\"error\":{}}}",
+        serde_json::to_string(&err.to_string()).unwrap()
+    );
+    assert_eq!(translated.to_json(), expected);
+}
+
+#[test]
+fn test_classify_error_string_non_limit_mimir_errors_are_internal() {
+    use mimir_querier::error_translate_queryable::classify_error_string;
+    for msg in [store_consistency_message(), BUCKET_INDEX_TOO_OLD_MSG.to_string()] {
+        let c = classify_error_string(&msg);
+        assert_eq!(c.status_code(), 500, "{msg}");
+        assert_eq!(c.error_type(), "internal", "{msg}");
+    }
+}
+
+#[test]
+fn test_classify_error_string_limit_errors_still_execution() {
+    use mimir_querier::error_translate_queryable::{classify_error_string, PromqlApiError};
+    for msg in [
+        "the query exceeded the maximum number of series (err-mimir-max-series-per-query)",
+        "the query exceeded the maximum number of chunks (err-mimir-max-chunks-per-query)",
+        "the query time range exceeds the limit (err-mimir-max-query-length)",
+    ] {
+        let c = classify_error_string(msg);
+        assert!(matches!(c, PromqlApiError::LimitExceeded(_)), "{msg}");
+        assert_eq!(c.status_code(), 422);
+        assert_eq!(c.error_type(), "execution");
+    }
+}
+
+#[test]
+fn test_error_translate_queryable_string_boundary_non_limit_mimir_errors() {
+    use mimir_querier::error_translate_queryable::{
+        clear_last_error_classification, take_last_error_classification,
+    };
+    for (msg, status, kind) in [
+        (store_consistency_message(), 500u16, "internal"),
+        (BUCKET_INDEX_TOO_OLD_MSG.to_string(), 500, "internal"),
+        (
+            "exceeded (err-mimir-max-series-per-query)".to_string(),
+            422,
+            "execution",
+        ),
+    ] {
+        clear_last_error_classification();
+        let queryable = ErrorTranslateQueryable::new(Arc::new(FailingQueryable {
+            err: Box::new(Plain(msg.clone())),
+        }));
+        let _ = queryable.querier(0, 1).err().expect("expected error");
+        let c = take_last_error_classification().expect("classification");
+        assert_eq!(c.status, status, "{msg}");
+        assert_eq!(c.error_type, kind, "{msg}");
+    }
+}

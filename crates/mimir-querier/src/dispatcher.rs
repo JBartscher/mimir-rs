@@ -481,7 +481,7 @@ fn storage_error(err: &str) -> Error {
         || lower.contains("error_cause_too_busy")
     {
         "timeout"
-    } else if lower.contains("(err-mimir-")
+    } else if lower.contains("(err-mimir-max-")
         || lower.contains("exceeded the maximum")
         || lower.contains("the query hit the max")
         || lower.contains("the query time range exceeds the limit")

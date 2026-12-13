@@ -521,3 +521,21 @@ fn p1_19_remote_read_maps_limit_errors_to_http_400() {
         500
     );
 }
+
+#[test]
+fn remote_read_non_limit_mimir_errors_are_http_500() {
+    assert_eq!(
+        remote_read_error_status_code(
+            "failed to fetch some blocks (err-mimir-store-consistency-check-failed). The failed blocks are: x"
+        ),
+        500
+    );
+    assert_eq!(
+        remote_read_error_status_code("the bucket index is too old (err-mimir-bucket-index-too-old)"),
+        500
+    );
+    assert_eq!(
+        remote_read_error_status_code("exceeded (err-mimir-max-chunks-per-query)"),
+        400
+    );
+}

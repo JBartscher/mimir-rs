@@ -194,7 +194,7 @@ pub fn remote_read_error_status_code(err: &str) -> u16 {
     let lower = err.to_ascii_lowercase();
     if lower.contains("context canceled") {
         STATUS_CLIENT_CLOSED_REQUEST
-    } else if lower.contains("(err-mimir-")
+    } else if lower.contains("(err-mimir-max-")
         || lower.contains("the query time range exceeds the limit")
         || lower.contains("the query hit the max")
         || lower.contains("exceeded the maximum")

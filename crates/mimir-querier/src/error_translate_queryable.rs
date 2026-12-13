@@ -198,7 +198,7 @@ pub fn classify_error_string(err: &str) -> PromqlApiError {
     if lower.contains("too many samples") {
         return PromqlApiError::TooManySamples(err.to_string());
     }
-    if lower.contains("(err-mimir-")
+    if lower.contains("(err-mimir-max-")
         || lower.contains("exceeded the maximum")
         || lower.contains("the query hit the max")
         || lower.contains("the query time range exceeds the limit")
@@ -242,7 +242,7 @@ fn translate_to_typed_from_string(translate: &ErrTranslateFn, err: &str) -> Prom
         );
         return translate(&status);
     }
-    if lower.contains("(err-mimir-")
+    if lower.contains("(err-mimir-max-")
         || lower.contains("exceeded the maximum")
         || lower.contains("the query hit the max")
         || lower.contains("the query time range exceeds the limit")
