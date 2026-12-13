@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use mimir_common::services::ServiceContext;
 use mimir_storage::indexheader::index::{
     indexheaderpb, sparse_postings_offsets_table_to_proto, sparse_symbols_to_proto,
@@ -15,7 +16,7 @@ use mimir_storage::indexheader::index::{
 use mimir_storage::indexheader::stream_binary_reader::write_sparse_header_proto_to_disk;
 use mimir_storage::shipper::{
     get_segment_files, BlockMeta, NoCompactReason, SourceType, ThanosMeta, DELETION_MARK_FILENAME,
-    NO_COMPACT_MARK_FILENAME,
+    META_FILENAME, NO_COMPACT_MARK_FILENAME,
 };
 use mimir_storage::tsdb_blocks::block::fetcher::{
     MetaFetcher, MetaFetcherError, MetadataFilter, MARKED_FOR_NO_COMPACTION_META,
@@ -505,14 +506,105 @@ fn shipper_to_tsdb(meta: &BlockMeta) -> mimir_tsdb::block::BlockMeta {
     crate::split_merge_grouper::shipper_block_meta_to_tsdb(meta)
 }
 
+/// Uploads a block like `block.Upload`: chunks, index and the optional sparse index header
+/// first, `meta.json` last. `cancel` is checked before every file and before `meta.json`, so a
+/// revoked job never publishes the block; a partially uploaded block is cleaned up.
 pub async fn upload_block_dir(
     bucket: &BucketClient,
     block_dir: &Path,
     meta: &BlockMeta,
+    cancel: &ServiceContext,
 ) -> Result<BlockMeta> {
-    mimir_storage::shipper::upload_block(bucket, block_dir, Some(meta.clone()))
+    upload_block_dir_observed(bucket, block_dir, meta, cancel, &mut |_| {}).await
+}
+
+#[doc(hidden)]
+pub async fn upload_block_dir_observed(
+    bucket: &BucketClient,
+    block_dir: &Path,
+    meta: &BlockMeta,
+    cancel: &ServiceContext,
+    uploaded: &mut (dyn FnMut(&str) + Send),
+) -> Result<BlockMeta> {
+    use mimir_storage::shipper::{
+        delete_block, gather_file_stats, CHUNKS_DIRNAME, INDEX_FILENAME,
+        SPARSE_INDEX_HEADER_FILENAME,
+    };
+
+    if !std::fs::metadata(block_dir)?.is_dir() {
+        return Err(CompactorError::other(format!(
+            "invalid block directory {}",
+            block_dir.display()
+        )));
+    }
+    let id = block_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| Ulid::from_string(name).ok())
+        .ok_or_else(|| {
+            CompactorError::other(format!("invalid block directory {}", block_dir.display()))
+        })?;
+
+    let mut meta = meta.clone();
+    meta.thanos.files = gather_file_stats(block_dir)?;
+    let meta_bytes = meta.encode_json_bytes()?;
+
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let chunks_dir = block_dir.join(CHUNKS_DIRNAME);
+    if chunks_dir.exists() {
+        let mut chunks = Vec::new();
+        for entry in std::fs::read_dir(&chunks_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_file() {
+                chunks.push((entry.file_name().to_string_lossy().into_owned(), path));
+            }
+        }
+        chunks.sort();
+        files.extend(
+            chunks
+                .into_iter()
+                .map(|(name, path)| (format!("{CHUNKS_DIRNAME}/{name}"), path)),
+        );
+    }
+    files.push((INDEX_FILENAME.to_string(), block_dir.join(INDEX_FILENAME)));
+    if meta
+        .thanos
+        .files
+        .iter()
+        .any(|file| file.rel_path == SPARSE_INDEX_HEADER_FILENAME)
+    {
+        files.push((
+            SPARSE_INDEX_HEADER_FILENAME.to_string(),
+            block_dir.join(SPARSE_INDEX_HEADER_FILENAME),
+        ));
+    }
+
+    for (rel_path, path) in &files {
+        if let Err(err) = check_job_canceled(cancel) {
+            let _ = delete_block(bucket, id).await;
+            return Err(err);
+        }
+        if let Err(err) = bucket.upload_file(&format!("{id}/{rel_path}"), path).await {
+            return Err(match delete_block(bucket, id).await {
+                Ok(()) => CompactorError::other(format!("upload {rel_path}: {err}")),
+                Err(clean_err) => CompactorError::other(format!(
+                    "upload {rel_path}: failed to clean block after upload issue. Partial block in system. Err: {clean_err}: {err}"
+                )),
+            });
+        }
+        uploaded(rel_path);
+    }
+
+    if let Err(err) = check_job_canceled(cancel) {
+        let _ = delete_block(bucket, id).await;
+        return Err(err);
+    }
+    bucket
+        .upload(&format!("{id}/{META_FILENAME}"), Bytes::from(meta_bytes))
         .await
-        .map_err(CompactorError::from)
+        .map_err(|err| CompactorError::other(format!("upload meta.json: {err}")))?;
+    Ok(meta)
 }
 
 pub async fn mark_block_for_deletion(
@@ -1033,8 +1125,10 @@ impl BucketCompactor {
         let _ = compaction_start;
 
         if !has_non_zero_ulids(&compacted_ids) {
+            check_job_canceled(cancel)?;
             for meta in &to_compact {
                 if meta.stats.num_samples == 0 {
+                    check_job_canceled(cancel)?;
                     let _ = mark_block_for_deletion(
                         &self.bucket,
                         meta.ulid,
@@ -1122,7 +1216,7 @@ impl BucketCompactor {
             let block_dir = sub_dir.join(block.ulid.to_string());
             let begin = Instant::now();
             let meta = block_meta_from_tsdb_dir(&block_dir)?;
-            let uploaded = upload_block_dir(&self.bucket, &block_dir, &meta).await?;
+            let uploaded = upload_block_dir(&self.bucket, &block_dir, &meta, cancel).await?;
             self.metrics
                 .block_uploads_duration
                 .with_label_values(&[if job.use_splitting() {
@@ -1572,7 +1666,7 @@ pub async fn repair_issue_347(
             )));
         }
         tracing::info!(new_id = %res_id, "uploading repaired block");
-        upload_block_dir(bucket, &res_dir, &res_meta)
+        upload_block_dir(bucket, &res_dir, &res_meta, &ServiceContext::background())
             .await
             .map_err(|err| CompactorError::other(format!("upload of {res_id} failed: {err}")))?;
     }

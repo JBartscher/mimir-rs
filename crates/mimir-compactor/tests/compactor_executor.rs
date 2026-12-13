@@ -1153,7 +1153,10 @@ async fn test_scheduler_executor_shutdown_stops_lease_renewals() {
 // A revoked lease stops the job before it mutates the bucket and before it reports.
 #[tokio::test(start_paused = true)]
 async fn test_scheduler_executor_revoked_lease_stops_job_before_mutation() {
-    for lease in [compaction_lease as fn() -> _, planning_lease] {
+    for (is_compaction, lease) in [
+        (true, compaction_lease as fn() -> _),
+        (false, planning_lease),
+    ] {
         let executor = Arc::new(SchedulerExecutor::new(&worker_config()).unwrap());
         let scheduler = ScriptedScheduler::new(Heartbeat::NotFoundAfter(0), move |_| lease());
         let jobs = ScriptedExecutor::new(Work::Sleep(Duration::from_millis(50)));
@@ -1175,7 +1178,9 @@ async fn test_scheduler_executor_revoked_lease_stops_job_before_mutation() {
         );
         assert_eq!(
             jobs.saw_cancel.load(Ordering::SeqCst),
-            1,
+            // Compaction jobs are aborted outright on revocation, so they never get to
+            // observe it; planning jobs still stop cooperatively.
+            usize::from(!is_compaction),
             "job observed the revocation"
         );
         assert_eq!(
@@ -1551,4 +1556,183 @@ async fn test_scheduler_executor_worker_id_falls_back_to_hostname_without_ring()
     stop_service(&compactor).await;
 
     assert_eq!(scheduler.lease_requests()[0].worker_id, os_hostname());
+}
+
+// A revoked lease must abort a compaction job that never checks its cancel context.
+#[tokio::test(start_paused = true)]
+async fn test_scheduler_executor_revoked_lease_aborts_blocked_compaction() {
+    let executor = Arc::new(SchedulerExecutor::new(&worker_config()).unwrap());
+    let scheduler =
+        ScriptedScheduler::new(Heartbeat::NotFoundAfter(0), move |_| compaction_lease());
+    let jobs = ScriptedExecutor::new(Work::Block);
+    let dir = tempfile::tempdir().unwrap();
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(3600),
+        executor.lease_and_execute_job(
+            scheduler.clone(),
+            jobs.clone(),
+            dir.path(),
+            lease_request(),
+            false,
+        ),
+    )
+    .await
+    .expect("revocation must abort the blocked job");
+    assert!(
+        matches!(result, Err(ExecutorError::JobCanceledByScheduler)),
+        "{result:?}"
+    );
+    assert_eq!(jobs.started.load(Ordering::SeqCst), 1);
+    assert!(scheduler.finals().is_empty());
+}
+
+// Revocation after the compaction ran but before empty inputs are marked: no deletion marks.
+#[tokio::test]
+async fn test_bucket_compactor_canceled_before_empty_input_marking_leaves_no_deletion_marks() {
+    use mimir_compactor::bucket_compactor::BlocksCompactor;
+
+    struct CancelThenProduceNothing {
+        cancel: ServiceContext,
+    }
+
+    #[async_trait::async_trait]
+    impl BlocksCompactor for CancelThenProduceNothing {
+        async fn compact(
+            &self,
+            _dest: &std::path::Path,
+            _dirs: &[std::path::PathBuf],
+            _open: &[Arc<mimir_tsdb::block::Block>],
+        ) -> Result<Vec<Ulid>, CompactorError> {
+            self.cancel.cancel();
+            Ok(Vec::new())
+        }
+
+        async fn compact_with_splitting(
+            &self,
+            dest: &std::path::Path,
+            dirs: &[std::path::PathBuf],
+            open: &[Arc<mimir_tsdb::block::Block>],
+            _shard_count: u64,
+        ) -> Result<Vec<Ulid>, CompactorError> {
+            self.compact(dest, dirs, open).await
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let cancel = ServiceContext::background();
+    let mut compactor = test_bucket_compactor(dir.path());
+    compactor.bucket = compactor.bucket.for_user("t");
+    compactor.compactor = Arc::new(CancelThenProduceNothing {
+        cancel: cancel.clone(),
+    });
+    let mut uploaded = create_uploaded_block(dir.path(), &compactor.bucket, "", 0, 10).await;
+    uploaded.stats.num_samples = 0;
+    let source = uploaded.ulid;
+    let mut job = mimir_compactor::job::Job::new(
+        "t",
+        "group",
+        uploaded.thanos.labels.clone(),
+        0,
+        false,
+        0,
+        "",
+    );
+    job.append_meta(uploaded).unwrap();
+
+    let err = compactor
+        .run_compaction_job_with_cancel(&job, &cancel)
+        .await
+        .expect_err("canceled job must fail");
+    assert!(matches!(err, CompactorError::ContextCanceled), "{err}");
+    assert!(
+        !compactor
+            .bucket
+            .exists(&format!("{source}/deletion-mark.json"))
+            .await
+            .unwrap(),
+        "empty source block must not be marked for deletion after revocation"
+    );
+
+    // Control: without revocation the same empty input is marked.
+    let live = ServiceContext::background();
+    compactor.compactor = Arc::new(CancelThenProduceNothing {
+        cancel: ServiceContext::background(),
+    });
+    compactor
+        .run_compaction_job_with_cancel(&job, &live)
+        .await
+        .expect("uncanceled job succeeds");
+    assert!(compactor
+        .bucket
+        .exists(&format!("{source}/deletion-mark.json"))
+        .await
+        .unwrap());
+}
+
+// Revocation while chunks are uploading must never publish meta.json.
+#[tokio::test]
+async fn test_upload_block_dir_canceled_mid_upload_never_publishes_meta() {
+    use mimir_compactor::bucket_compactor::{upload_block_dir, upload_block_dir_observed};
+
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = BucketClient::new_filesystem(dir.path()).unwrap();
+    let source = create_uploaded_block(dir.path(), &scratch, "x", 0, 10).await;
+    let block_id = source.ulid;
+    let downloaded = tempfile::tempdir().unwrap();
+    let block_dir = downloaded.path().join(block_id.to_string());
+    mimir_compactor::bucket_compactor::download_block(&scratch.for_user("x"), block_id, &block_dir)
+        .await
+        .unwrap();
+    std::fs::write(block_dir.join("chunks").join("000002"), vec![7u8; 128]).unwrap();
+    std::fs::write(block_dir.join("chunks").join("000003"), vec![9u8; 128]).unwrap();
+    let meta = mimir_compactor::bucket_compactor::block_meta_from_tsdb_dir(&block_dir).unwrap();
+
+    let target_dir = tempfile::tempdir().unwrap();
+    let bucket = BucketClient::new_filesystem(target_dir.path()).unwrap();
+    let cancel = ServiceContext::background();
+    let mut seen = Vec::new();
+    let hook_cancel = cancel.clone();
+    let err = upload_block_dir_observed(&bucket, &block_dir, &meta, &cancel, &mut |name| {
+        seen.push(name.to_string());
+        if name == "chunks/000002" {
+            hook_cancel.cancel();
+        }
+    })
+    .await
+    .expect_err("revoked upload must fail");
+    assert!(matches!(err, CompactorError::ContextCanceled), "{err}");
+    assert_eq!(seen, ["chunks/000001", "chunks/000002"]);
+    assert!(
+        !bucket
+            .exists(&format!("{block_id}/meta.json"))
+            .await
+            .unwrap(),
+        "meta.json must not be published"
+    );
+    assert!(
+        bucket
+            .list_all(&block_id.to_string())
+            .await
+            .unwrap()
+            .is_empty(),
+        "partial upload must be cleaned up"
+    );
+
+    // Already revoked before the first file: nothing is uploaded at all.
+    let err = upload_block_dir(&bucket, &block_dir, &meta, &cancel)
+        .await
+        .expect_err("revoked");
+    assert!(matches!(err, CompactorError::ContextCanceled), "{err}");
+    assert!(bucket
+        .list_all(&block_id.to_string())
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Control: a live context publishes the block, meta.json last.
+    upload_block_dir(&bucket, &block_dir, &meta, &ServiceContext::background())
+        .await
+        .unwrap();
+    assert!(bucket.exists(&format!("{block_id}/meta.json")).await.unwrap());
 }

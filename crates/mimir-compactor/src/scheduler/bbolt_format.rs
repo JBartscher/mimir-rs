@@ -432,7 +432,7 @@ impl Allocator<'_> {
             && !self.taken.get(id).copied().unwrap_or(false)
     }
 
-    fn alloc(&mut self, count: usize) -> u64 {
+    fn find(&self, count: usize) -> usize {
         let mut start = 2usize;
         'search: loop {
             for offset in 0..count {
@@ -441,8 +441,12 @@ impl Allocator<'_> {
                     continue 'search;
                 }
             }
-            break;
+            return start;
         }
+    }
+
+    fn alloc(&mut self, count: usize) -> u64 {
+        let start = self.find(count);
         if self.taken.len() < start + count {
             self.taken.resize(start + count, false);
         }
@@ -628,10 +632,26 @@ pub(crate) fn plan_commit(
     }
     .write_tree(&root_items);
 
-    let tree_pages = alloc.taken.iter().filter(|taken| **taken).count();
-    let max_free = (alloc.hwm as usize).saturating_sub(2 + tree_pages);
-    let list_size = PAGE_HEADER_SIZE + 8 * (max_free + 1);
-    let list_span = list_size.div_ceil(page_size).max(1);
+    // The freelist lists every page outside the new tree. Where the span lands decides both the final high-water mark and the id count, so grow
+    // the span until the page that the allocator actually selects fits its ids.
+    let mut list_span = 1usize;
+    loop {
+        let start = alloc.find(list_span);
+        let hwm = alloc.hwm.max((start + list_span) as u64) as usize;
+        let free_ids = (2..hwm)
+            .filter(|id| {
+                !(start..start + list_span).contains(id)
+                    && !alloc.taken.get(*id).copied().unwrap_or(false)
+            })
+            .count();
+        let needed = (PAGE_HEADER_SIZE + 8 * (free_ids + 1))
+            .div_ceil(page_size)
+            .max(1);
+        if needed <= list_span {
+            break;
+        }
+        list_span += 1;
+    }
     let list_id = alloc.alloc(list_span);
     let free: Vec<u64> = (2..alloc.hwm)
         .filter(|id| !alloc.taken.get(*id as usize).copied().unwrap_or(false))
@@ -843,6 +863,55 @@ mod tests {
         assert_eq!(reloaded.buckets, next);
         assert_eq!(reloaded.meta.txid, loaded.meta.txid + 1);
         assert_eq!(reloaded.meta.page_id(), (loaded.meta.txid + 1) % 2);
+    }
+
+    #[test]
+    fn bulk_deletion_after_large_shard_does_not_overflow_freelist_page() {
+        let page_size = DEFAULT_PAGE_SIZE;
+        let mut file = initial_file(page_size);
+        let mut state = load(&file).expect("load");
+
+        let big: Buckets = Buckets::from([(
+            b"tenant".to_vec(),
+            (0..700usize)
+                .map(|i| {
+                    (
+                        format!("job-{i:05}").into_bytes(),
+                        vec![(i % 251) as u8; 3000],
+                    )
+                })
+                .collect(),
+        )]);
+        let commit = plan_commit(page_size, &state.meta, &state.used, &big);
+        apply(&mut file, &commit, page_size, true);
+        file.truncate(commit.meta.pgid as usize * page_size);
+        state = load(&file).expect("load big");
+        assert!(state.meta.pgid > 700, "pgid {}", state.meta.pgid);
+        assert_eq!(state.buckets, big);
+
+        let tiny: Buckets = Buckets::from([(
+            b"tenant".to_vec(),
+            Bucket::from([(b"job-00000".to_vec(), vec![1u8; 3000])]),
+        )]);
+        let commit = plan_commit(page_size, &state.meta, &state.used, &tiny);
+        apply(&mut file, &commit, page_size, true);
+        file.truncate(commit.meta.pgid as usize * page_size);
+        let reloaded = load(&file).expect("load after bulk deletion");
+        assert_eq!(reloaded.buckets, tiny);
+
+        let list_at = reloaded.meta.freelist as usize * page_size;
+        let span = le_u32(&file, list_at + 12) as usize + 1;
+        assert!(span > 1, "freelist must span several pages, got {span}");
+        let count = le_u16(&file, list_at + 8 + 2) as usize;
+        assert!(
+            count > 510,
+            "expected a freelist beyond one page, got {count}"
+        );
+
+        let back = plan_commit(page_size, &reloaded.meta, &reloaded.used, &big);
+        apply(&mut file, &back, page_size, true);
+        file.truncate(back.meta.pgid as usize * page_size);
+        assert_eq!(load(&file).expect("reload").buckets, big);
     }
 
     #[test]

@@ -571,8 +571,17 @@ impl SchedulerExecutor {
         );
         match job_type {
             JobType::JOB_TYPE_COMPACTION => {
-                let outcome =
-                    run_compaction_job(executor.as_ref(), &job_ctx, compact_dir, &key, &spec).await;
+                let outcome = tokio::select! {
+                    biased;
+                    outcome = run_compaction_job(
+                        executor.as_ref(),
+                        &job_ctx,
+                        compact_dir,
+                        &key,
+                        &spec,
+                    ) => outcome,
+                    () = job_ctx.canceled() => Err(ExecutorError::ContextCanceled),
+                };
                 if updater.finish().await {
                     warn!(job_id = %key.id, tenant = %spec.tenant, "job canceled by scheduler, dropping its result");
                     return Err(ExecutorError::JobCanceledByScheduler);

@@ -12,7 +12,6 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bytes::BytesMut;
 use futures::StreamExt;
 use mimir_common::tenant::valid_tenant_id;
 use mimir_storage::shipper::{BlockMeta, META_FILENAME};
@@ -978,8 +977,8 @@ pub async fn upload_block_file_handler(
     let Ok(expected_size) = usize::try_from(expected_size) else {
         return size_mismatch();
     };
-    let data = match read_bounded_body(body, expected_size).await {
-        Ok(BoundedBody::Complete(data)) => data,
+    let (spooled, written) = match spool_bounded_body(body, expected_size).await {
+        Ok(BoundedBody::Complete(file, written)) => (file, written),
         Ok(BoundedBody::TooLarge) => return size_mismatch(),
         Err(err) => {
             warn!(block = %block_id, path, "failed reading block file request body: {err}");
@@ -987,14 +986,14 @@ pub async fn upload_block_file_handler(
                 .into_response();
         }
     };
-    if data.is_empty() {
+    if written == 0 {
         return HttpError::new(StatusCode::BAD_REQUEST, "file cannot be empty").into_response();
     }
-    if data.len() != expected_size {
+    if written != expected_size {
         return size_mismatch();
     }
     if let Err(err) = user_bucket
-        .upload(&format!("{block_id}/{path}"), data)
+        .upload_file(&format!("{block_id}/{path}"), &spooled)
         .await
     {
         error!(block = %block_id, path, "failed uploading block file to bucket: {err}");
@@ -1017,24 +1016,43 @@ fn content_length(headers: &HeaderMap) -> Option<u64> {
 }
 
 enum BoundedBody {
-    Complete(Bytes),
+    Complete(tempfile::TempPath, usize),
     TooLarge,
 }
 
-/// Reads the request body frame by frame, never buffering more than
-/// `limit + 1` bytes: the limit is the size the block's meta.json authorizes
+#[derive(Debug, thiserror::Error)]
+enum SpoolError {
+    #[error("{0}")]
+    Body(#[from] axum::Error),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Streams the request body frame by frame into a temporary file, never
+/// holding more than one frame in memory and stopping as soon as the body
+/// exceeds `limit`: the limit is the size the block's meta.json authorizes
 /// for this file, not an arbitrary framework default.
-async fn read_bounded_body(body: Body, limit: usize) -> Result<BoundedBody, axum::Error> {
+async fn spool_bounded_body(body: Body, limit: usize) -> Result<BoundedBody, SpoolError> {
+    use tokio::io::AsyncWriteExt;
+
+    let (std_file, path) = tempfile::Builder::new()
+        .prefix("block-upload-")
+        .tempfile()?
+        .into_parts();
+    let mut file = tokio::fs::File::from_std(std_file);
     let mut stream = body.into_data_stream();
-    let mut buf = BytesMut::new();
+    let mut written = 0usize;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
-        if buf.len() + chunk.len() > limit {
+        if written.saturating_add(chunk.len()) > limit {
             return Ok(BoundedBody::TooLarge);
         }
-        buf.extend_from_slice(&chunk);
+        file.write_all(&chunk).await?;
+        written += chunk.len();
     }
-    Ok(BoundedBody::Complete(buf.freeze()))
+    file.flush().await?;
+    drop(file);
+    Ok(BoundedBody::Complete(path, written))
 }
 
 pub async fn finish_block_upload_handler(
@@ -1197,4 +1215,70 @@ pub fn block_upload_routes() -> axum::Router<Arc<BlockUploadState>> {
             "/api/v1/upload/block/:block/check",
             get(get_block_upload_state_handler),
         )
+}
+
+#[cfg(test)]
+mod spool_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn counted_body(chunks: usize, chunk_len: usize, polled: Arc<AtomicUsize>) -> Body {
+        let stream = futures::stream::iter(0..chunks).map(move |i| {
+            polled.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(Bytes::from(vec![(i % 251) as u8; chunk_len]))
+        });
+        Body::from_stream(stream)
+    }
+
+    #[tokio::test]
+    async fn large_body_is_streamed_to_disk_with_exact_size() {
+        let chunk_len = 1 << 20;
+        let chunks = 48;
+        let polled = Arc::new(AtomicUsize::new(0));
+        let body = counted_body(chunks, chunk_len, Arc::clone(&polled));
+        let outcome = spool_bounded_body(body, chunks * chunk_len)
+            .await
+            .expect("spool");
+        let BoundedBody::Complete(path, written) = outcome else {
+            panic!("expected complete body");
+        };
+        assert_eq!(written, chunks * chunk_len);
+        assert_eq!(polled.load(Ordering::SeqCst), chunks);
+        let on_disk = std::fs::metadata(&path).expect("temp file").len();
+        assert_eq!(on_disk, (chunks * chunk_len) as u64);
+        let bytes = std::fs::read(&path).expect("read back");
+        for (i, window) in bytes.chunks(chunk_len).enumerate() {
+            assert!(window.iter().all(|b| *b == (i % 251) as u8), "chunk {i}");
+        }
+        let kept = path.to_path_buf();
+        drop(path);
+        assert!(!kept.exists(), "temp file must be removed on drop");
+    }
+
+    #[tokio::test]
+    async fn oversized_body_is_rejected_mid_stream() {
+        let polled = Arc::new(AtomicUsize::new(0));
+        let body = counted_body(10_000, 1024, Arc::clone(&polled));
+        let outcome = spool_bounded_body(body, 3 * 1024 + 10)
+            .await
+            .expect("spool");
+        assert!(matches!(outcome, BoundedBody::TooLarge));
+        assert!(
+            polled.load(Ordering::SeqCst) <= 4,
+            "stream must stop at the first frame over the limit, polled {}",
+            polled.load(Ordering::SeqCst)
+        );
+    }
+
+    #[tokio::test]
+    async fn short_body_reports_actual_length() {
+        let polled = Arc::new(AtomicUsize::new(0));
+        let body = counted_body(2, 100, polled);
+        let BoundedBody::Complete(_path, written) =
+            spool_bounded_body(body, 1000).await.expect("spool")
+        else {
+            panic!("expected complete body");
+        };
+        assert_eq!(written, 200);
+    }
 }
