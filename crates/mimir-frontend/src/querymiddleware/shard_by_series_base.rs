@@ -131,6 +131,15 @@ pub fn build_sharded_requests(
             .finish();
         let (builder, body) = super::codec::query_request_builder(req.uri().path(), &query);
         let mut builder = builder.header("X-Scope-OrgID", tenant_id);
+        for header in [
+            super::codec::READ_CONSISTENCY_HEADER,
+            super::codec::READ_CONSISTENCY_OFFSETS_HEADER,
+            super::codec::READ_CONSISTENCY_MAX_DELAY_HEADER,
+        ] {
+            for value in req.headers().get_all(header) {
+                builder = builder.header(header, value);
+            }
+        }
         if request_framed_responses {
             builder = builder.header("Accept", CONTENT_TYPE_ACTIVE_SERIES_FRAMED);
         }

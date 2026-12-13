@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::response::Response;
-use mimir_distributor::query::QueryContext;
+use crate::targets_querier::query_context_with_propagation;
 use mimir_promql::ast::extract_selectors;
 use mimir_promql::engine as classic;
 use mimir_promql::parse::Parser;
@@ -703,6 +703,7 @@ pub(crate) async fn handle_query_exemplars(module: &Arc<QuerierModule>, tenant: 
     };
     let querier = DistributorExemplarQueryable {
         distributor: Arc::clone(distributor),
+        propagation: request.propagation.clone(),
     };
     match select_exemplars(module, querier, tenant, &request.propagation, start, end, &selectors) {
         Ok(results) => api_success(&exemplars_json(&results), Vec::new(), Vec::new()),
@@ -793,6 +794,7 @@ impl<Q: mimir_querier::tenantfederation::ExemplarQuerier> mimir_querier::labelac
 /// Port of pkg/querier/distributor_queryable.go distributorExemplarQueryable.
 struct DistributorExemplarQueryable {
     distributor: Arc<mimir_distributor::distributor::Distributor>,
+    propagation: mimir_common::propagation::Context,
 }
 
 impl TenantExemplarQueryable for DistributorExemplarQueryable {
@@ -801,6 +803,7 @@ impl TenantExemplarQueryable for DistributorExemplarQueryable {
         Ok(DistributorExemplarQuerier {
             distributor: Arc::clone(&self.distributor),
             tenant: tenant.to_string(),
+            propagation: self.propagation.clone(),
         })
     }
 }
@@ -808,6 +811,7 @@ impl TenantExemplarQueryable for DistributorExemplarQueryable {
 struct DistributorExemplarQuerier {
     distributor: Arc<mimir_distributor::distributor::Distributor>,
     tenant: String,
+    propagation: mimir_common::propagation::Context,
 }
 
 impl mimir_querier::tenantfederation::ExemplarQuerier for DistributorExemplarQuerier {
@@ -818,7 +822,7 @@ impl mimir_querier::tenantfederation::ExemplarQuerier for DistributorExemplarQue
             .map(|set| set.iter().map(label_matcher_to_prom).collect())
             .collect();
         let matcher_refs: Vec<&[PromLabelMatcher]> = prom_matchers.iter().map(Vec::as_slice).collect();
-        let query_ctx = QueryContext::new(tenant);
+        let query_ctx = query_context_with_propagation(tenant, &self.propagation);
         let response = block_on(self.distributor.query.query_exemplars(&query_ctx, start_ms, end_ms, &matcher_refs))
             .map_err(|err| err.to_string())?;
         Ok(response.timeseries.iter().map(timeseries_to_exemplar_result).collect())

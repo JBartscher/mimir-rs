@@ -245,6 +245,20 @@ pub(crate) fn read_consistency(
     .cloned()
 }
 
+pub(crate) fn query_context_with_propagation(
+    tenant_id: String,
+    propagation: &mimir_common::propagation::Context,
+) -> QueryContext {
+    match read_consistency(propagation) {
+        Some(consistency) => QueryContext::with_ring(
+            tenant_id,
+            mimir_ring::ring::replication_set_tracker::RingContext::background()
+                .with_value::<mimir_querier::api::ReadConsistencyContext, _>(consistency),
+        ),
+        None => QueryContext::new(tenant_id),
+    }
+}
+
 /// Request-scoped values the querier read path propagates from HTTP headers.
 #[cfg(test)]
 pub(crate) fn query_propagation(headers: &HeaderMap) -> mimir_common::propagation::Context {
@@ -285,14 +299,7 @@ impl DistributorAdapter {
 
     fn ctx(ctx: &LazyContext) -> QueryContext {
         let tenant_id = ctx.tenant_id.clone().unwrap_or_default();
-        match read_consistency(&ctx.propagation) {
-            Some(consistency) => QueryContext::with_ring(
-                tenant_id,
-                mimir_ring::ring::replication_set_tracker::RingContext::background()
-                    .with_value::<mimir_querier::api::ReadConsistencyContext, _>(consistency),
-            ),
-            None => QueryContext::new(tenant_id),
-        }
+        query_context_with_propagation(tenant_id, &ctx.propagation)
     }
 }
 

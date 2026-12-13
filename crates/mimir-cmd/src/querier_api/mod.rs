@@ -397,7 +397,7 @@ async fn handle(module: &Arc<QuerierModule>, endpoint: Endpoint, tenant: &str, r
         Endpoint::CardinalityActiveNativeHistogramMetrics => {
             cardinality::handle_active_native_histogram_metrics(module, tenant, request).await
         }
-        Endpoint::UserStats => cardinality::handle_user_stats(module, tenant).await,
+        Endpoint::UserStats => cardinality::handle_user_stats(module, tenant, request).await,
         Endpoint::SearchMetricNames => search::handle_search(module, tenant, request, search::Kind::MetricNames),
         Endpoint::SearchLabelNames => search::handle_search(module, tenant, request, search::Kind::LabelNames),
         Endpoint::SearchLabelValues => search::handle_search(module, tenant, request, search::Kind::LabelValues),

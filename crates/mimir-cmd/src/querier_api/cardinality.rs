@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::http::HeaderValue;
 use axum::response::Response;
 use mimir_distributor::distributor::Distributor;
-use mimir_distributor::query::{CardinalityCountMethod, QueryContext, QueryError, ERR_RESPONSE_TOO_LARGE};
+use mimir_distributor::query::{CardinalityCountMethod, QueryError, ERR_RESPONSE_TOO_LARGE};
 use mimir_proto::client::compat::PromLabelMatcher;
 use mimir_proto::compat::PromLabels;
 use mimir_querier::cardinality_analysis_handler as handler;
@@ -18,7 +18,7 @@ use super::json::{self, Escape};
 use super::query::label_matcher_to_prom;
 use super::tenant::single_tenant;
 use super::{http_error, response, ApiRequest};
-use crate::targets_querier::QuerierModule;
+use crate::targets_querier::{query_context_with_propagation, QuerierModule};
 
 const DEFAULT_LIMIT: i64 = 20;
 const MIN_LIMIT: i64 = 0;
@@ -172,7 +172,7 @@ pub(crate) async fn handle_label_names(module: &Arc<QuerierModule>, tenant: &str
         Ok(distributor) => distributor,
         Err(response) => return response,
     };
-    let ctx = QueryContext::new(checked.tenant.to_string());
+    let ctx = query_context_with_propagation(checked.tenant.to_string(), &request.propagation);
     let names = match distributor
         .label_names_and_values(&ctx, &prom_matchers(&matchers), count_method)
         .await
@@ -221,7 +221,7 @@ pub(crate) async fn handle_label_values(module: &Arc<QuerierModule>, tenant: &st
         Ok(distributor) => distributor,
         Err(response) => return response,
     };
-    let ctx = QueryContext::new(checked.tenant.to_string());
+    let ctx = query_context_with_propagation(checked.tenant.to_string(), &request.propagation);
     let (series_count_total, cardinality) = match distributor
         .label_values_cardinality(&ctx, &label_names, &prom_matchers(&matchers), count_method)
         .await
@@ -329,7 +329,7 @@ pub(crate) async fn handle_active_series(module: &Arc<QuerierModule>, tenant: &s
         Ok(distributor) => distributor,
         Err(response) => return response,
     };
-    let ctx = QueryContext::new(checked.tenant.to_string());
+    let ctx = query_context_with_propagation(checked.tenant.to_string(), &request.propagation);
     let series = match distributor.active_series(&ctx, &prom_matchers(&matchers)).await {
         Ok(series) => series,
         Err(err) => return distributor_error(err, "try increasing the requested shard count"),
@@ -388,7 +388,7 @@ pub(crate) async fn handle_active_native_histogram_metrics(
         Ok(distributor) => distributor,
         Err(response) => return response,
     };
-    let ctx = QueryContext::new(checked.tenant.to_string());
+    let ctx = query_context_with_propagation(checked.tenant.to_string(), &request.propagation);
     let result = match distributor
         .active_native_histogram_metrics(&ctx, &prom_matchers(&matchers))
         .await
@@ -426,7 +426,7 @@ pub(crate) async fn handle_active_native_histogram_metrics(
 }
 
 /// Distributor.UserStatsHandler.
-pub(crate) async fn handle_user_stats(module: &Arc<QuerierModule>, tenant: &str) -> Response {
+pub(crate) async fn handle_user_stats(module: &Arc<QuerierModule>, tenant: &str, request: &ApiRequest) -> Response {
     let Some(distributor) = module.distributor.as_ref() else {
         return http_error(500, "user stats require a distributor");
     };
@@ -434,7 +434,7 @@ pub(crate) async fn handle_user_stats(module: &Arc<QuerierModule>, tenant: &str)
         Ok(tenant) => tenant,
         Err(err) => return http_error(500, &err),
     };
-    let ctx = QueryContext::new(tenant.to_string());
+    let ctx = query_context_with_propagation(tenant.to_string(), &request.propagation);
     match distributor.user_stats(&ctx, CardinalityCountMethod::InMemory).await {
         Ok(stats) => {
             let floats = [

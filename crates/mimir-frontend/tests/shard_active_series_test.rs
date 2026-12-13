@@ -529,6 +529,60 @@ fn test_shard_active_series_middleware_dispatches_shards_concurrently_up_to_the_
     }
 }
 
+#[test]
+fn test_shard_active_series_middleware_propagates_read_consistency_headers() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(Option<String>, Option<String>, Option<String>)>::new()));
+    let upstream: Arc<dyn RoundTripper> = Arc::new({
+        let seen = seen.clone();
+        move |req: &http::Request<Vec<u8>>| {
+            let get = |name: &str| {
+                req.headers()
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string)
+            };
+            seen.lock().unwrap().push((
+                get("X-Read-Consistency"),
+                get("X-Read-Consistency-Offsets"),
+                get("X-Read-Consistency-Max-Delay"),
+            ));
+            response(200, r#"{"data":[]}"#)
+        }
+    });
+    let middleware = ShardActiveSeriesMiddleware::new(
+        upstream,
+        0,
+        false,
+        Arc::new(MockLimits {
+            total_shards: 4,
+            max_sharded_queries: 4,
+            ..Default::default()
+        }),
+    );
+    let request = http::Request::builder()
+        .method("GET")
+        .uri("/api/v1/cardinality/active_series?selector=%7B__name__%3D%22metric%22%7D")
+        .header("X-Read-Consistency", "strong")
+        .header("X-Read-Consistency-Offsets", "v1=0:42")
+        .header("X-Read-Consistency-Max-Delay", "5s")
+        .body(Vec::new())
+        .unwrap();
+    let resp = middleware.round_trip(&ctx(), &request).expect("round trip");
+    assert_eq!(resp.status(), 200);
+    let recorded = seen.lock().unwrap();
+    assert_eq!(recorded.len(), 4);
+    for entry in recorded.iter() {
+        assert_eq!(
+            entry,
+            &(
+                Some("strong".to_string()),
+                Some("v1=0:42".to_string()),
+                Some("5s".to_string()),
+            )
+        );
+    }
+}
+
 fn run_framed_round_trip(
     framed_shards: &[bool],
     request_framed_responses: bool,
