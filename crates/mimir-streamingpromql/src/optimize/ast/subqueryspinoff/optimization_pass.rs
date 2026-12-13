@@ -43,7 +43,7 @@ struct MapperStats {
 
 pub struct OptimizationPass<L: Limits, W: EvaluationRootWrapper> {
     pub limits: L,
-    pub default_step_func: Box<dyn Fn(i64) -> i64>,
+    pub default_step_func: Box<dyn Fn(i64) -> i64 + Send + Sync>,
     pub options: SpinOffOptions,
     pub wrapper: W,
     pub metrics: Metrics,
@@ -52,7 +52,7 @@ pub struct OptimizationPass<L: Limits, W: EvaluationRootWrapper> {
 impl<L: Limits, W: EvaluationRootWrapper> OptimizationPass<L, W> {
     pub fn new(
         limits: L,
-        default_step_func: Box<dyn Fn(i64) -> i64>,
+        default_step_func: Box<dyn Fn(i64) -> i64 + Send + Sync>,
         options: SpinOffOptions,
         wrapper: W,
     ) -> Self {

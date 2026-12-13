@@ -118,8 +118,8 @@ pub fn native_histogram_error_to_annotation(
     emit: &super::common::EmitAnnotation,
 ) -> Result<(), Error> {
     if *err == HistogramErrorKind::IncompatibleSchema {
-        emit(annotation_generator(|_, pos| {
-            new_mixed_exponential_custom_histograms_warning("", pos)
+        emit(annotation_generator(|metric_name, pos| {
+            new_mixed_exponential_custom_histograms_warning(metric_name, pos)
         }));
         return Ok(());
     }
@@ -131,8 +131,8 @@ pub fn native_histogram_error_result(
     emit: &super::common::EmitAnnotation,
 ) -> Result<(), OperatorError> {
     if err.kind == HistogramErrorKind::IncompatibleSchema {
-        emit(annotation_generator(|_, pos| {
-            new_mixed_exponential_custom_histograms_warning("", pos)
+        emit(annotation_generator(|metric_name, pos| {
+            new_mixed_exponential_custom_histograms_warning(metric_name, pos)
         }));
         return Ok(());
     }

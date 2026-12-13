@@ -21,7 +21,8 @@ use crate::operators::functions::rate_increase::{
 };
 use crate::operators::functions::Function;
 use crate::types::annotations::{
-    new_mixed_floats_histograms_warning, new_native_histogram_not_counter_warning,
+    new_mixed_exponential_custom_histograms_warning, new_mixed_floats_histograms_warning,
+    new_native_histogram_not_counter_warning,
 };
 use crate::types::data::{FPoint, HPoint, RangeVectorStepData};
 use crate::types::{Error, InstantVectorOperator};
@@ -145,7 +146,10 @@ fn rate_generate_histogram(
     // previous range's last sample, so the original first point is kept instead.
     let (_, last_point, delta, _) = match calculate_histogram_delta(h_head, h_tail, emit) {
         Ok(v) => v,
-        Err(err) if is_incompatible_schema(&err) => return Ok(force_empty()),
+        Err(err) if is_incompatible_schema(&err) => {
+            emit_metric_annotation(emit, new_mixed_exponential_custom_histograms_warning);
+            return Ok(force_empty());
+        }
         Err(err) => return Err(err),
     };
     let last_h = last_point.h.as_deref().cloned().unwrap_or_default();
