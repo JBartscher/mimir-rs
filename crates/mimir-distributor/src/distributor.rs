@@ -366,6 +366,33 @@ pub struct PartitionWriteRequestOwned {
     pub write_request: WriteRequest,
 }
 
+/// Go errors.Join: newline-separated messages; the chain exposes the first error
+/// so the error cause of the soft partition errors is preserved.
+#[derive(Debug)]
+struct JoinedPushErrors(Vec<crate::errors::PushError>);
+
+impl std::fmt::Display for JoinedPushErrors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, err) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str("\n")?;
+            }
+            write!(f, "{err}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for JoinedPushErrors {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.first().map(|err| err.as_ref() as &(dyn std::error::Error + 'static))
+    }
+}
+
+/// Per-read-compartment ingest-storage partition rings, resolved on every write
+/// (Go: ingesterPartitionRings, a single ring when compartments are disabled).
+pub type IngestPartitionRings = Arc<dyn Fn() -> Vec<Arc<dyn PartitionRing>> + Send + Sync>;
+
 /// View of the ingest-storage partition ring needed by the distributor.
 pub trait PartitionRing: Send + Sync {
     fn as_any(&self) -> &dyn std::any::Any;
@@ -1089,6 +1116,10 @@ pub struct Distributor {
     pub cfg: Config,
     pub partition_ring: Option<Arc<dyn PartitionRing>>,
     pub partition_writer: Option<Arc<dyn PartitionWriter>>,
+    /// Write-path partition rings; overrides `partition_ring` for writes when set.
+    pub ingest_partition_rings: Option<IngestPartitionRings>,
+    /// Shards series to read compartments. None when compartments are disabled.
+    pub compartment_router: Option<mimir_common::compartments::TopicRouter>,
     pub limits: Arc<Overrides>,
     pub ingesters_ring: Arc<dyn PushRing>,
     pub ingester_pool: Arc<dyn IngesterPushPool>,
@@ -1181,6 +1212,8 @@ pub struct DistributorBuilder {
     pub cfg: Config,
     pub partition_ring: Option<Arc<dyn PartitionRing>>,
     pub partition_writer: Option<Arc<dyn PartitionWriter>>,
+    pub ingest_partition_rings: Option<IngestPartitionRings>,
+    pub compartment_router: Option<mimir_common::compartments::TopicRouter>,
     pub limits: Arc<Overrides>,
     pub ring: Arc<dyn PushRing>,
     pub pool: Arc<dyn IngesterPushPool>,
@@ -1191,6 +1224,7 @@ pub struct DistributorBuilder {
     pub cost_attribution: Option<Arc<crate::costattribution::Manager>>,
     pub query_ring: Option<Arc<dyn crate::query::QueryRing>>,
     pub query_client_pool: Option<Arc<dyn crate::query::IngesterClientPool>>,
+    pub query_partition_rings: Option<Arc<dyn crate::query::QueryPartitionRingSet>>,
     pub now: Option<Arc<dyn Fn() -> SystemTime + Send + Sync>>,
     pub async_sleep: Option<AsyncSleepFn>,
     pub state: ServiceState,
@@ -1210,6 +1244,8 @@ impl DistributorBuilder {
             pool,
             partition_ring: None,
             partition_writer: None,
+            ingest_partition_rings: None,
+            compartment_router: None,
             reg: None,
             ha_tracker: None,
             ha_dedupe: None,
@@ -1217,6 +1253,7 @@ impl DistributorBuilder {
             cost_attribution: None,
             query_ring: None,
             query_client_pool: None,
+            query_partition_rings: None,
             now: None,
             async_sleep: None,
             state: ServiceState::Running,
@@ -1310,7 +1347,9 @@ impl DistributorBuilder {
             query_ring,
             query_pool,
         );
-        if let Some(partition_ring) = &self.partition_ring {
+        if let Some(rings) = self.query_partition_rings {
+            query = query.with_partition_rings(rings);
+        } else if let Some(partition_ring) = &self.partition_ring {
             let query_partition_ring = DistributorQueryPartitionRing {
                 ring: Arc::clone(partition_ring),
                 user_id: String::new(),
@@ -1326,6 +1365,8 @@ impl DistributorBuilder {
             cfg: self.cfg,
             partition_ring: self.partition_ring,
             partition_writer: self.partition_writer,
+            ingest_partition_rings: self.ingest_partition_rings,
+            compartment_router: self.compartment_router,
             limits: self.limits,
             ingesters_ring: self.ring,
             ingester_pool: self.pool,
@@ -2108,7 +2149,11 @@ impl Distributor {
         keys: &[u32],
         initial_metadata_index: usize,
     ) -> Result<(), ErrorWithStatus> {
-        let Some(ring) = &self.partition_ring else {
+        let rings: Vec<Arc<dyn PartitionRing>> = match &self.ingest_partition_rings {
+            Some(rings) => rings(),
+            None => self.partition_ring.iter().cloned().collect(),
+        };
+        let Some(ring) = rings.first() else {
             return Err(self.handle_push_error(&MessageError(
                 "ingest storage is enabled but no partition ring is configured".to_string(),
             )));
@@ -2123,6 +2168,11 @@ impl Distributor {
             .for_tenant(user_id)
             .effective_ingestion_partitions_tenant_write_shard_size()
             .max(0) as usize;
+        if self.cfg.compartments_enabled {
+            return self
+                .send_write_request_to_compartments(user_id, &rings, writer, req, shard_size)
+                .await;
+        }
         let batch_ring = ring
             .active_partition_batch_ring(user_id, shard_size)
             .map_err(|err| self.handle_push_error(&MessageError(err)))?;
@@ -2151,6 +2201,87 @@ impl Distributor {
                     crate::errors::wrap_push_error("send data to partitions", Arc::from(err));
                 self.handle_push_error(wrapped.as_ref())
             })
+    }
+
+    /// Go: sendWriteRequestToCompartments. Each read compartment has its own partition
+    /// ring and topic; a hard error cancels the remaining writes, soft errors are joined.
+    async fn send_write_request_to_compartments(
+        &self,
+        user_id: &str,
+        rings: &[Arc<dyn PartitionRing>],
+        writer: &Arc<dyn PartitionWriter>,
+        req: &WriteRequest,
+        shard_size: usize,
+    ) -> Result<(), ErrorWithStatus> {
+        let Some(router) = &self.compartment_router else {
+            return Err(self.handle_push_error(&MessageError(
+                "ingest storage compartments are enabled but no compartment router is configured"
+                    .to_string(),
+            )));
+        };
+        let mut subrings = Vec::with_capacity(rings.len());
+        for ring in rings {
+            subrings.push(
+                ring.active_partition_batch_ring(user_id, shard_size)
+                    .map_err(|err| self.handle_push_error(&MessageError(err)))?,
+            );
+        }
+        let (compartments, initial_metadata_index) =
+            crate::compartments::get_compartment_tokens_for_write_request(router, user_id, req);
+        let writes = compartments.into_iter().map(|ct| {
+            let subring = subrings.get(ct.compartment_id).cloned();
+            async move {
+                let Some(subring) = subring else {
+                    return Err(Box::new(MessageError(format!(
+                        "no partition ring for read compartment {}",
+                        ct.compartment_id
+                    ))) as crate::errors::PushError);
+                };
+                let partition_keys = subring
+                    .get_keys_by_partition(None, &ct.tokens)
+                    .map_err(|err| {
+                        Box::new(MessageError(err.to_string())) as crate::errors::PushError
+                    })?;
+                let requests = partition_keys
+                    .into_iter()
+                    .map(|pk| PartitionWriteRequestOwned {
+                        partition_id: pk.partition_id,
+                        write_request: req.for_indexes(
+                            &ct.write_request_indexes(&pk.indexes),
+                            initial_metadata_index,
+                        ),
+                    })
+                    .collect();
+                match writer.write_partitions(&ct.topic, user_id, requests).await {
+                    Ok(()) => Ok(None),
+                    Err(err) => {
+                        let err = wrap_deadline_exceeded_push_error(Box::new(
+                            crate::errors::wrap_partitions_push_error_arc(err),
+                        ));
+                        if is_ingestion_client_error(err.as_ref()) {
+                            Ok(Some(err))
+                        } else {
+                            Err(err)
+                        }
+                    }
+                }
+            }
+        });
+        let soft_errors: Vec<crate::errors::PushError> =
+            match futures::future::try_join_all(writes).await {
+                Ok(results) => results.into_iter().flatten().collect(),
+                Err(hard) => {
+                    let wrapped =
+                        crate::errors::wrap_push_error("send data to partitions", Arc::from(hard));
+                    return Err(self.handle_push_error(wrapped.as_ref()));
+                }
+            };
+        if soft_errors.is_empty() {
+            return Ok(());
+        }
+        let joined: Arc<dyn std::error::Error + Send + Sync> = Arc::new(JoinedPushErrors(soft_errors));
+        let wrapped = crate::errors::wrap_push_error("send data to partitions", joined);
+        Err(self.handle_push_error(wrapped.as_ref()))
     }
 
     async fn send_write_request_to_ingesters(

@@ -1279,6 +1279,7 @@ impl DistributorQuery {
 
         let pool = Arc::clone(&self.client_pool);
         let req = Arc::new(req);
+        let user_id: Arc<str> = Arc::from(ctx.user_id.as_str());
         let wrapped =
             move |rctx: RingContext,
                   ing: InstanceDesc,
@@ -1289,6 +1290,7 @@ impl DistributorQuery {
                 let memory_tracker = Arc::clone(&memory_tracker);
                 let dedup = Arc::clone(&deduplicator);
                 let req = Arc::clone(&req);
+                let user_id = Arc::clone(&user_id);
                 async move {
                     let client = pool
                         .get_client_for_instance(&ing)
@@ -1296,6 +1298,7 @@ impl DistributorQuery {
                         .map_err(|e| Arc::new(e) as BoxDynError)?;
                     query_one_ingester_stream(QueryOneIngesterStreamArgs {
                         ctx: rctx,
+                        user_id,
                         ing,
                         cancel,
                         req,
@@ -2143,6 +2146,7 @@ pub struct SeriesChunksStream {
 
 struct QueryOneIngesterStreamArgs {
     ctx: RingContext,
+    user_id: Arc<str>,
     ing: InstanceDesc,
     cancel: CancelCauseFunc,
     req: Arc<QueryRequest>,
@@ -2157,6 +2161,7 @@ async fn query_one_ingester_stream(
 ) -> Result<IngesterQueryResult, QueryError> {
     let QueryOneIngesterStreamArgs {
         ctx,
+        user_id,
         ing,
         cancel,
         req,
@@ -2165,7 +2170,7 @@ async fn query_one_ingester_stream(
         memory_tracker,
         deduplicator,
     } = args;
-    let mut stream = client.query_stream(&ctx, "", &req).await?;
+    let mut stream = client.query_stream(&ctx, &user_id, &req).await?;
     let mut streaming_series_batches: Vec<Vec<PromLabels>> = Vec::new();
     let mut streaming_series_count = 0usize;
 

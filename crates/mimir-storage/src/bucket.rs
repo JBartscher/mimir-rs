@@ -72,6 +72,14 @@ pub enum BucketError {
     UploadOptionNotSupported(u8),
     #[error("filesystem: upload condition not met")]
     FsConditionNotMet,
+    /// objstore filesystem `Upload`: another upload of the object holds its swap file.
+    #[error("upload already in progress for {name}, retry, creating swap file failed: {reason}")]
+    FsUploadInProgress {
+        name: String,
+        reason: String,
+        /// The swap file existed (`fs.ErrExist`, which `IsConditionNotMetErr` matches).
+        exists: bool,
+    },
     #[error("upload option is invalid: {0}")]
     UploadOptionInvalid(String),
 }
@@ -104,6 +112,7 @@ impl BucketError {
     pub fn is_condition_not_met(&self) -> bool {
         match self {
             BucketError::FsConditionNotMet => true,
+            BucketError::FsUploadInProgress { exists, .. } => *exists,
             BucketError::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists => true,
             BucketError::S3(e) => e.is_condition_not_met(),
             BucketError::Store(
@@ -359,6 +368,7 @@ pub struct BucketClient {
     metrics: Option<Arc<metrics::BucketMetrics>>,
     tenant_sse: Option<TenantSse>,
     expected_not_found: bool,
+    upload_lock: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
 impl std::fmt::Debug for BucketClient {
@@ -382,6 +392,7 @@ impl BucketClient {
             metrics: None,
             tenant_sse: None,
             expected_not_found: false,
+            upload_lock: None,
         }
     }
 
@@ -404,6 +415,14 @@ impl BucketClient {
         );
         client.fs_root = Some(abs);
         Ok(client)
+    }
+
+    /// Serializes uploads through this client and its clones, like Mimir's test
+    /// `testutil.PrepareFilesystemBucket` (`serializedUploadBucket`): the filesystem provider fails
+    /// concurrent uploads of one object, where real object storages let the last writer win.
+    pub fn with_serialized_uploads(mut self) -> Self {
+        self.upload_lock = Some(Arc::new(tokio::sync::Mutex::new(())));
+        self
     }
 
     /// Wraps an arbitrary `Arc<dyn ObjectStore>` (useful for decorators/fault injection in tests).
@@ -654,6 +673,10 @@ impl BucketClient {
     }
 
     async fn upload_source(&self, name: &str, source: s3::UploadSource) -> Result<(), BucketError> {
+        let _serialized = match &self.upload_lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
         // Validate per-tenant SSE before starting OpTimer, matching Go SSEBucketClient wrapping
         // InstrumentedBucket from the outside.
         let sse = self.tenant_sse_override()?;
@@ -681,7 +704,7 @@ impl BucketClient {
                 Backend::Filesystem(fs) => {
                     let path = self.object_path(name)?;
                     let store = fs.get_or_create().await?;
-                    filesystem::upload(store.path_to_filesystem(&path)?, source, None).await
+                    filesystem::upload(self.full_name(name), store.path_to_filesystem(&path)?, source, None).await
                 }
             }
         }
@@ -713,6 +736,10 @@ impl BucketClient {
         data: impl Into<Bytes>,
         opts: ObjectUploadOptions,
     ) -> Result<(), BucketError> {
+        let _serialized = match &self.upload_lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
         let data = data.into();
         let len = data.len() as u64;
         let sse = self.tenant_sse_override()?;
@@ -736,7 +763,7 @@ impl BucketClient {
                     filesystem::validate(&opts)?;
                     let path = self.object_path(name)?;
                     let store = fs.get_or_create().await?;
-                    filesystem::upload(store.path_to_filesystem(&path)?, s3::UploadSource::Bytes(data), opts.condition).await
+                    filesystem::upload(self.full_name(name), store.path_to_filesystem(&path)?, s3::UploadSource::Bytes(data), opts.condition).await
                 }.await;
                 if let Some(t) = timer {
                     t.finish_upload(result.is_ok(), if result.is_ok() { len } else { 0 });

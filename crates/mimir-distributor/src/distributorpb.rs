@@ -78,7 +78,9 @@ where
         Box::pin(async move {
             let method = DistributorPushMethod { inner };
             let codec = tonic::codec::ProstCodec::default();
-            let mut grpc = tonic::server::Grpc::new(codec);
+            let mut grpc = tonic::server::Grpc::new(codec)
+                .max_decoding_message_size(usize::MAX)
+                .max_encoding_message_size(usize::MAX);
             Ok(grpc.unary(method, req).await)
         })
     }

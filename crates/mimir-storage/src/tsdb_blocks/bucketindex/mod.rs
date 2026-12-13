@@ -274,6 +274,116 @@ impl<T: BucketIndexStore + ?Sized> BucketIndexStore for Arc<T> {
     }
 }
 
+/// The root store caching bucket. Go reads the bucket index through `NewUserBucketClient(userID,
+/// cachingBucket)`, i.e. the tenant prefix is applied *outside* the caching layer, so the metadata
+/// cache sees names like `<tenant>/bucket-index.json.gz` (what `is_bucket_index_file` matches) and its
+/// keys are tenant specific. `for_user` therefore returns a prefixing view, not
+/// `CachingBucket::for_user`.
+#[async_trait]
+impl BucketIndexStore for crate::tsdb_blocks::bucketcache::caching_bucket::CachingBucket {
+    async fn upload(&self, name: &str, data: Bytes) -> Result<(), BucketIndexError> {
+        Self::upload(self, name, data).await.map_err(BucketIndexError::from)
+    }
+
+    async fn download(&self, name: &str) -> Result<Bytes, BucketIndexError> {
+        Self::get(self, name).await.map_err(BucketIndexError::from)
+    }
+
+    async fn delete(&self, name: &str) -> Result<(), BucketIndexError> {
+        Self::delete(self, name).await.map_err(BucketIndexError::from)
+    }
+
+    async fn exists(&self, name: &str) -> Result<bool, BucketIndexError> {
+        Self::exists(self, name).await.map_err(BucketIndexError::from)
+    }
+
+    async fn iter_dir(&self, dir: &str) -> Result<Vec<String>, BucketIndexError> {
+        Self::iter_dir(self, dir).await.map_err(BucketIndexError::from)
+    }
+
+    async fn list_all(&self, prefix: &str) -> Result<Vec<String>, BucketIndexError> {
+        Self::iter(self, prefix, crate::tsdb_blocks::bucketcache::IterOptions { recursive: true })
+            .await
+            .map_err(BucketIndexError::from)
+    }
+
+    async fn attributes(&self, name: &str) -> Result<ObjectAttributes, BucketIndexError> {
+        Self::attributes(self, name).await.map_err(BucketIndexError::from)
+    }
+
+    fn for_user(&self, user_id: &str) -> Arc<dyn BucketIndexStore> {
+        Arc::new(UserPrefixedCachingBucket {
+            inner: self.clone(),
+            prefix: format!("{user_id}/"),
+        })
+    }
+}
+
+/// Go `bucket.NewUserBucketClient` layered over the caching bucket.
+struct UserPrefixedCachingBucket {
+    inner: crate::tsdb_blocks::bucketcache::caching_bucket::CachingBucket,
+    prefix: String,
+}
+
+impl UserPrefixedCachingBucket {
+    fn full(&self, name: &str) -> String {
+        format!("{}{name}", self.prefix)
+    }
+
+    fn strip(&self, names: Vec<String>) -> Vec<String> {
+        names
+            .into_iter()
+            .map(|n| n.strip_prefix(&self.prefix).map(str::to_string).unwrap_or(n))
+            .collect()
+    }
+}
+
+#[async_trait]
+impl BucketIndexStore for UserPrefixedCachingBucket {
+    async fn upload(&self, name: &str, data: Bytes) -> Result<(), BucketIndexError> {
+        BucketIndexStore::upload(&self.inner, &self.full(name), data).await
+    }
+
+    async fn download(&self, name: &str) -> Result<Bytes, BucketIndexError> {
+        BucketIndexStore::download(&self.inner, &self.full(name)).await
+    }
+
+    async fn delete(&self, name: &str) -> Result<(), BucketIndexError> {
+        BucketIndexStore::delete(&self.inner, &self.full(name)).await
+    }
+
+    async fn exists(&self, name: &str) -> Result<bool, BucketIndexError> {
+        BucketIndexStore::exists(&self.inner, &self.full(name)).await
+    }
+
+    async fn iter_dir(&self, dir: &str) -> Result<Vec<String>, BucketIndexError> {
+        let names = BucketIndexStore::iter_dir(&self.inner, &self.full(dir)).await?;
+        Ok(self.strip(names))
+    }
+
+    async fn list_all(&self, prefix: &str) -> Result<Vec<String>, BucketIndexError> {
+        let names = BucketIndexStore::list_all(&self.inner, &self.full(prefix)).await?;
+        Ok(self.strip(names))
+    }
+
+    async fn attributes(&self, name: &str) -> Result<ObjectAttributes, BucketIndexError> {
+        BucketIndexStore::attributes(&self.inner, &self.full(name)).await
+    }
+
+    fn for_user(&self, user_id: &str) -> Arc<dyn BucketIndexStore> {
+        Arc::new(UserPrefixedCachingBucket {
+            inner: self.inner.clone(),
+            prefix: format!("{}{user_id}/", self.prefix),
+        })
+    }
+}
+
+impl IntoBucketIndexStore for crate::tsdb_blocks::bucketcache::caching_bucket::CachingBucket {
+    fn into_bucket_index_store(self) -> Arc<dyn BucketIndexStore> {
+        Arc::new(self)
+    }
+}
+
 /// Convenience conversion into a shared bucket-index store.
 pub trait IntoBucketIndexStore {
     fn into_bucket_index_store(self) -> Arc<dyn BucketIndexStore>;

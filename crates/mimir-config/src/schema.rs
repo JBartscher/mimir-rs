@@ -2423,6 +2423,69 @@ pub fn validate_yaml_block(
 }
 
 /// Registers all CLI flags belonging to the non-ingester Mimir blocks in `FlagSet<T>`.
+/// Prefix of every item in a recorded `FieldKind::StringList` CLI value: Go list flags keep
+/// items that contain commas or are empty (`flagext.StringSlice`), so the raw value cannot be
+/// comma-joined.
+pub const STRING_LIST_SEP: char = '\u{1f}';
+
+fn join_string_list_flag(items: &[String]) -> String {
+    items.iter().map(|i| format!("{STRING_LIST_SEP}{i}")).collect()
+}
+
+/// Splits a recorded `FieldKind::StringList` CLI value into its items. Values recorded without
+/// the item prefix are comma-separated.
+pub fn split_string_list_flag(raw: &str) -> Vec<String> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    match raw.strip_prefix(STRING_LIST_SEP) {
+        Some(rest) => rest.split(STRING_LIST_SEP).map(str::to_string).collect(),
+        None => raw.split(',').map(str::to_string).collect(),
+    }
+}
+
+/// Applies Go `flag.Value.Set` of a list flag to the recorded value, returning the new value
+/// (`None` keeps the flag unset):
+/// - `tsdb.DurationList` (`-compactor.block-ranges`): comma-split, every item parsed by
+///   `time.ParseDuration`, replacing the previous value.
+/// - `flagext.StringSliceCSVMulti`: comma-split items appended; `""` is a no-op.
+/// - `flagext.StringSlice` (every other list flag): the raw value appended as one item to the
+///   current value, which starts from the registration-time default.
+fn set_string_list_flag(
+    flag: &str,
+    current: Option<&str>,
+    s: &str,
+) -> Result<Option<String>, ConfigError> {
+    if flag == "compactor.block-ranges" {
+        let mut items = Vec::new();
+        for v in s.split(',') {
+            let ns = crate::duration::parse_go_duration(v).map_err(|e| match e {
+                ConfigError::Duration { reason, .. } => ConfigError::Flag(reason),
+                other => other,
+            })?;
+            items.push(format_go_duration(ns));
+        }
+        return Ok(Some(join_string_list_flag(&items)));
+    }
+    if flag == "alertmanager.tenants-exempt-from-config-validation-for-existing-config" {
+        if s.is_empty() {
+            return Ok(None);
+        }
+        let mut items = current.map(split_string_list_flag).unwrap_or_default();
+        items.extend(s.split(',').map(str::to_string));
+        return Ok(Some(join_string_list_flag(&items)));
+    }
+    let mut items = match current {
+        Some(cur) => split_string_list_flag(cur),
+        None if flag.ends_with("instance-interface-names") => {
+            mimir_common::netutil::default_instance_interface_names()
+        }
+        None => Vec::new(),
+    };
+    items.push(s.to_string());
+    Ok(Some(join_string_list_flag(&items)))
+}
+
 pub fn register_extra_flags<T: 'static>(
     f: &mut FlagSet<T>,
     get: impl Fn(&T) -> &crate::MimirConfig + Copy + 'static,
@@ -2560,11 +2623,25 @@ pub fn register_extra_flags<T: 'static>(
                                 crate::types::SASLMechanism::parse(s)?;
                             } else if name_for_set.ends_with(".sasl-oauthbearer-extensions") {
                                 serde_json::from_str::<Option<BTreeMap<String, Option<String>>>>(s)
-                                    .map_err(|e| ConfigError::Flag(e.to_string()))?;
+                                    .map_err(|e| {
+                                        ConfigError::Flag(crate::flagext::go_json_error(s, &e))
+                                    })?;
                             } else if name_for_set.ends_with(".s3.bucket-lookup-type") {
                                 crate::types::S3BucketLookupType::parse(s)?;
                             }
                         }
+                    }
+                    if kind == FieldKind::StringList {
+                        let values = &mut get_mut(t).extra_cli_flag_values;
+                        let next = set_string_list_flag(
+                            &name_for_set,
+                            values.get(&name_for_set).map(String::as_str),
+                            s,
+                        )?;
+                        if let Some(next) = next {
+                            values.insert(name_for_set.clone(), next);
+                        }
+                        return Ok(());
                     }
                     get_mut(t).extra_cli_flag_values.insert(name_for_set.clone(), s.to_string());
                     Ok(())

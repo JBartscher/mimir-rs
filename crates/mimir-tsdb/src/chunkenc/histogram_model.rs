@@ -801,9 +801,9 @@ impl<BC> Bucket<BC> {
         if linear {
             return (v - self.lower) / (self.upper - self.lower);
         }
-        let log_lower = self.lower.abs().log2();
-        let log_upper = self.upper.abs().log2();
-        let log_v = v.abs().log2();
+        let log_lower = mimir_common::math_util::log2(self.lower.abs());
+        let log_upper = mimir_common::math_util::log2(self.upper.abs());
+        let log_v = mimir_common::math_util::log2(v.abs());
         if v > 0.0 {
             (log_v - log_lower) / (log_upper - log_lower)
         } else {
@@ -2549,14 +2549,17 @@ impl FloatHistogram {
         check_histogram_spans(&to_reduce.negative_spans, to_reduce.negative_buckets.len())
     }
 
+    /// Go `FloatHistogram.adjustCounterReset`, used by Add, KahanAdd and Sub: the branches are
+    /// evaluated in Go's order, so a gauge on either side wins over an unknown receiver.
     fn adjust_counter_reset(&mut self, other: &Self) -> bool {
         if other.counter_reset_hint == self.counter_reset_hint
             || self.counter_reset_hint == CounterResetHint::GaugeType
-            || self.counter_reset_hint == CounterResetHint::UnknownCounterReset
         {
             false
         } else if other.counter_reset_hint == CounterResetHint::GaugeType {
             self.counter_reset_hint = CounterResetHint::GaugeType;
+            false
+        } else if self.counter_reset_hint == CounterResetHint::UnknownCounterReset {
             false
         } else if other.counter_reset_hint == CounterResetHint::UnknownCounterReset {
             self.counter_reset_hint = CounterResetHint::UnknownCounterReset;
@@ -4205,5 +4208,41 @@ mod tests {
         assert_eq!(err2.kind, HistogramErrorKind::CustomBucketsInvalid);
         let msg2 = err2.to_string();
         assert!(msg2.contains("previous bound is -Inf and current is -Inf"), "got: {msg2}");
+    }
+}
+
+#[cfg(test)]
+mod w5_adjust_counter_reset_tests {
+    use super::*;
+
+    fn with_hint(hint: CounterResetHint) -> FloatHistogram {
+        FloatHistogram {
+            counter_reset_hint: hint,
+            schema: 0,
+            count: 1.0,
+            sum: 1.0,
+            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_buckets: vec![1.0],
+            ..Default::default()
+        }
+    }
+
+    fn added(a: CounterResetHint, b: CounterResetHint) -> (CounterResetHint, bool) {
+        let mut h = with_hint(a);
+        let (collision, _) = h.add(&with_hint(b)).unwrap();
+        (h.counter_reset_hint, collision)
+    }
+
+    #[test]
+    fn matches_go_adjust_counter_reset_precedence() {
+        use CounterResetHint::*;
+        // Go checks "other is gauge" before "receiver is unknown".
+        assert_eq!(added(UnknownCounterReset, GaugeType), (GaugeType, false));
+        assert_eq!(added(CounterReset, GaugeType), (GaugeType, false));
+        assert_eq!(added(GaugeType, CounterReset), (GaugeType, false));
+        assert_eq!(added(UnknownCounterReset, CounterReset), (UnknownCounterReset, false));
+        assert_eq!(added(CounterReset, UnknownCounterReset), (UnknownCounterReset, false));
+        assert_eq!(added(CounterReset, NotCounterReset), (UnknownCounterReset, true));
+        assert_eq!(added(NotCounterReset, NotCounterReset), (NotCounterReset, false));
     }
 }

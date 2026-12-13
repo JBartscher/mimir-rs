@@ -537,7 +537,7 @@ fn parse_duration(ds: &str) -> Result<i64, String> {
     Ok((dur as i64) * 1_000_000)
 }
 
-fn unquote_string(s: &str) -> Result<String, String> {
+fn unquote_string_bytes(s: &str) -> Result<Vec<u8>, String> {
     if s.len() < 2 {
         return Err("invalid syntax".to_string());
     }
@@ -548,7 +548,7 @@ fn unquote_string(s: &str) -> Result<String, String> {
     }
     let inner = &s[1..s.len() - 1];
     if quote == b'\x60' {
-        return Ok(inner.to_string());
+        return Ok(inner.as_bytes().to_vec());
     }
     let mut out: Vec<u8> = Vec::with_capacity(inner.len());
     let mut chars = inner.chars().peekable();
@@ -570,8 +570,8 @@ fn unquote_string(s: &str) -> Result<String, String> {
             't' => out.push(b'\t'),
             'v' => out.push(0x0b),
             '\\' => out.push(b'\\'),
-            '\'' => out.push(b'\''),
-            '"' => out.push(b'"'),
+            '\'' if quote == b'\'' => out.push(b'\''),
+            '"' if quote == b'"' => out.push(b'"'),
             '0'..='7' => {
                 let mut value = esc as u32 - '0' as u32;
                 for _ in 0..2 {
@@ -616,7 +616,7 @@ fn unquote_string(s: &str) -> Result<String, String> {
             _ => return Err("invalid syntax".to_string()),
         }
     }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    Ok(out)
 }
 
 fn hex_digit(c: char) -> Option<u32> {
@@ -683,6 +683,7 @@ fn build_tokens(lex: &mut Lexer) -> (Vec<Token>, Vec<ParseErr>, String) {
 
 struct ParserState {
     lex: Lexer,
+    input: String,
     tokens: Vec<Token>,
     pos: usize,
     last_closing: Pos,
@@ -724,6 +725,7 @@ impl ParserState {
         });
         Self {
             lex,
+            input,
             tokens,
             pos: 0,
             last_closing: 0,
@@ -742,7 +744,7 @@ impl ParserState {
     }
 
     fn retokenize(&mut self) {
-        let mut lex = Lexer::new(&self.lex.input_string());
+        let mut lex = Lexer::new(&self.input);
         lex.set_unquoted_utf8_names(self.options.enable_unquoted_utf8_names);
         lex.set_series_desc(true);
         let (tokens, errors, _) = build_tokens(&mut lex);
@@ -792,7 +794,7 @@ impl ParserState {
     }
 
     fn input(&self) -> String {
-        self.lex.input_string()
+        self.input.clone()
     }
 
     fn add_parse_err(&mut self, range: PositionRange, err: impl Into<String>) {
@@ -1907,9 +1909,10 @@ impl ParserState {
         }
         if t.item.typ == ItemType::String {
             self.bump();
-            let val = self.unquote_string(&t.item.val, t.range());
+            let (val, raw) = self.unquote_string_literal(&t.item.val, t.range());
             return Some(Expr::StringLiteral(StringLiteral {
                 val,
+                raw,
                 pos_range: t.range(),
             }));
         }
@@ -3326,11 +3329,21 @@ impl ParserState {
     }
 
     fn unquote_string(&mut self, s: &str, range: PositionRange) -> String {
-        match unquote_string(s) {
-            Ok(v) => v,
+        match unquote_string_bytes(s) {
+            Ok(raw) => String::from_utf8_lossy(&raw).into_owned(),
             Err(e) => {
                 self.add_parse_errf(range, format_args!("error unquoting string {:?}: {}", s, e));
                 String::new()
+            }
+        }
+    }
+
+    fn unquote_string_literal(&mut self, s: &str, range: PositionRange) -> (String, Vec<u8>) {
+        match unquote_string_bytes(s) {
+            Ok(raw) => (String::from_utf8_lossy(&raw).into_owned(), raw),
+            Err(e) => {
+                self.add_parse_errf(range, format_args!("error unquoting string {:?}: {}", s, e));
+                (String::new(), Vec::new())
             }
         }
     }
@@ -3418,7 +3431,7 @@ impl ParserState {
             Expr::Binary(n) => {
                 let lt = self.check_ast(&mut n.lhs);
                 let rt = self.check_ast(&mut n.rhs);
-                let op_range = binary_op_range(&self.lex.input_string(), &n.lhs, &n.rhs);
+                let op_range = binary_op_range(&self.input, &n.lhs, &n.rhs);
                 if n.return_bool && !n.op.is_comparison_operator() {
                     self.add_parse_err(
                         op_range,
@@ -3901,7 +3914,7 @@ fn infix_binding_power(typ: ItemType) -> Option<(u8, u8)> {
         | ItemType::BitAnd
         | ItemType::BitOr
         | ItemType::BitXor => (9, 10),
-        ItemType::Pow => (11, 12),
+        ItemType::Pow => (12, 11),
         _ => return None,
     };
     Some(bp)
@@ -3911,7 +3924,7 @@ fn duration_infix_bp(typ: ItemType) -> Option<(u8, u8)> {
     match typ {
         ItemType::Add | ItemType::Sub => Some((7, 8)),
         ItemType::Mul | ItemType::Div | ItemType::Mod => Some((9, 10)),
-        ItemType::Pow => Some((11, 12)),
+        ItemType::Pow => Some((12, 11)),
         _ => None,
     }
 }

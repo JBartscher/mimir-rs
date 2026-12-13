@@ -102,6 +102,12 @@ pub trait ConfigLimits: Send + Sync {
     fn alertmanager_receivers_block_private_addresses(&self, _user: &str) -> bool {
         false
     }
+    fn alertmanager_max_alerts_count(&self, _user: &str) -> i32 {
+        0
+    }
+    fn alertmanager_max_alerts_size_bytes(&self, _user: &str) -> i64 {
+        0
+    }
 }
 
 impl ConfigLimits for () {
@@ -136,6 +142,14 @@ impl ConfigLimits for mimir_config::LimitsConfig {
     fn alertmanager_receivers_block_private_addresses(&self, _user: &str) -> bool {
         self.alertmanager_receivers_firewall_block_private_addresses
     }
+
+    fn alertmanager_max_alerts_count(&self, _user: &str) -> i32 {
+        self.alertmanager_max_alerts_count as i32
+    }
+
+    fn alertmanager_max_alerts_size_bytes(&self, _user: &str) -> i64 {
+        self.alertmanager_max_alerts_size_bytes
+    }
 }
 
 impl ConfigLimits for mimir_config::Overrides {
@@ -164,6 +178,14 @@ impl ConfigLimits for mimir_config::Overrides {
         self.for_tenant(user)
             .alertmanager_receivers_firewall_block_private_addresses
     }
+
+    fn alertmanager_max_alerts_count(&self, user: &str) -> i32 {
+        self.for_tenant(user).alertmanager_max_alerts_count as i32
+    }
+
+    fn alertmanager_max_alerts_size_bytes(&self, user: &str) -> i64 {
+        self.for_tenant(user).alertmanager_max_alerts_size_bytes
+    }
 }
 
 pub trait AlertmanagerApiConfig {
@@ -180,12 +202,36 @@ impl AlertmanagerApiConfig for () {
     }
 }
 
+fn marshal_user_config(user: Option<&str>, cfg: &UserConfig) -> Result<String, String> {
+    use serde_yaml::{Mapping, Value};
+    let mut files = Mapping::new();
+    for (name, body) in &cfg.template_files {
+        files.insert(Value::String(name.clone()), Value::String(body.clone()));
+    }
+    mimir_config::yaml_v3_emit::sort_mapping_like_go(&mut files)?;
+    let mut fields = Mapping::new();
+    fields.insert(Value::String("template_files".into()), Value::Mapping(files));
+    fields.insert(
+        Value::String("alertmanager_config".into()),
+        Value::String(cfg.alertmanager_config.clone()),
+    );
+    let value = match user {
+        Some(user) => {
+            let mut outer = Mapping::new();
+            outer.insert(Value::String(user.to_string()), Value::Mapping(fields));
+            Value::Mapping(outer)
+        }
+        None => Value::Mapping(fields),
+    };
+    mimir_config::yaml_v3_emit::marshal_struct(&value)
+}
+
 pub async fn get_user_config(store: &dyn AlertStore, user: Option<&str>) -> ApiResponse {
     let Some(user) = user else {
         return ApiResponse::text(401, format!("{ERR_NO_ORG_ID}: no org id"));
     };
     match store.get_alert_config(user).await {
-        Ok(cfg) => match serde_yaml::to_string(&UserConfig::from_desc(&cfg)) {
+        Ok(cfg) => match marshal_user_config(None, &UserConfig::from_desc(&cfg)) {
             Ok(body) => ApiResponse::yaml(200, body.into_bytes()),
             Err(e) => ApiResponse::text(500, format!("{ERR_MARSHALLING_YAML}: {e}")),
         },
@@ -249,8 +295,7 @@ pub async fn list_all_configs(store: &dyn AlertStore) -> ApiResponse {
     for user in users {
         match store.get_alert_config(&user).await {
             Ok(cfg) => {
-                let data = BTreeMap::from([(user, UserConfig::from_desc(&cfg))]);
-                match serde_yaml::to_string(&data) {
+                match marshal_user_config(Some(&user), &UserConfig::from_desc(&cfg)) {
                     Ok(yaml) => out.extend(yaml.as_bytes()),
                     Err(e) => {
                         return ApiResponse::text(500, format!("{ERR_MARSHALLING_YAML}: {e}"));

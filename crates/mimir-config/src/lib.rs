@@ -22,6 +22,7 @@ pub mod limits;
 pub mod mimir;
 pub mod runtime_config;
 pub mod schema;
+pub mod validate_sections;
 mod schema_hidden;
 pub mod secret;
 pub mod server;

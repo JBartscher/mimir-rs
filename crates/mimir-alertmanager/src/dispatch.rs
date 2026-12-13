@@ -185,6 +185,27 @@ struct GroupState {
     created: DateTime<Utc>,
 }
 
+/// Go `defer d.metrics.processingDuration.Observe(...)` in `processAlert`.
+struct ProcessingTimer<'a> {
+    summary: Option<&'a crate::tenant_metrics::Summary>,
+    started: std::time::Instant,
+}
+impl<'a> ProcessingTimer<'a> {
+    fn start(summary: Option<&'a crate::tenant_metrics::Summary>) -> Self {
+        Self {
+            summary,
+            started: std::time::Instant::now(),
+        }
+    }
+}
+impl Drop for ProcessingTimer<'_> {
+    fn drop(&mut self) {
+        if let Some(summary) = self.summary {
+            summary.observe(self.started.elapsed().as_secs_f64());
+        }
+    }
+}
+
 /// Dispatcher groups alerts by route and group labels and determines when a
 /// notification batch is due. Actual delivery is delegated to a callback.
 pub struct Dispatcher {
@@ -194,6 +215,7 @@ pub struct Dispatcher {
     pub intervener: crate::timeinterval::Intervener,
     pub marker: Arc<crate::inhibit::Marker>,
     pub group_limit_reached_total: prometheus::IntCounter,
+    processing_duration: Option<Arc<crate::tenant_metrics::Summary>>,
     pub insight_log: Arc<parking_lot::Mutex<Vec<String>>>,
     stopped: Arc<AtomicBool>,
     notify: Arc<tokio::sync::Notify>,
@@ -219,6 +241,7 @@ impl Dispatcher {
             intervener,
             marker: Arc::new(crate::inhibit::Marker::new()),
             group_limit_reached_total,
+            processing_duration: None,
             insight_log: Arc::new(parking_lot::Mutex::new(Vec::new())),
             stopped: Arc::new(AtomicBool::new(false)),
             notify: Arc::new(tokio::sync::Notify::new()),
@@ -254,6 +277,52 @@ impl Dispatcher {
         self.limits = Some(limits);
         self
     }
+    /// Go `NewDispatcher(..., am.dispatcherMetrics)`: every dispatcher of a
+    /// tenant reports into the tenant's dispatcher metrics.
+    pub fn with_metrics(mut self, metrics: &crate::tenant_metrics::DispatcherMetrics) -> Self {
+        self.group_limit_reached_total = metrics.aggr_group_limit_reached.clone();
+        self.processing_duration = Some(Arc::clone(&metrics.processing_duration));
+        self
+    }
+    /// Go `aggrGroupsNum`.
+    pub fn aggr_groups_count(&self) -> usize {
+        self.groups.read().len()
+    }
+    /// Go `alertStateCollector.Collect`: unresolved alerts deduplicated by
+    /// fingerprint across groups, highest state wins
+    /// (suppressed > active > unprocessed). Returns (active, suppressed,
+    /// unprocessed).
+    pub fn alert_states(&self, marker: &crate::inhibit::Marker) -> (usize, usize, usize) {
+        use crate::provider::AlertState;
+        let rank = |s: AlertState| match s {
+            AlertState::Unprocessed => 0,
+            AlertState::Active => 1,
+            AlertState::Suppressed => 2,
+        };
+        let now = Utc::now();
+        let mut seen: BTreeMap<crate::provider::Fingerprint, AlertState> = BTreeMap::new();
+        for g in self.groups.read().values() {
+            for (fp, alert) in &g.alerts {
+                if alert.resolved_at(now) {
+                    continue;
+                }
+                let state = marker.state(*fp);
+                let entry = seen.entry(*fp).or_insert(state);
+                if rank(state) > rank(*entry) {
+                    *entry = state;
+                }
+            }
+        }
+        let mut counts = (0, 0, 0);
+        for state in seen.values() {
+            match state {
+                AlertState::Active => counts.0 += 1,
+                AlertState::Suppressed => counts.1 += 1,
+                AlertState::Unprocessed => counts.2 += 1,
+            }
+        }
+        counts
+    }
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         self.notify.notify_waiters();
@@ -265,11 +334,25 @@ impl Dispatcher {
         self.insight_log.lock().clone()
     }
     pub fn process(&self, alerts: impl IntoIterator<Item = Alert>) -> usize {
+        self.process_alerts(alerts, None)
+    }
+    /// Go `routeAlert` for alerts delivered by the store subscription: each
+    /// (alert, route) pass is timed into the processing duration summary.
+    /// The worker's periodic re-scan of the store goes through `process`.
+    pub fn process_received(&self, alerts: impl IntoIterator<Item = Alert>) -> usize {
+        self.process_alerts(alerts, self.processing_duration.as_deref())
+    }
+    fn process_alerts(
+        &self,
+        alerts: impl IntoIterator<Item = Alert>,
+        processing_duration: Option<&crate::tenant_metrics::Summary>,
+    ) -> usize {
         let mut count = 0;
         let now = Utc::now();
         let mut groups = self.groups.write();
         for alert in alerts {
             for route in self.route.matches(&alert.labels) {
+                let _observe = ProcessingTimer::start(processing_duration);
                 let labels = route.group_labels(&alert);
                 let key = format!("{}:{}:{}", route.idx, route.key, label_set_string(&labels));
                 if !groups.contains_key(&key) {
@@ -722,6 +805,7 @@ pub struct DispatchWorker {
     done_cv: parking_lot::Condvar,
     started_at: parking_lot::Mutex<Option<std::time::Instant>>,
     finished_at: parking_lot::Mutex<Option<std::time::Instant>>,
+    metrics: Option<Arc<crate::tenant_metrics::TenantMetrics>>,
 }
 impl DispatchWorker {
     #[allow(clippy::too_many_arguments)]
@@ -758,7 +842,17 @@ impl DispatchWorker {
             done_cv: parking_lot::Condvar::new(),
             started_at: parking_lot::Mutex::new(None),
             finished_at: parking_lot::Mutex::new(None),
+            metrics: None,
         }
+    }
+
+    pub fn with_metrics(mut self, metrics: Arc<crate::tenant_metrics::TenantMetrics>) -> Self {
+        self.metrics = Some(metrics);
+        self
+    }
+
+    fn notify_metrics(&self) -> Option<&crate::tenant_metrics::NotifyMetrics> {
+        self.metrics.as_deref().map(|m| &m.notify)
     }
 
     pub fn with_peer(mut self, peer: Arc<dyn ClusterPeer>, peer_timeout: Duration) -> Self {
@@ -967,36 +1061,85 @@ impl DispatchWorker {
         alerts: &[Alert],
         deadline: tokio::time::Instant,
     ) -> std::result::Result<(), String> {
+        let metrics = self.notify_metrics();
+        if let Some(m) = metrics {
+            m.notifications_total
+                .with_label_values(&[&integration.name])
+                .inc();
+        }
+        let result = self
+            .notify_attempts(integration, ctx, alerts, deadline, metrics)
+            .await;
+        if let (Err((_, reason)), Some(m)) = (&result, metrics) {
+            m.notifications_failed_total
+                .with_label_values(&[&integration.name, reason])
+                .inc();
+        }
+        result.map_err(|(err, _)| err)
+    }
+
+    /// Go `RetryStage.exec`. The error carries Go's failure reason.
+    async fn notify_attempts(
+        &self,
+        integration: &crate::notify::Integration,
+        ctx: &crate::notify::NotifyContext,
+        alerts: &[Alert],
+        deadline: tokio::time::Instant,
+        metrics: Option<&crate::tenant_metrics::NotifyMetrics>,
+    ) -> std::result::Result<(), (String, &'static str)> {
+        const DEADLINE_EXCEEDED: &str = "contextDeadlineExceeded";
         let mut backoff = ExponentialBackoff::new();
         let mut attempts = 0usize;
-        let mut last_err: Option<String> = None;
+        let mut last_err: Option<(String, &'static str)> = None;
+        let canceled = |attempts: usize, last_err: Option<(String, &'static str)>| {
+            let (err, reason) =
+                last_err.unwrap_or_else(|| ("context deadline exceeded".into(), DEADLINE_EXCEEDED));
+            (
+                format!(
+                    "{}/{integration:?}: notify retry canceled after {attempts} attempts: {err}",
+                    integration.receiver
+                ),
+                reason,
+            )
+        };
         loop {
             if tokio::time::Instant::now() >= deadline {
-                return Err(format!(
-                    "{}/{integration:?}: notify retry canceled after {attempts} attempts: {}",
-                    integration.receiver,
-                    last_err.unwrap_or_else(|| "context deadline exceeded".into())
-                ));
+                return Err(canceled(attempts, last_err));
             }
+            let started = std::time::Instant::now();
             let attempt =
                 tokio::time::timeout_at(deadline, integration.notify(ctx, alerts)).await;
             attempts += 1;
+            if let Some(m) = metrics {
+                m.notification_latency_seconds
+                    .with_label_values(&[&integration.name])
+                    .observe(started.elapsed().as_secs_f64());
+                m.notification_requests_total
+                    .with_label_values(&[&integration.name])
+                    .inc();
+                if !matches!(attempt, Ok(Ok(_))) {
+                    m.notification_requests_failed_total
+                        .with_label_values(&[&integration.name])
+                        .inc();
+                }
+            }
             match attempt {
                 Ok(Ok(_)) => return Ok(()),
                 Ok(Err(err)) if !err.recoverable() => {
-                    return Err(format!(
-                        "{}/{integration:?}: notify retry canceled due to unrecoverable error after {attempts} attempts: {err}",
-                        integration.receiver
+                    return Err((
+                        format!(
+                            "{}/{integration:?}: notify retry canceled due to unrecoverable error after {attempts} attempts: {err}",
+                            integration.receiver
+                        ),
+                        failure_reason(&err.to_string()),
                     ));
                 }
-                Ok(Err(err)) => last_err = Some(err.to_string()),
-                Err(_) => {
-                    return Err(format!(
-                        "{}/{integration:?}: notify retry canceled after {attempts} attempts: {}",
-                        integration.receiver,
-                        last_err.unwrap_or_else(|| "context deadline exceeded".into())
-                    ));
+                Ok(Err(err)) => {
+                    let err = err.to_string();
+                    let reason = failure_reason(&err);
+                    last_err = Some((err, reason));
                 }
+                Err(_) => return Err(canceled(attempts, last_err)),
             }
             let wake = tokio::time::Instant::now() + backoff.next_backoff();
             tokio::time::sleep_until(wake.min(deadline)).await;
@@ -1051,20 +1194,39 @@ impl DispatchWorker {
         if !self.wait_settled(deadline).await {
             return false;
         }
+        use crate::tenant_metrics::{
+            SUPPRESSED_REASON_ACTIVE_TIME_INTERVAL, SUPPRESSED_REASON_INHIBITION,
+            SUPPRESSED_REASON_MUTE_TIME_INTERVAL, SUPPRESSED_REASON_SILENCE,
+        };
         let mut notifications = Vec::new();
+        let (mut inhibited, mut silenced) = (0usize, 0usize);
         for alert in &group.alerts {
             let sil = self.silencer.mutes_at(&alert.labels, now);
             let inh = self.inhibitor.inhibited_by(&alert.labels, now);
-            if !sil.is_empty() || !inh.is_empty() {
-                self.marker.set_silenced(alert.fingerprint(), sil);
-                self.marker.set_inhibited(alert.fingerprint(), inh);
+            let (is_silenced, is_inhibited) = (!sil.is_empty(), !inh.is_empty());
+            self.marker.set_silenced(alert.fingerprint(), sil);
+            self.marker.set_inhibited(alert.fingerprint(), inh);
+            if is_inhibited {
+                inhibited += 1;
+                continue;
+            }
+            if is_silenced {
+                silenced += 1;
                 continue;
             }
             notifications.push(alert.clone());
         }
+        let notify_metrics = self.notify_metrics();
+        if let Some(m) = notify_metrics {
+            m.suppressed(SUPPRESSED_REASON_INHIBITION, inhibited);
+        }
         if notifications.is_empty() {
+            if let Some(m) = notify_metrics {
+                m.suppressed(SUPPRESSED_REASON_SILENCE, silenced);
+            }
             return true;
         }
+        let unmuted = silenced + notifications.len();
         let mut ctx =
             crate::notify::NotifyContext::new(group.group_key.clone(), route_receiver.clone());
         ctx.group_labels = group.labels.clone();
@@ -1086,6 +1248,9 @@ impl DispatchWorker {
                 &group.storage_key,
                 route_intervals.active_time_intervals.clone(),
             );
+            if let Some(m) = notify_metrics {
+                m.suppressed(SUPPRESSED_REASON_ACTIVE_TIME_INTERVAL, unmuted);
+            }
             return true;
         }
         let muted_by = self
@@ -1096,7 +1261,13 @@ impl DispatchWorker {
         let muted = !muted_by.is_empty();
         self.dispatcher.set_group_muted(&group.storage_key, muted_by);
         if muted {
+            if let Some(m) = notify_metrics {
+                m.suppressed(SUPPRESSED_REASON_MUTE_TIME_INTERVAL, unmuted);
+            }
             return true;
+        }
+        if let Some(m) = notify_metrics {
+            m.suppressed(SUPPRESSED_REASON_SILENCE, silenced);
         }
         let Some(integrations) = self.integrations.get(&route_receiver) else {
             return false;
@@ -1134,6 +1305,11 @@ impl DispatchWorker {
                 continue;
             };
             if !integration.send_resolved && firing.is_empty() {
+                if let Some(m) = notify_metrics {
+                    m.notifications_total
+                        .with_label_values(&[&integration.name])
+                        .inc();
+                }
                 let _ = self.notification_log.read().log_at(
                     receiver,
                     group.group_key.clone(),
@@ -1189,6 +1365,23 @@ impl DispatchWorker {
         ))
         .await;
         results.iter().all(|r| r.is_ok())
+    }
+}
+
+/// Go `GetFailureReasonFromStatusCode` applied to the HTTP status a
+/// notifier reported (`status <code> ...`); anything else is "other".
+fn failure_reason(err: &str) -> &'static str {
+    let code = err
+        .split("status ")
+        .nth(1)
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|digits| digits.parse::<u16>().ok());
+    match code {
+        Some(401 | 403) => "authError",
+        Some(429) => "rateLimited",
+        Some(c) if c / 100 == 4 => "clientError",
+        Some(c) if c / 100 == 5 => "serverError",
+        _ => "other",
     }
 }
 

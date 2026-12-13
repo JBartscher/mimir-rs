@@ -229,6 +229,17 @@ pub fn format_time_millis(t: &DateTime<FixedOffset>) -> String {
     )
 }
 
+/// Go `t.Format("15:04:05.999")`: the fraction drops trailing zeros, and the dot with it.
+pub fn format_time_millis_trimmed(t: &DateTime<FixedOffset>) -> String {
+    let mut out = format!("{:02}:{:02}:{:02}", t.hour(), t.minute(), t.second());
+    let millis = t.nanosecond() / 1_000_000;
+    if millis != 0 {
+        let frac = format!(".{millis:03}");
+        out.push_str(frac.trim_end_matches('0'));
+    }
+    out
+}
+
 /// Go `time.Time.String()` without a monotonic clock reading:
 /// `"2006-01-02 15:04:05.999999999 -0700 MST"`. Go prints the zone abbreviation; Rust has no
 /// tz database abbreviations, so a zero offset prints `UTC` and other offsets print the numeric

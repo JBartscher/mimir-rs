@@ -68,6 +68,17 @@ impl<T> FlagSet<T> {
         G: Fn(&T) -> String + 'static,
     {
         let name = name.into();
+        // Go registers these through `flag.UintVar`/`Uint64Var`: negative values fail parsing.
+        let setter: FlagSetter<T> =
+            if type_name == "int" && crate::help::documented_flag_type(&name) == Some("uint") {
+                let mut inner = setter;
+                Box::new(move |t: &mut T, s: &str| {
+                    go_parse_uint(s)?;
+                    inner(t, s)
+                })
+            } else {
+                Box::new(setter)
+            };
         self.flags.insert(
             name.clone(),
             FlagEntry {
@@ -78,7 +89,7 @@ impl<T> FlagSet<T> {
                 usage: usage.into(),
                 usage_default_unquoted: false,
                 was_set: false,
-                setter: Box::new(setter),
+                setter,
                 getter: Box::new(getter),
             },
         );
@@ -239,7 +250,7 @@ impl<T> FlagSet<T> {
             name,
             false,
             "float",
-            default_val.to_string(),
+            mimir_common::logging::go_format_float_v(default_val),
             usage,
             move |t, s| {
                 *get_mut(t) = go_parse_float(s)?;
@@ -554,7 +565,7 @@ impl<T> FlagSet<T> {
             usage,
             move |t, s| {
                 let raw: Option<LimitsMap<Option<V>>> =
-                    serde_json::from_str(s).map_err(|e| ConfigError::Flag(e.to_string()))?;
+                    serde_json::from_str(s).map_err(|e| ConfigError::Flag(crate::flagext::go_json_error(s, &e)))?;
                 let m: LimitsMap<V> = raw
                     .unwrap_or_default()
                     .into_iter()
@@ -589,7 +600,7 @@ impl<T> FlagSet<T> {
             usage,
             move |t, s| {
                 let raw: Option<LimitsMap<Option<V>>> =
-                    serde_json::from_str(s).map_err(|e| ConfigError::Flag(e.to_string()))?;
+                    serde_json::from_str(s).map_err(|e| ConfigError::Flag(crate::flagext::go_json_error(s, &e)))?;
                 let m: LimitsMap<V> = raw
                     .unwrap_or_default()
                     .into_iter()
@@ -610,7 +621,13 @@ impl<T> FlagSet<T> {
             if is_bool { "" } else { "string" },
             if is_bool { "false" } else { "" },
             usage,
-            |_, _| Ok(()),
+            move |_, s| {
+                // Still a `flag.BoolVar` in Go's main flag set, so invalid values fail parsing.
+                if is_bool {
+                    crate::types::parse_go_bool(s)?;
+                }
+                Ok(())
+            },
             |_| String::new(),
         );
     }
@@ -673,6 +690,10 @@ impl<T> FlagSet<T> {
                 has_value = true;
             }
 
+            if (name == "h" || name == "help") && !self.flags.contains_key(name) {
+                // Go `flag.ErrHelp`: an unregistered -h/-help prints usage and exits 0.
+                return Err(ConfigError::Flag("flag: help requested".to_string()));
+            }
             let entry = self.flags.get_mut(name).ok_or_else(|| {
                 ConfigError::Flag(format!("flag provided but not defined: -{name}"))
             })?;
@@ -722,6 +743,60 @@ impl<T> FlagSet<T> {
     /// (see [`crate::help`]), restricted to the flags registered in this set.
     pub fn format_usage(&self, prog_name: &str, all: bool) -> String {
         crate::help::format_usage(prog_name, all, |name| self.flags.contains_key(name))
+    }
+
+    /// Go `flag.FlagSet.PrintDefaults`: flags sorted by name, `flag.UnquoteUsage` type names
+    /// (a back-quoted word in the usage overrides the type), and a `(default ...)` suffix unless
+    /// the default is the type's zero value. String defaults are `%q`-quoted.
+    pub fn format_go_defaults(&self) -> String {
+        let mut out = String::new();
+        for entry in self.flags.values() {
+            let (mut type_name, mut usage) = (entry.type_name.to_string(), entry.usage.clone());
+            if let Some(start) = usage.find('`') {
+                if let Some(len) = usage[start + 1..].find('`') {
+                    let name = usage[start + 1..start + 1 + len].to_string();
+                    usage = format!(
+                        "{}{}{}",
+                        &usage[..start],
+                        name,
+                        &usage[start + 2 + len..]
+                    );
+                    type_name = name;
+                }
+            }
+            if entry.is_bool && type_name == "bool" {
+                type_name.clear();
+            }
+            let mut line = format!("  -{}", entry.name);
+            if !type_name.is_empty() {
+                line.push(' ');
+                line.push_str(&type_name);
+            }
+            if line.len() <= 4 {
+                line.push('\t');
+            } else {
+                line.push_str("\n    \t");
+            }
+            line.push_str(&usage.replace('\n', "\n    \t"));
+            let def = &entry.default_str;
+            let is_zero = match entry.type_name {
+                _ if entry.is_bool => def == "false",
+                "int" | "uint" | "float" => def == "0",
+                "duration" => def == "0s",
+                "string" => def.is_empty(),
+                _ => def.is_empty() || def == "0",
+            };
+            if !is_zero {
+                if entry.type_name == "string" {
+                    line.push_str(&format!(" (default {def:?})"));
+                } else {
+                    line.push_str(&format!(" (default {def})"));
+                }
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+        out
     }
 
     /// Names of all registered flags.

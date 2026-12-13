@@ -706,7 +706,12 @@ impl Notifier for PagerDuty {
         let r = |s: &str| render(ctx, &data, s);
         let resolved = data.status == "resolved";
         let action = if resolved { "resolve" } else { "trigger" };
-        let details = self.config.details.clone();
+        let details: BTreeMap<String, serde_json::Value> = self
+            .config
+            .details
+            .iter()
+            .map(|(k, v)| (r(k), deep_copy_with_template(v, &r)))
+            .collect();
         let msg = PagerDutyMessage {
             routing_key: r(self.config.routing_key.expose()),
             service_key: r(self.config.service_key.expose()),
@@ -2714,18 +2719,29 @@ impl Notifier for Email {
         let r = |s: &str| render(ctx, &data, s);
         let to = r(&self.config.to);
         let from = r(&self.config.from);
-        let subject = r("{{ template \"email.default.subject\" . }}");
         let body = r(&self.config.text);
         smtp_validate_line(&from)?;
         smtp_validate_line(&to)?;
-        smtp_validate_line(&subject)?;
-        let mut message = format!("From: {from}\r\nTo: {to}\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}");
-        for (k, v) in &self.config.headers {
+        let mut headers = self.config.headers.clone();
+        headers
+            .entry("Subject".into())
+            .or_insert_with(|| crate::config::DEFAULT_EMAIL_SUBJECT.into());
+        headers
+            .entry("To".into())
+            .or_insert_with(|| self.config.to.clone());
+        headers
+            .entry("From".into())
+            .or_insert_with(|| self.config.from.clone());
+        let mut message = String::new();
+        for (k, v) in &headers {
             let value = r(v);
             smtp_validate_line(k)?;
             smtp_validate_line(&value)?;
-            message = format!("{k}: {value}\r\n{message}");
+            message.push_str(&format!("{k}: {value}\r\n"));
         }
+        message.push_str(&format!(
+            "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}"
+        ));
         let host = self.config.smarthost.as_string();
         let mut stream = TcpStream::connect(&host)
             .await
@@ -2792,6 +2808,29 @@ impl Notifier for Email {
         .await
     }
 }
+/// Go `template.DeepCopyWithTemplate`: strings are rendered and, when the
+/// result parses as structured YAML, replaced by that data; maps (keys too)
+/// and lists are rendered recursively.
+fn deep_copy_with_template(v: &serde_json::Value, r: &impl Fn(&str) -> String) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => {
+            let rendered = r(s);
+            match serde_yaml::from_str::<serde_yaml::Value>(&rendered) {
+                Ok(serde_yaml::Value::String(_)) | Err(_) => Value::String(rendered),
+                Ok(parsed) => serde_json::to_value(parsed).unwrap_or(Value::String(rendered)),
+            }
+        }
+        Value::Array(items) => Value::Array(items.iter().map(|i| deep_copy_with_template(i, r)).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (r(k), deep_copy_with_template(v, r)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 fn base64_encode(data: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(data)

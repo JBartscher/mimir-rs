@@ -1006,7 +1006,10 @@ impl LimitsConfig {
                 }
                 let mut parsed: CostAttributionTrackerConfigs =
                     serde_json::from_str(trimmed).map_err(|e| {
-                        ConfigError::Flag(format!("failed to parse cost attribution trackers: {e}"))
+                        ConfigError::Flag(format!(
+                            "failed to parse cost attribution trackers: {}",
+                            crate::flagext::go_json_error(trimmed, &e)
+                        ))
                     })?;
                 validate_cost_attribution_trackers(&parsed).map_err(|e| match e {
                     ConfigError::Validation(msg) | ConfigError::Flag(msg) => {
@@ -1241,7 +1244,7 @@ impl LimitsConfig {
             "eventual" | "strong"
         ) {
             return Err(ConfigError::Validation(
-                "invalid ingest storage read consistency (supported values: eventual, strong)"
+                "invalid ingest storage read consistency (supported values: strong, eventual)"
                     .to_string(),
             ));
         }
@@ -1646,8 +1649,8 @@ impl NotificationRateLimitMap {
     }
 
     pub fn set(&mut self, s: &str) -> Result<(), ConfigError> {
-        let raw: Option<LimitsMap<Option<f64>>> =
-            serde_json::from_str(s).map_err(|e| ConfigError::Flag(e.to_string()))?;
+        let raw: Option<LimitsMap<Option<f64>>> = serde_json::from_str(s)
+            .map_err(|e| ConfigError::Flag(crate::flagext::go_json_error(s, &e)))?;
         let mut out = LimitsMap::new();
         for (k, v) in raw.unwrap_or_default() {
             let val = v.unwrap_or(0.0);

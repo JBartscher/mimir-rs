@@ -219,6 +219,7 @@ fn counter(
 pub struct CachingBucket {
     bucket: BucketClient,
     bucket_id: String,
+    key_prefix: String,
     cfg: CachingBucketConfig,
     metrics: CacheMetrics,
 }
@@ -301,6 +302,7 @@ impl CachingBucket {
         Ok(Self {
             bucket,
             bucket_id: bucket_id.to_string(),
+            key_prefix: String::new(),
             cfg,
             metrics,
         })
@@ -326,11 +328,34 @@ impl CachingBucket {
         self.bucket.clone()
     }
 
+    /// Go wraps the caching bucket in the per-tenant prefixed bucket client, so cache keys are
+    /// built from the tenant-prefixed object name (`withPrefix`: `prefix + "/" + name`).
     pub fn for_user(&self, user_id: &str) -> Self {
         Self {
             bucket: self.bucket.for_user(user_id),
+            key_prefix: self.key_name(user_id),
             ..self.clone()
         }
+    }
+
+    fn key_name(&self, name: &str) -> String {
+        if self.key_prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}/{name}", self.key_prefix)
+        }
+    }
+
+    /// Cached iter entries hold full object names like Go's (the prefixed bucket strips the
+    /// prefix after reading through the caching bucket).
+    fn strip_key_prefix(&self, list: Vec<String>) -> Vec<String> {
+        if self.key_prefix.is_empty() {
+            return list;
+        }
+        let prefix = format!("{}/", self.key_prefix);
+        list.into_iter()
+            .map(|entry| entry.strip_prefix(&prefix).map(str::to_string).unwrap_or(entry))
+            .collect()
     }
 
     pub fn with_expected_not_found(&self) -> Self {
@@ -341,7 +366,7 @@ impl CachingBucket {
     }
 
     pub async fn upload(&self, name: &str, data: impl Into<Bytes>) -> Result<(), BucketError> {
-        let key_gen = new_cache_key_builder(&self.bucket_id, name);
+        let key_gen = new_cache_key_builder(&self.bucket_id, &self.key_name(name));
         self.invalidation_start(name, &key_gen).await;
         let result = self.bucket.upload(name, data).await;
         if result.is_ok() {
@@ -356,7 +381,7 @@ impl CachingBucket {
         data: impl Into<Bytes>,
         opts: ObjectUploadOptions,
     ) -> Result<(), BucketError> {
-        let key_gen = new_cache_key_builder(&self.bucket_id, name);
+        let key_gen = new_cache_key_builder(&self.bucket_id, &self.key_name(name));
         self.invalidation_start(name, &key_gen).await;
         let result = self.bucket.upload_with_options(name, data, opts).await;
         if result.is_ok() {
@@ -366,7 +391,7 @@ impl CachingBucket {
     }
 
     pub async fn delete(&self, name: &str) -> Result<(), BucketError> {
-        let key_gen = new_cache_key_builder(&self.bucket_id, name);
+        let key_gen = new_cache_key_builder(&self.bucket_id, &self.key_name(name));
         self.invalidation_start(name, &key_gen).await;
         let result = self.bucket.delete(name).await;
         if result.is_ok() {
@@ -390,10 +415,10 @@ impl CachingBucket {
         options: IterOptions,
         cache_options: CacheOptions,
     ) -> Result<Vec<String>, BucketError> {
-        let Some((cfg_name, cfg)) = self.cfg.find_iter_config(dir) else {
+        let Some((cfg_name, cfg)) = self.cfg.find_iter_config(&self.key_name(dir)) else {
             return self.bucket_iter(dir, options).await;
         };
-        let key_gen = new_cache_key_builder(&self.bucket_id, dir);
+        let key_gen = new_cache_key_builder(&self.bucket_id, &self.key_name(dir));
         let key = key_gen.iter(options);
 
         if !cache_options.skip_cache_lookup {
@@ -408,7 +433,7 @@ impl CachingBucket {
                         .operation_hits
                         .with_label_values(&[OP_ITER, cfg_name])
                         .inc();
-                    return Ok(list);
+                    return Ok(self.strip_key_prefix(list));
                 }
             }
         }
@@ -417,7 +442,8 @@ impl CachingBucket {
         let list = self.bucket_iter(dir, options).await?;
         if let Some(remaining) = cfg.ttl.checked_sub(iter_time.elapsed()) {
             if !remaining.is_zero() && !cache_options.skip_cache_store {
-                if let Ok(data) = cfg.codec.encode(&list) {
+                let full: Vec<String> = list.iter().map(|entry| self.key_name(entry)).collect();
+                if let Ok(data) = cfg.codec.encode(&full) {
                     cfg.operation.cache.set_async(key, data, remaining);
                 }
             }
@@ -447,10 +473,10 @@ impl CachingBucket {
         name: &str,
         cache_options: CacheOptions,
     ) -> Result<bool, BucketError> {
-        let Some((cfg_name, cfg)) = self.cfg.find_exist_config(name) else {
+        let Some((cfg_name, cfg)) = self.cfg.find_exist_config(&self.key_name(name)) else {
             return self.bucket.exists(name).await;
         };
-        let key_gen = new_cache_key_builder(&self.bucket_id, name);
+        let key_gen = new_cache_key_builder(&self.bucket_id, &self.key_name(name));
         let key = key_gen.exists();
         let lock_key = key_gen.exists_lock();
 
@@ -503,10 +529,10 @@ impl CachingBucket {
         name: &str,
         cache_options: CacheOptions,
     ) -> Result<Bytes, BucketError> {
-        let Some((cfg_name, cfg)) = self.cfg.find_get_config(name) else {
+        let Some((cfg_name, cfg)) = self.cfg.find_get_config(&self.key_name(name)) else {
             return self.bucket.download(name).await;
         };
-        let key_gen = new_cache_key_builder(&self.bucket_id, name);
+        let key_gen = new_cache_key_builder(&self.bucket_id, &self.key_name(name));
         let content_lock_key = key_gen.content_lock();
         let content_key = key_gen.content();
         let exists_lock_key = key_gen.exists_lock();
@@ -628,13 +654,13 @@ impl CachingBucket {
                 .get_range(name, offset as u64, length as u64)
                 .await;
         }
-        let Some((cfg_name, cfg)) = self.cfg.find_get_range_config(name) else {
+        let Some((cfg_name, cfg)) = self.cfg.find_get_range_config(&self.key_name(name)) else {
             return self
                 .bucket
                 .get_range(name, offset as u64, length as u64)
                 .await;
         };
-        let key_gen = new_cache_key_builder(&self.bucket_id, name);
+        let key_gen = new_cache_key_builder(&self.bucket_id, &self.key_name(name));
         self.cached_get_range(name, &key_gen, offset, length, cfg_name, cfg, cache_options)
             .await
     }
@@ -649,10 +675,10 @@ impl CachingBucket {
         name: &str,
         cache_options: CacheOptions,
     ) -> Result<ObjectAttributes, BucketError> {
-        let Some((cfg_name, cfg)) = self.cfg.find_attributes_config(name) else {
+        let Some((cfg_name, cfg)) = self.cfg.find_attributes_config(&self.key_name(name)) else {
             return self.bucket.attributes(name).await;
         };
-        let key_gen = new_cache_key_builder(&self.bucket_id, name);
+        let key_gen = new_cache_key_builder(&self.bucket_id, &self.key_name(name));
         self.cached_attributes(name, &key_gen, cfg_name, cfg, cache_options)
             .await
     }
@@ -749,7 +775,7 @@ impl CachingBucket {
             if off >= object_size {
                 continue;
             }
-            let key = key_gen.object_subrange(off, off + cfg.subrange_size);
+            let key = key_gen.object_subrange(off, (off + cfg.subrange_size).min(object_size));
             keys.push(key.clone());
             offset_keys.insert(off, key);
         }
@@ -917,10 +943,10 @@ impl CachingBucket {
     async fn invalidation_start(&self, name: &str, key_gen: &CacheKeyBuilder) {
         let attr_cfg = self
             .cfg
-            .find_attributes_config(name)
+            .find_attributes_config(&self.key_name(name))
             .map(|(_, config)| config);
-        let mut exist_cfg = self.cfg.find_exist_config(name).map(|(_, config)| config);
-        let get_cfg = self.cfg.find_get_config(name).map(|(_, config)| config);
+        let mut exist_cfg = self.cfg.find_exist_config(&self.key_name(name)).map(|(_, config)| config);
+        let get_cfg = self.cfg.find_get_config(&self.key_name(name)).map(|(_, config)| config);
         if exist_cfg.is_none() {
             if let Some(config) = get_cfg {
                 exist_cfg = Some(&config.exists);
@@ -977,10 +1003,10 @@ impl CachingBucket {
     async fn invalidation_finish(&self, name: &str, key_gen: &CacheKeyBuilder) {
         let attr_cfg = self
             .cfg
-            .find_attributes_config(name)
+            .find_attributes_config(&self.key_name(name))
             .map(|(_, config)| config);
-        let mut exist_cfg = self.cfg.find_exist_config(name).map(|(_, config)| config);
-        let get_cfg = self.cfg.find_get_config(name).map(|(_, config)| config);
+        let mut exist_cfg = self.cfg.find_exist_config(&self.key_name(name)).map(|(_, config)| config);
+        let get_cfg = self.cfg.find_get_config(&self.key_name(name)).map(|(_, config)| config);
         if exist_cfg.is_none() {
             if let Some(config) = get_cfg {
                 exist_cfg = Some(&config.exists);

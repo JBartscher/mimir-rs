@@ -267,10 +267,9 @@ fn test_probe_single_cluster_offsets() {
             case.end_time,
             case.job_size,
             max_scan_age,
-            prometheus::Histogram::with_opts(prometheus::HistogramOpts::new(
-                "test_probe_delta",
-                "test",
-            ))
+            mimir_common::native_histogram::SingleHistogram::new(
+                mimir_common::native_histogram::HistogramOpts::new("test_probe_delta", "test"),
+            )
             .unwrap(),
         );
         let po = PartitionOffsets {
@@ -299,10 +298,9 @@ fn test_probe_initial_partition_offsets() {
             end_time,
             Duration::from_secs(3600),
             Duration::from_secs(13 * 3600),
-            prometheus::Histogram::with_opts(prometheus::HistogramOpts::new(
-                "test_probe_delta",
-                "test",
-            ))
+            mimir_common::native_histogram::SingleHistogram::new(
+                mimir_common::native_histogram::HistogramOpts::new("test_probe_delta", "test"),
+            )
             .unwrap(),
         )
     };
@@ -404,10 +402,9 @@ fn test_probe_initial_partition_offsets_clusters_end_on_different_times() {
         end_time,
         Duration::from_secs(3600),
         Duration::from_secs(2 * 3600),
-        prometheus::Histogram::with_opts(prometheus::HistogramOpts::new(
-            "test_probe_delta",
-            "test",
-        ))
+        mimir_common::native_histogram::SingleHistogram::new(
+            mimir_common::native_histogram::HistogramOpts::new("test_probe_delta", "test"),
+        )
         .unwrap(),
     );
     let cluster_offsets = vec![

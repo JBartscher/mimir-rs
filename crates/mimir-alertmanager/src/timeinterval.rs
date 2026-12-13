@@ -160,12 +160,15 @@ fn serialize_range<S: Serializer>(r: &InclusiveRange, s: S) -> Result<S::Ok, S::
 
 macro_rules! range_type {
     ($name:ident, $kind:literal, $min:expr, $max:expr, $names:expr) => {
+        range_type!($name, $kind, $min, $max, $names, serialize_range);
+    };
+    ($name:ident, $kind:literal, $min:expr, $max:expr, $names:expr, $ser:ident) => {
         #[doc = concat!("Inclusive range for ", $kind, ".")]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub struct $name(pub InclusiveRange);
         impl Serialize for $name {
             fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-                serialize_range(&self.0, s)
+                $ser(&self.0, s)
             }
         }
         impl<'de> Deserialize<'de> for $name {
@@ -226,7 +229,21 @@ const MONTHS: &[(&str, u32)] = &[
     ("november", 11),
     ("december", 12),
 ];
-range_type!(WeekdayRange, "day of the week", 0, 6, DAYS);
+/// Go `WeekdayRange.MarshalText`: weekday names, e.g. "monday:friday".
+fn serialize_weekdays<S: Serializer>(r: &InclusiveRange, s: S) -> Result<S::Ok, S::Error> {
+    let name = |d: u32| {
+        DAYS.iter()
+            .find(|(_, n)| *n == d)
+            .map(|(name, _)| *name)
+            .ok_or_else(|| serde::ser::Error::custom(format!("unable to convert {d} into weekday string")))
+    };
+    if r.begin == r.end {
+        s.serialize_str(name(r.begin)?)
+    } else {
+        s.serialize_str(&format!("{}:{}", name(r.begin)?, name(r.end)?))
+    }
+}
+range_type!(WeekdayRange, "day of the week", 0, 6, DAYS, serialize_weekdays);
 range_type!(MonthRange, "month", 1, 12, MONTHS);
 range_type!(YearRange, "year", 0, 9999, &[]);
 

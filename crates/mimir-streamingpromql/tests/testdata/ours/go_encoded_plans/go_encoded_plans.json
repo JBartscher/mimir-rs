@@ -1,0 +1,307 @@
+{
+  "data": "\nload 1m\n  foo{a=\"1\"} 0+1x30\n  foo{a=\"2\"} 5+2x30\n  foo{a=\"3\", b=\"x\"} 10-1x30\n  foo{a=\"4\"} {{schema:0 sum:5 count:4 buckets:[1 2 1]}}x30\n  bar{a=\"1\"} 0+10x30\n  bar{a=\"2\"} 0+3x15 0+3x14\n",
+  "plans": [
+    {
+      "expr": "foo + foo",
+      "instant": true,
+      "start_ms": 600000,
+      "end_ms": 600000,
+      "step_ms": 1,
+      "version": 0,
+      "plan_hex": "0a0c08c0cf2410c0cf2418012001121d080112170a0f12085f5f6e616d655f5f1a03666f6f1a002202100338031207080a1a0100380212140804120a080612022a00220210091a020101380118022209666f6f202b20666f6f3a0308ac02",
+      "description": "- BinaryExpression: LHS + RHS\n\t- LHS: ref#1 Duplicate\n\t\t- VectorSelector: {__name__=\"foo\"}\n\t- RHS: ref#1 Duplicate ...",
+      "warnings": [],
+      "infos": []
+    },
+    {
+      "expr": "foo + foo",
+      "instant": false,
+      "start_ms": 0,
+      "end_ms": 1200000,
+      "step_ms": 60000,
+      "version": 0,
+      "plan_hex": "0a0810809f4918e0d403121d080112170a0f12085f5f6e616d655f5f1a03666f6f1a002202100338031207080a1a0100380212140804120a080612022a00220210091a020101380118022209666f6f202b20666f6f3a0308ac02",
+      "description": "- BinaryExpression: LHS + RHS\n\t- LHS: ref#1 Duplicate\n\t\t- VectorSelector: {__name__=\"foo\"}\n\t- RHS: ref#1 Duplicate ...",
+      "warnings": [],
+      "infos": []
+    },
+    {
+      "expr": "sum(foo) / count(foo)",
+      "instant": true,
+      "start_ms": 600000,
+      "end_ms": 600000,
+      "step_ms": 1,
+      "version": 5,
+      "plan_hex": "0a0c08c0cf2410c0cf2418012001121f080112190a0f12085f5f6e616d655f5f1a03666f6f1a002204080410073804120708111a010038031211081212080a060801220210081a0101380212130812120a0a0808032204080b10151a0101380512140804120a080912022a00220210151a02020338011804221573756d28666f6f29202f20636f756e7428666f6f2930053a0308ac02",
+      "description": "- BinaryExpression: LHS / RHS\n\t- LHS: MultiAggregationInstance: sum\n\t\t- ref#1 MultiAggregationGroup\n\t\t\t- VectorSelector: {__name__=\"foo\"}\n\t- RHS: MultiAggregationInstance: count\n\t\t- ref#1 MultiAggregationGroup ...",
+      "warnings": [
+        "PromQL warning: encountered a mix of histograms and floats for aggregation (1:5)"
+      ],
+      "infos": []
+    },
+    {
+      "expr": "sum(foo) / count(foo)",
+      "instant": false,
+      "start_ms": 0,
+      "end_ms": 1200000,
+      "step_ms": 60000,
+      "version": 5,
+      "plan_hex": "0a0810809f4918e0d403121f080112190a0f12085f5f6e616d655f5f1a03666f6f1a002204080410073804120708111a010038031211081212080a060801220210081a0101380212130812120a0a0808032204080b10151a0101380512140804120a080912022a00220210151a02020338011804221573756d28666f6f29202f20636f756e7428666f6f2930053a0308ac02",
+      "description": "- BinaryExpression: LHS / RHS\n\t- LHS: MultiAggregationInstance: sum\n\t\t- ref#1 MultiAggregationGroup\n\t\t\t- VectorSelector: {__name__=\"foo\"}\n\t- RHS: MultiAggregationInstance: count\n\t\t- ref#1 MultiAggregationGroup ...",
+      "warnings": [
+        "PromQL warning: encountered a mix of histograms and floats for aggregation (1:5)"
+      ],
+      "infos": []
+    },
+    {
+      "expr": "sum by (a) (foo) + max by (a) (foo)",
+      "instant": true,
+      "start_ms": 600000,
+      "end_ms": 600000,
+      "step_ms": 1,
+      "version": 5,
+      "plan_hex": "0a0c08c0cf2410c0cf2418012001121f080112190a0f12085f5f6e616d655f5f1a03666f6f1a002204080c100f3804120708111a0100380312140812120b0a090801120161220210101a0101380212160812120d0a0b08051201612204081310231a0101380512140804120a080612022a00220210231a02020338011804222373756d206279202861292028666f6f29202b206d6178206279202861292028666f6f2930053a0308ac02",
+      "description": "- BinaryExpression: LHS + RHS\n\t- LHS: MultiAggregationInstance: sum by (a)\n\t\t- ref#1 MultiAggregationGroup\n\t\t\t- VectorSelector: {__name__=\"foo\"}\n\t- RHS: MultiAggregationInstance: max by (a)\n\t\t- ref#1 MultiAggregationGroup ...",
+      "warnings": [],
+      "infos": [
+        "PromQL info: ignored histogram in max aggregation (1:13)"
+      ]
+    },
+    {
+      "expr": "sum by (a) (foo) + max by (a) (foo)",
+      "instant": false,
+      "start_ms": 0,
+      "end_ms": 1200000,
+      "step_ms": 60000,
+      "version": 5,
+      "plan_hex": "0a0810809f4918e0d403121f080112190a0f12085f5f6e616d655f5f1a03666f6f1a002204080c100f3804120708111a0100380312140812120b0a090801120161220210101a0101380212160812120d0a0b08051201612204081310231a0101380512140804120a080612022a00220210231a02020338011804222373756d206279202861292028666f6f29202b206d6178206279202861292028666f6f2930053a0308ac02",
+      "description": "- BinaryExpression: LHS + RHS\n\t- LHS: MultiAggregationInstance: sum by (a)\n\t\t- ref#1 MultiAggregationGroup\n\t\t\t- VectorSelector: {__name__=\"foo\"}\n\t- RHS: MultiAggregationInstance: max by (a)\n\t\t- ref#1 MultiAggregationGroup ...",
+      "warnings": [],
+      "infos": [
+        "PromQL info: ignored histogram in max aggregation (1:13)"
+      ]
+    },
+    {
+      "expr": "sum(foo{a=\"1\"}) / sum(foo)",
+      "instant": true,
+      "start_ms": 600000,
+      "end_ms": 600000,
+      "step_ms": 1,
+      "version": 8,
+      "plan_hex": "0a0c08c0cf2410c0cf241801200112420801123c0a0f12085f5f6e616d655f5f1a03666f6f1a002204081610195a210a061201611a0131120f12085f5f6e616d655f5f1a03666f6f12061201611a01313804120708111a010038031219081212100a0608012202100f12061201611a01311a0101380212130812120a0a08080122040812101a1a0101380512140804120a080912022a002202101a1a02020338011804221a73756d28666f6f7b613d2231227d29202f2073756d28666f6f2930083a0308ac02",
+      "description": "- BinaryExpression: LHS / RHS\n\t- LHS: MultiAggregationInstance: sum, filters: {a=\"1\"}, subset index: 0\n\t\t- ref#1 MultiAggregationGroup\n\t\t\t- VectorSelector: {__name__=\"foo\"}, subsets: {a=\"1\"} ({__name__=\"foo\", a=\"1\"})\n\t- RHS: MultiAggregationInstance: sum\n\t\t- ref#1 MultiAggregationGroup ...",
+      "warnings": [
+        "PromQL warning: encountered a mix of histograms and floats for aggregation (1:23)"
+      ],
+      "infos": []
+    },
+    {
+      "expr": "sum(foo{a=\"1\"}) / sum(foo)",
+      "instant": false,
+      "start_ms": 0,
+      "end_ms": 1200000,
+      "step_ms": 60000,
+      "version": 8,
+      "plan_hex": "0a0810809f4918e0d40312420801123c0a0f12085f5f6e616d655f5f1a03666f6f1a002204081610195a210a061201611a0131120f12085f5f6e616d655f5f1a03666f6f12061201611a01313804120708111a010038031219081212100a0608012202100f12061201611a01311a0101380212130812120a0a08080122040812101a1a0101380512140804120a080912022a002202101a1a02020338011804221a73756d28666f6f7b613d2231227d29202f2073756d28666f6f2930083a0308ac02",
+      "description": "- BinaryExpression: LHS / RHS\n\t- LHS: MultiAggregationInstance: sum, filters: {a=\"1\"}, subset index: 0\n\t\t- ref#1 MultiAggregationGroup\n\t\t\t- VectorSelector: {__name__=\"foo\"}, subsets: {a=\"1\"} ({__name__=\"foo\", a=\"1\"})\n\t- RHS: MultiAggregationInstance: sum\n\t\t- ref#1 MultiAggregationGroup ...",
+      "warnings": [
+        "PromQL warning: encountered a mix of histograms and floats for aggregation (1:23)"
+      ],
+      "infos": []
+    },
+    {
+      "expr": "foo{a=\"1\"} * on (a) foo",
+      "instant": true,
+      "start_ms": 600000,
+      "end_ms": 600000,
+      "step_ms": 1,
+      "version": 7,
+      "plan_hex": "0a0c08c0cf2410c0cf241801200112420801123c0a0f12085f5f6e616d655f5f1a03666f6f1a002204081410175a210a061201611a0131120f12085f5f6e616d655f5f1a03666f6f12061201611a013138041207080a1a010038031211081412080a061201611a01311a0101380212190804120f0807120712016118012a00220210171a020201380118032217666f6f7b613d2231227d202a206f6e2028612920666f6f30073a0308ac02",
+      "description": "- BinaryExpression: LHS * on (a) RHS\n\t- LHS: DuplicateFilter: {a=\"1\"}, subset index: 0\n\t\t- ref#1 Duplicate\n\t\t\t- VectorSelector: {__name__=\"foo\"}, subsets: {a=\"1\"} ({__name__=\"foo\", a=\"1\"})\n\t- RHS: ref#1 Duplicate ...",
+      "warnings": [],
+      "infos": []
+    },
+    {
+      "expr": "foo{a=\"1\"} * on (a) foo",
+      "instant": false,
+      "start_ms": 0,
+      "end_ms": 1200000,
+      "step_ms": 60000,
+      "version": 7,
+      "plan_hex": "0a0810809f4918e0d40312420801123c0a0f12085f5f6e616d655f5f1a03666f6f1a002204081410175a210a061201611a0131120f12085f5f6e616d655f5f1a03666f6f12061201611a013138041207080a1a010038031211081412080a061201611a01311a0101380212190804120f0807120712016118012a00220210171a020201380118032217666f6f7b613d2231227d202a206f6e2028612920666f6f30073a0308ac02",
+      "description": "- BinaryExpression: LHS * on (a) RHS\n\t- LHS: DuplicateFilter: {a=\"1\"}, subset index: 0\n\t\t- ref#1 Duplicate\n\t\t\t- VectorSelector: {__name__=\"foo\"}, subsets: {a=\"1\"} ({__name__=\"foo\", a=\"1\"})\n\t- RHS: ref#1 Duplicate ...",
+      "warnings": [],
+      "infos": []
+    },
+    {
+      "expr": "quantile(0.5, foo) - avg(foo)",
+      "instant": true,
+      "start_ms": 600000,
+      "end_ms": 600000,
+      "step_ms": 1,
+      "version": 15,
+      "plan_hex": "0a0c08c0cf2410c0cf2418012001121f080112190a0f12085f5f6e616d655f5f1a03666f6f1a002204080e10113804120708111a0100380312150806120f09000000000000e03f12040809100c38051212081212080a06080c220210121a020102380212130812120a0a08080222040815101d1a0101380612140804120a080512022a002202101d1a02030438011805221d7175616e74696c6528302e352c20666f6f29202d2061766728666f6f29300f3a0308ac02",
+      "description": "- BinaryExpression: LHS - RHS\n\t- LHS: MultiAggregationInstance: quantile\n\t\t- expression: ref#1 MultiAggregationGroup\n\t\t\t- VectorSelector: {__name__=\"foo\"}\n\t\t- parameter: NumberLiteral: 0.5\n\t- RHS: MultiAggregationInstance: avg\n\t\t- ref#1 MultiAggregationGroup ...",
+      "warnings": [
+        "PromQL warning: encountered a mix of histograms and floats for aggregation (1:15)"
+      ],
+      "infos": [
+        "PromQL info: ignored histogram in quantile aggregation (1:15)"
+      ]
+    },
+    {
+      "expr": "quantile(0.5, foo) - avg(foo)",
+      "instant": false,
+      "start_ms": 0,
+      "end_ms": 1200000,
+      "step_ms": 60000,
+      "version": 15,
+      "plan_hex": "0a0810809f4918e0d403121f080112190a0f12085f5f6e616d655f5f1a03666f6f1a002204080e10113804120708111a0100380312150806120f09000000000000e03f12040809100c38051212081212080a06080c220210121a020102380212130812120a0a08080222040815101d1a0101380612140804120a080512022a002202101d1a02030438011805221d7175616e74696c6528302e352c20666f6f29202d2061766728666f6f29300f3a0308ac02",
+      "description": "- BinaryExpression: LHS - RHS\n\t- LHS: MultiAggregationInstance: quantile\n\t\t- expression: ref#1 MultiAggregationGroup\n\t\t\t- VectorSelector: {__name__=\"foo\"}\n\t\t- parameter: NumberLiteral: 0.5\n\t- RHS: MultiAggregationInstance: avg\n\t\t- ref#1 MultiAggregationGroup ...",
+      "warnings": [
+        "PromQL warning: encountered a mix of histograms and floats for aggregation (1:15)"
+      ],
+      "infos": [
+        "PromQL info: ignored histogram in quantile aggregation (1:15)"
+      ]
+    },
+    {
+      "expr": "rate(bar[5m]) / increase(bar[5m])",
+      "instant": true,
+      "start_ms": 600000,
+      "end_ms": 600000,
+      "step_ms": 1,
+      "version": 0,
+      "plan_hex": "0a0c08c0cf2410c0cf241801200112240802121e0a0f12085f5f6e616d655f5f1a036261721a00220308ac022a040805100c38041207080a1a01003803120f0805120608361a02100d1a0101380212110805120808261a04081010211a0101380512140804120a080912022a00220210211a02020338011804222172617465286261725b356d5d29202f20696e637265617365286261725b356d5d293a0308ac02",
+      "description": "- BinaryExpression: LHS / RHS\n\t- LHS: FunctionCall: rate(...)\n\t\t- ref#1 Duplicate\n\t\t\t- MatrixSelector: {__name__=\"bar\"}[5m0s]\n\t- RHS: FunctionCall: increase(...)\n\t\t- ref#1 Duplicate ...",
+      "warnings": [],
+      "infos": [
+        "PromQL info: metric might not be a counter, name does not end in _total/_sum/_count/_bucket: \"bar\" (1:6)"
+      ]
+    },
+    {
+      "expr": "rate(bar[5m]) / increase(bar[5m])",
+      "instant": false,
+      "start_ms": 0,
+      "end_ms": 1200000,
+      "step_ms": 60000,
+      "version": 11,
+      "plan_hex": "0a0810809f4918e0d40312240802121e0a0f12085f5f6e616d655f5f1a036261721a00220308ac022a040805100c38041207080a1a01003803120f0805120608361a02100d1a0101380212110805120808261a04081010211a0101380512140804120a080912022a00220210211a02020338011804222172617465286261725b356d5d29202f20696e637265617365286261725b356d5d29300b3a0308ac02",
+      "description": "- BinaryExpression: LHS / RHS\n\t- LHS: FunctionCall: rate(...)\n\t\t- ref#1 Duplicate\n\t\t\t- MatrixSelector: {__name__=\"bar\"}[5m0s]\n\t- RHS: FunctionCall: increase(...)\n\t\t- ref#1 Duplicate ...",
+      "warnings": [],
+      "infos": [
+        "PromQL info: metric might not be a counter, name does not end in _total/_sum/_count/_bucket: \"bar\" (1:6)"
+      ]
+    },
+    {
+      "expr": "max_over_time(foo[5m]) - min_over_time(foo[5m])",
+      "instant": true,
+      "start_ms": 600000,
+      "end_ms": 600000,
+      "step_ms": 1,
+      "version": 0,
+      "plan_hex": "0a0c08c0cf2410c0cf241801200112240802121e0a0f12085f5f6e616d655f5f1a03666f6f1a00220308ac022a04080e101538041207080a1a01003803120f08051206082e1a0210161a01013802121108051208082f1a040819102f1a0101380512140804120a080512022a002202102f1a02020338011804222f6d61785f6f7665725f74696d6528666f6f5b356d5d29202d206d696e5f6f7665725f74696d6528666f6f5b356d5d293a0308ac02",
+      "description": "- BinaryExpression: LHS - RHS\n\t- LHS: FunctionCall: max_over_time(...)\n\t\t- ref#1 Duplicate\n\t\t\t- MatrixSelector: {__name__=\"foo\"}[5m0s]\n\t- RHS: FunctionCall: min_over_time(...)\n\t\t- ref#1 Duplicate ...",
+      "warnings": [],
+      "infos": []
+    },
+    {
+      "expr": "max_over_time(foo[5m]) - min_over_time(foo[5m])",
+      "instant": false,
+      "start_ms": 0,
+      "end_ms": 1200000,
+      "step_ms": 60000,
+      "version": 11,
+      "plan_hex": "0a0810809f4918e0d40312240802121e0a0f12085f5f6e616d655f5f1a03666f6f1a00220308ac022a04080e101538041207080a1a01003803120f08051206082e1a0210161a01013802121108051208082f1a040819102f1a0101380512140804120a080512022a002202102f1a02020338011804222f6d61785f6f7665725f74696d6528666f6f5b356d5d29202d206d696e5f6f7665725f74696d6528666f6f5b356d5d29300b3a0308ac02",
+      "description": "- BinaryExpression: LHS - RHS\n\t- LHS: FunctionCall: max_over_time(...)\n\t\t- ref#1 Duplicate\n\t\t\t- MatrixSelector: {__name__=\"foo\"}[5m0s]\n\t- RHS: FunctionCall: min_over_time(...)\n\t\t- ref#1 Duplicate ...",
+      "warnings": [],
+      "infos": []
+    },
+    {
+      "expr": "scalar(sum(foo)) * scalar(sum(foo))",
+      "instant": true,
+      "start_ms": 600000,
+      "end_ms": 600000,
+      "step_ms": 1,
+      "version": 19,
+      "plan_hex": "0a0c08c0cf2410c0cf2418012001121f080112190a0f12085f5f6e616d655f5f1a03666f6f1a002204080b100e3805121108031208080122040807100f1a01003804120f0805120608481a0210101a010138031207080a1a010238021210080412060807220210231a0203033801180422237363616c61722873756d28666f6f2929202a207363616c61722873756d28666f6f292930133a0308ac02",
+      "description": "- BinaryExpression: LHS * RHS\n\t- LHS: ref#1 Duplicate\n\t\t- FunctionCall: scalar(...)\n\t\t\t- AggregateExpression: sum\n\t\t\t\t- VectorSelector: {__name__=\"foo\"}\n\t- RHS: ref#1 Duplicate ...",
+      "warnings": [
+        "PromQL warning: encountered a mix of histograms and floats for aggregation (1:12)"
+      ],
+      "infos": []
+    },
+    {
+      "expr": "scalar(sum(foo)) * scalar(sum(foo))",
+      "instant": false,
+      "start_ms": 0,
+      "end_ms": 1200000,
+      "step_ms": 60000,
+      "version": 19,
+      "plan_hex": "0a0810809f4918e0d403121f080112190a0f12085f5f6e616d655f5f1a03666f6f1a002204080b100e3805121108031208080122040807100f1a01003804120f0805120608481a0210101a010138031207080a1a010238021210080412060807220210231a0203033801180422237363616c61722873756d28666f6f2929202a207363616c61722873756d28666f6f292930133a0308ac02",
+      "description": "- BinaryExpression: LHS * RHS\n\t- LHS: ref#1 Duplicate\n\t\t- FunctionCall: scalar(...)\n\t\t\t- AggregateExpression: sum\n\t\t\t\t- VectorSelector: {__name__=\"foo\"}\n\t- RHS: ref#1 Duplicate ...",
+      "warnings": [
+        "PromQL warning: encountered a mix of histograms and floats for aggregation (1:12)"
+      ],
+      "infos": []
+    },
+    {
+      "expr": "count(foo \u003e 1) + sum(foo \u003e 1)",
+      "instant": true,
+      "start_ms": 600000,
+      "end_ms": 600000,
+      "step_ms": 1,
+      "version": 5,
+      "plan_hex": "0a0c08c0cf2410c0cf2418012001121f080112190a0f12085f5f6e616d655f5f1a03666f6f1a00220408061009380512150806120f09000000000000f03f1204080c100d3806121208041208081022040806100d1a0200013804120708111a010238031211081212080a0608032202100e1a0103380212130812120a0a08080122040811101d1a0103380712140804120a080612022a002202101d1a02040538011806221d636f756e7428666f6f203e203129202b2073756d28666f6f203e20312930053a0308ac02",
+      "description": "- BinaryExpression: LHS + RHS\n\t- LHS: MultiAggregationInstance: count\n\t\t- ref#1 MultiAggregationGroup\n\t\t\t- BinaryExpression: LHS \u003e RHS\n\t\t\t\t- LHS: VectorSelector: {__name__=\"foo\"}\n\t\t\t\t- RHS: NumberLiteral: 1\n\t- RHS: MultiAggregationInstance: sum\n\t\t- ref#1 MultiAggregationGroup ...",
+      "warnings": [],
+      "infos": [
+        "PromQL info: incompatible sample types encountered for binary operator \"\u003e\": histogram \u003e float (1:7)"
+      ]
+    },
+    {
+      "expr": "count(foo \u003e 1) + sum(foo \u003e 1)",
+      "instant": false,
+      "start_ms": 0,
+      "end_ms": 1200000,
+      "step_ms": 60000,
+      "version": 5,
+      "plan_hex": "0a0810809f4918e0d403121f080112190a0f12085f5f6e616d655f5f1a03666f6f1a00220408061009380512150806120f09000000000000f03f1204080c100d3806121208041208081022040806100d1a0200013804120708111a010238031211081212080a0608032202100e1a0103380212130812120a0a08080122040811101d1a0103380712140804120a080612022a002202101d1a02040538011806221d636f756e7428666f6f203e203129202b2073756d28666f6f203e20312930053a0308ac02",
+      "description": "- BinaryExpression: LHS + RHS\n\t- LHS: MultiAggregationInstance: count\n\t\t- ref#1 MultiAggregationGroup\n\t\t\t- BinaryExpression: LHS \u003e RHS\n\t\t\t\t- LHS: VectorSelector: {__name__=\"foo\"}\n\t\t\t\t- RHS: NumberLiteral: 1\n\t- RHS: MultiAggregationInstance: sum\n\t\t- ref#1 MultiAggregationGroup ...",
+      "warnings": [],
+      "infos": [
+        "PromQL info: incompatible sample types encountered for binary operator \"\u003e\": histogram \u003e float (1:7)"
+      ]
+    },
+    {
+      "expr": "stddev(foo) + stdvar(foo) + group(foo)",
+      "instant": true,
+      "start_ms": 600000,
+      "end_ms": 600000,
+      "step_ms": 1,
+      "version": 5,
+      "plan_hex": "0a0c08c0cf2410c0cf2418012001121f080112190a0f12085f5f6e616d655f5f1a03666f6f1a0022040807100a3805120708111a010038041211081212080a0608072202100b1a0101380312130812120a0a0808082204080e10191a0101380612140804120a080612022a00220210191a020203380212130812120a0a0808062204081c10261a0101380712140804120a080612022a00220210261a02040538011806222673746464657628666f6f29202b2073746476617228666f6f29202b2067726f757028666f6f2930053a0308ac02",
+      "description": "- BinaryExpression: LHS + RHS\n\t- LHS: BinaryExpression: LHS + RHS\n\t\t- LHS: MultiAggregationInstance: stddev\n\t\t\t- ref#1 MultiAggregationGroup\n\t\t\t\t- VectorSelector: {__name__=\"foo\"}\n\t\t- RHS: MultiAggregationInstance: stdvar\n\t\t\t- ref#1 MultiAggregationGroup ...\n\t- RHS: MultiAggregationInstance: group\n\t\t- ref#1 MultiAggregationGroup ...",
+      "warnings": [],
+      "infos": [
+        "PromQL info: ignored histogram in stddev aggregation (1:8)",
+        "PromQL info: ignored histogram in stdvar aggregation (1:8)"
+      ]
+    },
+    {
+      "expr": "stddev(foo) + stdvar(foo) + group(foo)",
+      "instant": false,
+      "start_ms": 0,
+      "end_ms": 1200000,
+      "step_ms": 60000,
+      "version": 5,
+      "plan_hex": "0a0810809f4918e0d403121f080112190a0f12085f5f6e616d655f5f1a03666f6f1a0022040807100a3805120708111a010038041211081212080a0608072202100b1a0101380312130812120a0a0808082204080e10191a0101380612140804120a080612022a00220210191a020203380212130812120a0a0808062204081c10261a0101380712140804120a080612022a00220210261a02040538011806222673746464657628666f6f29202b2073746476617228666f6f29202b2067726f757028666f6f2930053a0308ac02",
+      "description": "- BinaryExpression: LHS + RHS\n\t- LHS: BinaryExpression: LHS + RHS\n\t\t- LHS: MultiAggregationInstance: stddev\n\t\t\t- ref#1 MultiAggregationGroup\n\t\t\t\t- VectorSelector: {__name__=\"foo\"}\n\t\t- RHS: MultiAggregationInstance: stdvar\n\t\t\t- ref#1 MultiAggregationGroup ...\n\t- RHS: MultiAggregationInstance: group\n\t\t- ref#1 MultiAggregationGroup ...",
+      "warnings": [],
+      "infos": [
+        "PromQL info: ignored histogram in stddev aggregation (1:8)",
+        "PromQL info: ignored histogram in stdvar aggregation (1:8)"
+      ]
+    }
+  ]
+}

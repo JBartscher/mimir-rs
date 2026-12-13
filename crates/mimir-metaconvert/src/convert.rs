@@ -134,7 +134,7 @@ async fn download_meta_compat(
                 .await
                 .map_err(|_| primary.to_string())?;
             let mut value: Value = serde_json::from_slice(&raw).map_err(|_| primary.to_string())?;
-            zero_null_map_values(&mut value);
+            null_map_entries_to_empty_strings(&mut value);
             strip_json_nulls(&mut value);
             let source = value
                 .pointer("/thanos/source")
@@ -160,11 +160,13 @@ async fn download_meta_compat(
     }
 }
 
-/// Go's json.Unmarshal stores a null map value as the element's zero value, keeping the key:
-/// `{"labels":{"__compactor_shard_id__":null}}` decodes to `map[__compactor_shard_id__:""]`.
-/// `thanos.labels` is the only map in meta.json, so its nulls become "" before stripping.
-fn zero_null_map_values(value: &mut Value) {
-    if let Some(Value::Object(labels)) = value.pointer_mut("/thanos/labels") {
+/// Go decodes a null map value of map[string]string into a new zero element and stores it, so
+/// the key survives with an empty string instead of being dropped.
+fn null_map_entries_to_empty_strings(value: &mut Value) {
+    if let Some(labels) = value
+        .pointer_mut("/thanos/labels")
+        .and_then(Value::as_object_mut)
+    {
         for v in labels.values_mut().filter(|v| v.is_null()) {
             *v = Value::String(String::new());
         }

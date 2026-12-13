@@ -114,29 +114,34 @@ pub struct LazyBinaryReaderMetrics {
 
 impl LazyBinaryReaderMetrics {
     pub fn new(registry: Option<&Registry>) -> Self {
+        Self::new_with_prefix(registry, "")
+    }
+
+    /// Go registers these through prometheus.WrapRegistererWithPrefix.
+    pub fn new_with_prefix(registry: Option<&Registry>, prefix: &str) -> Self {
         Self {
             load_count: LazyCounter::new(
-                "indexheader_lazy_load_total",
+                &format!("{prefix}indexheader_lazy_load_total"),
                 "Total number of index-header lazy load operations.",
                 registry,
             ),
             load_failed_count: LazyCounter::new(
-                "indexheader_lazy_load_failed_total",
+                &format!("{prefix}indexheader_lazy_load_failed_total"),
                 "Total number of failed index-header lazy load operations.",
                 registry,
             ),
             unload_count: LazyCounter::new(
-                "indexheader_lazy_unload_total",
+                &format!("{prefix}indexheader_lazy_unload_total"),
                 "Total number of index-header lazy unload operations.",
                 registry,
             ),
             unload_failed_count: LazyCounter::new(
-                "indexheader_lazy_unload_failed_total",
+                &format!("{prefix}indexheader_lazy_unload_failed_total"),
                 "Total number of failed index-header lazy unload operations.",
                 registry,
             ),
             load_duration: LazyHistogram::new(
-                "indexheader_lazy_load_duration_seconds",
+                &format!("{prefix}indexheader_lazy_load_duration_seconds"),
                 "Duration of the index-header lazy loading in seconds.",
                 vec![
                     0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0,
@@ -945,16 +950,32 @@ fn spawn_control_loop(state: Arc<LazyState>, mut rx: mpsc::UnboundedReceiver<Con
         state.control_done.notify_one();
     };
 
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn(run);
-        return;
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            handle.spawn(run);
+        }
+        // A current-thread runtime may be a short-lived block_on helper; the control loop must
+        // outlive it, so it runs on the shared background runtime instead.
+        _ => {
+            if let Some(runtime) = control_loop_runtime() {
+                runtime.spawn(run);
+            }
+        }
     }
-    if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        std::thread::spawn(move || runtime.block_on(run));
-    }
+}
+
+fn control_loop_runtime() -> Option<&'static tokio::runtime::Runtime> {
+    static RUNTIME: std::sync::OnceLock<Option<tokio::runtime::Runtime>> = std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("indexheader-lazy-reader")
+                .enable_all()
+                .build()
+                .ok()
+        })
+        .as_ref()
 }
 
 async fn load_reader_for(state: &Arc<LazyState>) -> Result<Arc<dyn Reader>> {

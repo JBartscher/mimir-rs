@@ -43,6 +43,11 @@ pub fn new_promql_parser() -> PromQLParser {
     new_parser(new_promql_parser_options())
 }
 
+/// `promqlext.NewPromQLParser().ParseExpr(input)`.
+pub fn parse_expr(input: &str) -> (Option<crate::Expr>, Result<(), crate::parse::ParseFailure>) {
+    crate::parse::Parser::parse_expr(&new_promql_parser(), input)
+}
+
 /// Returns true if a binary operation with the given operator and bool modifier
 /// retains the metric name of its (left/vector) operand rather than dropping __name__.
 pub fn retains_metric_name(op: ItemType, return_bool: bool) -> bool {

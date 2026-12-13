@@ -1127,3 +1127,48 @@ async fn verify_get(
         op_hits(registry, OP_GET, config) - before_hits
     );
 }
+
+#[tokio::test]
+async fn test_tenant_get_range_cache_keys_match_go_prefixed_bucket_layout() {
+    // Upstream: pkg/storage/tsdb/bucketcache/caching_bucket.go cachedGetRange (last subrange end is
+    // clamped to the object size) + pkg/storegateway/bucket_stores.go (the per-tenant prefixed
+    // bucket wraps the caching bucket, so keys hash "<tenant>/<object>").
+    let underlying = new_bucket();
+    let object = "01M9PNB8A5VJQ746FYCK0JXSMH/chunks/000001";
+    let full = format!("tenant-a/{object}");
+    let data: Vec<u8> = (0..18_173u32).map(|i| (i % 251) as u8).collect();
+    underlying.upload(&full, Bytes::from(data.clone())).await.unwrap();
+    let (mock, cache) = new_cache();
+    let mut cfg = CachingBucketConfig::new();
+    cfg.cache_get_range(
+        "chunks",
+        cache.clone(),
+        |name| name.contains("/chunks/"),
+        16_000,
+        cache.clone(),
+        Duration::from_secs(600),
+        Duration::from_secs(600),
+        3,
+    );
+    let registry = Registry::new();
+    let bucket = CachingBucket::new("", "test", underlying, cfg, &registry)
+        .unwrap()
+        .for_user("tenant-a");
+    let got = bucket.get_range(object, 0, data.len() as i64).await.unwrap();
+    assert_eq!(got.as_ref(), data.as_slice());
+
+    let hashed = mimir_storage::tsdb_blocks::bucketcache::maybe_hash_name(&full);
+    assert_ne!(hashed, full, "tenant-prefixed chunk object names exceed 43 bytes and are hashed");
+    let keys: Vec<String> = mock.get_items().into_keys().collect();
+    assert!(keys.contains(&format!("attrs:{hashed}")), "{keys:?}");
+    let mut subranges: Vec<&String> = keys.iter().filter(|k| k.starts_with("subrange:")).collect();
+    subranges.sort();
+    assert_eq!(
+        subranges,
+        vec![
+            &format!("subrange:{hashed}:0:16000"),
+            &format!("subrange:{hashed}:16000:18173"),
+        ]
+    );
+    assert!(keys.iter().all(|k| !k.contains("01M9PNB8A5VJQ746FYCK0JXSMH")), "{keys:?}");
+}

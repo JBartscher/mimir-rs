@@ -164,6 +164,24 @@ async fn test_am_config_list_user_config() {
     assert!(parsed["user1"].template_files.is_empty());
 }
 
+#[tokio::test]
+async fn list_all_configs_uses_yaml_v3_four_space_indent() {
+    let store = MemoryStore::default();
+    store
+        .set_alert_config(&AlertConfigDesc {
+            user: "tenant-a".into(),
+            raw_config: "route:\n  receiver: default\nreceivers:\n  - name: default\n".into(),
+            templates: vec![],
+        })
+        .await
+        .unwrap();
+    let resp = list_all_configs(&store).await;
+    assert_eq!(
+        String::from_utf8(resp.body).unwrap(),
+        "tenant-a:\n    template_files: {}\n    alertmanager_config: |\n        route:\n          receiver: default\n        receivers:\n          - name: default\n"
+    );
+}
+
 // Upstream: pkg/alertmanager/api_test.go::TestValidateAlertmanagerConfig
 #[test]
 fn test_validate_alertmanager_config() {

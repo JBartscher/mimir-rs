@@ -13,6 +13,104 @@ use std::time::Duration;
 
 pub const SECRET_TOKEN: &str = "<secret>";
 
+/// Go yaml.v2 `omitempty`: a field is left out when it holds the zero value
+/// of its type (zero-valued structs included).
+pub trait GoZero {
+    fn is_go_zero(&self) -> bool;
+}
+pub(crate) fn omit<T: GoZero>(v: &T) -> bool {
+    v.is_go_zero()
+}
+impl GoZero for String {
+    fn is_go_zero(&self) -> bool {
+        self.is_empty()
+    }
+}
+impl GoZero for bool {
+    fn is_go_zero(&self) -> bool {
+        !*self
+    }
+}
+impl GoZero for i64 {
+    fn is_go_zero(&self) -> bool {
+        *self == 0
+    }
+}
+impl GoZero for u64 {
+    fn is_go_zero(&self) -> bool {
+        *self == 0
+    }
+}
+impl GoZero for f64 {
+    fn is_go_zero(&self) -> bool {
+        *self == 0.0
+    }
+}
+impl GoZero for Duration {
+    fn is_go_zero(&self) -> bool {
+        self.is_zero()
+    }
+}
+impl<T> GoZero for Option<T> {
+    fn is_go_zero(&self) -> bool {
+        self.is_none()
+    }
+}
+impl<T> GoZero for Vec<T> {
+    fn is_go_zero(&self) -> bool {
+        self.is_empty()
+    }
+}
+impl<K, V> GoZero for BTreeMap<K, V> {
+    fn is_go_zero(&self) -> bool {
+        self.is_empty()
+    }
+}
+impl GoZero for Secret {
+    fn is_go_zero(&self) -> bool {
+        self.is_empty()
+    }
+}
+impl GoZero for SecretTemplateUrl {
+    fn is_go_zero(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+impl GoZero for HostPort {
+    fn is_go_zero(&self) -> bool {
+        self.is_empty()
+    }
+}
+impl GoZero for TlsConfig {
+    fn is_go_zero(&self) -> bool {
+        self.ca_file.is_empty()
+            && self.cert_file.is_empty()
+            && self.key_file.is_empty()
+            && self.server_name.is_empty()
+            && !self.insecure_skip_verify
+    }
+}
+impl GoZero for TracingConfig {
+    fn is_go_zero(&self) -> bool {
+        self.endpoint.is_empty() && self.sampling_fraction == 0.0 && !self.insecure
+    }
+}
+impl GoZero for EventRecorderConfig {
+    fn is_go_zero(&self) -> bool {
+        !self.enabled
+    }
+}
+impl GoZero for EmailThreading {
+    fn is_go_zero(&self) -> bool {
+        !self.enabled && self.thread_by_date.is_empty()
+    }
+}
+impl GoZero for JiraFieldConfig {
+    fn is_go_zero(&self) -> bool {
+        self.template.is_empty() && self.enable_update.is_none()
+    }
+}
+
 /// Deserialize Go/Prometheus-style duration strings into std::time::Duration.
 pub mod duration {
     use super::*;
@@ -151,7 +249,7 @@ impl std::fmt::Display for Secret {
 impl Serialize for Secret {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         if self.0.is_empty() {
-            s.serialize_str("")
+            s.serialize_none()
         } else {
             s.serialize_str(SECRET_TOKEN)
         }
@@ -176,7 +274,7 @@ impl From<String> for Secret {
 
 /// An HTTP(S) URL that validates on deserialization.
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub struct Url(pub url::Url);
+pub struct Url(pub url::Url, bool);
 impl Url {
     pub fn parse(s: &str) -> Result<Self, String> {
         let u = url::Url::parse(s).map_err(|e| e.to_string())?;
@@ -186,7 +284,22 @@ impl Url {
         if u.host_str().is_none() {
             return Err("missing host for URL".into());
         }
-        Ok(Self(u))
+        let empty_path = !has_path(s) && u.path() == "/";
+        Ok(Self(u, empty_path))
+    }
+    /// Go `url.URL.String()`: an empty path stays empty.
+    pub fn go_string(&self) -> String {
+        Self::go_form(&self.0, self.1)
+    }
+    fn go_form(u: &url::Url, empty_path: bool) -> String {
+        if !empty_path {
+            return u.as_str().to_string();
+        }
+        format!(
+            "{}{}",
+            &u[..url::Position::BeforePath],
+            &u[url::Position::AfterPath..]
+        )
     }
     pub fn as_str(&self) -> &str {
         self.0.as_str()
@@ -214,14 +327,22 @@ impl Url {
     /// by `xxxxx`. The live URL is left untouched.
     pub fn redacted(&self) -> String {
         if self.0.password().is_none() {
-            return self.as_str().to_string();
+            return self.go_string();
         }
         let mut redacted = self.0.clone();
         let _ = redacted.set_password(Some(URL_PASSWORD_REDACTION));
-        redacted.to_string()
+        Self::go_form(&redacted, self.1)
     }
 }
 pub const URL_PASSWORD_REDACTION: &str = "xxxxx";
+
+/// Whether a raw URL carries a path after its authority. The url crate turns
+/// an empty path of an http(s) URL into "/", Go's `url.URL` keeps it empty.
+fn has_path(raw: &str) -> bool {
+    let rest = raw.split_once("://").map_or(raw, |(_, rest)| rest);
+    rest.find(['/', '?', '#'])
+        .is_some_and(|i| rest.as_bytes()[i] == b'/')
+}
 impl Serialize for Url {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&self.redacted())
@@ -730,13 +851,13 @@ impl NotifierConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TlsConfig {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub ca_file: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub cert_file: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub key_file: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub server_name: String,
     #[serde(default)]
     pub insecure_skip_verify: bool,
@@ -744,11 +865,11 @@ pub struct TlsConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Authorization {
-    #[serde(default = "bearer")]
+    #[serde(default = "bearer", skip_serializing_if = "omit")]
     pub r#type: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub credentials: Secret,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub credentials_file: String,
 }
 fn bearer() -> String {
@@ -766,42 +887,42 @@ impl Default for Authorization {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OAuth2 {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub client_id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub client_secret: Secret,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub client_secret_file: String,
-    #[serde(default)]
-    pub token_url: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub scopes: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
+    pub token_url: String,
+    #[serde(default, skip_serializing_if = "omit")]
     pub endpoint_params: BTreeMap<String, String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HttpConfig {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub authorization: Option<Authorization>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub oauth2: Option<OAuth2>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub bearer_token: Secret,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub bearer_token_file: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub tls_config: TlsConfig,
-    #[serde(default)]
-    pub proxy_url: Option<Url>,
-    #[serde(default)]
-    pub no_proxy: String,
-    #[serde(default)]
-    pub proxy_from_environment: bool,
-    #[serde(default)]
+    #[serde(default = "yes")]
     pub follow_redirects: bool,
     #[serde(default = "yes")]
     pub enable_http2: bool,
+    #[serde(default, skip_serializing_if = "omit")]
+    pub proxy_url: Option<Url>,
+    #[serde(default, skip_serializing_if = "omit")]
+    pub no_proxy: String,
+    #[serde(default, skip_serializing_if = "omit")]
+    pub proxy_from_environment: bool,
 }
 fn yes() -> bool {
     true
@@ -830,85 +951,85 @@ pub struct GlobalConfig {
     pub resolve_timeout: Duration,
     #[serde(default)]
     pub http_config: HttpConfig,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub jira_api_url: Option<Url>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub smtp_from: String,
-    #[serde(default = "localhost")]
+    #[serde(default = "localhost", skip_serializing_if = "omit")]
     pub smtp_hello: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub smtp_smarthost: HostPort,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub smtp_auth_username: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub smtp_auth_password: Secret,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub smtp_auth_password_file: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub smtp_auth_secret: Secret,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub smtp_auth_secret_file: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub smtp_auth_identity: String,
     #[serde(default = "yes")]
     pub smtp_require_tls: bool,
     #[serde(default)]
     pub smtp_tls_config: TlsConfig,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub smtp_force_implicit_tls: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub slack_api_url: Option<SecretUrl>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub slack_api_url_file: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub slack_app_token: Secret,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub slack_app_token_file: String,
-    #[serde(default = "slack_app_url")]
+    #[serde(default = "slack_app_url", skip_serializing_if = "omit")]
     pub slack_app_url: Option<Url>,
-    #[serde(default = "pagerduty_url")]
+    #[serde(default = "pagerduty_url", skip_serializing_if = "omit")]
     pub pagerduty_url: Option<Url>,
-    #[serde(default = "opsgenie_url")]
+    #[serde(default = "opsgenie_url", skip_serializing_if = "omit")]
     pub opsgenie_api_url: Option<Url>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub opsgenie_api_key: Secret,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub opsgenie_api_key_file: String,
-    #[serde(default = "wechat_url")]
+    #[serde(default = "wechat_url", skip_serializing_if = "omit")]
     pub wechat_api_url: Option<Url>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub wechat_api_secret: Secret,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub wechat_api_secret_file: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub wechat_api_corp_id: String,
-    #[serde(default = "victorops_url")]
+    #[serde(default = "victorops_url", skip_serializing_if = "omit")]
     pub victorops_api_url: Option<Url>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub victorops_api_key: Secret,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub victorops_api_key_file: String,
-    #[serde(default = "telegram_url")]
+    #[serde(default = "telegram_url", skip_serializing_if = "omit")]
     pub telegram_api_url: Option<Url>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub telegram_bot_token: Secret,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub telegram_bot_token_file: String,
-    #[serde(default = "webex_url")]
+    #[serde(default = "webex_url", skip_serializing_if = "omit")]
     pub webex_api_url: Option<Url>,
-    #[serde(default = "rocketchat_url")]
+    #[serde(default = "rocketchat_url", skip_serializing_if = "omit")]
     pub rocketchat_api_url: Option<Url>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub rocketchat_token: Option<Secret>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub rocketchat_token_file: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub rocketchat_token_id: Option<Secret>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub rocketchat_token_id_file: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub mattermost_webhook_url: Option<SecretUrl>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub mattermost_webhook_url_file: String,
 }
 fn localhost() -> String {
@@ -1131,21 +1252,21 @@ impl Route {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InhibitRule {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub source_match: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub source_match_re: BTreeMap<String, Regexp>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Matchers::is_empty")]
     pub source_matchers: Matchers,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub target_match: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub target_match_re: BTreeMap<String, Regexp>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Matchers::is_empty")]
     pub target_matchers: Matchers,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub equal: Vec<String>,
 }
 impl InhibitRule {
@@ -1189,23 +1310,36 @@ macro_rules! receiver_config {
         }
         impl Default for $name { fn default() -> Self { Self { send_resolved: true, $( $field: $def ),* } } }
     };
-    ($name:ident, send_resolved = $send:expr, { $( $field:ident : $ty:ty = $def:expr ),* $(,)? }) => {
+    ($name:ident, send_resolved = $send:expr, { $( $(#[$attr:meta])* $field:ident : $ty:ty = $def:expr ),* $(,)? }) => {
         #[derive(Debug, Clone, Serialize, Deserialize)]
         #[serde(default, deny_unknown_fields)]
         pub struct $name {
             pub send_resolved: bool,
-            $( pub $field : $ty, )*
+            $( $(#[$attr])* pub $field : $ty, )*
         }
         impl Default for $name { fn default() -> Self { Self { send_resolved: $send, $( $field: $def ),* } } }
     };
 }
+/// A nested notifier block (no `send_resolved`).
+macro_rules! sub_config {
+    ($name:ident { $( $(#[$attr:meta])* $field:ident : $ty:ty ),* $(,)? }) => {
+        #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        pub struct $name {
+            $( $(#[$attr])* pub $field : $ty, )*
+        }
+    };
+}
 receiver_config!(WebhookConfig {
+    #[serde(skip_serializing_if = "omit")]
     http_config: Option<HttpConfig> = None,
+    #[serde(skip_serializing_if = "omit")]
     url: SecretTemplateUrl = SecretTemplateUrl::default(),
     url_file: String = String::new(),
     max_alerts: u64 = 0,
     #[serde(with = "duration")]
     timeout: Duration = Duration::ZERO,
+    #[serde(skip_serializing_if = "omit")]
     payload: Option<serde_json::Value> = None,
 });
 impl WebhookConfig {
@@ -1220,48 +1354,50 @@ impl WebhookConfig {
     }
 }
 
-receiver_config!(EmailThreading {
-    enabled: bool = false,
-    thread_by_date: String = String::new()
+sub_config!(EmailThreading {
+    #[serde(skip_serializing_if = "omit")]
+    enabled: bool,
+    #[serde(skip_serializing_if = "omit")]
+    thread_by_date: String,
 });
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmailConfig {
     #[serde(default)]
     pub send_resolved: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub to: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub from: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub hello: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub smarthost: HostPort,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub auth_username: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub auth_password: Secret,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub auth_password_file: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub auth_secret: Secret,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub auth_secret_file: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub auth_identity: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub headers: BTreeMap<String, String>,
-    #[serde(default = "email_html")]
+    #[serde(default = "email_html", skip_serializing_if = "omit")]
     pub html: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub text: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub require_tls: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub tls_config: Option<TlsConfig>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub force_implicit_tls: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub threading: EmailThreading,
 }
 fn email_html() -> String {
@@ -1295,72 +1431,96 @@ impl Default for EmailConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct SlackField {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub value: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub short: Option<bool>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct SlackConfirmationField {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub text: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub ok_text: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub dismiss_text: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct SlackAction {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub r#type: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub text: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub url: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub style: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub value: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub confirm: Option<SlackConfirmationField>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SlackConfig {
     pub send_resolved: bool,
+    #[serde(skip_serializing_if = "omit")]
     pub http_config: Option<HttpConfig>,
+    #[serde(skip_serializing_if = "omit")]
     pub api_url: Option<SecretUrl>,
+    #[serde(skip_serializing_if = "omit")]
     pub api_url_file: String,
+    #[serde(skip_serializing_if = "omit")]
     pub app_token: Secret,
+    #[serde(skip_serializing_if = "omit")]
     pub app_token_file: String,
+    #[serde(skip_serializing_if = "omit")]
     pub app_url: Option<Url>,
+    #[serde(skip_serializing_if = "omit")]
     pub channel: String,
+    #[serde(skip_serializing_if = "omit")]
     pub username: String,
+    #[serde(skip_serializing_if = "omit")]
     pub color: String,
+    #[serde(skip_serializing_if = "omit")]
     pub title: String,
+    #[serde(skip_serializing_if = "omit")]
     pub title_link: String,
+    #[serde(skip_serializing_if = "omit")]
     pub pretext: String,
+    #[serde(skip_serializing_if = "omit")]
     pub text: String,
+    #[serde(skip_serializing_if = "omit")]
     pub message_text: String,
+    #[serde(skip_serializing_if = "omit")]
     pub fields: Vec<SlackField>,
     pub short_fields: bool,
+    #[serde(skip_serializing_if = "omit")]
     pub footer: String,
+    #[serde(skip_serializing_if = "omit")]
     pub fallback: String,
+    #[serde(skip_serializing_if = "omit")]
     pub callback_id: String,
+    #[serde(skip_serializing_if = "omit")]
     pub icon_emoji: String,
+    #[serde(skip_serializing_if = "omit")]
     pub icon_url: String,
+    #[serde(skip_serializing_if = "omit")]
     pub image_url: String,
+    #[serde(skip_serializing_if = "omit")]
     pub thumb_url: String,
     pub link_names: bool,
+    #[serde(skip_serializing_if = "omit")]
     pub mrkdwn_in: Vec<String>,
+    #[serde(skip_serializing_if = "omit")]
     pub actions: Vec<SlackAction>,
     pub update_message: bool,
     #[serde(default, with = "duration")]
@@ -1403,35 +1563,57 @@ impl Default for SlackConfig {
     }
 }
 
-receiver_config!(PagerdutyLink {
-    href: String = String::new(),
-    text: String = String::new()
+sub_config!(PagerdutyLink {
+    #[serde(skip_serializing_if = "omit")]
+    href: String,
+    #[serde(skip_serializing_if = "omit")]
+    text: String,
 });
-receiver_config!(PagerdutyImage {
-    src: String = String::new(),
-    alt: String = String::new(),
-    href: String = String::new()
+sub_config!(PagerdutyImage {
+    #[serde(skip_serializing_if = "omit")]
+    src: String,
+    #[serde(skip_serializing_if = "omit")]
+    alt: String,
+    #[serde(skip_serializing_if = "omit")]
+    href: String,
 });
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PagerdutyConfig {
     pub send_resolved: bool,
+    #[serde(skip_serializing_if = "omit")]
     pub http_config: Option<HttpConfig>,
+    #[serde(skip_serializing_if = "omit")]
     pub service_key: Secret,
+    #[serde(skip_serializing_if = "omit")]
     pub service_key_file: String,
+    #[serde(skip_serializing_if = "omit")]
     pub routing_key: Secret,
+    #[serde(skip_serializing_if = "omit")]
     pub routing_key_file: String,
+    #[serde(skip_serializing_if = "omit")]
     pub url: Option<Url>,
+    #[serde(skip_serializing_if = "omit")]
     pub client: String,
+    #[serde(skip_serializing_if = "omit")]
     pub client_url: String,
+    #[serde(skip_serializing_if = "omit")]
     pub description: String,
+    #[serde(skip_serializing_if = "omit")]
     pub details: BTreeMap<String, serde_json::Value>,
+    #[serde(skip_serializing_if = "omit")]
     pub images: Vec<PagerdutyImage>,
+    #[serde(skip_serializing_if = "omit")]
     pub links: Vec<PagerdutyLink>,
+    #[serde(skip_serializing_if = "omit")]
     pub source: String,
+    #[serde(skip_serializing_if = "omit")]
     pub severity: String,
+    #[serde(skip_serializing_if = "omit")]
     pub class: String,
+    #[serde(skip_serializing_if = "omit")]
     pub component: String,
+    #[serde(skip_serializing_if = "omit")]
     pub group: String,
     #[serde(default, with = "duration")]
     pub timeout: Duration,
@@ -1462,30 +1644,49 @@ impl Default for PagerdutyConfig {
     }
 }
 
-receiver_config!(OpsGenieResponder {
-    id: String = String::new(),
-    name: String = String::new(),
-    username: String = String::new(),
-    r#type: String = String::new()
+sub_config!(OpsGenieResponder {
+    #[serde(skip_serializing_if = "omit")]
+    id: String,
+    #[serde(skip_serializing_if = "omit")]
+    name: String,
+    #[serde(skip_serializing_if = "omit")]
+    username: String,
+    #[serde(skip_serializing_if = "omit")]
+    r#type: String,
 });
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OpsGenieConfig {
     pub send_resolved: bool,
+    #[serde(skip_serializing_if = "omit")]
     pub http_config: Option<HttpConfig>,
+    #[serde(skip_serializing_if = "omit")]
     pub api_key: Secret,
+    #[serde(skip_serializing_if = "omit")]
     pub api_key_file: String,
+    #[serde(skip_serializing_if = "omit")]
     pub api_url: Option<Url>,
+    #[serde(skip_serializing_if = "omit")]
     pub message: String,
+    #[serde(skip_serializing_if = "omit")]
     pub description: String,
+    #[serde(skip_serializing_if = "omit")]
     pub source: String,
+    #[serde(skip_serializing_if = "omit")]
     pub details: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "omit")]
     pub entity: String,
+    #[serde(skip_serializing_if = "omit")]
     pub responders: Vec<OpsGenieResponder>,
+    #[serde(skip_serializing_if = "omit")]
     pub actions: String,
+    #[serde(skip_serializing_if = "omit")]
     pub tags: String,
+    #[serde(skip_serializing_if = "omit")]
     pub note: String,
+    #[serde(skip_serializing_if = "omit")]
     pub priority: String,
+    #[serde(skip_serializing_if = "omit")]
     pub update_alerts: bool,
 }
 impl Default for OpsGenieConfig {
@@ -1512,64 +1713,120 @@ impl Default for OpsGenieConfig {
 }
 
 receiver_config!(VictorOpsConfig {
-    http_config: Option<HttpConfig> = None, api_key: Secret = Secret::default(), api_key_file: String = String::new(),
-    api_url: Option<Url> = None, routing_key: String = String::new(), message_type: String = "CRITICAL".into(),
+    #[serde(skip_serializing_if = "omit")]
+    http_config: Option<HttpConfig> = None,
+    #[serde(skip_serializing_if = "omit")]
+    api_key: Secret = Secret::default(),
+    #[serde(skip_serializing_if = "omit")]
+    api_key_file: String = String::new(),
+    api_url: Option<Url> = None,
+    routing_key: String = String::new(),
+    message_type: String = "CRITICAL".into(),
     state_message: String = "{{ template \"victorops.default.state_message\" . }}".into(),
     entity_display_name: String = "{{ template \"victorops.default.entity_display_name\" . }}".into(),
     monitoring_tool: String = "{{ template \"victorops.default.monitoring_tool\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
     custom_fields: BTreeMap<String,String> = BTreeMap::new(),
 });
 receiver_config!(PushoverConfig {
-    http_config: Option<HttpConfig> = None, user_key: Secret = Secret::default(), user_key_file: String = String::new(),
-    token: Secret = Secret::default(), token_file: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    http_config: Option<HttpConfig> = None,
+    #[serde(skip_serializing_if = "omit")]
+    user_key: Secret = Secret::default(),
+    #[serde(skip_serializing_if = "omit")]
+    user_key_file: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    token: Secret = Secret::default(),
+    #[serde(skip_serializing_if = "omit")]
+    token_file: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
     title: String = "{{ template \"pushover.default.title\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
     message: String = "{{ template \"pushover.default.message\" . }}".into(),
-    url: String = "{{ template \"pushover.default.url\" . }}".into(), url_title: String = String::new(), device: String = String::new(), sound: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    url: String = "{{ template \"pushover.default.url\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
+    url_title: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    device: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    sound: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
     priority: String = "{{ if eq .Status \"firing\" }}2{{ else }}0{{ end }}".into(),
-    #[serde(with = "duration")]
+    #[serde(with = "duration", skip_serializing_if = "omit")]
     retry: Duration = Duration::from_secs(60),
-    #[serde(with = "duration")]
+    #[serde(with = "duration", skip_serializing_if = "omit")]
     expire: Duration = Duration::from_secs(3600),
-    #[serde(with = "duration")]
+    #[serde(with = "duration", skip_serializing_if = "omit")]
     ttl: Duration = Duration::ZERO,
-    html: bool = false, monospace: bool = false,
+    #[serde(skip_serializing_if = "omit")]
+    html: bool = false,
+    #[serde(skip_serializing_if = "omit")]
+    monospace: bool = false,
 });
 receiver_config!(WechatConfig, send_resolved = false, {
-    http_config: Option<HttpConfig> = None, api_secret: Secret = Secret::default(), api_secret_file: String = String::new(),
-    corp_id: String = String::new(), message: String = "{{ template \"wechat.default.message\" . }}".into(), api_url: Option<Url> = None,
-    to_user: String = "{{ template \"wechat.default.to_user\" . }}".into(), to_party: String = "{{ template \"wechat.default.to_party\" . }}".into(),
-    to_tag: String = "{{ template \"wechat.default.to_tag\" . }}".into(), agent_id: String = "{{ template \"wechat.default.agent_id\" . }}".into(), message_type: String = "text".into(),
+    #[serde(skip_serializing_if = "omit")]
+    http_config: Option<HttpConfig> = None,
+    #[serde(skip_serializing_if = "omit")]
+    api_secret: Secret = Secret::default(),
+    #[serde(skip_serializing_if = "omit")]
+    api_secret_file: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    corp_id: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    message: String = "{{ template \"wechat.default.message\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
+    api_url: Option<Url> = None,
+    #[serde(skip_serializing_if = "omit")]
+    to_user: String = "{{ template \"wechat.default.to_user\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
+    to_party: String = "{{ template \"wechat.default.to_party\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
+    to_tag: String = "{{ template \"wechat.default.to_tag\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
+    agent_id: String = "{{ template \"wechat.default.agent_id\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
+    message_type: String = "text".into(),
 });
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(Default)]
 pub struct SigV4Config {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub region: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub access_key: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub secret_key: Secret,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub profile: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub role_arn: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub external_id: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SnsConfig {
     pub send_resolved: bool,
+    #[serde(skip_serializing_if = "omit")]
     pub http_config: Option<HttpConfig>,
+    #[serde(skip_serializing_if = "omit")]
     pub api_url: String,
     pub sigv4: SigV4Config,
+    #[serde(skip_serializing_if = "omit")]
     pub topic_arn: String,
+    #[serde(skip_serializing_if = "omit")]
     pub phone_number: String,
+    #[serde(skip_serializing_if = "omit")]
     pub target_arn: String,
+    #[serde(skip_serializing_if = "omit")]
     pub subject: String,
+    #[serde(skip_serializing_if = "omit")]
     pub message: String,
+    #[serde(skip_serializing_if = "omit")]
     pub attributes: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "omit")]
     pub use_aws_http_client: bool,
 }
 impl Default for SnsConfig {
@@ -1592,54 +1849,118 @@ impl Default for SnsConfig {
 pub type SNSConfig = SnsConfig;
 
 receiver_config!(TelegramConfig {
-    http_config: Option<HttpConfig> = None, api_url: Option<Url> = None, bot_token: Secret = Secret::default(), bot_token_file: String = String::new(),
-    chat_id: i64 = 0, chat_id_file: String = String::new(), message_thread_id: i64 = 0,
-    message: String = "{{ template \"telegram.default.message\" . }}".into(), disable_notifications: bool = false, parse_mode: String = "HTML".into(),
+    #[serde(skip_serializing_if = "omit")]
+    http_config: Option<HttpConfig> = None,
+    api_url: Option<Url> = None,
+    #[serde(skip_serializing_if = "omit")]
+    bot_token: Secret = Secret::default(),
+    #[serde(skip_serializing_if = "omit")]
+    bot_token_file: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    chat_id: i64 = 0,
+    #[serde(skip_serializing_if = "omit")]
+    chat_id_file: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    message_thread_id: i64 = 0,
+    #[serde(skip_serializing_if = "omit")]
+    message: String = "{{ template \"telegram.default.message\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
+    disable_notifications: bool = false,
+    #[serde(skip_serializing_if = "omit")]
+    parse_mode: String = "HTML".into(),
 });
 receiver_config!(WebexConfig {
-    http_config: Option<HttpConfig> = None, api_url: Option<Url> = None,
-    message: String = "{{ template \"webex.default.message\" . }}".into(), room_id: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    http_config: Option<HttpConfig> = None,
+    #[serde(skip_serializing_if = "omit")]
+    api_url: Option<Url> = None,
+    #[serde(skip_serializing_if = "omit")]
+    message: String = "{{ template \"webex.default.message\" . }}".into(),
+    room_id: String = String::new(),
 });
 receiver_config!(MSTeamsConfig {
-    http_config: Option<HttpConfig> = None, webhook_url: Option<SecretUrl> = None, webhook_url_file: String = String::new(),
-    title: String = "{{ template \"msteams.default.title\" . }}".into(), summary: String = "{{ template \"msteams.default.summary\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
+    http_config: Option<HttpConfig> = None,
+    #[serde(skip_serializing_if = "omit")]
+    webhook_url: Option<SecretUrl> = None,
+    #[serde(skip_serializing_if = "omit")]
+    webhook_url_file: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    title: String = "{{ template \"msteams.default.title\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
+    summary: String = "{{ template \"msteams.default.summary\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
     text: String = "{{ template \"msteams.default.text\" . }}".into(),
 });
 receiver_config!(MSTeamsV2Config {
-    http_config: Option<HttpConfig> = None, webhook_url: Option<SecretUrl> = None, webhook_url_file: String = String::new(),
-    title: String = "{{ template \"msteamsv2.default.title\" . }}".into(), text: String = "{{ template \"msteamsv2.default.text\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
+    http_config: Option<HttpConfig> = None,
+    #[serde(skip_serializing_if = "omit")]
+    webhook_url: Option<SecretUrl> = None,
+    #[serde(skip_serializing_if = "omit")]
+    webhook_url_file: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    title: String = "{{ template \"msteamsv2.default.title\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
+    text: String = "{{ template \"msteamsv2.default.text\" . }}".into(),
 });
 receiver_config!(DiscordConfig {
-    http_config: Option<HttpConfig> = None, webhook_url: Option<SecretUrl> = None, webhook_url_file: String = String::new(),
-    content: String = String::new(), title: String = "{{ template \"discord.default.title\" . }}".into(),
-    message: String = "{{ template \"discord.default.message\" . }}".into(), username: String = String::new(), avatar_url: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    http_config: Option<HttpConfig> = None,
+    #[serde(skip_serializing_if = "omit")]
+    webhook_url: Option<SecretUrl> = None,
+    #[serde(skip_serializing_if = "omit")]
+    webhook_url_file: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    content: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    title: String = "{{ template \"discord.default.title\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
+    message: String = "{{ template \"discord.default.message\" . }}".into(),
+    #[serde(skip_serializing_if = "omit")]
+    username: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    avatar_url: String = String::new(),
 });
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JiraFieldConfig {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub template: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub enable_update: Option<bool>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct JiraConfig {
     pub send_resolved: bool,
+    #[serde(skip_serializing_if = "omit")]
     pub http_config: Option<HttpConfig>,
+    #[serde(skip_serializing_if = "omit")]
     pub api_url: Option<Url>,
+    #[serde(skip_serializing_if = "omit")]
     pub api_type: String,
+    #[serde(skip_serializing_if = "omit")]
     pub project: String,
+    #[serde(skip_serializing_if = "omit")]
     pub summary: JiraFieldConfig,
+    #[serde(skip_serializing_if = "omit")]
     pub description: JiraFieldConfig,
+    #[serde(skip_serializing_if = "omit")]
     pub labels: Vec<String>,
+    #[serde(skip_serializing_if = "omit")]
     pub priority: String,
+    #[serde(skip_serializing_if = "omit")]
     pub issue_type: String,
+    #[serde(skip_serializing_if = "omit")]
     pub reopen_transition: String,
+    #[serde(skip_serializing_if = "omit")]
     pub resolve_transition: String,
+    #[serde(skip_serializing_if = "omit")]
     pub wont_fix_resolution: String,
-    #[serde(with = "duration")]
+    #[serde(with = "duration", skip_serializing_if = "omit")]
     pub reopen_duration: Duration,
+    #[serde(skip_serializing_if = "omit")]
     pub fields: BTreeMap<String, serde_json::Value>,
 }
 impl Default for JiraConfig {
@@ -1669,40 +1990,57 @@ impl Default for JiraConfig {
         }
     }
 }
-receiver_config!(RocketchatAttachmentField { short: Option<bool> = None, title: String = String::new(), value: String = String::new() });
-receiver_config!(RocketchatAttachmentAction {
-    r#type: String = String::new(),
-    text: String = String::new(),
-    url: String = String::new(),
-    image_url: String = String::new(),
-    is_webview: bool = false,
-    webview_height_ratio: String = String::new(),
-    msg: String = String::new(),
-    msg_in_chat_window: bool = false,
-    msg_processing_type: String = String::new(),
+sub_config!(RocketchatAttachmentField { short: Option<bool>, title: String, value: String });
+sub_config!(RocketchatAttachmentAction {
+    r#type: String,
+    text: String,
+    url: String,
+    image_url: String,
+    is_webview: bool,
+    webview_height_ratio: String,
+    msg: String,
+    msg_in_chat_window: bool,
+    msg_processing_type: String,
 });
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RocketchatConfig {
     pub send_resolved: bool,
+    #[serde(skip_serializing_if = "omit")]
     pub http_config: Option<HttpConfig>,
+    #[serde(skip_serializing_if = "omit")]
     pub api_url: Option<Url>,
+    #[serde(skip_serializing_if = "omit")]
     pub token_id: Option<Secret>,
+    #[serde(skip_serializing_if = "omit")]
     pub token_id_file: String,
+    #[serde(skip_serializing_if = "omit")]
     pub token: Option<Secret>,
+    #[serde(skip_serializing_if = "omit")]
     pub token_file: String,
+    #[serde(skip_serializing_if = "omit")]
     pub channel: String,
+    #[serde(skip_serializing_if = "omit")]
     pub color: String,
+    #[serde(skip_serializing_if = "omit")]
     pub title: String,
+    #[serde(skip_serializing_if = "omit")]
     pub title_link: String,
+    #[serde(skip_serializing_if = "omit")]
     pub text: String,
+    #[serde(skip_serializing_if = "omit")]
     pub fields: Vec<RocketchatAttachmentField>,
     pub short_fields: bool,
+    #[serde(skip_serializing_if = "omit")]
     pub emoji: String,
+    #[serde(skip_serializing_if = "omit")]
     pub icon_url: String,
+    #[serde(skip_serializing_if = "omit")]
     pub image_url: String,
+    #[serde(skip_serializing_if = "omit")]
     pub thumb_url: String,
     pub link_names: bool,
+    #[serde(skip_serializing_if = "omit")]
     pub actions: Vec<RocketchatAttachmentAction>,
 }
 impl Default for RocketchatConfig {
@@ -1732,97 +2070,129 @@ impl Default for RocketchatConfig {
     }
 }
 receiver_config!(IncidentioConfig {
-    http_config: Option<HttpConfig> = None, url: Option<Url> = None, url_file: String = String::new(),
-    alert_source_token: Secret = Secret::default(), alert_source_token_file: String = String::new(), max_alerts: u64 = 0,
+    #[serde(skip_serializing_if = "omit")]
+    http_config: Option<HttpConfig> = None,
+    url: Option<Url> = None,
+    url_file: String = String::new(),
+    #[serde(skip_serializing_if = "omit")]
+    alert_source_token: Secret = Secret::default(),
+    #[serde(skip_serializing_if = "omit")]
+    alert_source_token_file: String = String::new(),
+    max_alerts: u64 = 0,
     #[serde(with = "duration")]
     timeout: Duration = Duration::ZERO,
 });
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MattermostField {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub value: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub short: Option<bool>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MattermostProps {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub card: String,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MattermostPriority {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub priority: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub requested_ack: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub persistent_notifications: bool,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MattermostAttachment {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub fallback: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub color: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub pretext: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub text: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub author_name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub author_link: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub author_icon: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub title_link: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub fields: Vec<MattermostField>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub thumb_url: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub footer: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub footer_icon: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub image_url: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MattermostConfig {
     pub send_resolved: bool,
+    #[serde(skip_serializing_if = "omit")]
     pub http_config: Option<HttpConfig>,
+    #[serde(skip_serializing_if = "omit")]
     pub webhook_url: Option<SecretUrl>,
+    #[serde(skip_serializing_if = "omit")]
     pub webhook_url_file: String,
+    #[serde(skip_serializing_if = "omit")]
     pub channel: String,
+    #[serde(skip_serializing_if = "omit")]
     pub username: String,
+    #[serde(skip_serializing_if = "omit")]
     pub text: String,
+    #[serde(skip_serializing_if = "omit")]
     pub fallback: String,
+    #[serde(skip_serializing_if = "omit")]
     pub color: String,
+    #[serde(skip_serializing_if = "omit")]
     pub pretext: String,
+    #[serde(skip_serializing_if = "omit")]
     pub author_name: String,
+    #[serde(skip_serializing_if = "omit")]
     pub author_link: String,
+    #[serde(skip_serializing_if = "omit")]
     pub author_icon: String,
+    #[serde(skip_serializing_if = "omit")]
     pub title: String,
+    #[serde(skip_serializing_if = "omit")]
     pub title_link: String,
+    #[serde(skip_serializing_if = "omit")]
     pub fields: Vec<MattermostField>,
+    #[serde(skip_serializing_if = "omit")]
     pub thumb_url: String,
+    #[serde(skip_serializing_if = "omit")]
     pub footer: String,
+    #[serde(skip_serializing_if = "omit")]
     pub footer_icon: String,
+    #[serde(skip_serializing_if = "omit")]
     pub image_url: String,
+    #[serde(skip_serializing_if = "omit")]
     pub icon_url: String,
+    #[serde(skip_serializing_if = "omit")]
     pub icon_emoji: String,
+    #[serde(skip_serializing_if = "omit")]
     pub attachments: Vec<MattermostAttachment>,
+    #[serde(skip_serializing_if = "omit")]
     pub r#type: String,
+    #[serde(skip_serializing_if = "omit")]
     pub props: Option<MattermostProps>,
+    #[serde(skip_serializing_if = "omit")]
     pub priority: Option<MattermostPriority>,
 }
 impl Default for MattermostConfig {
@@ -1863,7 +2233,7 @@ impl Default for MattermostConfig {
 #[serde(deny_unknown_fields)]
 pub struct Receiver {
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub labels: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub discord_configs: Vec<DiscordConfig>,
@@ -1906,11 +2276,11 @@ pub struct Receiver {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TracingConfig {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub endpoint: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub sampling_fraction: f64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub insecure: bool,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1926,21 +2296,21 @@ pub struct EventRecorderConfig {
 pub struct Config {
     #[serde(default)]
     pub global: GlobalConfig,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub route: Option<Route>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub inhibit_rules: Vec<InhibitRule>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub receivers: Vec<Receiver>,
     #[serde(default)]
     pub templates: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub mute_time_intervals: Vec<MuteTimeInterval>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub time_intervals: Vec<TimeInterval>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub tracing: TracingConfig,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit")]
     pub event_recorder: EventRecorderConfig,
     #[serde(skip)]
     pub original: String,
@@ -1948,6 +2318,13 @@ pub struct Config {
 impl Config {
     pub fn original(&self) -> &str {
         &self.original
+    }
+    /// Go `config.Config.String()`: the yaml.v2 marshalling of the config.
+    pub fn go_yaml(&self) -> String {
+        match serde_yaml::to_string(self) {
+            Ok(s) => go_yaml_quoting(&s),
+            Err(e) => format!("<error creating config string: {e}>"),
+        }
     }
     pub fn global(&self) -> &GlobalConfig {
         &self.global
@@ -2106,6 +2483,155 @@ impl Config {
         }
         Ok(())
     }
+}
+
+/// yaml.v2 emits a string that would resolve to another type (empty, null,
+/// bool, number) double-quoted; serde_yaml single-quotes it.
+/// Time interval lists yaml.v2 emits in flow style (`yaml:",flow"`).
+const FLOW_KEYS: &[&str] = &["weekdays:", "days_of_month:", "months:", "years:"];
+
+fn go_yaml_quoting(s: &str) -> String {
+    let lines: Vec<&str> = s.lines().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let indent = line.len() - line.trim_start().len();
+        let key = line.trim_start().trim_start_matches("- ");
+        if FLOW_KEYS.contains(&key) {
+            let item_prefix = format!("{}- ", &line[..indent]);
+            let mut items = Vec::new();
+            let mut j = i + 1;
+            while j < lines.len() && lines[j].starts_with(&item_prefix) {
+                items.push(flow_item(&lines[j][item_prefix.len()..]));
+                j += 1;
+            }
+            if !items.is_empty() {
+                out.push_str(line);
+                out.push_str(" [");
+                out.push_str(&items.join(", "));
+                out.push_str("]\n");
+                i = j;
+                continue;
+            }
+        }
+        out.push_str(&requote_line(line));
+        out.push('\n');
+        i += 1;
+    }
+    if !s.ends_with('\n') {
+        out.pop();
+    }
+    out
+}
+
+/// A scalar in a yaml.v2 flow sequence: non-string-looking values are
+/// double-quoted, values with flow indicators single-quoted.
+fn flow_item(rendered: &str) -> String {
+    let raw = rendered
+        .strip_prefix('\'')
+        .and_then(|r| r.strip_suffix('\''))
+        .map(|r| r.replace("''", "'"))
+        .unwrap_or_else(|| rendered.to_string());
+    if yaml_resolves_non_string(&raw) {
+        format!("\"{raw}\"")
+    } else if raw.contains([',', '[', ']', '{', '}', ':', '#', '\'', '"']) {
+        format!("'{}'", raw.replace('\'', "''"))
+    } else {
+        raw
+    }
+}
+
+fn requote_line(line: &str) -> String {
+    if !line.ends_with('\'') {
+        if let Some(i) = line.rfind(": ") {
+            let value = &line[i + 2..];
+            if is_base60_float(value) {
+                return format!("{}\"{value}\"", &line[..i + 2]);
+            }
+        }
+        return line.to_string();
+    }
+    let value_start = match line.rfind(": '") {
+        Some(i) => i + 2,
+        None => {
+            let trimmed = line.trim_start();
+            let mut rest = trimmed;
+            while let Some(r) = rest.strip_prefix("- ") {
+                rest = r;
+            }
+            if !rest.starts_with('\'') || rest.len() == trimmed.len() {
+                return line.to_string();
+            }
+            line.len() - rest.len()
+        }
+    };
+    let quoted = &line[value_start..];
+    if quoted.len() < 2 {
+        return line.to_string();
+    }
+    let inner = &quoted[1..quoted.len() - 1];
+    if inner.contains(['\'', '"', '\\']) || !yaml_resolves_non_string(inner) {
+        return line.to_string();
+    }
+    format!("{}\"{inner}\"", &line[..value_start])
+}
+
+/// yaml.v2 `resolve`: whether a plain scalar would not be read back as a
+/// string.
+fn yaml_resolves_non_string(s: &str) -> bool {
+    const SPECIAL: &[&str] = &[
+        "", "~", "null", "Null", "NULL", "y", "Y", "yes", "Yes", "YES", "n", "N", "no", "No",
+        "NO", "true", "True", "TRUE", "false", "False", "FALSE", "on", "On", "ON", "off", "Off",
+        "OFF", ".inf", ".Inf", ".INF", "+.inf", "+.Inf", "+.INF", "-.inf", "-.Inf", "-.INF",
+        ".nan", ".NaN", ".NAN", "<<",
+    ];
+    if SPECIAL.contains(&s) || is_base60_float(s) {
+        return true;
+    }
+    let plain = s.replace('_', "");
+    let digits = plain.strip_prefix(['+', '-']).unwrap_or(&plain);
+    if let Some(hex) = digits.strip_prefix("0x") {
+        return !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit());
+    }
+    if let Some(bin) = digits.strip_prefix("0b") {
+        return !bin.is_empty() && bin.chars().all(|c| c == '0' || c == '1');
+    }
+    !digits.is_empty()
+        && digits.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.')
+        && plain.parse::<f64>().is_ok()
+}
+
+/// yaml.v2 `isBase60Float`: `^[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?$`.
+fn is_base60_float(s: &str) -> bool {
+    let s = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let (int, frac) = match s.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (s, None),
+    };
+    if frac.is_some_and(|f| !f.chars().all(|c| c.is_ascii_digit() || c == '_')) {
+        return false;
+    }
+    let mut parts = int.split(':');
+    let head = parts.next().unwrap_or_default();
+    if !head.starts_with(|c: char| c.is_ascii_digit())
+        || !head.chars().all(|c| c.is_ascii_digit() || c == '_')
+    {
+        return false;
+    }
+    let mut sexagesimal = 0;
+    for p in parts {
+        sexagesimal += 1;
+        let ok = match p.as_bytes() {
+            [d] => d.is_ascii_digit(),
+            [a, b] => (b'0'..=b'5').contains(a) && b.is_ascii_digit(),
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    sexagesimal > 0
 }
 
 fn validate_route(r: &Route, receivers: &HashMap<String, usize>) -> Result<(), String> {
@@ -2500,7 +3026,103 @@ fn normalize_receiver(r: &mut Receiver, g: &GlobalConfig) -> Result<(), String> 
             return Err("at most one of url & url_file must be configured".into());
         }
     }
+    for e in &mut r.email_configs {
+        normalize_email_headers(e)?;
+    }
+    for p in &mut r.pagerduty_configs {
+        for (k, v) in DEFAULT_PAGERDUTY_DETAILS {
+            p.details
+                .entry((*k).to_string())
+                .or_insert_with(|| serde_json::Value::String((*v).to_string()));
+        }
+    }
+    default_http_configs(r, g);
     Ok(())
+}
+
+/// Go `DefaultPagerdutyDetails`.
+pub const DEFAULT_PAGERDUTY_DETAILS: &[(&str, &str)] = &[
+    ("firing", "{{ .Alerts.Firing | toJson }}"),
+    ("resolved", "{{ .Alerts.Resolved | toJson }}"),
+    ("num_firing", "{{ .Alerts.Firing | len }}"),
+    ("num_resolved", "{{ .Alerts.Resolved | len }}"),
+];
+
+/// Go `DefaultEmailSubject`.
+pub const DEFAULT_EMAIL_SUBJECT: &str = "{{ template \"email.default.subject\" . }}";
+
+/// Go `EmailConfig.UnmarshalYAML` header canonicalization plus the
+/// Subject/To/From defaults `email.New` writes into the shared config.
+fn normalize_email_headers(e: &mut EmailConfig) -> Result<(), String> {
+    let mut normalized = BTreeMap::new();
+    for (h, v) in std::mem::take(&mut e.headers) {
+        let key = canonical_mime_header_key(&h);
+        if normalized.insert(key.clone(), v).is_some() {
+            return Err(format!("duplicate header {key:?} in email config"));
+        }
+    }
+    normalized
+        .entry("Subject".to_string())
+        .or_insert_with(|| DEFAULT_EMAIL_SUBJECT.to_string());
+    normalized
+        .entry("To".to_string())
+        .or_insert_with(|| e.to.clone());
+    normalized
+        .entry("From".to_string())
+        .or_insert_with(|| e.from.clone());
+    e.headers = normalized;
+    Ok(())
+}
+
+/// Go `textproto.CanonicalMIMEHeaderKey`.
+fn canonical_mime_header_key(s: &str) -> String {
+    let token = |c: u8| {
+        c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c)
+    };
+    if s.is_empty() || !s.bytes().all(token) {
+        return s.to_string();
+    }
+    let mut upper = true;
+    s.chars()
+        .map(|c| {
+            let out = if upper { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() };
+            upper = c == '-';
+            out
+        })
+        .collect()
+}
+
+/// Go `Config.UnmarshalYAML`: a notifier without its own `http_config` gets
+/// a copy of the global one.
+fn default_http_configs(r: &mut Receiver, g: &GlobalConfig) {
+    macro_rules! default_http {
+        ($($list:ident),*) => {
+            $(for c in &mut r.$list {
+                if c.http_config.is_none() {
+                    c.http_config = Some(g.http_config.clone());
+                }
+            })*
+        };
+    }
+    default_http!(
+        webhook_configs,
+        slack_configs,
+        pushover_configs,
+        pagerduty_configs,
+        incidentio_configs,
+        opsgenie_configs,
+        wechat_configs,
+        victorops_configs,
+        sns_configs,
+        telegram_configs,
+        discord_configs,
+        webex_configs,
+        msteams_configs,
+        msteamsv2_configs,
+        jira_configs,
+        rocketchat_configs,
+        mattermost_configs
+    );
 }
 
 /// Parse an Alertmanager YAML document (compatibility entry point).
@@ -2511,6 +3133,239 @@ pub fn load(input: &str) -> Result<Config, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Go `config.Config.String()` output captured from Mimir 3.2.5's
+    // /alertmanager/api/v2/status for the same inputs.
+    #[test]
+    fn go_yaml_matches_go_config_string() {
+        let fallback = Config::load(
+            "route:\n  receiver: empty-receiver\nreceivers:\n  - name: empty-receiver\n",
+        )
+        .unwrap();
+        assert_eq!(fallback.go_yaml(), GO_FALLBACK);
+        let rich = Config::load(RICH_INPUT).unwrap();
+        assert_eq!(rich.go_yaml(), GO_RICH);
+    }
+
+    const GO_FALLBACK: &str = r#"global:
+  resolve_timeout: 5m
+  http_config:
+    follow_redirects: true
+    enable_http2: true
+  smtp_hello: localhost
+  smtp_require_tls: true
+  smtp_tls_config:
+    insecure_skip_verify: false
+  slack_app_url: https://slack.com/api/chat.postMessage
+  pagerduty_url: https://events.pagerduty.com/v2/enqueue
+  opsgenie_api_url: https://api.opsgenie.com/
+  wechat_api_url: https://qyapi.weixin.qq.com/cgi-bin/
+  victorops_api_url: https://alert.victorops.com/integrations/generic/20131114/alert/
+  telegram_api_url: https://api.telegram.org
+  webex_api_url: https://webexapis.com/v1/messages
+  rocketchat_api_url: https://open.rocket.chat/
+route:
+  receiver: empty-receiver
+  continue: false
+receivers:
+- name: empty-receiver
+  labels:
+    name: empty-receiver
+templates: []
+"#;
+
+    const RICH_INPUT: &str = r#"global:
+  smtp_smarthost: 'localhost:25'
+  smtp_from: 'am@example.org'
+  slack_api_url: 'https://hooks.slack.com/services/x'
+  opsgenie_api_key: 'k'
+route:
+  receiver: default
+  group_by: ['alertname', 'job']
+  group_wait: 10ms
+  routes:
+    - receiver: pd
+      matchers: ['severity="page"']
+      continue: true
+      mute_time_intervals: [nights]
+inhibit_rules:
+  - source_matchers: ['severity="critical"']
+    target_matchers: ['severity="warning"']
+    equal: ['alertname']
+time_intervals:
+  - name: nights
+    time_intervals:
+      - times:
+          - start_time: '00:00'
+            end_time: '06:00'
+        weekdays: ['monday:friday']
+receivers:
+  - name: default
+    webhook_configs:
+      - url: http://127.0.0.1:9/hook
+        send_resolved: false
+        max_alerts: 5
+    email_configs:
+      - to: 'ops@example.org'
+    slack_configs:
+      - channel: '#ops'
+        actions:
+          - type: button
+            text: ack
+            url: http://x
+  - name: pd
+    pagerduty_configs:
+      - routing_key: 'abc'
+        links:
+          - href: http://l
+            text: link
+    opsgenie_configs:
+      - responders:
+          - name: team
+            type: team
+"#;
+
+    const GO_RICH: &str = r#"global:
+  resolve_timeout: 5m
+  http_config:
+    follow_redirects: true
+    enable_http2: true
+  smtp_from: am@example.org
+  smtp_hello: localhost
+  smtp_smarthost: localhost:25
+  smtp_require_tls: true
+  smtp_tls_config:
+    insecure_skip_verify: false
+  slack_api_url: <secret>
+  slack_app_url: https://slack.com/api/chat.postMessage
+  pagerduty_url: https://events.pagerduty.com/v2/enqueue
+  opsgenie_api_url: https://api.opsgenie.com/
+  opsgenie_api_key: <secret>
+  wechat_api_url: https://qyapi.weixin.qq.com/cgi-bin/
+  victorops_api_url: https://alert.victorops.com/integrations/generic/20131114/alert/
+  telegram_api_url: https://api.telegram.org
+  webex_api_url: https://webexapis.com/v1/messages
+  rocketchat_api_url: https://open.rocket.chat/
+route:
+  receiver: default
+  group_by:
+  - alertname
+  - job
+  continue: false
+  routes:
+  - receiver: pd
+    matchers:
+    - severity="page"
+    mute_time_intervals:
+    - nights
+    continue: true
+  group_wait: 10ms
+inhibit_rules:
+- source_matchers:
+  - severity="critical"
+  target_matchers:
+  - severity="warning"
+  equal:
+  - alertname
+receivers:
+- name: default
+  labels:
+    name: default
+  email_configs:
+  - send_resolved: false
+    to: ops@example.org
+    from: am@example.org
+    hello: localhost
+    smarthost: localhost:25
+    headers:
+      From: am@example.org
+      Subject: '{{ template "email.default.subject" . }}'
+      To: ops@example.org
+    html: '{{ template "email.default.html" . }}'
+    require_tls: true
+    tls_config:
+      insecure_skip_verify: false
+  slack_configs:
+  - send_resolved: false
+    http_config:
+      follow_redirects: true
+      enable_http2: true
+    api_url: <secret>
+    app_url: https://slack.com/api/chat.postMessage
+    channel: '#ops'
+    username: '{{ template "slack.default.username" . }}'
+    color: '{{ template "slack.default.color" . }}'
+    title: '{{ template "slack.default.title" . }}'
+    title_link: '{{ template "slack.default.titlelink" . }}'
+    pretext: '{{ template "slack.default.pretext" . }}'
+    text: '{{ template "slack.default.text" . }}'
+    short_fields: false
+    footer: '{{ template "slack.default.footer" . }}'
+    fallback: '{{ template "slack.default.fallback" . }}'
+    callback_id: '{{ template "slack.default.callbackid" . }}'
+    icon_emoji: '{{ template "slack.default.iconemoji" . }}'
+    icon_url: '{{ template "slack.default.iconurl" . }}'
+    link_names: false
+    actions:
+    - type: button
+      text: ack
+      url: http://x
+    update_message: false
+    timeout: 0s
+  webhook_configs:
+  - send_resolved: false
+    http_config:
+      follow_redirects: true
+      enable_http2: true
+    url: <secret>
+    url_file: ""
+    max_alerts: 5
+    timeout: 0s
+- name: pd
+  labels:
+    name: pd
+  pagerduty_configs:
+  - send_resolved: true
+    http_config:
+      follow_redirects: true
+      enable_http2: true
+    routing_key: <secret>
+    url: https://events.pagerduty.com/v2/enqueue
+    client: '{{ template "pagerduty.default.client" . }}'
+    client_url: '{{ template "pagerduty.default.clientURL" . }}'
+    description: '{{ template "pagerduty.default.description" .}}'
+    details:
+      firing: '{{ .Alerts.Firing | toJson }}'
+      num_firing: '{{ .Alerts.Firing | len }}'
+      num_resolved: '{{ .Alerts.Resolved | len }}'
+      resolved: '{{ .Alerts.Resolved | toJson }}'
+    links:
+    - href: http://l
+      text: link
+    source: '{{ template "pagerduty.default.client" . }}'
+    timeout: 0s
+  opsgenie_configs:
+  - send_resolved: true
+    http_config:
+      follow_redirects: true
+      enable_http2: true
+    api_key: <secret>
+    api_url: https://api.opsgenie.com/
+    message: '{{ template "opsgenie.default.message" . }}'
+    description: '{{ template "opsgenie.default.description" . }}'
+    source: '{{ template "opsgenie.default.source" . }}'
+    responders:
+    - name: team
+      type: team
+templates: []
+time_intervals:
+- name: nights
+  time_intervals:
+  - times:
+    - start_time: "00:00"
+      end_time: "06:00"
+    weekdays: ['monday:friday']
+"#;
 
     fn cfg(route: &str) -> String {
         format!("route:\n{route}receivers:\n- name: default\n")

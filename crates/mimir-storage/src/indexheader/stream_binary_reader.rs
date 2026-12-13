@@ -54,24 +54,29 @@ impl Default for StreamBinaryReaderMetrics {
 impl StreamBinaryReaderMetrics {
     /// Go: NewStreamBinaryReaderMetrics.
     pub fn new(registry: Option<&prometheus::Registry>) -> Self {
+        Self::new_with_prefix(registry, "")
+    }
+
+    /// Go registers these through prometheus.WrapRegistererWithPrefix.
+    pub fn new_with_prefix(registry: Option<&prometheus::Registry>, prefix: &str) -> Self {
         let mut file_pool = FilePoolMetrics::default();
         file_pool.open_count = named_counter(
-            "indexheader_file_handle_unpooled_open_total",
+            &format!("{prefix}indexheader_file_handle_unpooled_open_total"),
             "Total number of times index-header file has been opened instead of using a pooled handle.",
             file_pool.open_count,
         );
         file_pool.pooled_open_count = named_counter(
-            "indexheader_file_handle_pooled_open_total",
+            &format!("{prefix}indexheader_file_handle_pooled_open_total"),
             "Total number of times a pooled index-header file handle has been used instead of opened.",
             file_pool.pooled_open_count,
         );
         file_pool.close_count = named_counter(
-            "indexheader_file_handle_unpooled_close_total",
+            &format!("{prefix}indexheader_file_handle_unpooled_close_total"),
             "Total number of times index-header file has been closed instead of returning the handle to the pool.",
             file_pool.close_count,
         );
         file_pool.pooled_close_count = named_counter(
-            "indexheader_file_handle_pooled_close_total",
+            &format!("{prefix}indexheader_file_handle_pooled_close_total"),
             "Total number of times pooled index-header file handle has been returned to the pool instead of closed.",
             file_pool.pooled_close_count,
         );

@@ -96,42 +96,28 @@ pub fn compress_framed(input: &[u8]) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Compresses `input` into S2 stream-framed bytes, appending into `out`.
+/// Compresses `input` into S2 stream-framed bytes, appending into `out`, exactly as the
+/// `s2.NewWriter(w, s2.WriterConcurrency(1))` of `pkg/util/grpcencoding/s2` does.
 pub fn compress_framed_into(input: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
-    out.extend_from_slice(MAGIC_STREAM_S2);
-    if input.is_empty() {
-        return Ok(());
+    thread_local! {
+        static WRITER: std::cell::RefCell<Option<Writer<Vec<u8>>>> = const { std::cell::RefCell::new(None) };
     }
-    let mut enc = snap::raw::Encoder::new();
-    let mut scratch = Vec::new();
-    for chunk in input.chunks(MAX_SNAPPY_BLOCK_SIZE) {
-        let crc = masked_crc32c(chunk);
-        let max_comp = snap::raw::max_compress_len(chunk.len());
-        if scratch.len() < max_comp {
-            scratch.resize(max_comp, 0);
-        }
-        let comp_len = enc
-            .compress(chunk, &mut scratch)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        if comp_len < chunk.len() - (chunk.len() / 8) {
-            let payload_len = 4 + comp_len;
-            out.push(CHUNK_TYPE_COMPRESSED);
-            out.push((payload_len & 0xff) as u8);
-            out.push(((payload_len >> 8) & 0xff) as u8);
-            out.push(((payload_len >> 16) & 0xff) as u8);
-            out.extend_from_slice(&crc.to_le_bytes());
-            out.extend_from_slice(&scratch[..comp_len]);
-        } else {
-            let payload_len = 4 + chunk.len();
-            out.push(CHUNK_TYPE_UNCOMPRESSED);
-            out.push((payload_len & 0xff) as u8);
-            out.push(((payload_len >> 8) & 0xff) as u8);
-            out.push(((payload_len >> 16) & 0xff) as u8);
-            out.extend_from_slice(&crc.to_le_bytes());
-            out.extend_from_slice(chunk);
-        }
-    }
-    Ok(())
+    WRITER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let w = slot.get_or_insert_with(|| {
+            Writer::with_options(
+                Vec::new(),
+                WriterOptions {
+                    concurrency: 1,
+                    ..WriterOptions::default()
+                },
+            )
+        });
+        w.reset(std::mem::take(out));
+        let res = io::Write::write_all(w, input).and_then(|()| w.close());
+        *out = w.reset(Vec::new()).unwrap_or_default();
+        res
+    })
 }
 
 /// S2 gRPC compressor matching `pkg/util/grpcencoding/s2/s2.go`.

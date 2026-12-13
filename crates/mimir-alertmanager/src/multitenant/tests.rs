@@ -574,7 +574,7 @@ async fn test_status_redacts_fallback_proxy_url_password() {
     let original = status["config"]["original"].as_str().unwrap();
     assert!(!original.contains("proxy-pass"), "{original}");
     assert!(
-        original.contains("proxy_url: http://proxyuser:xxxxx@proxy:8080/"),
+        original.contains("proxy_url: http://proxyuser:xxxxx@proxy:8080\n"),
         "{original}"
     );
 

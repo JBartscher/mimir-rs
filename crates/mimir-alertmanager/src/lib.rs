@@ -31,6 +31,7 @@ pub mod silence;
 pub mod state_persister;
 pub mod state_replication;
 pub mod template;
+pub mod tenant_metrics;
 pub mod timeinterval;
 pub mod util;
 

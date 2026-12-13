@@ -137,7 +137,7 @@ pub struct OffsetScanner {
     pub topic: String,
     pub end_time: DateTime<Utc>,
     pub probe_times: Vec<DateTime<Utc>>,
-    pub record_time_delta: prometheus::Histogram,
+    pub record_time_delta: mimir_common::native_histogram::SingleHistogram,
 }
 
 pub fn new_offset_scanner(
@@ -146,7 +146,7 @@ pub fn new_offset_scanner(
     end_time: DateTime<Utc>,
     job_size: Duration,
     max_scan_age: Duration,
-    record_time_delta: prometheus::Histogram,
+    record_time_delta: mimir_common::native_histogram::SingleHistogram,
 ) -> OffsetScanner {
     let min_scan_time = end_time - chrono_duration(max_scan_age);
     let probe_times = scan_probe_times(end_time, job_size, min_scan_time);

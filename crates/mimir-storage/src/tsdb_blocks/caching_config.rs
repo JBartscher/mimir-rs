@@ -748,6 +748,40 @@ pub fn new_store_caching_bucket(
     bucket: BucketClient,
     registry: &Registry,
 ) -> Result<StoreCachingBucket, StoreCachingBucketError> {
+    new_store_caching_bucket_with_attribute_caches(
+        caching_bucket_cfg,
+        cache_bucket_id,
+        cfg,
+        metadata_cache,
+        index_header_cache,
+        chunks_cache,
+        StoreAttributeCaches::default(),
+        bucket,
+        registry,
+    )
+}
+
+/// Attribute caches for the GetRange configs. Go wraps the metadata (or operation) cache with an
+/// in-memory LRU (`cache.WrapWithLRUCache`) when `attributes_in_memory_max_items > 0`; callers
+/// that build those wrappers pass them here, `None` falls back to metadata, then operation cache.
+#[derive(Clone, Default)]
+pub struct StoreAttributeCaches {
+    pub index_header: Option<CacheHandle>,
+    pub chunks: Option<CacheHandle>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn new_store_caching_bucket_with_attribute_caches(
+    caching_bucket_cfg: &mut CachingBucketConfig,
+    cache_bucket_id: &str,
+    cfg: &BlocksStorageConfig,
+    metadata_cache: Option<CacheHandle>,
+    index_header_cache: Option<CacheHandle>,
+    chunks_cache: Option<CacheHandle>,
+    attribute_caches: StoreAttributeCaches,
+    bucket: BucketClient,
+    registry: &Registry,
+) -> Result<StoreCachingBucket, StoreCachingBucketError> {
     let mut caching_configured = false;
 
     if let Some(metadata_cache) = &metadata_cache {
@@ -761,8 +795,10 @@ pub fn new_store_caching_bucket(
 
     if let Some(index_header_cache) = &index_header_cache {
         caching_configured = true;
-        let attributes_cache = metadata_cache
+        let attributes_cache = attribute_caches
+            .index_header
             .clone()
+            .or_else(|| metadata_cache.clone())
             .unwrap_or_else(|| index_header_cache.clone());
         caching_bucket_cfg.cache_get_range(
             "block-index-header",
@@ -786,8 +822,10 @@ pub fn new_store_caching_bucket(
 
     if let Some(chunks_cache) = &chunks_cache {
         caching_configured = true;
-        let attributes_cache = metadata_cache
+        let attributes_cache = attribute_caches
+            .chunks
             .clone()
+            .or_else(|| metadata_cache.clone())
             .unwrap_or_else(|| chunks_cache.clone());
         caching_bucket_cfg.cache_get_range(
             "chunks",

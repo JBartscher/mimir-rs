@@ -1,0 +1,6 @@
+namespace: example_namespace
+groups:
+    - name: example_rule_group
+      rules:
+        - record: summed_up
+          expr: sum by (cluster) (up)

@@ -856,12 +856,17 @@ impl ParenExpr {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StringLiteral {
     pub val: String,
+    pub raw: Vec<u8>,
     pub pos_range: PositionRange,
 }
 
 impl StringLiteral {
     pub fn to_string(&self) -> String {
-        go_quote(&self.val)
+        if std::str::from_utf8(&self.raw).is_ok() {
+            go_quote(&self.val)
+        } else {
+            go_quote_bytes(&self.raw)
+        }
     }
 
     pub fn pretty(&self, level: usize) -> String {
@@ -1087,16 +1092,8 @@ fn format_float_f(v: f64) -> String {
         }
         return "0".to_string();
     }
-    let mut s = format!("{v:.6?}");
-    if s.contains('.') {
-        while s.ends_with('0') {
-            s.pop();
-        }
-        if s.ends_with('.') {
-            s.pop();
-        }
-    }
-    s
+    // Go strconv.FormatFloat(v, 'f', -1, 64), as used by parser.NumberLiteral.
+    format!("{v}")
 }
 
 /// Formats a duration in nanoseconds like prometheus/common/model.Duration.String().
@@ -1256,6 +1253,28 @@ pub fn documented(t: ValueType) -> String {
 }
 
 /// Go-compatible double-quoted string literal (strconv.Quote).
+pub fn go_quote_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() + 2);
+    out.push('"');
+    for &b in bytes {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            0x07 => out.push_str("\\a"),
+            0x08 => out.push_str("\\b"),
+            0x0c => out.push_str("\\f"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0x0b => out.push_str("\\v"),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\x{b:02x}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
 pub fn go_quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push(34 as char);

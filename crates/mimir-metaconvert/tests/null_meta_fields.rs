@@ -55,23 +55,16 @@ async fn explicit_null_stats_decode_as_zero_and_block_is_converted() {
     assert!(text.contains("\t\"stats\": {}"), "{text}");
 }
 
-// Regression: null stripping deleted a null-valued __compactor_shard_id__ before the
-// reserved-label check. Go json.Unmarshal keeps the key with "" (map zero value), so only the
-// other label is removed and the shard label survives with an empty value.
 #[tokio::test]
-async fn null_compactor_shard_label_is_kept_as_empty_string() {
+async fn null_label_value_is_kept_as_empty_string() {
     let raw = format!(
-        r#"{{"ulid":"{BLOCK}","minTime":0,"maxTime":1000,"stats":{{}},"compaction":{{"level":1,"sources":["{BLOCK}"]}},"version":1,"thanos":{{"labels":{{"__compactor_shard_id__":null,"old":"x"}},"downsample":{{"resolution":0}},"source":"compactor"}}}}"#
+        r#"{{"ulid":"{BLOCK}","minTime":0,"maxTime":1,"version":1,"stats":{{"numSamples":3}},"thanos":{{"labels":{{"old":"x","__compactor_shard_id__":null}},"source":"test"}}}}"#
     );
     let (out, logs) = convert(raw).await;
-    assert!(!logs.contains("failed to download"), "{logs}");
-    assert!(logs.contains("label=old"), "{logs}");
-    assert!(!logs.contains("label=__compactor_shard_id__"), "{logs}");
+    assert!(logs.contains("label=old value=x"), "{logs}");
     let text = String::from_utf8_lossy(&out);
-    let meta: serde_json::Value = serde_json::from_slice(&out).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(
-        meta.pointer("/thanos/labels"),
-        Some(&serde_json::json!({"__compactor_shard_id__": ""})),
+    assert!(
+        text.contains("\"labels\": {\n\t\t\t\"__compactor_shard_id__\": \"\"\n\t\t}"),
         "{text}"
     );
 }

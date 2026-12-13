@@ -67,6 +67,7 @@ fn check(file: &Path, condition: &UploadCondition) -> Result<(), BucketError> {
 }
 
 pub(super) async fn upload(
+    name: String,
     path: PathBuf,
     source: UploadSource,
     condition: Option<UploadCondition>,
@@ -81,7 +82,12 @@ pub(super) async fn upload(
         let mut out = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&swap)?;
+            .open(&swap)
+            .map_err(|e| BucketError::FsUploadInProgress {
+                name,
+                reason: format!("open {}: {}", swap.display(), go_errno_text(&e)),
+                exists: e.kind() == io::ErrorKind::AlreadyExists,
+            })?;
         let write = || -> Result<(), BucketError> {
             if let Some(c) = &condition {
                 check(&path, c)?;
@@ -154,4 +160,23 @@ pub(super) async fn attributes(path: PathBuf, name: &str) -> Result<ObjectAttrib
     })
     .await
     .map_err(io::Error::other)?
+}
+
+/// Go's `syscall.Errno` text (`file exists`), or the Rust error when there is no OS code.
+fn go_errno_text(e: &io::Error) -> String {
+    match e.raw_os_error() {
+        Some(code) => {
+            let text = io::Error::from_raw_os_error(code).to_string();
+            let text = text
+                .strip_suffix(&format!(" (os error {code})"))
+                .unwrap_or(&text)
+                .to_string();
+            let mut chars = text.chars();
+            match chars.next() {
+                Some(first) => first.to_lowercase().chain(chars).collect(),
+                None => text,
+            }
+        }
+        None => e.to_string(),
+    }
 }

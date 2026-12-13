@@ -59,7 +59,7 @@ pub struct Alertmanager {
     pub alerts: Arc<MemAlerts>,
     pub silences: Arc<Silences>,
     pub silencer: Arc<Silencer>,
-    pub dispatcher: parking_lot::RwLock<Option<Arc<Dispatcher>>>,
+    pub dispatcher: Arc<parking_lot::RwLock<Option<Arc<Dispatcher>>>>,
     pub inhibitor: parking_lot::RwLock<Option<Arc<Inhibitor>>>,
     pub api_engine: parking_lot::RwLock<Option<Arc<AlertmanagerEngine>>>,
     pub dispatch_worker: parking_lot::RwLock<Option<Arc<crate::dispatch::DispatchWorker>>>,
@@ -74,6 +74,8 @@ pub struct Alertmanager {
     stopped: AtomicBool,
     tenant_data_dir: Option<std::path::PathBuf>,
     maintenance: parking_lot::Mutex<Option<Maintenance>>,
+    pub metrics: Arc<crate::tenant_metrics::TenantMetrics>,
+    alerts_limiter: Arc<TenantAlertsLimiter>,
 }
 
 struct Maintenance {
@@ -121,21 +123,31 @@ impl Alertmanager {
         retention: Duration,
         limits: crate::silence::Limits,
     ) -> Self {
+        let metrics = Arc::new(crate::tenant_metrics::TenantMetrics::new());
         let alerts = Arc::new(MemAlerts::new());
         let silences = Arc::new(Silences::with_limits(retention, limits));
+        silences.set_metrics(Arc::clone(&metrics));
         let silencer = Arc::new(Silencer::new(silences.clone()));
+        let notification_log = crate::nflog::Log::new(retention);
+        notification_log.set_metrics(Arc::clone(&metrics));
+        let marker = Arc::new(Marker::new());
+        let dispatcher: Arc<parking_lot::RwLock<Option<Arc<Dispatcher>>>> =
+            Arc::new(parking_lot::RwLock::new(None));
+        let alerts_limiter = Arc::new(TenantAlertsLimiter::new(metrics.insert_limited.clone()));
+        alerts.set_callback(alerts_limiter.clone());
+        register_tenant_collectors(&metrics, &dispatcher, &marker, &silences, &alerts_limiter);
         Self {
             config: Arc::new(parking_lot::RwLock::new(config)),
             external_url: String::new(),
-            marker: Arc::new(Marker::new()),
+            marker,
             alerts,
             silences,
             silencer,
-            dispatcher: parking_lot::RwLock::new(None),
+            dispatcher,
             inhibitor: parking_lot::RwLock::new(None),
             api_engine: parking_lot::RwLock::new(None),
             dispatch_worker: parking_lot::RwLock::new(None),
-            notification_log: Arc::new(parking_lot::RwLock::new(crate::nflog::Log::new(retention))),
+            notification_log: Arc::new(parking_lot::RwLock::new(notification_log)),
             receiver_firewall: parking_lot::RwLock::new(None),
             runtime: parking_lot::Mutex::new(None),
             state: parking_lot::RwLock::new(None),
@@ -146,7 +158,20 @@ impl Alertmanager {
             stopped: AtomicBool::new(false),
             tenant_data_dir: None,
             maintenance: parking_lot::Mutex::new(None),
+            metrics,
+            alerts_limiter,
         }
+    }
+
+    /// The per-tenant registry Go `alertmanager.New` receives.
+    pub fn registry(&self) -> Arc<prometheus::Registry> {
+        Arc::clone(&self.metrics.registry)
+    }
+
+    /// Go `newAlertsLimiter(tenant, limits, reg)`: limits are read on every
+    /// store.
+    pub fn set_alert_limits(&self, limits: AlertLimitsFn) {
+        *self.alerts_limiter.limits.write() = Some(limits);
     }
 
     /// Go `nflog.New` / `silence.New` with `SnapshotFile` under the tenant data
@@ -178,6 +203,13 @@ impl Alertmanager {
     /// One Go `Log.Maintenance` / `Silences.Maintenance` pass for both: GC,
     /// then snapshot to the tenant data directory. Returns the snapshot sizes.
     pub fn run_maintenance(&self) -> (Result<u64, String>, Result<u64, String>) {
+        let (nflog, silences) = self.run_maintenance_inner();
+        self.metrics.nflog.observe_maintenance(&nflog);
+        self.metrics.silences.observe_maintenance(&silences);
+        (nflog, silences)
+    }
+
+    fn run_maintenance_inner(&self) -> (Result<u64, String>, Result<u64, String>) {
         let dir = self.tenant_data_dir.clone();
         let nflog = (|| {
             let log = self.notification_log.read();
@@ -335,7 +367,7 @@ impl Alertmanager {
             self.user(),
             state,
             store,
-            None,
+            Some(&self.metrics.registry),
         ));
         let service = persister.service();
         let _guard = self.stop_mu.lock();
@@ -384,7 +416,10 @@ impl Alertmanager {
     ) -> Result<(), String> {
         let user = self.config.read().user.clone();
         let route = conf.route.clone().ok_or("no route provided in config")?;
-        let dispatcher = Arc::new(Dispatcher::new(Route::new(&route), conf.intervener()));
+        let dispatcher = Arc::new(
+            Dispatcher::new(Route::new(&route), conf.intervener())
+                .with_metrics(&self.metrics.dispatcher),
+        );
         let inhibitor = Arc::new(Inhibitor::new(&conf.inhibit_rules));
         let silencer = Arc::new(Silencer::new(self.silences.clone()));
         let mut engine = AlertmanagerEngine::new(
@@ -395,6 +430,7 @@ impl Alertmanager {
         );
         engine.silencer = Some(silencer.clone());
         engine.inhibitor = Some(inhibitor.clone());
+        engine.metrics = Some(Arc::clone(&self.metrics));
         let engine = Arc::new(engine);
 
         let template_engine = self.load_templates(&templates)?;
@@ -419,7 +455,8 @@ impl Alertmanager {
             inhibitor.clone(),
             conf.intervener(),
             self.notification_log.clone(),
-        );
+        )
+        .with_metrics(Arc::clone(&self.metrics));
         if let Some(state) = self.replicated_state() {
             worker = worker.with_peer(state, *self.peer_timeout.read());
         }
@@ -456,6 +493,9 @@ impl Alertmanager {
         *self.api_engine.write() = Some(engine);
         *self.dispatch_worker.write() = Some(worker.clone());
         worker.start_on(runtime.handle());
+        self.metrics
+            .config_hash
+            .set(crate::tenant_metrics::md5_hash_as_metric_value(raw_cfg.as_bytes()));
         Ok(())
     }
 
@@ -580,6 +620,122 @@ impl AlertLimits for () {
     fn max_alerts_size_bytes(&self) -> i64 {
         0
     }
+}
+
+/// Per-tenant (max alerts count, max alerts size bytes), read on every store.
+pub type AlertLimitsFn = Arc<dyn Fn() -> (i32, i64) + Send + Sync>;
+
+/// Go `alertsLimiter` as the in-memory store's callback: counts insert
+/// failures and exposes the tracked count and size.
+pub struct TenantAlertsLimiter {
+    limiter: parking_lot::Mutex<AlertsLimiter>,
+    limits: parking_lot::RwLock<Option<AlertLimitsFn>>,
+    failures: prometheus::IntCounter,
+}
+
+impl TenantAlertsLimiter {
+    fn new(failures: prometheus::IntCounter) -> Self {
+        Self {
+            limiter: parking_lot::Mutex::new(AlertsLimiter::new(0, 0)),
+            limits: parking_lot::RwLock::new(None),
+            failures,
+        }
+    }
+
+    pub fn current_stats(&self) -> (i64, i64) {
+        self.limiter.lock().current_stats()
+    }
+}
+
+impl crate::provider::mem::AlertStoreCallback for TenantAlertsLimiter {
+    fn pre_store(&self, alert: &crate::provider::Alert, existing: bool) -> Result<(), String> {
+        let (max_count, max_size) = self.limits.read().as_ref().map_or((0, 0), |f| f());
+        let mut limiter = self.limiter.lock();
+        limiter.set_limits(max_count, max_size);
+        limiter.pre_store(alert, existing).inspect_err(|_| self.failures.inc())
+    }
+    fn post_store(&self, alert: &crate::provider::Alert, existing: bool) {
+        self.limiter.lock().post_store(alert, existing);
+    }
+    fn post_delete(&self, alert: &crate::provider::Alert) {
+        self.limiter.lock().post_delete(alert);
+    }
+}
+
+/// The gather-time collectors Go registers in the tenant registry: the
+/// dispatcher's alerts-by-state collector and aggregation group gauge, the
+/// silences-by-state gauges and the alerts limiter gauges.
+fn register_tenant_collectors(
+    metrics: &crate::tenant_metrics::TenantMetrics,
+    dispatcher: &Arc<parking_lot::RwLock<Option<Arc<Dispatcher>>>>,
+    marker: &Arc<Marker>,
+    silences: &Arc<Silences>,
+    limiter: &Arc<TenantAlertsLimiter>,
+) {
+    use crate::tenant_metrics::GaugeFunc;
+    let (d, m) = (Arc::clone(dispatcher), Arc::clone(marker));
+    metrics.register(GaugeFunc::new(
+        "alertmanager_alerts",
+        "How many alerts by state.",
+        &["state"],
+        move || {
+            let Some(d) = d.read().clone().filter(|d| !d.is_stopped()) else {
+                return Vec::new();
+            };
+            let (active, suppressed, unprocessed) = d.alert_states(&m);
+            [("active", active), ("suppressed", suppressed), ("unprocessed", unprocessed)]
+                .into_iter()
+                .map(|(state, n)| (vec![("state".to_string(), state.to_string())], n as f64))
+                .collect()
+        },
+    ));
+    let d = Arc::clone(dispatcher);
+    metrics.register(GaugeFunc::single(
+        "alertmanager_dispatcher_aggregation_groups",
+        "Number of active aggregation groups",
+        move || d.read().as_ref().map_or(0.0, |d| d.aggr_groups_count() as f64),
+    ));
+    let s = Arc::clone(silences);
+    metrics.register(GaugeFunc::new(
+        "alertmanager_silences",
+        "How many silences by state.",
+        &["state"],
+        move || {
+            [
+                crate::silence::SilenceState::Active,
+                crate::silence::SilenceState::Pending,
+                crate::silence::SilenceState::Expired,
+            ]
+            .into_iter()
+            .map(|state| {
+                (
+                    vec![(
+                        "state".to_string(),
+                        match state {
+                            crate::silence::SilenceState::Active => "active",
+                            crate::silence::SilenceState::Pending => "pending",
+                            crate::silence::SilenceState::Expired => "expired",
+                        }
+                        .to_string(),
+                    )],
+                    s.count_state(state) as f64,
+                )
+            })
+            .collect()
+        },
+    ));
+    let l = Arc::clone(limiter);
+    metrics.register(GaugeFunc::single(
+        "alertmanager_alerts_limiter_current_alerts",
+        "Number of alerts tracked by alerts limiter.",
+        move || l.current_stats().0 as f64,
+    ));
+    let l = Arc::clone(limiter);
+    metrics.register(GaugeFunc::single(
+        "alertmanager_alerts_limiter_current_alerts_size_bytes",
+        "Total size of alerts tracked by alerts limiter.",
+        move || l.current_stats().1 as f64,
+    ));
 }
 
 /// Limits the number and total size of alerts held by a tenant.
@@ -1071,7 +1227,7 @@ mod runtime_tests {
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         let keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, ["cluster", "config", "uptime", "versionInfo"]);
-        assert!(body.contains(r#""versionInfo":{"branch":"","buildDate":"","buildUser":"","goVersion":"","revision":"","version":""}"#), "{body}");
+        assert!(body.contains(&format!(r#""versionInfo":{{"branch":"","buildDate":"","buildUser":"","goVersion":"{}","revision":"","version":""}}"#, mimir_config::go_version_str())), "{body}");
         am.stop();
     }
 

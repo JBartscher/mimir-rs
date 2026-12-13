@@ -3604,6 +3604,11 @@ fn test_kahan_add_with_comp_histogram() {
         ..Default::default()
     };
     check_fh_kahan_add(&in1_b, Some(&comp_b), &in2_b, Some(&exp_b), None, false, false);
+
+    // warn on counter reset hint collision
+    let in1_c = FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, counter_reset_hint: CounterResetHint::CounterReset, ..Default::default() };
+    let in2_c = FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, counter_reset_hint: CounterResetHint::NotCounterReset, ..Default::default() };
+    check_fh_kahan_add(&in1_c, None, &in2_c, None, None, true, false);
 }
 
 // Upstream: github.com/prometheus/prometheus/model/histogram/float_histogram_test.go::TestFloatHistogramSub
@@ -3630,20 +3635,36 @@ fn test_float_histogram_sub() {
             FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, ..Default::default() },
             None, Some(HistogramErrorKind::IncompatibleSchema), false, false,
         ),
+        (
+            "warn on counter reset hint collision",
+            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, counter_reset_hint: CounterResetHint::CounterReset, ..Default::default() },
+            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, counter_reset_hint: CounterResetHint::NotCounterReset, ..Default::default() },
+            None, None, true, false,
+        ),
     ];
     for (name, a, b, exp, err, coll, rec) in cases {
-        let mut a_c = a.copy();
-        let res = a_c.sub(&b);
-        if let Some(k) = err {
-            assert_eq!(res.unwrap_err().kind, k, "{name}");
-            continue;
-        }
-        let (c, r) = res.unwrap();
-        assert_eq!((c, r), (coll, rec), "{name}");
-        if let Some(mut e) = exp {
-            a_c.compact(0);
-            e.compact(0);
-            assert_eq!(a_c, e, "{name}");
+        let negative = exp.as_ref().map(|e| {
+            let mut negative = e.copy();
+            negative.mul(-1.0);
+            negative.counter_reset_hint = e.counter_reset_hint;
+            // Go's require.Equal (reflect.DeepEqual) does not tell -0 from 0.
+            negative.zero_count += 0.0;
+            negative
+        });
+        for (a, b, exp) in [(&a, &b, exp), (&b, &a, negative)] {
+            let mut a_c = a.copy();
+            let res = a_c.sub(b);
+            if let Some(k) = err {
+                assert_eq!(res.unwrap_err().kind, k, "{name}");
+                continue;
+            }
+            let (c, r) = res.unwrap();
+            assert_eq!((c, r), (coll, rec), "{name}");
+            if let Some(mut e) = exp {
+                a_c.compact(0);
+                e.compact(0);
+                assert_eq!(a_c, e, "{name}");
+            }
         }
     }
 }

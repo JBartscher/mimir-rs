@@ -1,0 +1,930 @@
+[
+ {
+  "op": "add",
+  "receiver": 0,
+  "other": 0,
+  "result": 0,
+  "collision": false
+ },
+ {
+  "op": "sub",
+  "receiver": 0,
+  "other": 0,
+  "result": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 0,
+  "result": 0,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 0,
+  "compensation": 0,
+  "result": 0,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 0,
+  "compensation": 1,
+  "result": 0,
+  "result_compensation": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 0,
+  "compensation": 2,
+  "result": 0,
+  "result_compensation": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 0,
+  "compensation": 3,
+  "result": 0,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "add",
+  "receiver": 0,
+  "other": 1,
+  "result": 0,
+  "collision": false
+ },
+ {
+  "op": "sub",
+  "receiver": 0,
+  "other": 1,
+  "result": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 1,
+  "result": 0,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 1,
+  "compensation": 0,
+  "result": 0,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 1,
+  "compensation": 1,
+  "result": 0,
+  "result_compensation": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 1,
+  "compensation": 2,
+  "result": 0,
+  "result_compensation": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 1,
+  "compensation": 3,
+  "result": 0,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "add",
+  "receiver": 0,
+  "other": 2,
+  "result": 0,
+  "collision": false
+ },
+ {
+  "op": "sub",
+  "receiver": 0,
+  "other": 2,
+  "result": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 2,
+  "result": 0,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 2,
+  "compensation": 0,
+  "result": 0,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 2,
+  "compensation": 1,
+  "result": 0,
+  "result_compensation": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 2,
+  "compensation": 2,
+  "result": 0,
+  "result_compensation": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 2,
+  "compensation": 3,
+  "result": 0,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "add",
+  "receiver": 0,
+  "other": 3,
+  "result": 3,
+  "collision": false
+ },
+ {
+  "op": "sub",
+  "receiver": 0,
+  "other": 3,
+  "result": 3,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 3,
+  "result": 3,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 3,
+  "compensation": 0,
+  "result": 3,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 3,
+  "compensation": 1,
+  "result": 3,
+  "result_compensation": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 3,
+  "compensation": 2,
+  "result": 3,
+  "result_compensation": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 0,
+  "other": 3,
+  "compensation": 3,
+  "result": 3,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "add",
+  "receiver": 1,
+  "other": 0,
+  "result": 0,
+  "collision": false
+ },
+ {
+  "op": "sub",
+  "receiver": 1,
+  "other": 0,
+  "result": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 0,
+  "result": 0,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 0,
+  "compensation": 0,
+  "result": 0,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 0,
+  "compensation": 1,
+  "result": 0,
+  "result_compensation": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 0,
+  "compensation": 2,
+  "result": 0,
+  "result_compensation": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 0,
+  "compensation": 3,
+  "result": 0,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "add",
+  "receiver": 1,
+  "other": 1,
+  "result": 1,
+  "collision": false
+ },
+ {
+  "op": "sub",
+  "receiver": 1,
+  "other": 1,
+  "result": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 1,
+  "result": 1,
+  "result_compensation": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 1,
+  "compensation": 0,
+  "result": 1,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 1,
+  "compensation": 1,
+  "result": 1,
+  "result_compensation": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 1,
+  "compensation": 2,
+  "result": 1,
+  "result_compensation": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 1,
+  "compensation": 3,
+  "result": 1,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "add",
+  "receiver": 1,
+  "other": 2,
+  "result": 0,
+  "collision": true
+ },
+ {
+  "op": "sub",
+  "receiver": 1,
+  "other": 2,
+  "result": 0,
+  "collision": true
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 2,
+  "result": 0,
+  "result_compensation": 0,
+  "collision": true
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 2,
+  "compensation": 0,
+  "result": 0,
+  "result_compensation": 0,
+  "collision": true
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 2,
+  "compensation": 1,
+  "result": 0,
+  "result_compensation": 1,
+  "collision": true
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 2,
+  "compensation": 2,
+  "result": 0,
+  "result_compensation": 2,
+  "collision": true
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 2,
+  "compensation": 3,
+  "result": 0,
+  "result_compensation": 3,
+  "collision": true
+ },
+ {
+  "op": "add",
+  "receiver": 1,
+  "other": 3,
+  "result": 3,
+  "collision": false
+ },
+ {
+  "op": "sub",
+  "receiver": 1,
+  "other": 3,
+  "result": 3,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 3,
+  "result": 3,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 3,
+  "compensation": 0,
+  "result": 3,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 3,
+  "compensation": 1,
+  "result": 3,
+  "result_compensation": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 3,
+  "compensation": 2,
+  "result": 3,
+  "result_compensation": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 1,
+  "other": 3,
+  "compensation": 3,
+  "result": 3,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "add",
+  "receiver": 2,
+  "other": 0,
+  "result": 0,
+  "collision": false
+ },
+ {
+  "op": "sub",
+  "receiver": 2,
+  "other": 0,
+  "result": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 0,
+  "result": 0,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 0,
+  "compensation": 0,
+  "result": 0,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 0,
+  "compensation": 1,
+  "result": 0,
+  "result_compensation": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 0,
+  "compensation": 2,
+  "result": 0,
+  "result_compensation": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 0,
+  "compensation": 3,
+  "result": 0,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "add",
+  "receiver": 2,
+  "other": 1,
+  "result": 0,
+  "collision": true
+ },
+ {
+  "op": "sub",
+  "receiver": 2,
+  "other": 1,
+  "result": 0,
+  "collision": true
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 1,
+  "result": 0,
+  "result_compensation": 0,
+  "collision": true
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 1,
+  "compensation": 0,
+  "result": 0,
+  "result_compensation": 0,
+  "collision": true
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 1,
+  "compensation": 1,
+  "result": 0,
+  "result_compensation": 1,
+  "collision": true
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 1,
+  "compensation": 2,
+  "result": 0,
+  "result_compensation": 2,
+  "collision": true
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 1,
+  "compensation": 3,
+  "result": 0,
+  "result_compensation": 3,
+  "collision": true
+ },
+ {
+  "op": "add",
+  "receiver": 2,
+  "other": 2,
+  "result": 2,
+  "collision": false
+ },
+ {
+  "op": "sub",
+  "receiver": 2,
+  "other": 2,
+  "result": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 2,
+  "result": 2,
+  "result_compensation": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 2,
+  "compensation": 0,
+  "result": 2,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 2,
+  "compensation": 1,
+  "result": 2,
+  "result_compensation": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 2,
+  "compensation": 2,
+  "result": 2,
+  "result_compensation": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 2,
+  "compensation": 3,
+  "result": 2,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "add",
+  "receiver": 2,
+  "other": 3,
+  "result": 3,
+  "collision": false
+ },
+ {
+  "op": "sub",
+  "receiver": 2,
+  "other": 3,
+  "result": 3,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 3,
+  "result": 3,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 3,
+  "compensation": 0,
+  "result": 3,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 3,
+  "compensation": 1,
+  "result": 3,
+  "result_compensation": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 3,
+  "compensation": 2,
+  "result": 3,
+  "result_compensation": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 2,
+  "other": 3,
+  "compensation": 3,
+  "result": 3,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "add",
+  "receiver": 3,
+  "other": 0,
+  "result": 3,
+  "collision": false
+ },
+ {
+  "op": "sub",
+  "receiver": 3,
+  "other": 0,
+  "result": 3,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 0,
+  "result": 3,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 0,
+  "compensation": 0,
+  "result": 3,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 0,
+  "compensation": 1,
+  "result": 3,
+  "result_compensation": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 0,
+  "compensation": 2,
+  "result": 3,
+  "result_compensation": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 0,
+  "compensation": 3,
+  "result": 3,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "add",
+  "receiver": 3,
+  "other": 1,
+  "result": 3,
+  "collision": false
+ },
+ {
+  "op": "sub",
+  "receiver": 3,
+  "other": 1,
+  "result": 3,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 1,
+  "result": 3,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 1,
+  "compensation": 0,
+  "result": 3,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 1,
+  "compensation": 1,
+  "result": 3,
+  "result_compensation": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 1,
+  "compensation": 2,
+  "result": 3,
+  "result_compensation": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 1,
+  "compensation": 3,
+  "result": 3,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "add",
+  "receiver": 3,
+  "other": 2,
+  "result": 3,
+  "collision": false
+ },
+ {
+  "op": "sub",
+  "receiver": 3,
+  "other": 2,
+  "result": 3,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 2,
+  "result": 3,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 2,
+  "compensation": 0,
+  "result": 3,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 2,
+  "compensation": 1,
+  "result": 3,
+  "result_compensation": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 2,
+  "compensation": 2,
+  "result": 3,
+  "result_compensation": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 2,
+  "compensation": 3,
+  "result": 3,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "add",
+  "receiver": 3,
+  "other": 3,
+  "result": 3,
+  "collision": false
+ },
+ {
+  "op": "sub",
+  "receiver": 3,
+  "other": 3,
+  "result": 3,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 3,
+  "result": 3,
+  "result_compensation": 3,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 3,
+  "compensation": 0,
+  "result": 3,
+  "result_compensation": 0,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 3,
+  "compensation": 1,
+  "result": 3,
+  "result_compensation": 1,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 3,
+  "compensation": 2,
+  "result": 3,
+  "result_compensation": 2,
+  "collision": false
+ },
+ {
+  "op": "kahan_add",
+  "receiver": 3,
+  "other": 3,
+  "compensation": 3,
+  "result": 3,
+  "result_compensation": 3,
+  "collision": false
+ }
+]

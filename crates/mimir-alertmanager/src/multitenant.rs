@@ -205,10 +205,118 @@ pub trait ShardingRing: Send + Sync {
     fn replication_factor(&self) -> usize;
     fn instance_id(&self) -> String;
     fn instance_addr(&self) -> String;
+    /// `Get(token, RingOp)`: ACTIVE replicas.
     fn get(&self, token: u32) -> Result<Vec<RingInstance>, String>;
+    /// `Get(token, SyncRingOp)`: ACTIVE and JOINING replicas, used to decide
+    /// tenant ownership.
+    fn get_sync(&self, token: u32) -> Result<Vec<RingInstance>, String> {
+        self.get(token)
+    }
     async fn change_state(&self, state: RingInstanceState) -> Result<(), String>;
     async fn all_healthy(&self) -> Result<Vec<RingInstance>, String> {
         self.get(0)
+    }
+}
+
+/// Go: newMultitenantAlertmanagerMetrics plus the per-tenant config reload gauges.
+pub struct MultitenantMetrics {
+    pub sync_configs_total: prometheus::CounterVec,
+    pub sync_configs_failed_total: prometheus::CounterVec,
+    pub tenants_discovered: prometheus::Gauge,
+    pub tenants_owned: prometheus::Gauge,
+    pub tenants_skipped: prometheus::Gauge,
+    pub ring_check_errors: prometheus::Counter,
+    pub last_reload_successful: prometheus::GaugeVec,
+    pub last_reload_successful_timestamp: prometheus::GaugeVec,
+}
+
+impl MultitenantMetrics {
+    fn new() -> Self {
+        use prometheus::{Counter, CounterVec, Gauge, GaugeVec, Opts};
+        let must = |name: &str| -> ! { panic!("invalid alertmanager metric {name}") };
+        let sync_configs_total = CounterVec::new(
+            Opts::new(
+                "cortex_alertmanager_sync_configs_total",
+                "Total number of times the alertmanager sync operation triggered.",
+            ),
+            &["reason"],
+        )
+        .unwrap_or_else(|_| must("sync_configs_total"));
+        let sync_configs_failed_total = CounterVec::new(
+            Opts::new(
+                "cortex_alertmanager_sync_configs_failed_total",
+                "Total number of times the alertmanager sync operation failed.",
+            ),
+            &["reason"],
+        )
+        .unwrap_or_else(|_| must("sync_configs_failed_total"));
+        for reason in [REASON_INITIAL, "periodic", REASON_RING_CHANGE] {
+            sync_configs_total.with_label_values(&[reason]);
+            sync_configs_failed_total.with_label_values(&[reason]);
+        }
+        Self {
+            sync_configs_total,
+            sync_configs_failed_total,
+            tenants_discovered: Gauge::new(
+                "cortex_alertmanager_tenants_discovered",
+                "Number of tenants with an Alertmanager configuration discovered.",
+            )
+            .unwrap_or_else(|_| must("tenants_discovered")),
+            tenants_owned: Gauge::new(
+                "cortex_alertmanager_tenants_owned",
+                "Current number of tenants owned by the Alertmanager instance.",
+            )
+            .unwrap_or_else(|_| must("tenants_owned")),
+            tenants_skipped: Gauge::new(
+                "cortex_alertmanager_tenants_skipped",
+                "Number of per-tenant alertmanagers that were skipped during the last configuration sync.",
+            )
+            .unwrap_or_else(|_| must("tenants_skipped")),
+            ring_check_errors: Counter::new(
+                "cortex_alertmanager_ring_check_errors_total",
+                "Number of errors that have occurred when checking the ring for ownership.",
+            )
+            .unwrap_or_else(|_| must("ring_check_errors")),
+            last_reload_successful: GaugeVec::new(
+                Opts::new(
+                    "cortex_alertmanager_config_last_reload_successful",
+                    "Boolean set to 1 whenever the last configuration reload attempt was successful.",
+                ),
+                &["user"],
+            )
+            .unwrap_or_else(|_| must("last_reload_successful")),
+            last_reload_successful_timestamp: GaugeVec::new(
+                Opts::new(
+                    "cortex_alertmanager_config_last_reload_successful_seconds",
+                    "Timestamp of the last successful configuration reload.",
+                ),
+                &["user"],
+            )
+            .unwrap_or_else(|_| must("last_reload_successful_timestamp")),
+        }
+    }
+
+    fn register(&self, registry: &prometheus::Registry) {
+        let _ = registry.register(Box::new(self.sync_configs_total.clone()));
+        let _ = registry.register(Box::new(self.sync_configs_failed_total.clone()));
+        let _ = registry.register(Box::new(self.tenants_discovered.clone()));
+        let _ = registry.register(Box::new(self.tenants_owned.clone()));
+        let _ = registry.register(Box::new(self.tenants_skipped.clone()));
+        let _ = registry.register(Box::new(self.ring_check_errors.clone()));
+        let _ = registry.register(Box::new(self.last_reload_successful.clone()));
+        let _ = registry.register(Box::new(self.last_reload_successful_timestamp.clone()));
+    }
+}
+
+struct SharedAlertmanagerMetrics(Arc<crate::alertmanager_metrics::AlertmanagerMetrics>);
+
+impl prometheus::core::Collector for SharedAlertmanagerMetrics {
+    fn desc(&self) -> Vec<&prometheus::core::Desc> {
+        self.0.desc()
+    }
+
+    fn collect(&self) -> Vec<prometheus::proto::MetricFamily> {
+        self.0.collect()
     }
 }
 
@@ -237,6 +345,8 @@ pub struct MultitenantAlertmanager {
     /// serialised, and a removed tenant cannot be recreated before its
     /// `stop_and_wait` returned. Other tenants are not blocked.
     tenant_fences: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
+    metrics: Arc<MultitenantMetrics>,
+    alertmanager_metrics: Arc<crate::alertmanager_metrics::AlertmanagerMetrics>,
 }
 
 pub const ERR_SERVICE_STOPPING: &str = "alertmanager service is stopping";
@@ -269,7 +379,59 @@ impl MultitenantAlertmanager {
             tenants_owned: Mutex::new(0),
             tenants_mu: Mutex::new(()),
             tenant_fences: Mutex::new(BTreeMap::new()),
+            metrics: Arc::new(MultitenantMetrics::new()),
+            alertmanager_metrics: Arc::new(crate::alertmanager_metrics::AlertmanagerMetrics::new()),
         })
+    }
+
+    pub fn register_metrics(&self, registry: &prometheus::Registry) {
+        self.metrics.register(registry);
+        let _ = registry.register(Box::new(SharedAlertmanagerMetrics(Arc::clone(
+            &self.alertmanager_metrics,
+        ))));
+    }
+
+    pub fn alertmanager_metrics(&self) -> Arc<crate::alertmanager_metrics::AlertmanagerMetrics> {
+        Arc::clone(&self.alertmanager_metrics)
+    }
+
+    fn track_config_reload(&self, user: &str) {
+        self.metrics
+            .last_reload_successful
+            .with_label_values(&[user])
+            .set(1.0);
+        self.metrics
+            .last_reload_successful_timestamp
+            .with_label_values(&[user])
+            .set(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs_f64(),
+            );
+    }
+
+    fn untrack_tenant_metrics(&self, user: &str) {
+        let _ = self.metrics.last_reload_successful.remove_label_values(&[user]);
+        let _ = self
+            .metrics
+            .last_reload_successful_timestamp
+            .remove_label_values(&[user]);
+        self.alertmanager_metrics.remove_user_registry(user);
+    }
+
+    /// Go `waitInitialStateSync`: every tenant fetched its state from the
+    /// replicas or storage.
+    pub async fn wait_initial_state_sync(&self) -> Result<(), String> {
+        let ams: Vec<_> = self.alertmanagers.read().values().cloned().collect();
+        for am in ams {
+            if let Some(state) = am.replicated_state() {
+                mimir_common::services::Service::await_running(state.as_ref())
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
     }
 
     pub fn start(&self) -> Result<(), String> {
@@ -441,6 +603,10 @@ impl MultitenantAlertmanager {
                 self.alertmanagers.write().remove(user)
             };
             if let Some(am) = &removed {
+                // Go `syncConfigs`: the tenant's metrics are dropped before the
+                // alertmanager is stopped, so its shutdown maintenance is not
+                // archived.
+                self.untrack_tenant_metrics(user);
                 am.stop_and_wait();
             }
             removed
@@ -603,6 +769,8 @@ impl MultitenantAlertmanager {
             .collect();
         *self.tenants_discovered.lock() = all.len();
         *self.tenants_owned.lock() = owned.len();
+        self.metrics.tenants_discovered.set(all.len() as f64);
+        self.metrics.tenants_owned.set(owned.len() as f64);
         let configs = self.store.get_alert_configs(&owned).await.map_err(|e| {
             format!("failed to load alertmanager configurations for owned users: {e}")
         })?;
@@ -613,7 +781,7 @@ impl MultitenantAlertmanager {
         let Some(ring) = self.ring.read().clone() else {
             return true;
         };
-        match ring.get(shard_by_user(user)) {
+        match ring.get_sync(shard_by_user(user)) {
             Ok(instances) => instances.iter().any(|instance| {
                 (instance.state == RingInstanceState::Active
                     || instance.state == RingInstanceState::Joining)
@@ -621,6 +789,7 @@ impl MultitenantAlertmanager {
             }),
             Err(_) => {
                 *self.ring_check_errors.lock() += 1;
+                self.metrics.ring_check_errors.inc();
                 false
             }
         }
@@ -691,9 +860,12 @@ impl MultitenantAlertmanager {
         let firewall = self.receiver_firewall_for(&cfg.user);
         if let Some(existing) = self.get(&cfg.user) {
             if self.config_fingerprint(&cfg.user) != Some(fp) {
-                existing
-                    .apply_config_with_templates(&parsed, &raw, templates)
-                    .map_err(|e| format!("unable to apply Alertmanager config for user {}: {e}", cfg.user))?;
+                if let Err(e) = existing.apply_config_with_templates(&parsed, &raw, templates) {
+                    return Err(format!(
+                        "unable to apply Alertmanager config for user {}: {e}",
+                        cfg.user
+                    ));
+                }
                 self.configs.write().insert(cfg.user.clone(), fp);
             }
             return Ok(existing);
@@ -710,6 +882,16 @@ impl MultitenantAlertmanager {
         new_am.external_url = self.cfg.external_url.clone();
         new_am.set_receiver_firewall_provider(firewall);
         new_am.set_runtime(self.service_runtime());
+        let limits = self.limits.clone();
+        let limits_user = cfg.user.clone();
+        new_am.set_alert_limits(Arc::new(move || {
+            limits.read().as_ref().map_or((0, 0), |l| {
+                (
+                    l.alertmanager_max_alerts_count(&limits_user),
+                    l.alertmanager_max_alerts_size_bytes(&limits_user),
+                )
+            })
+        }));
         let new_am = Arc::new(new_am);
         let state = crate::state_replication::ReplicatedState::new(
             cfg.user.clone(),
@@ -717,7 +899,7 @@ impl MultitenantAlertmanager {
             self.replicator(),
             self.store.clone(),
             self.cfg.state_read_timeout,
-            None,
+            Some(&new_am.registry()),
         );
         new_am.enable_state_replication(state, self.cfg.peer_timeout);
         if let Err(e) = new_am.enable_state_persister(
@@ -740,6 +922,8 @@ impl MultitenantAlertmanager {
                 cfg.user
             ));
         }
+        self.alertmanager_metrics
+            .add_user_registry(&cfg.user, new_am.registry());
         new_am.start_maintenance(crate::alertmanager::MAINTENANCE_PERIOD);
         {
             let _tenants = self.tenants_mu.lock();
@@ -761,8 +945,13 @@ impl MultitenantAlertmanager {
                 continue;
             }
             if self.set_config(cfg).is_err() {
+                self.metrics
+                    .last_reload_successful
+                    .with_label_values(&[user.as_str()])
+                    .set(0.0);
                 continue;
             }
+            self.track_config_reload(user);
         }
         let to_stop: Vec<String> = self
             .alertmanagers
@@ -774,6 +963,7 @@ impl MultitenantAlertmanager {
         for user in to_stop {
             self.remove_alertmanager(&user);
         }
+        self.metrics.tenants_skipped.set(skipped.len() as f64);
     }
 
     pub async fn load_and_sync_configs(&self, reason: &str) -> Result<(), String> {
@@ -782,6 +972,7 @@ impl MultitenantAlertmanager {
             .lock()
             .entry(reason.to_string())
             .or_insert(0) += 1;
+        self.metrics.sync_configs_total.with_label_values(&[reason]).inc();
         let (all_users, configs) = match self.load_alertmanager_configs().await {
             Ok(v) => v,
             Err(e) => {
@@ -790,6 +981,10 @@ impl MultitenantAlertmanager {
                     .lock()
                     .entry(reason.to_string())
                     .or_insert(0) += 1;
+                self.metrics
+                    .sync_configs_failed_total
+                    .with_label_values(&[reason])
+                    .inc();
                 return Err(e);
             }
         };
@@ -1228,14 +1423,23 @@ async fn route_tenant_request(
     use tower::ServiceExt;
     let Ok(response) = crate::api::v2::router(engine).oneshot(request).await;
     let code = response.status().as_u16() as i32;
-    let headers = response
-        .headers()
-        .iter()
-        .map(|(k, v)| crate::alertmanagerpb::HttpHeader {
-            key: k.as_str().to_string(),
-            values: vec![v.to_str().unwrap_or_default().to_string()],
-        })
-        .collect();
+    // Go `httpgrpc.FromHeader(recorder.Header())`: the handler's headers
+    // grouped per key, without the transport Content-Length the body may no
+    // longer match once the distributor merges responses.
+    let mut headers: Vec<crate::alertmanagerpb::HttpHeader> = Vec::new();
+    for (k, v) in response.headers() {
+        if k == axum::http::header::CONTENT_LENGTH {
+            continue;
+        }
+        let value = v.to_str().unwrap_or_default().to_string();
+        match headers.iter_mut().find(|h| h.key == k.as_str()) {
+            Some(h) => h.values.push(value),
+            None => headers.push(crate::alertmanagerpb::HttpHeader {
+                key: k.as_str().to_string(),
+                values: vec![value],
+            }),
+        }
+    }
     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .map(|b| b.to_vec())

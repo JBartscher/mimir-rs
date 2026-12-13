@@ -109,6 +109,7 @@ pub struct Silences {
     version: parking_lot::RwLock<u64>,
     broadcast: parking_lot::RwLock<BroadcastFn>,
     limits: parking_lot::RwLock<Limits>,
+    metrics: parking_lot::RwLock<Option<Arc<crate::tenant_metrics::TenantMetrics>>>,
 }
 struct Inner {
     entries: BTreeMap<String, MeshEntry>,
@@ -129,7 +130,14 @@ impl Silences {
             limits: parking_lot::RwLock::new(limits),
             version: parking_lot::RwLock::new(0),
             broadcast: parking_lot::RwLock::new(Arc::new(|_| {})),
+            metrics: parking_lot::RwLock::new(None),
         }
+    }
+    pub fn set_metrics(&self, metrics: Arc<crate::tenant_metrics::TenantMetrics>) {
+        *self.metrics.write() = Some(metrics);
+    }
+    fn metrics(&self) -> Option<Arc<crate::tenant_metrics::TenantMetrics>> {
+        self.metrics.read().clone()
     }
     pub fn version(&self) -> u64 {
         *self.version.read()
@@ -270,12 +278,27 @@ impl Silences {
     }
     pub fn query_params(&self, params: &[QueryParam]) -> Result<(Vec<Silence>, u64)> {
         let mut q = Query::default();
-        for p in params {
-            p(&mut q)?;
+        if let Err(e) = params.iter().try_for_each(|p| p(&mut q)) {
+            if let Some(m) = self.metrics() {
+                m.silences.queries_total.inc();
+                m.silences.query_errors_total.inc();
+                m.silences.query_duration.observe(0.0);
+            }
+            return Err(e);
         }
         Ok(self.query(&q))
     }
+    /// Go `Silences.Query`: every query is counted and timed.
     pub fn query(&self, q: &Query) -> (Vec<Silence>, u64) {
+        let started = std::time::Instant::now();
+        let result = self.query_inner(q);
+        if let Some(m) = self.metrics() {
+            m.silences.queries_total.inc();
+            m.silences.query_duration.observe(started.elapsed().as_secs_f64());
+        }
+        result
+    }
+    fn query_inner(&self, q: &Query) -> (Vec<Silence>, u64) {
         let now = q.now.unwrap_or_else(Utc::now);
         let inner = self.inner.read();
         let version = *self.version.read();
@@ -314,7 +337,12 @@ impl Silences {
         self.query(&Query::default().state(state)).0.len()
     }
     pub fn gc(&self) -> Result<usize> {
-        self.gc_at(Utc::now())
+        let started = std::time::Instant::now();
+        let result = self.gc_at(Utc::now());
+        if let Some(m) = self.metrics() {
+            m.silences.gc_duration.observe(started.elapsed().as_secs_f64());
+        }
+        result
     }
     pub fn gc_at(&self, now: DateTime<Utc>) -> Result<usize> {
         let mut inner = self.inner.write();
@@ -324,7 +352,15 @@ impl Silences {
         inner.index.retain(|id, _| ids.contains(id));
         Ok(before - inner.entries.len())
     }
-    pub fn snapshot<W: Write>(&self, mut w: W) -> Result<u64> {
+    pub fn snapshot<W: Write>(&self, w: W) -> Result<u64> {
+        let started = std::time::Instant::now();
+        let result = self.write_state(w);
+        if let Some(m) = self.metrics() {
+            m.silences.snapshot_duration.observe(started.elapsed().as_secs_f64());
+        }
+        result
+    }
+    fn write_state<W: Write>(&self, mut w: W) -> Result<u64> {
         let inner = self.inner.read();
         let mut n = 0u64;
         for e in inner.entries.values() {
@@ -339,7 +375,7 @@ impl Silences {
     }
     pub fn marshal_binary(&self) -> Result<Vec<u8>> {
         let mut v = Vec::new();
-        self.snapshot(&mut v)?;
+        self.write_state(&mut v)?;
         Ok(v)
     }
     pub fn load_snapshot<R: Read>(&self, r: R) -> Result<()> {
@@ -401,8 +437,12 @@ impl Silences {
         }
         if !crate::nflog::oversized_message(bytes) {
             let broadcast = self.broadcast.read().clone();
+            let metrics = self.metrics();
             for _ in 0..merged {
                 broadcast(bytes);
+                if let Some(m) = &metrics {
+                    m.silences.propagated_messages_total.inc();
+                }
             }
         }
         drop(inner);

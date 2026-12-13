@@ -1822,7 +1822,7 @@ fn test_unmarshal_yaml_should_validate_config() {
         (
             "should fail on invalid ingest_storage_read_consistency",
             "ingest_storage_read_consistency: xyz",
-            "invalid ingest storage read consistency (supported values: eventual, strong)",
+            "invalid ingest storage read consistency (supported values: strong, eventual)",
         ),
     ];
 

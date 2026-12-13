@@ -22,7 +22,7 @@ use mimir_proto::ringpb::{Desc, InstanceDesc};
 use serde::{Deserialize, Serialize};
 
 use crate::kv::memberlist::gofmt::{
-    format_go_time_string, format_rfc3339_nano, format_time_millis, go_zero_time, GoJson,
+    format_go_time_string, format_rfc3339_nano, format_time_millis_trimmed, go_zero_time, GoJson,
 };
 
 use super::model::{DescExt, InstanceDescExt};
@@ -503,7 +503,7 @@ fn render_ring_html(
             out.push_str(&format!(
                 "            <td>{} ago ({})</td>\n",
                 go_duration_since(now, dt),
-                format_time_millis(&dt)
+                format_time_millis_trimmed(&dt)
             ));
         } else {
             let empty_or_ts = if ro_ts > 0 { time_or_empty_string_unix(ro_ts) } else { String::new() };
@@ -513,7 +513,7 @@ fn render_ring_html(
         out.push_str(&format!(
             "            <td>{} ago ({})</td>\n",
             go_duration_since(now, hb_dt),
-            format_time_millis(&hb_dt)
+            format_time_millis_trimmed(&hb_dt)
         ));
         if !config.hide_tokens_ui_elements {
             let owned = owned_tokens.get(&s.id).copied().unwrap_or(0);
@@ -1318,7 +1318,7 @@ mod tests {
         assert!(html.contains("<td>5</td>"), "unknown state must render numerically in HTML: {html}");
         // read_only with zero timestamp uses 0001-01-01 -> durationSince saturates at math.MaxInt64 ns.
         assert!(
-            html.contains("<td>2562047h47m16s ago (00:00:00.000)</td>"),
+            html.contains("<td>2562047h47m16s ago (00:00:00)</td>"),
             "read_only with zero timestamp must saturate durationSince at math.MaxInt64 ns: {html}"
         );
         // heartbeat timestamp=0 uses 1970-01-01T00:00:00Z (NOT 0001-01-01 -> NOT 2562047h47m16s).
@@ -1329,8 +1329,8 @@ mod tests {
             "timestamp=0 heartbeat must use 1970-01-01 (not 0001-01-01): {last_hb_td}"
         );
         assert!(
-            last_hb_td.contains("ago (00:00:00.000)</td>"),
-            "timestamp=0 heartbeat must format UTC 00:00:00.000: {last_hb_td}"
+            last_hb_td.contains("ago (00:00:00)</td>"),
+            "timestamp=0 heartbeat must format UTC 00:00:00: {last_hb_td}"
         );
 
         let json: serde_json::Value = client

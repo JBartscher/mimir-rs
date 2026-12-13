@@ -18,6 +18,7 @@ pub use super::super::series::series_set::{ConcreteSeries, SamplePair, Series, S
 #[derive(Clone, Debug, Default)]
 pub struct Context {
     pub tenant_id: Option<String>,
+    pub propagation: mimir_common::propagation::Context,
 }
 
 impl Context {
@@ -102,18 +103,26 @@ pub struct SearchResult {
 }
 
 /// Prometheus `storage.SearchResultSet`.
-pub trait SearchResultSet: Send {
-    fn next(&mut self) -> bool;
+pub trait SearchResultSet: Send + Sync {
+    fn next(&self) -> bool;
     fn at(&self) -> SearchResult;
-    fn warnings(&self) -> &Annotations;
+    fn warnings(&self) -> Annotations;
     fn err(&self) -> Option<String>;
-    fn close(&mut self) -> Result<(), String>;
+    fn close(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Closes the child from another thread while the producer may be blocked
+    /// in the next method. Mirrors Go where Close is safe to call concurrently.
+    fn close_shared(&self) -> Result<(), String> {
+        self.close()
+    }
 }
 
 /// A vector-backed `SearchResultSet`.
 pub struct VecSearchResultSet {
     results: Vec<SearchResult>,
-    index: usize,
+    index: std::sync::Mutex<usize>,
     warnings: Annotations,
     err: Option<String>,
 }
@@ -122,7 +131,7 @@ impl VecSearchResultSet {
     pub fn new(results: Vec<SearchResult>, warnings: Annotations, err: Option<String>) -> Self {
         Self {
             results,
-            index: 0,
+            index: std::sync::Mutex::new(0),
             warnings,
             err,
         }
@@ -134,31 +143,29 @@ impl VecSearchResultSet {
 }
 
 impl SearchResultSet for VecSearchResultSet {
-    fn next(&mut self) -> bool {
-        if self.index >= self.results.len() {
+    fn next(&self) -> bool {
+        let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        if *index >= self.results.len() {
             return false;
         }
-        self.index += 1;
+        *index += 1;
         true
     }
 
     fn at(&self) -> SearchResult {
-        if self.index == 0 || self.index > self.results.len() {
+        let index = *self.index.lock().unwrap_or_else(|e| e.into_inner());
+        if index == 0 || index > self.results.len() {
             return SearchResult::default();
         }
-        self.results[self.index - 1].clone()
+        self.results[index - 1].clone()
     }
 
-    fn warnings(&self) -> &Annotations {
-        &self.warnings
+    fn warnings(&self) -> Annotations {
+        self.warnings.clone()
     }
 
     fn err(&self) -> Option<String> {
         self.err.clone()
-    }
-
-    fn close(&mut self) -> Result<(), String> {
-        Ok(())
     }
 }
 
@@ -168,7 +175,7 @@ struct ErrSearchResultSet {
 }
 
 impl SearchResultSet for ErrSearchResultSet {
-    fn next(&mut self) -> bool {
+    fn next(&self) -> bool {
         false
     }
 
@@ -176,16 +183,12 @@ impl SearchResultSet for ErrSearchResultSet {
         SearchResult::default()
     }
 
-    fn warnings(&self) -> &Annotations {
-        &self.warnings
+    fn warnings(&self) -> Annotations {
+        self.warnings.clone()
     }
 
     fn err(&self) -> Option<String> {
         Some(self.err.clone())
-    }
-
-    fn close(&mut self) -> Result<(), String> {
-        Ok(())
     }
 }
 

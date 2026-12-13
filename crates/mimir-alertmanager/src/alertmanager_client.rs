@@ -70,9 +70,35 @@ impl GrpcClientConfig {
     }
 }
 
+/// A `HandleRequest` failure. Go's httpgrpc server returns 4xx/5xx
+/// responses as errors carrying the response (`httpgrpc.HTTPResponseFromError`).
+#[derive(Debug, Clone)]
+pub enum ClientError {
+    Http(HttpResponse),
+    Other(String),
+}
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Http(resp) => write!(
+                f,
+                "rpc error: code = Code({}) desc = {}",
+                resp.code,
+                String::from_utf8_lossy(&resp.body)
+            ),
+            Self::Other(e) => f.write_str(e),
+        }
+    }
+}
+
 #[async_trait]
 pub trait AlertmanagerClient: Send + Sync {
     async fn handle_request(&self, req: &HttpRequest) -> Result<HttpResponse, String>;
+    /// `HandleRequest` keeping an httpgrpc error response.
+    async fn handle_request_httpgrpc(&self, req: &HttpRequest) -> Result<HttpResponse, ClientError> {
+        self.handle_request(req).await.map_err(ClientError::Other)
+    }
     /// `UpdateState` RPC, with `user` injected as the org ID.
     async fn update_state(&self, user: &str, part: &Part) -> Result<UpdateStateResponse, String>;
     /// `ReadState` RPC, with `user` injected as the org ID.

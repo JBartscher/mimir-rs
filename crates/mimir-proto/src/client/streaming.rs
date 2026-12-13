@@ -986,6 +986,46 @@ where
         .await
 }
 
+pub fn scope_series_labels_deduplicator<R>(
+    metrics: SeriesDeduplicatorMetrics,
+    f: impl FnOnce() -> R,
+) -> R {
+    SERIES_DEDUP_CTX.sync_scope(Arc::new(SeriesLabelsDeduplicator::new(metrics)), f)
+}
+
+/// The task-local query context values, captured so they can be re-established on worker threads.
+#[derive(Clone, Default)]
+pub struct QueryContextSnapshot {
+    memory_tracker: Option<Arc<MemoryConsumptionTracker>>,
+    query_limiter: Option<Arc<QueryLimiter>>,
+    deduplicator: Option<Arc<SeriesLabelsDeduplicator>>,
+}
+
+impl QueryContextSnapshot {
+    pub fn capture() -> Self {
+        Self {
+            memory_tracker: MEMORY_TRACKER_CTX.try_with(Arc::clone).ok(),
+            query_limiter: QUERY_LIMITER_CTX.try_with(Arc::clone).ok(),
+            deduplicator: SERIES_DEDUP_CTX.try_with(Arc::clone).ok(),
+        }
+    }
+
+    pub fn sync_scope<R>(&self, f: impl FnOnce() -> R) -> R {
+        let with_dedup = || match &self.deduplicator {
+            Some(dedup) => SERIES_DEDUP_CTX.sync_scope(Arc::clone(dedup), f),
+            None => f(),
+        };
+        let with_limiter = || match &self.query_limiter {
+            Some(limiter) => QUERY_LIMITER_CTX.sync_scope(Arc::clone(limiter), with_dedup),
+            None => with_dedup(),
+        };
+        match &self.memory_tracker {
+            Some(tracker) => MEMORY_TRACKER_CTX.sync_scope(Arc::clone(tracker), with_limiter),
+            None => with_limiter(),
+        }
+    }
+}
+
 pub fn series_labels_deduplicator_from_context(
 ) -> Result<Arc<SeriesLabelsDeduplicator>, &'static str> {
     SERIES_DEDUP_CTX

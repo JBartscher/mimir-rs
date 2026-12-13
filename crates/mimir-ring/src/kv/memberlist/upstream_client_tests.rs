@@ -986,9 +986,12 @@ async fn test_frozen_blackholed_peer_suspect_within_probe_interval_without_stall
     for i in 0..6 {
         let mut cfg = test_cfg(&format!("freeze6-{i}"));
         cfg.stream_timeout = GoDuration::from_secs(10);
-        if i > 0 {
-            cfg.join_members.0 = vec![format!("127.0.0.1:{}", nodes[0].listening_port())];
-        }
+        // Joining every started node push-pulls with each of them, so membership converges
+        // without depending on how quickly gossip spreads on a loaded machine.
+        cfg.join_members.0 = nodes
+            .iter()
+            .map(|n: &Arc<MemberlistKv>| format!("127.0.0.1:{}", n.listening_port()))
+            .collect();
         let kv = MemberlistKv::start_with_options(cfg, vec![ring_desc_codec()], "", None, opts())
             .await
             .unwrap();
@@ -999,7 +1002,11 @@ async fn test_frozen_blackholed_peer_suspect_within_probe_interval_without_stall
         async move { ns.iter().all(|n| n.num_members() == 6) }
     })
     .await;
-    assert!(converged, "6-node cluster did not converge");
+    assert!(
+        converged,
+        "6-node cluster did not converge: {:?}",
+        nodes.iter().map(|n| n.num_members()).collect::<Vec<_>>()
+    );
 
     // Freeze node 5: cancel its tasks without shutting down its TCP listener (simulating SIGSTOP).
     let frozen_name = nodes[5].node_name().to_string();

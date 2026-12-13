@@ -30,19 +30,7 @@ impl Default for ClientConfig {
     }
 }
 
-#[async_trait]
-pub trait AlertmanagerClient: Send + Sync {
-    async fn handle_request(&self, req: &HttpRequest) -> Result<HttpResponse, String>;
-    fn remote_address(&self) -> &str;
-    fn close(&self) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-#[async_trait]
-pub trait ClientsPool: Send + Sync {
-    async fn get_client_for(&self, addr: &str) -> Result<Arc<dyn AlertmanagerClient>, String>;
-}
+pub use crate::alertmanager_client::{AlertmanagerClient, ClientError, ClientsPool};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RingInstance {
@@ -202,6 +190,9 @@ impl Distributor {
     fn grpc_to_headers(headers: &[HttpHeader]) -> HeaderMap {
         let mut out = HeaderMap::new();
         for h in headers {
+            if h.key.eq_ignore_ascii_case("content-length") {
+                continue;
+            }
             for v in &h.values {
                 if let (Ok(name), Ok(value)) = (
                     http::header::HeaderName::from_bytes(h.key.as_bytes()),
@@ -223,81 +214,118 @@ impl Distributor {
         }
     }
 
+    /// Go `doQuorum`: `ring.DoBatchWithOptions(RingOp, ...)` over the user's
+    /// replication set. With the ignore-unhealthy strategy one successful
+    /// replica is enough; the first error beyond that (every replica failed)
+    /// is returned. Each replica gets the request on its own task so all of
+    /// them receive it even after the batch returned.
     async fn do_quorum(&self, user_id: &str, req: Request, merger: Arc<dyn Merger>) -> Response {
         let body = match self.read_body(&req) {
             Ok(b) => b,
             Err(resp) => return resp,
         };
-        let grpc_req = self.to_grpc_request(&req, body);
-        let instances = match self.ring.get(shard_by_user(user_id)).await {
-            Ok(i) => i
-                .into_iter()
-                .filter(|i| i.state.is_healthy_for_read_write())
-                .collect::<Vec<_>>(),
-            Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, ""),
+        let grpc_req = Arc::new(self.to_grpc_request(&req, body));
+        let instances = match self.healthy_instances(user_id).await {
+            Ok(i) => i,
+            Err(e) => return respond_from_error(&ClientError::Other(e)),
         };
-        if instances.is_empty() {
-            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "");
+        let max_errors = instances.len() - 1;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        for instance in instances {
+            let tx = tx.clone();
+            let clients = Arc::clone(&self.clients);
+            let grpc_req = Arc::clone(&grpc_req);
+            let timeout = self.remote_timeout();
+            tokio::spawn(async move {
+                let result = do_request(clients.as_ref(), &instance.addr, &grpc_req, timeout)
+                    .await
+                    .and_then(|resp| {
+                        if resp.code / 100 != 2 {
+                            Err(ClientError::Http(resp))
+                        } else {
+                            Ok(resp)
+                        }
+                    });
+                let _ = tx.send(result);
+            });
         }
-        let rf = self.ring.replication_factor().await.max(1);
-        let quorum = rf / 2 + 1;
+        drop(tx);
         let mut responses = Vec::new();
-        let mut last_error = None;
-        for instance in instances.iter().take(rf) {
-            let client = match self.clients.get_client_for(&instance.addr).await {
-                Ok(c) => c,
-                Err(e) => {
-                    last_error = Some(e);
-                    continue;
+        let mut errors = 0usize;
+        while let Some(result) = rx.recv().await {
+            match result {
+                Ok(resp) => {
+                    responses.push(resp);
+                    break;
                 }
-            };
-            match client.handle_request(&grpc_req).await {
-                Ok(resp) if resp.code / 100 == 2 => responses.push(resp),
-                Ok(resp) => return self.respond_from_grpc(resp),
-                Err(e) => last_error = Some(e),
+                Err(err) => {
+                    errors += 1;
+                    if errors > max_errors {
+                        return respond_from_error(&err);
+                    }
+                }
             }
         }
-        if responses.len() < quorum {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &last_error.unwrap_or_default(),
-            );
+        while let Ok(Ok(resp)) = rx.try_recv() {
+            responses.push(resp);
+        }
+        if responses.is_empty() {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "");
         }
         let bodies: Vec<Vec<u8>> = responses.iter().map(|r| r.body.clone()).collect();
         match merger.merge_responses(&bodies) {
-            Ok(body) => Response {
-                status: StatusCode::from_u16(responses[0].code as u16).unwrap_or(StatusCode::OK),
-                headers: Self::grpc_to_headers(&responses[0].headers),
-                body: Bytes::from(body),
-            },
+            Ok(body) => self.respond_from_grpc(HttpResponse {
+                code: responses[0].code,
+                headers: responses[0].headers.clone(),
+                body,
+            }),
             Err(_) => error_response(StatusCode::INTERNAL_SERVER_ERROR, ""),
         }
     }
 
+    /// Go `doUnary`: one random replica of the user's replication set.
     async fn do_unary(&self, user_id: &str, req: Request) -> Response {
+        let instances = match self.healthy_instances(user_id).await {
+            Ok(i) => i,
+            Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, ""),
+        };
         let body = match self.read_body(&req) {
             Ok(b) => b,
             Err(resp) => return resp,
         };
         let grpc_req = self.to_grpc_request(&req, body);
-        let instances = match self.ring.get(shard_by_user(user_id)).await {
-            Ok(i) => i
-                .into_iter()
-                .filter(|i| i.state.is_healthy_for_read_write())
-                .collect::<Vec<_>>(),
-            Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, ""),
-        };
-        let Some(instance) = instances.first() else {
-            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "");
-        };
-        let client = match self.clients.get_client_for(&instance.addr).await {
-            Ok(c) => c,
-            Err(e) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &e),
-        };
-        match client.handle_request(&grpc_req).await {
+        let instance = &instances[rand::random::<usize>() % instances.len()];
+        match do_request(
+            self.clients.as_ref(),
+            &instance.addr,
+            &grpc_req,
+            self.remote_timeout(),
+        )
+        .await
+        {
             Ok(resp) => self.respond_from_grpc(resp),
-            Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            Err(err) => respond_from_error(&err),
         }
+    }
+
+    /// `ring.Get(shardByUser(userID), RingOp, ...)`: the healthy replicas,
+    /// an error when there are none.
+    async fn healthy_instances(&self, user_id: &str) -> Result<Vec<RingInstance>, String> {
+        let instances: Vec<_> = self
+            .ring
+            .get(shard_by_user(user_id))
+            .await?
+            .into_iter()
+            .filter(|i| i.state.is_healthy_for_read_write())
+            .collect();
+        if instances.is_empty() {
+            return Err("at least 1 healthy replica required, could only find 0".into());
+        }
+        Ok(instances)
+    }
+
+    fn remote_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.cfg.remote_timeout_ms)
     }
 
     fn respond_from_grpc(&self, resp: HttpResponse) -> Response {
@@ -318,6 +346,39 @@ pub fn shard_by_user(user_id: &str) -> u32 {
     h
 }
 
+/// Go `Distributor.doRequest`: the RPC under the client remote timeout.
+async fn do_request(
+    clients: &dyn ClientsPool,
+    addr: &str,
+    req: &HttpRequest,
+    timeout: std::time::Duration,
+) -> Result<HttpResponse, ClientError> {
+    let client = clients.get_client_for(addr).await.map_err(|e| {
+        ClientError::Other(format!(
+            "failed to get alertmanager client from pool (alertmanager address: {addr}): {e}"
+        ))
+    })?;
+    match tokio::time::timeout(timeout, client.handle_request_httpgrpc(req)).await {
+        Ok(result) => result,
+        Err(_) => Err(ClientError::Other("context deadline exceeded".into())),
+    }
+}
+
+/// Go `respondFromError`: an httpgrpc error carries the response to send.
+fn respond_from_error(err: &ClientError) -> Response {
+    match err {
+        ClientError::Http(resp) => Response {
+            status: StatusCode::from_u16(resp.code as u16).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            headers: Distributor::grpc_to_headers(&resp.headers),
+            body: Bytes::from(resp.body.clone()),
+        },
+        ClientError::Other(e) => {
+            tracing::error!(err = %e, "failed to process the request to the alertmanager");
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, FAILED_TO_PROCESS)
+        }
+    }
+}
+
 fn error_response(status: StatusCode, message: &str) -> Response {
     let body = if message.is_empty() {
         Bytes::new()
@@ -335,34 +396,81 @@ fn error_response(status: StatusCode, message: &str) -> Response {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::sync::Mutex;
 
-    struct FakeClient {
+    /// Go `mockAlertmanager`: happy replicas answer 200, the others return
+    /// an httpgrpc 500 error; requests are counted per path.
+    struct MockAlertmanager {
         addr: String,
-        response: Mutex<HttpResponse>,
-        calls: AtomicUsize,
+        happy: bool,
+        response_body: Vec<u8>,
+        received: parking_lot::Mutex<BTreeMap<String, usize>>,
+    }
+
+    impl MockAlertmanager {
+        fn requests_count(&self, route: &str) -> usize {
+            self.received.lock().get(route).copied().unwrap_or(0)
+        }
+    }
+
+    fn header(key: &str, values: &[&str]) -> HttpHeader {
+        HttpHeader {
+            key: key.into(),
+            values: values.iter().map(|v| v.to_string()).collect(),
+        }
     }
 
     #[async_trait]
-    impl AlertmanagerClient for FakeClient {
-        async fn handle_request(&self, _req: &HttpRequest) -> Result<HttpResponse, String> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(self.response.lock().await.clone())
+    impl AlertmanagerClient for MockAlertmanager {
+        async fn handle_request(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+            self.handle_request_httpgrpc(req).await.map_err(|e| e.to_string())
+        }
+        async fn handle_request_httpgrpc(&self, req: &HttpRequest) -> Result<HttpResponse, ClientError> {
+            let path = req.url.split('?').next().unwrap_or_default().to_string();
+            *self.received.lock().entry(path).or_default() += 1;
+            if self.happy {
+                return Ok(HttpResponse {
+                    code: 200,
+                    headers: vec![
+                        header("Content-Type", &["it-is-ok"]),
+                        header("X-Content-Type-Options", &["ok-option-1", "ok-option-2"]),
+                    ],
+                    body: self.response_body.clone(),
+                });
+            }
+            Err(ClientError::Http(HttpResponse {
+                code: 500,
+                headers: vec![
+                    header("Content-Type", &["it-is-not-ok"]),
+                    header("X-Content-Type-Options", &["not-ok-option-1", "not-ok-option-2"]),
+                ],
+                body: Vec::new(),
+            }))
+        }
+        async fn update_state(
+            &self,
+            _user: &str,
+            _part: &crate::clusterpb::Part,
+        ) -> Result<crate::alertmanagerpb::UpdateStateResponse, String> {
+            Err("unused".into())
+        }
+        async fn read_state(
+            &self,
+            _user: &str,
+            _req: &crate::alertmanagerpb::ReadStateRequest,
+        ) -> Result<crate::alertmanagerpb::ReadStateResponse, String> {
+            Err("unused".into())
         }
         fn remote_address(&self) -> &str {
             &self.addr
         }
     }
 
-    struct FakePool {
-        clients: BTreeMap<String, Arc<FakeClient>>,
-    }
+    struct MockPool(BTreeMap<String, Arc<MockAlertmanager>>);
 
     #[async_trait]
-    impl ClientsPool for FakePool {
+    impl ClientsPool for MockPool {
         async fn get_client_for(&self, addr: &str) -> Result<Arc<dyn AlertmanagerClient>, String> {
-            self.clients
+            self.0
                 .get(addr)
                 .cloned()
                 .map(|c| c as Arc<dyn AlertmanagerClient>)
@@ -370,16 +478,19 @@ mod tests {
         }
     }
 
-    struct FakeRing {
-        instances: Vec<String>,
+    /// A ring whose replication set is the first `rf` ACTIVE instances.
+    struct MockRing {
+        addrs: Vec<String>,
+        rf: usize,
     }
 
     #[async_trait]
-    impl AlertmanagerRing for FakeRing {
+    impl AlertmanagerRing for MockRing {
         async fn get(&self, _token: u32) -> Result<Vec<RingInstance>, String> {
             Ok(self
-                .instances
+                .addrs
                 .iter()
+                .take(self.rf)
                 .map(|addr| RingInstance {
                     addr: addr.clone(),
                     id: addr.clone(),
@@ -389,109 +500,135 @@ mod tests {
                 .collect())
         }
         async fn replication_factor(&self) -> usize {
-            self.instances.len()
+            self.rf
         }
         async fn instances_count(&self) -> usize {
-            self.instances.len()
+            self.addrs.len()
         }
     }
 
-    fn client(addr: &str, code: i32, body: &[u8]) -> Arc<FakeClient> {
-        Arc::new(FakeClient {
-            addr: addr.into(),
-            response: Mutex::new(HttpResponse {
-                code,
-                headers: vec![],
-                body: body.to_vec(),
-            }),
-            calls: AtomicUsize::new(0),
-        })
+    struct Case {
+        name: &'static str,
+        num_am: usize,
+        num_happy_am: usize,
+        replication_factor: usize,
+        method: Method,
+        exp_status_code: u16,
+        expected_total_calls: usize,
+        headers_not_preserved: bool,
+        route: &'static str,
+        response_body: &'static [u8],
+    }
+
+    fn case(name: &'static str, num_am: usize, num_happy_am: usize, method: Method, route: &'static str, exp_status_code: u16, expected_total_calls: usize) -> Case {
+        Case {
+            name,
+            num_am,
+            num_happy_am,
+            replication_factor: 3,
+            method,
+            exp_status_code,
+            expected_total_calls,
+            headers_not_preserved: exp_status_code == 404,
+            route,
+            response_body: b"",
+        }
     }
 
     // Upstream: pkg/alertmanager/distributor_test.go::TestDistributor_DistributeRequest
     #[tokio::test]
     async fn test_distributor_distribute_request() {
-        let happy = client("a", 200, b"[]");
-        let clients = BTreeMap::from([
-            ("a".to_string(), happy.clone()),
-            ("b".to_string(), client("b", 200, b"[]")),
-            ("c".to_string(), client("c", 200, b"[]")),
-        ]);
-        let ring = Arc::new(FakeRing {
-            instances: clients.keys().cloned().collect(),
-        });
-        let pool = Arc::new(FakePool { clients });
-        let d = Distributor::new(ClientConfig::default(), 1 << 20, ring, pool);
-
-        let req = Request {
-            method: Method::POST,
-            path: "/api/v1/alerts".into(),
-            headers: HeaderMap::new(),
-            body: Bytes::from_static(b"alert"),
+        let read_body = |mut c: Case, body: &'static [u8]| {
+            c.response_body = body;
+            c
         };
-        let resp = d.distribute_request(Some("user"), req).await;
-        assert_eq!(resp.status, StatusCode::OK);
-        assert_eq!(happy.calls.load(Ordering::SeqCst), 1);
-
-        let req = Request {
-            method: Method::GET,
-            path: "/api/v2/alerts".into(),
-            headers: HeaderMap::new(),
-            body: Bytes::new(),
-        };
-        let resp = d.distribute_request(Some("user"), req).await;
-        assert_eq!(resp.status, StatusCode::OK);
-        assert_eq!(resp.body, Bytes::from_static(b"[]"));
-
-        let req = Request {
-            method: Method::GET,
-            path: "/api/v2/alerts/groups".into(),
-            headers: HeaderMap::new(),
-            body: Bytes::new(),
-        };
-        let resp = d.distribute_request(Some("user"), req).await;
-        assert_eq!(resp.status, StatusCode::OK);
-
-        let req = Request {
-            method: Method::POST,
-            path: "/api/v2/alerts/groups".into(),
-            headers: HeaderMap::new(),
-            body: Bytes::new(),
-        };
-        let resp = d.distribute_request(Some("user"), req).await;
-        assert_eq!(resp.status, StatusCode::NOT_FOUND);
-
-        let req = Request {
-            method: Method::POST,
-            path: "/api/v2/silences".into(),
-            headers: HeaderMap::new(),
-            body: Bytes::new(),
-        };
-        let resp = d.distribute_request(Some("user"), req).await;
-        assert_eq!(resp.status, StatusCode::OK);
-
-        let req = Request {
-            method: Method::DELETE,
-            path: "/api/v2/silence/abc".into(),
-            headers: HeaderMap::new(),
-            body: Bytes::new(),
-        };
-        let resp = d.distribute_request(Some("user"), req).await;
-        assert_eq!(resp.status, StatusCode::OK);
-
-        let resp = d
-            .distribute_request(
-                None,
-                Request {
-                    method: Method::GET,
-                    path: "/".into(),
-                    headers: HeaderMap::new(),
-                    body: Bytes::new(),
-                },
-            )
-            .await;
-        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
-
+        let cases = vec![
+            case("Write /alerts, Simple AM request, all AM healthy", 4, 4, Method::POST, "/alerts", 200, 3),
+            case("Write /alerts, no healthy Alertmanagers", 3, 0, Method::POST, "/alerts", 500, 3),
+            case("Write /alerts, 1 healthy Alertmanager out of 3", 3, 1, Method::POST, "/alerts", 200, 3),
+            case("Write /alerts, 3 healthy Alertmanagers out of 5", 5, 3, Method::POST, "/alerts", 200, 3),
+            read_body(case("Read /v2/alerts is sent to 3 AMs", 5, 5, Method::GET, "/v2/alerts", 200, 3), b"[]"),
+            read_body(case("Read /v2/alerts/groups is sent to 3 AMs", 5, 5, Method::GET, "/v2/alerts/groups", 200, 3), b"[]"),
+            case("Write /alerts/groups not supported", 5, 5, Method::POST, "/alerts/groups", 404, 0),
+            read_body(case("Read /v2/silences is sent to 3 AMs", 5, 5, Method::GET, "/v2/silences", 200, 3), b"[]"),
+            case("Write /silences is sent to only 1 AM", 5, 5, Method::POST, "/silences", 200, 1),
+            read_body(
+                case("Read /v2/silence/id is sent to 3 AMs", 5, 5, Method::GET, "/v2/silence/id", 200, 3),
+                br#"{"id":"aaa","updatedAt":"2020-01-01T00:00:00Z"}"#,
+            ),
+            case("Write /silence/id not supported", 5, 5, Method::POST, "/silence/id", 404, 0),
+            case("Delete /silence/id is sent to only 1 AM", 5, 5, Method::DELETE, "/silence/id", 200, 1),
+            case("Read /status is sent to only 1 AM", 5, 5, Method::GET, "/status", 200, 1),
+            case("Write /status not supported", 5, 5, Method::POST, "/status", 404, 0),
+            case("Read /some/place/arbitrary is sent to only 1 AM", 5, 5, Method::GET, "/some/place/arbitrary", 200, 1),
+            case("Read /receivers is sent to only 1 AM", 5, 5, Method::GET, "/receivers", 200, 1),
+            case("Write /receivers not supported", 5, 5, Method::POST, "/receivers", 404, 0),
+        ];
+        for c in cases {
+            let route = format!("/alertmanager/api/v1{}", c.route);
+            let ams: Vec<Arc<MockAlertmanager>> = (0..c.num_am)
+                .map(|i| {
+                    Arc::new(MockAlertmanager {
+                        addr: format!("127.0.0.1:{:05}", 10000 + i),
+                        happy: i < c.num_happy_am,
+                        response_body: c.response_body.to_vec(),
+                        received: parking_lot::Mutex::new(BTreeMap::new()),
+                    })
+                })
+                .collect();
+            let ring = Arc::new(MockRing {
+                addrs: ams.iter().map(|a| a.addr.clone()).collect(),
+                rf: c.replication_factor,
+            });
+            let pool = Arc::new(MockPool(
+                ams.iter().map(|a| (a.addr.clone(), Arc::clone(a))).collect(),
+            ));
+            let d = Distributor::new(ClientConfig::default(), 100 << 20, ring, pool);
+            let resp = d
+                .distribute_request(
+                    Some("1"),
+                    Request {
+                        method: c.method.clone(),
+                        path: route.clone(),
+                        headers: HeaderMap::new(),
+                        body: Bytes::from_static(&[1, 2, 3, 4]),
+                    },
+                )
+                .await;
+            assert_eq!(resp.status.as_u16(), c.exp_status_code, "{}", c.name);
+            if !c.headers_not_preserved {
+                let (ct, opts): (&[&str], &[&str]) = if resp.status == StatusCode::OK {
+                    (&["it-is-ok"], &["ok-option-1", "ok-option-2"])
+                } else {
+                    (&["it-is-not-ok"], &["not-ok-option-1", "not-ok-option-2"])
+                };
+                let values = |name: &str| -> Vec<String> {
+                    resp.headers
+                        .get_all(name)
+                        .iter()
+                        .map(|v| v.to_str().unwrap().to_string())
+                        .collect()
+                };
+                assert_eq!(values("Content-Type"), ct, "{}", c.name);
+                assert_eq!(values("X-Content-Type-Options"), opts, "{}", c.name);
+            }
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+            loop {
+                let total: usize = ams
+                    .iter()
+                    .map(|a| {
+                        let n = a.requests_count(&route);
+                        assert!(n <= 1, "{}: duplicate requests {n}", c.name);
+                        n
+                    })
+                    .sum();
+                if total == c.expected_total_calls {
+                    break;
+                }
+                assert!(tokio::time::Instant::now() < deadline, "{}: {total} calls", c.name);
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
         assert_eq!(shard_by_user("user"), shard_by_user("user"));
         assert_ne!(shard_by_user("user"), shard_by_user("other"));
     }

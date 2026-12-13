@@ -1327,7 +1327,7 @@ impl BucketStoreConfig {
         }
         if self.ignore_deletion_mark_while_querying_delay.0 <= 3 * self.sync_interval.0 {
             return Err(ConfigError::Validation(
-                "value for -blocks-storage.bucket-store.ignore-deletion-marks-while-querying-delay must be greater than 3× -blocks-storage.bucket-store.sync-interval".to_string(),
+                "value for -blocks-storage.bucket-store.ignore-deletion-marks-while-querying-delay must be greater than 3× -blocks-storage.bucket-store.sync-interval to ensure that newly compacted blocks are queried before old blocks are ignored".to_string(),
             ));
         }
         let wrap = |prefix: &'static str| {
@@ -1353,7 +1353,9 @@ impl BucketStoreConfig {
                 "invalid worst-case series preference; must be positive".to_string(),
             ));
         }
-        self.index_header.validate()
+        self.index_header
+            .validate()
+            .map_err(wrap("index-header configuration"))
     }
 }
 
@@ -1949,6 +1951,35 @@ impl Default for KafkaConfig {
 }
 
 impl KafkaConfig {
+    /// Returns a copy targeting the given write compartment's Kafka cluster: the
+    /// compartments.WriteCompartmentIDPlaceholder in the Kafka address and SASL
+    /// username/password is replaced with the write compartment ID. The topic is left
+    /// unchanged (it is templated by read compartment, not by write compartment).
+    /// Ported from github.com/grafana/mimir/pkg/storage/ingest/config.go.
+    pub fn write_compartment_config(&self, write_compartment_id: usize) -> KafkaConfig {
+        let mut c = self.clone();
+        c.address.0 = c
+            .address
+            .0
+            .iter()
+            .map(|addr| {
+                mimir_common::compartments::replace_write_compartment(
+                    addr,
+                    write_compartment_id as i64,
+                )
+            })
+            .collect();
+        c.sasl_username = mimir_common::compartments::replace_write_compartment(
+            &self.sasl_username,
+            write_compartment_id as i64,
+        );
+        c.sasl_password = mimir_common::compartments::replace_write_compartment(
+            &self.sasl_password,
+            write_compartment_id as i64,
+        );
+        c
+    }
+
     pub fn register_flags_into<T: 'static>(
         &self,
         prefix: &str,

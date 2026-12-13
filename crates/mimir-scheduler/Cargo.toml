@@ -1,0 +1,31 @@
+[package]
+name = "mimir-scheduler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mimir-common = { path = "../mimir-common" }
+mimir-config = { path = "../mimir-config" }
+mimir-proto = { path = "../mimir-proto" }
+mimir-ring = { path = "../mimir-ring" }
+async-trait = { workspace = true }
+axum = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower = { workspace = true }
+parking_lot = { workspace = true }
+prometheus = { workspace = true }
+serde = { workspace = true }
+rustls = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+tokio-stream = { workspace = true, features = ["net"] }
+tracing = { workspace = true }
+tonic = { workspace = true, features = ["tls-native-roots"] }
+
+[dev-dependencies]
+http = "1"
+tokio = { workspace = true, features = ["test-util"] }

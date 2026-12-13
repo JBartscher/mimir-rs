@@ -182,7 +182,7 @@ fn input_metas(
                     version: 10,
                     labels: BTreeMap::new(),
                     downsample: ThanosDownsample { resolution: 15 },
-                    source: SourceType::Empty,
+                    source: SourceType::from_go("ingester"),
                     segment_files: Vec::new(),
                     files: Vec::new(),
                 },

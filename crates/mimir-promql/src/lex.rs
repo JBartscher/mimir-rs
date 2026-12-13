@@ -1633,6 +1633,8 @@ fn duration_keyword_tokens() -> &'static HashMap<&'static str, ItemType> {
 }
 
 fn decode_rune(bytes: &[u8]) -> (char, i64) {
+    // A rune is at most 4 bytes: validating more of the input changes nothing but the cost.
+    let bytes = &bytes[..bytes.len().min(4)];
     match std::str::from_utf8(bytes) {
         Ok(s) => {
             let r = s.chars().next().unwrap_or(EOF_RUNE);

@@ -76,6 +76,29 @@ pub fn documented_flag_names() -> Vec<&'static str> {
     entries(HELP_ALL).into_iter().map(|(n, _)| n).collect()
 }
 
+/// Go `flag.UnquoteUsage` type name of a documented flag (`""` for booleans), e.g. `"uint"`.
+pub fn documented_flag_type(name: &str) -> Option<&'static str> {
+    static TYPES: std::sync::OnceLock<std::collections::HashMap<&'static str, &'static str>> =
+        std::sync::OnceLock::new();
+    TYPES
+        .get_or_init(|| {
+            entries(HELP_ALL)
+                .into_iter()
+                .map(|(n, block)| {
+                    let first = block.split('\n').next().unwrap_or_default();
+                    let ty = first
+                        .trim_start()
+                        .strip_prefix('-')
+                        .and_then(|rest| rest.split(' ').nth(1))
+                        .unwrap_or_default();
+                    (n, ty)
+                })
+                .collect()
+        })
+        .get(name)
+        .copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
