@@ -129,6 +129,12 @@ impl BucketStore {
     }
 
     pub fn sync_blocks(&self) -> Result<(), String> {
+        self.sync_blocks_once()?;
+        self.start_snapshotter();
+        Ok(())
+    }
+
+    fn sync_blocks_once(&self) -> Result<(), String> {
         let Some(fetcher) = &self.metadata_fetcher else {
             return Ok(());
         };

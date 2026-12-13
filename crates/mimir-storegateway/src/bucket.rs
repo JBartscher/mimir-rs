@@ -696,6 +696,29 @@ pub struct BucketStore {
     pub(crate) index_reader_pool: Option<Arc<ReaderPool>>,
     pub(crate) query_gate: Arc<dyn crate::bucket_stores::Gate>,
     pub(crate) lazy_loading_gate: Arc<dyn crate::bucket_stores::Gate>,
+    /// Go `BucketStore.snapshotter`: persists the lazily loaded index-headers; only present
+    /// when lazy loading is enabled.
+    pub(crate) snapshotter: Option<Arc<dyn mimir_common::services::Service>>,
+    pub(crate) snapshotter_started: AtomicBool,
+}
+
+struct TracingLogger;
+
+impl mimir_common::logging::Logger for TracingLogger {
+    fn log(&self, level: mimir_common::logging::LogLevel, kvs: &[(&str, &str)]) {
+        use mimir_common::logging::LogLevel;
+        let fields = kvs
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        match level {
+            LogLevel::Debug => tracing::debug!("{fields}"),
+            LogLevel::Info => tracing::info!("{fields}"),
+            LogLevel::Warn => tracing::warn!("{fields}"),
+            LogLevel::Error => tracing::error!("{fields}"),
+        }
+    }
 }
 
 impl BucketStore {
@@ -746,6 +769,8 @@ impl BucketStore {
             index_reader_pool: None,
             query_gate: Arc::new(crate::bucket_stores::NopGate),
             lazy_loading_gate: Arc::new(crate::bucket_stores::NopGate),
+            snapshotter: None,
+            snapshotter_started: AtomicBool::new(false),
         }
     }
 
@@ -755,9 +780,61 @@ impl BucketStore {
         metadata_fetcher: Arc<BucketIndexBlockMetadataFetcher>,
         index_reader_pool: Arc<ReaderPool>,
     ) {
+        if self.index_header_cfg.lazy_loading_enabled {
+            if !self.dir.is_empty() {
+                if let Err(err) = std::fs::create_dir_all(&self.dir) {
+                    tracing::warn!(dir = %self.dir, %err, "failed to create the bucket store directory");
+                }
+            }
+            let pool = Arc::clone(&index_reader_pool);
+            let snapshotter = mimir_storage::indexheader::Snapshotter::new(
+                Arc::new(TracingLogger),
+                mimir_storage::indexheader::SnapshotterConfig {
+                    persist_interval: self.index_header_cfg.eager_loading_persist_interval,
+                    path: std::path::PathBuf::from(&self.dir),
+                    user_id: self.user_id.clone(),
+                },
+                move || pool.loaded_blocks(),
+            );
+            self.snapshotter = Some(snapshotter);
+        }
         self.bucket_client = Some(bucket);
         self.metadata_fetcher = Some(metadata_fetcher);
         self.index_reader_pool = Some(index_reader_pool);
+    }
+
+    /// Go starts the snapshotter at the end of the first sync, once per store lifetime.
+    pub(crate) fn start_snapshotter(&self) {
+        let Some(snapshotter) = &self.snapshotter else {
+            return;
+        };
+        if self.snapshotter_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let snapshotter = Arc::clone(snapshotter);
+        crate::runtime::shared_runtime().spawn(async move {
+            let _ = snapshotter
+                .start_async(mimir_common::services::ServiceContext::background())
+                .await;
+        });
+    }
+
+    /// The snapshotter depends on the reader pool, so it stops before the blocks close.
+    fn stop_snapshotter(&self) {
+        let Some(snapshotter) = &self.snapshotter else {
+            return;
+        };
+        if !self.snapshotter_started.load(Ordering::SeqCst) {
+            return;
+        }
+        snapshotter.stop_async();
+        let snapshotter = Arc::clone(snapshotter);
+        let _ = block_on_bucket(async move {
+            snapshotter
+                .await_terminated()
+                .await
+                .map_err(|err| err.to_string())
+        });
     }
 
     pub fn bucket_index_updated_at(&self) -> i64 {
@@ -784,6 +861,7 @@ impl BucketStore {
         Ok(())
     }
     pub fn close_all_blocks(&self) -> Result<(), String> {
+        self.stop_snapshotter();
         let mut first_err = None;
         self.block_set.for_each(|block| {
             let reader = Arc::clone(&block.index_header_reader);

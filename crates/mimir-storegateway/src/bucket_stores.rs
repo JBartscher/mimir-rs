@@ -548,6 +548,8 @@ pub struct BucketStores {
     pub sync_backoff_min: Duration,
     pub sync_backoff_max: Duration,
     pub sync_backoff_retries: usize,
+    /// Go `IndexHeader.EagerLoadingPersistInterval`.
+    pub eager_loading_persist_interval: Duration,
     pub bucket_store_config: mimir_config::BucketStoreConfig,
     pub registry: Option<prometheus::Registry>,
     pub query_gate: Arc<dyn Gate>,
@@ -657,6 +659,7 @@ impl BucketStores {
             sync_backoff_min: Duration::from_secs(1),
             sync_backoff_max: Duration::from_secs(10),
             sync_backoff_retries: 3,
+            eager_loading_persist_interval: Duration::from_secs(60),
             bucket_store_config: defaults,
             registry: registry.cloned(),
             query_gate,
@@ -893,7 +896,8 @@ impl BucketStores {
             fetcher_metrics,
             filters,
         ));
-        let index_header_cfg = self.index_header_config();
+        let mut index_header_cfg = self.index_header_config();
+        index_header_cfg.eager_loading_persist_interval = self.eager_loading_persist_interval;
         let index_reader_pool = mimir_storage::indexheader::ReaderPool::new(
             &index_header_cfg,
             self.lazy_loading_reader_gate.clone(),
