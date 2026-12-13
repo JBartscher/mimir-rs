@@ -86,6 +86,7 @@ pub struct QueryStats {
 #[derive(Clone, Debug, Default)]
 pub struct QueryResult {
     pub error: Option<String>,
+    pub not_supported_reason: Option<String>,
     pub value: Value,
     pub warnings: Vec<String>,
     pub infos: Vec<String>,
@@ -103,6 +104,10 @@ impl QueryResult {
 
     pub fn err(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    pub fn not_supported_reason(&self) -> Option<&str> {
+        self.not_supported_reason.as_deref()
     }
 }
 
