@@ -9,9 +9,32 @@
 //! `netip.Addr` predicates) those functions rely on.
 
 use std::fmt;
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::time::{Duration, Instant};
 
 use tracing::{debug, warn};
+
+/// How long [`retry_addr_in_use`] keeps retrying a bind that fails with `EADDRINUSE`.
+pub const BIND_ADDR_IN_USE_RETRY: Duration = Duration::from_secs(2);
+
+/// Runs `bind` until it stops failing with `EADDRINUSE` or [`BIND_ADDR_IN_USE_RETRY`] elapsed.
+///
+/// A SIGKILLed process keeps its listening sockets until its last thread has torn down its
+/// address space, tens of milliseconds or more after its pid already shows up as a zombie, and
+/// SO_REUSEADDR does not allow binding over a socket that is still listening. This process binds
+/// within ~10ms of exec, so an immediate restart on the same port would otherwise lose that race.
+pub fn retry_addr_in_use<T>(mut bind: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let deadline = Instant::now() + BIND_ADDR_IN_USE_RETRY;
+    loop {
+        match bind() {
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            res => return res,
+        }
+    }
+}
 
 /// Go `net.Flags` bits (`net/interface.go`), as reported by the OS.
 pub mod flags {
@@ -529,6 +552,40 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn retry_addr_in_use_waits_for_the_old_listener_to_go_away() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = held.local_addr().unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(held);
+        });
+        let start = Instant::now();
+        let l = retry_addr_in_use(|| std::net::TcpListener::bind(addr)).unwrap();
+        assert_eq!(l.local_addr().unwrap(), addr);
+        assert!(start.elapsed() >= Duration::from_millis(150));
+        releaser.join().unwrap();
+    }
+
+    #[test]
+    fn retry_addr_in_use_gives_up_and_passes_other_errors_through() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = held.local_addr().unwrap();
+        let start = Instant::now();
+        let err = retry_addr_in_use(|| std::net::TcpListener::bind(addr)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+        assert!(start.elapsed() >= BIND_ADDR_IN_USE_RETRY);
+
+        let mut calls = 0;
+        let err = retry_addr_in_use::<()>(|| {
+            calls += 1;
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(calls, 1);
     }
 
     /// `generateTestInterfaces`.

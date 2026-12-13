@@ -455,6 +455,10 @@ fn go_listen_tcp(addr: SocketAddr) -> io::Result<TcpListener> {
 }
 
 fn bind_listen_socket(addr: SocketAddr, v6_only: bool) -> io::Result<std::net::TcpListener> {
+    mimir_common::netutil::retry_addr_in_use(|| bind_listen_socket_once(addr, v6_only))
+}
+
+fn bind_listen_socket_once(addr: SocketAddr, v6_only: bool) -> io::Result<std::net::TcpListener> {
     use socket2::{Domain, Protocol, SockAddr, Socket, Type};
     let domain = if addr.is_ipv6() { Domain::IPV6 } else { Domain::IPV4 };
     let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
@@ -1285,6 +1289,20 @@ mod tests {
         let tr = transport(&["::ffff:127.0.0.1"]).await;
         assert!(tr.local_addrs[0].is_ipv4(), "{}", tr.local_addrs[0]);
         tr.shutdown_and_wait().await;
+    }
+
+    #[test]
+    fn listen_socket_sets_so_reuseaddr_and_waits_for_a_dying_listener() {
+        let old = bind_listen_socket("127.0.0.1:0".parse().unwrap(), false).unwrap();
+        assert!(socket2::SockRef::from(&old).reuse_address().unwrap());
+        let addr = old.local_addr().unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(old);
+        });
+        let l = bind_listen_socket(addr, false).unwrap();
+        assert_eq!(l.local_addr().unwrap(), addr);
+        releaser.join().unwrap();
     }
 
     #[tokio::test]
