@@ -231,6 +231,36 @@ pub trait Gate: Send + Sync {
         let _ = deadline;
         self.start()
     }
+
+    /// Go `gate.Start(ctx)` with a cancelable context: waits for a slot until `deadline`,
+    /// returning `ERR_CONTEXT_CANCELED` as soon as `is_canceled` turns true.
+    fn start_with_cancel(
+        &self,
+        deadline: Option<Instant>,
+        is_canceled: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        const POLL: Duration = Duration::from_millis(25);
+        loop {
+            if is_canceled() {
+                return Err(ERR_CONTEXT_CANCELED.to_string());
+            }
+            let now = Instant::now();
+            let slice = match deadline {
+                Some(d) if d <= now => {
+                    return Err(crate::gate_metrics::ERR_CONTEXT_DEADLINE_EXCEEDED.to_string())
+                }
+                Some(d) => (now + POLL).min(d),
+                None => now + POLL,
+            };
+            match self.start_until(Some(slice)) {
+                Ok(()) => return Ok(()),
+                Err(err) if err == crate::gate_metrics::ERR_CONTEXT_DEADLINE_EXCEEDED => {
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -266,6 +296,26 @@ impl<G: Gate> Gate for TimeoutGate<G> {
             _ => own,
         };
         let result = self.delegate.start_until(Some(effective));
+        if result.is_err() && effective == own && Instant::now() >= own {
+            return Err(ERR_GATE_TIMEOUT.to_string());
+        }
+        result
+    }
+
+    fn start_with_cancel(
+        &self,
+        deadline: Option<Instant>,
+        is_canceled: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        if self.timeout.is_zero() {
+            return self.delegate.start_with_cancel(deadline, is_canceled);
+        }
+        let own = Instant::now() + self.timeout;
+        let effective = match deadline {
+            Some(d) if d < own => d,
+            _ => own,
+        };
+        let result = self.delegate.start_with_cancel(Some(effective), is_canceled);
         if result.is_err() && effective == own && Instant::now() >= own {
             return Err(ERR_GATE_TIMEOUT.to_string());
         }
@@ -564,6 +614,8 @@ pub struct BucketStores {
     pub cache_bucket_id: String,
     pub limits: Arc<mimir_config::Overrides>,
     sync_lock: parking_lot::Mutex<()>,
+    /// Set when the store-gateway stops: in-flight `Series` requests are canceled.
+    pub shutdown: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl BucketStores {
@@ -655,6 +707,7 @@ impl BucketStores {
             caching_bucket: None,
             cache_bucket_id: String::new(),
             sync_lock: parking_lot::Mutex::new(()),
+            shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             bucket_store_metrics,
             sync_backoff_min: Duration::from_secs(1),
             sync_backoff_max: Duration::from_secs(10),
@@ -1083,6 +1136,7 @@ impl BucketStores {
 
     /// Go BucketStores.stopping: closes every tenant store and its index-header readers.
     pub fn close_all(&self) -> Result<(), String> {
+        self.shutdown.store(true, std::sync::atomic::Ordering::Release);
         let users: Vec<String> = self.stores.read().keys().cloned().collect();
         let mut first_err = None;
         for user in users {
@@ -1187,11 +1241,16 @@ impl BucketStores {
             let _ = tx.try_send(Err(map_series_error(&err)));
             return Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx));
         }
+        let shutdown = Arc::clone(&self.shutdown);
         let run = move || {
-            let result = store.series_with_sink(&req, &mut |resp| {
-                tx.blocking_send(Ok(resp))
-                    .map_err(|_| ERR_CONTEXT_CANCELED.to_string())
-            });
+            let result = store.series_with_sink_cancelable(
+                &req,
+                &mut |resp| {
+                    tx.blocking_send(Ok(resp))
+                        .map_err(|_| ERR_CONTEXT_CANCELED.to_string())
+                },
+                &|| tx.is_closed() || shutdown.load(std::sync::atomic::Ordering::Acquire),
+            );
             if let Err(err) = result {
                 let _ = tx.blocking_send(Err(map_series_error(&err)));
             }

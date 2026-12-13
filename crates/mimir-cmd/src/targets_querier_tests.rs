@@ -848,6 +848,30 @@ async fn store_queryable_service_runs_the_store_gateway_ring_client() {
     assert_eq!(ring.state(), State::Terminated);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn build_store_queryable_wires_metadata_cache_when_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(&format!(
+        "target: querier\nblocks_storage:\n  backend: filesystem\n  filesystem:\n    dir: {}\n  bucket_store:\n    metadata_cache:\n      backend: memcached\n      memcached:\n        addresses: 127.0.0.1:11211\nstore_gateway:\n  sharding_ring:\n    kvstore:\n      store: inmemory\n",
+        dir.path().display()
+    ));
+    let registry = Registry::new();
+    let overrides = Overrides::new(LimitsConfig::default());
+    let _built = build_store_queryable(&cfg, &overrides, None, None, &registry).unwrap();
+    let families = registry.gather();
+    let has_label = |prefix: &str, key: &str, value: &str| {
+        families.iter().any(|mf| {
+            mf.get_name().starts_with(prefix)
+                && mf.get_metric().iter().any(|m| {
+                    m.get_label().iter().any(|l| l.get_name() == key && l.get_value() == value)
+                })
+        })
+    };
+    assert!(has_label("thanos_cache_", "component", "querier"));
+    assert!(has_label("thanos_cache_", "name", "metadata-cache"));
+    assert!(has_label("thanos_store_bucket_cache_", "component", "querier"));
+}
+
 fn httpgrpc_request(method: &str, url: &str, headers: &[(&str, &str)]) -> HttpRequest {
     HttpRequest {
         method: method.to_string(),

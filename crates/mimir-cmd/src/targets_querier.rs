@@ -1093,16 +1093,58 @@ fn build_store_queryable(
             .as_std()
             .unwrap_or(Duration::from_secs(50 * 60)),
     };
-    let finder = BucketIndexBlocksFinder::new_with_component(
-        finder_cfg,
-        bucket,
-        cfg.blocks_storage.bucket.bucket_name(),
-        "querier",
-        None,
-        Some(registry),
-    )
-    .map_err(|e| anyhow!("creating bucket index blocks finder: {e}"))?;
-    finder.start();
+    let metadata_cache = &cfg.blocks_storage.bucket_store.metadata_cache;
+    let finder = if metadata_cache.backend.is_empty() {
+        let finder = BucketIndexBlocksFinder::new_with_component(
+            finder_cfg,
+            bucket,
+            cfg.blocks_storage.bucket.bucket_name(),
+            "querier",
+            None,
+            Some(registry),
+        )
+        .map_err(|e| anyhow!("creating bucket index blocks finder: {e}"))?;
+        finder.start();
+        FinderKind::Plain(finder)
+    } else {
+        let cache_bucket_id = if cfg.compartments.enabled {
+            mimir_common::compartments::with_read_compartment_suffix("blocks", 0)
+        } else {
+            String::new()
+        };
+        let caching_bucket = mimir_storegateway::caches::new_metadata_caching_bucket(
+            &bucket,
+            &cache_bucket_id,
+            "querier",
+            metadata_cache,
+            Some(registry),
+        )
+        .map_err(|e| anyhow!("creating querier metadata caching bucket: {e}"))?
+        .ok_or_else(|| anyhow!("metadata cache backend configured but no caching bucket created"))?;
+        let child = Registry::new();
+        let loader = mimir_storage::tsdb_blocks::bucketindex::Loader::new(
+            finder_cfg.index_loader,
+            caching_bucket,
+            Some(&child),
+        )
+        .map_err(|e| anyhow!("creating bucket index loader: {e}"))?;
+        registry
+            .register(Box::new(BucketIndexLabeledCollector::new(
+                child,
+                vec![
+                    ("bucket".to_string(), cfg.blocks_storage.bucket.bucket_name().to_string()),
+                    ("component".to_string(), "querier".to_string()),
+                ],
+            )))
+            .map_err(|e| anyhow!("registering bucket index loader metrics: {e}"))?;
+        let finder = CachedBucketIndexBlocksFinder {
+            cfg: finder_cfg,
+            loader: Arc::new(loader),
+            running: std::sync::atomic::AtomicBool::new(false),
+        };
+        finder.start();
+        FinderKind::Cached(finder)
+    };
 
     let rc = crate::targets_storegateway::config(cfg, overrides)?.sharding_ring;
     let kv_cfg: mimir_config::ingester::KVStoreConfig = (&rc.kvstore).into();
@@ -2873,7 +2915,175 @@ pub(crate) fn router(module: &QuerierModule) -> Router {
     querier_api::register_routes(router, Arc::new(module.clone()))
 }
 
-struct FinderAdapter(BucketIndexBlocksFinder);
+enum FinderKind {
+    Plain(BucketIndexBlocksFinder),
+    Cached(CachedBucketIndexBlocksFinder),
+}
+
+struct FinderAdapter(FinderKind);
+
+/// Bucket index finder reading through the metadata caching bucket; behaves like
+/// `BucketIndexBlocksFinder`.
+struct CachedBucketIndexBlocksFinder {
+    cfg: BucketIndexBlocksFinderConfig,
+    loader: Arc<mimir_storage::tsdb_blocks::bucketindex::Loader>,
+    running: std::sync::atomic::AtomicBool,
+}
+
+impl CachedBucketIndexBlocksFinder {
+    fn start(&self) {
+        if self.running.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        self.loader.start();
+    }
+
+    #[allow(dead_code)]
+    async fn stop(&self) {
+        if !self.running.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        self.loader.stop().await;
+    }
+
+    async fn get_blocks(
+        &self,
+        user_id: &str,
+        min_t: i64,
+        max_t: i64,
+    ) -> Result<
+        (
+            mimir_storage::tsdb_blocks::bucketindex::Blocks,
+            Option<mimir_storage::tsdb_blocks::bucketindex::Metadata>,
+        ),
+        mimir_querier::blocks_finder_bucket_index::BlocksFinderError,
+    > {
+        use mimir_querier::blocks_finder_bucket_index as bf;
+        if !self.running.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(bf::BlocksFinderError::NotRunning(
+                bf::ERR_BUCKET_INDEX_BLOCKS_FINDER_NOT_RUNNING,
+            ));
+        }
+        if max_t < min_t {
+            return Err(bf::BlocksFinderError::InvalidRange(bf::ERR_INVALID_BLOCKS_RANGE));
+        }
+        let idx = match self.loader.get_index(user_id).await {
+            Ok(idx) => idx,
+            Err(err) if err.is_index_not_found() => {
+                return Ok((mimir_storage::tsdb_blocks::bucketindex::Blocks::default(), None))
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let unix_time = |secs: i64| {
+            if secs >= 0 {
+                UNIX_EPOCH + Duration::from_secs(secs as u64)
+            } else {
+                UNIX_EPOCH - Duration::from_secs(secs.unsigned_abs())
+            }
+        };
+        let updated_at = unix_time(idx.get_updated_at());
+        if SystemTime::now()
+            .duration_since(updated_at)
+            .map(|elapsed| elapsed > self.cfg.max_stale_period)
+            .unwrap_or(false)
+        {
+            return Err(bf::BlocksFinderError::TooOld(bf::new_bucket_index_too_old_error(
+                idx.get_updated_at(),
+                self.cfg.max_stale_period,
+            )));
+        }
+        let mut matching: std::collections::HashMap<ulid::Ulid, mimir_storage::tsdb_blocks::bucketindex::Block> =
+            std::collections::HashMap::new();
+        for block in idx.blocks.iter() {
+            if block.within(min_t, max_t) {
+                matching.insert(block.id, block.clone());
+            }
+        }
+        let now = SystemTime::now();
+        for mark in idx.block_deletion_marks.iter() {
+            let marked_at = unix_time(mark.get_deletion_time());
+            if now
+                .duration_since(marked_at)
+                .map(|elapsed| elapsed > self.cfg.ignore_deletion_marks_delay)
+                .unwrap_or(false)
+            {
+                matching.remove(&mark.id);
+            }
+        }
+        let mut blocks = mimir_storage::tsdb_blocks::bucketindex::Blocks::default();
+        blocks.0.reserve(matching.len());
+        for (_, block) in matching {
+            blocks.0.push(block);
+        }
+        Ok((blocks, Some(idx.metadata())))
+    }
+}
+
+struct BucketIndexLabeledCollector {
+    child: Registry,
+    labels: Vec<(String, String)>,
+    descs: Vec<prometheus::core::Desc>,
+}
+
+impl BucketIndexLabeledCollector {
+    fn new(child: Registry, labels: Vec<(String, String)>) -> Self {
+        let const_labels: std::collections::HashMap<String, String> = labels.iter().cloned().collect();
+        let mut descs = Vec::new();
+        for family in child.gather() {
+            let variable: Vec<String> = family
+                .get_metric()
+                .first()
+                .map(|metric| {
+                    metric
+                        .get_label()
+                        .iter()
+                        .map(|label| label.get_name().to_string())
+                        .filter(|name| !const_labels.contains_key(name))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Ok(desc) = prometheus::core::Desc::new(
+                family.get_name().to_string(),
+                family.get_help().to_string(),
+                variable,
+                const_labels.clone(),
+            ) {
+                descs.push(desc);
+            }
+        }
+        Self { child, labels, descs }
+    }
+}
+
+impl prometheus::core::Collector for BucketIndexLabeledCollector {
+    fn desc(&self) -> Vec<&prometheus::core::Desc> {
+        self.descs.iter().collect()
+    }
+
+    fn collect(&self) -> Vec<prometheus::proto::MetricFamily> {
+        let mut families = self.child.gather();
+        for family in &mut families {
+            for metric in family.mut_metric() {
+                let existing: Vec<String> = metric
+                    .get_label()
+                    .iter()
+                    .map(|label| label.get_name().to_string())
+                    .collect();
+                for (name, value) in &self.labels {
+                    if existing.iter().any(|existing| existing == name) {
+                        continue;
+                    }
+                    let mut pair = prometheus::proto::LabelPair::default();
+                    pair.set_name(name.clone());
+                    pair.set_value(value.clone());
+                    metric.mut_label().push(pair);
+                }
+                metric.mut_label().sort_by(|a, b| a.get_name().cmp(b.get_name()));
+            }
+        }
+        families
+    }
+}
 
 impl BlocksFinder for FinderAdapter {
     fn get_blocks(
@@ -2883,7 +3093,11 @@ impl BlocksFinder for FinderAdapter {
         min_t: i64,
         max_t: i64,
     ) -> Result<(mimir_storage::tsdb_blocks::bucketindex::Blocks, Option<mimir_storage::tsdb_blocks::bucketindex::Metadata>), QueryError> {
-        match block_on(self.0.get_blocks(user_id, min_t, max_t)) {
+        let result = match &self.0 {
+            FinderKind::Plain(finder) => block_on(finder.get_blocks(user_id, min_t, max_t)),
+            FinderKind::Cached(finder) => block_on(finder.get_blocks(user_id, min_t, max_t)),
+        };
+        match result {
             Ok(result) => Ok(result),
             Err(err) => Err(QueryError::new(err.to_string())),
         }
