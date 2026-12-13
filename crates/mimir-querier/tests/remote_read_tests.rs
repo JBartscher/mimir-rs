@@ -1122,3 +1122,298 @@ fn test_sample_counts_for_chunk() {
         }
     }
 }
+
+#[test]
+fn test_remote_read_streamed_skips_zero_chunk_series_without_premature_eof() {
+    struct StaticChunkSeries {
+        labels: Labels,
+        chunks: Vec<RemoteChunkMeta>,
+    }
+
+    impl RemoteChunkSeries for StaticChunkSeries {
+        fn labels(&self) -> Labels {
+            self.labels.clone()
+        }
+
+        fn chunks(&self) -> Result<Vec<RemoteChunkMeta>, String> {
+            Ok(self.chunks.clone())
+        }
+    }
+
+    struct StaticChunkSet {
+        series: Vec<Arc<dyn RemoteChunkSeries>>,
+        index: isize,
+    }
+
+    impl RemoteChunkSeriesSet for StaticChunkSet {
+        fn next(&mut self) -> bool {
+            self.index += 1;
+            (self.index as usize) < self.series.len()
+        }
+
+        fn at(&mut self) -> Option<Arc<dyn RemoteChunkSeries>> {
+            self.series.get(self.index as usize).cloned()
+        }
+
+        fn err(&self) -> Option<String> {
+            None
+        }
+    }
+
+    struct StaticChunkQuerier {
+        series: Vec<Arc<dyn RemoteChunkSeries>>,
+    }
+
+    impl RemoteReadChunkQuerier for StaticChunkQuerier {
+        fn select(
+            &self,
+            _: bool,
+            _: &mimir_storage::lazyquery::SelectHints,
+            _: &[LabelMatcher],
+        ) -> Box<dyn RemoteChunkSeriesSet> {
+            Box::new(StaticChunkSet {
+                series: self.series.clone(),
+                index: -1,
+            })
+        }
+
+        fn close(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    struct MultiQueryChunkQueryable {
+        per_query: Mutex<std::collections::VecDeque<Vec<Arc<dyn RemoteChunkSeries>>>>,
+    }
+
+    impl RemoteReadQueryable for MultiQueryChunkQueryable {
+        fn querier(&self, _: i64, _: i64) -> Result<Box<dyn RemoteReadQuerier>, String> {
+            Err("unused".into())
+        }
+
+        fn chunk_querier(&self, _: i64, _: i64) -> Result<Box<dyn RemoteReadChunkQuerier>, String> {
+            let series = self.per_query.lock().unwrap().pop_front().unwrap_or_default();
+            Ok(Box::new(StaticChunkQuerier { series }))
+        }
+    }
+
+    let c1 = RemoteChunkMeta {
+        min_time: 1,
+        max_time: 2,
+        chunk: float_chunk(&[1, 2], &[10.0, 20.0]),
+    };
+    let c2 = RemoteChunkMeta {
+        min_time: 3,
+        max_time: 4,
+        chunk: float_chunk(&[3, 4], &[30.0, 40.0]),
+    };
+
+    let q0_series: Vec<Arc<dyn RemoteChunkSeries>> = vec![
+        Arc::new(StaticChunkSeries {
+            labels: Labels::from_strings(&["__name__", "empty_first"]),
+            chunks: Vec::new(),
+        }),
+        Arc::new(StaticChunkSeries {
+            labels: Labels::from_strings(&["__name__", "populated_q0"]),
+            chunks: vec![c1],
+        }),
+    ];
+    let q1_series: Vec<Arc<dyn RemoteChunkSeries>> = vec![
+        Arc::new(StaticChunkSeries {
+            labels: Labels::from_strings(&["__name__", "empty_q1"]),
+            chunks: Vec::new(),
+        }),
+        Arc::new(StaticChunkSeries {
+            labels: Labels::from_strings(&["__name__", "populated_q1"]),
+            chunks: vec![c2],
+        }),
+    ];
+
+    let queryable = MultiQueryChunkQueryable {
+        per_query: Mutex::new(std::collections::VecDeque::from([q0_series, q1_series])),
+    };
+
+    let request = ReadRequest {
+        queries: vec![
+            Query {
+                start_timestamp_ms: 0,
+                end_timestamp_ms: 10,
+                ..Default::default()
+            },
+            Query {
+                start_timestamp_ms: 0,
+                end_timestamp_ms: 10,
+                ..Default::default()
+            },
+        ],
+        accepted_response_types: vec![ReadResponseType::StreamedXorChunks as i32],
+    };
+    let compressed = snap::raw::Encoder::new()
+        .compress_vec(&request.encode_to_vec())
+        .unwrap();
+
+    let mut resp = remote_read::handle_remote_read_streaming(
+        &compressed,
+        &queryable,
+        MAX_REMOTE_READ_FRAME_BYTES,
+        4,
+        None,
+    );
+    assert_eq!(resp.status, 200);
+    let mut body = resp.body_stream.take().expect("streaming body");
+    let mut raw = Vec::new();
+    std::io::Read::read_to_end(&mut body, &mut raw).unwrap();
+
+    let frames = read_chunked_frames(&raw, MAX_REMOTE_READ_FRAME_BYTES).unwrap();
+    let decoded: Vec<ChunkedReadResponse> = frames
+        .iter()
+        .map(|frame| ChunkedReadResponse::decode(frame.as_slice()).unwrap())
+        .collect();
+    assert_eq!(decoded.len(), 2, "must not EOF early on 0-chunk series");
+    assert_eq!(decoded[0].query_index, 0);
+    assert_eq!(decoded[0].chunked_series[0].labels[0].value, "populated_q0");
+    assert_eq!(decoded[1].query_index, 1);
+    assert_eq!(decoded[1].chunked_series[0].labels[0].value, "populated_q1");
+}
+
+#[test]
+fn test_remote_read_streamed_yields_bounded_incremental_frames() {
+    struct MultiChunkSeries {
+        labels: Labels,
+        chunks: Vec<RemoteChunkMeta>,
+    }
+
+    impl RemoteChunkSeries for MultiChunkSeries {
+        fn labels(&self) -> Labels {
+            self.labels.clone()
+        }
+
+        fn chunks(&self) -> Result<Vec<RemoteChunkMeta>, String> {
+            Ok(self.chunks.clone())
+        }
+    }
+
+    struct OneSeriesSet {
+        series: Option<Arc<dyn RemoteChunkSeries>>,
+        current: Option<Arc<dyn RemoteChunkSeries>>,
+    }
+
+    impl RemoteChunkSeriesSet for OneSeriesSet {
+        fn next(&mut self) -> bool {
+            self.current = self.series.take();
+            self.current.is_some()
+        }
+
+        fn at(&mut self) -> Option<Arc<dyn RemoteChunkSeries>> {
+            self.current.clone()
+        }
+
+        fn err(&self) -> Option<String> {
+            None
+        }
+    }
+
+    struct OneSeriesQuerier {
+        series: Arc<dyn RemoteChunkSeries>,
+    }
+
+    impl RemoteReadChunkQuerier for OneSeriesQuerier {
+        fn select(
+            &self,
+            _: bool,
+            _: &mimir_storage::lazyquery::SelectHints,
+            _: &[LabelMatcher],
+        ) -> Box<dyn RemoteChunkSeriesSet> {
+            Box::new(OneSeriesSet {
+                series: Some(Arc::clone(&self.series)),
+                current: None,
+            })
+        }
+
+        fn close(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    struct OneSeriesQueryable {
+        series: Arc<dyn RemoteChunkSeries>,
+    }
+
+    impl RemoteReadQueryable for OneSeriesQueryable {
+        fn querier(&self, _: i64, _: i64) -> Result<Box<dyn RemoteReadQuerier>, String> {
+            Err("unused".into())
+        }
+
+        fn chunk_querier(&self, _: i64, _: i64) -> Result<Box<dyn RemoteReadChunkQuerier>, String> {
+            Ok(Box::new(OneSeriesQuerier {
+                series: Arc::clone(&self.series),
+            }))
+        }
+    }
+
+    let chunks: Vec<RemoteChunkMeta> = (0..6)
+        .map(|i| {
+            let base = i * 100;
+            let ts: Vec<i64> = (0..10).map(|j| base + j).collect();
+            let vals: Vec<f64> = (0..10).map(|j| (base + j) as f64).collect();
+            RemoteChunkMeta {
+                min_time: base,
+                max_time: base + 9,
+                chunk: float_chunk(&ts, &vals),
+            }
+        })
+        .collect();
+    let series: Arc<dyn RemoteChunkSeries> = Arc::new(MultiChunkSeries {
+        labels: Labels::from_strings(&["__name__", "long_series"]),
+        chunks,
+    });
+    let queryable = OneSeriesQueryable { series };
+
+    let request = ReadRequest {
+        queries: vec![Query {
+            start_timestamp_ms: 0,
+            end_timestamp_ms: 1000,
+            ..Default::default()
+        }],
+        accepted_response_types: vec![ReadResponseType::StreamedXorChunks as i32],
+    };
+    let compressed = snap::raw::Encoder::new()
+        .compress_vec(&request.encode_to_vec())
+        .unwrap();
+
+    let stats = Arc::new(SafeStats::default());
+    // Tiny max_bytes_in_frame forces 1 chunk per frame.
+    let mut resp = remote_read::handle_remote_read_streaming(
+        &compressed,
+        &queryable,
+        10,
+        1,
+        Some(Arc::clone(&stats)),
+    );
+    assert_eq!(resp.status, 200);
+    let mut body = resp.body_stream.take().expect("streaming body");
+
+    // First read must only encode and meter a single bounded frame (1 chunk = 10 samples),
+    // not buffer all 6 frames (60 samples) up front.
+    let mut first_buf = [0u8; 4];
+    let n = std::io::Read::read(&mut body, &mut first_buf).unwrap();
+    assert!(n > 0);
+    assert_eq!(
+        stats.load_physical_samples_read(),
+        10,
+        "first read must only process one bounded frame, not buffer the whole series"
+    );
+
+    let mut all = first_buf[..n].to_vec();
+    std::io::Read::read_to_end(&mut body, &mut all).unwrap();
+    assert_eq!(stats.load_physical_samples_read(), 60);
+
+    let frames = read_chunked_frames(&all, MAX_REMOTE_READ_FRAME_BYTES).unwrap();
+    assert_eq!(frames.len(), 6);
+    for (idx, frame) in frames.iter().enumerate() {
+        let msg = ChunkedReadResponse::decode(frame.as_slice()).unwrap();
+        assert_eq!(msg.chunked_series.len(), 1);
+        assert_eq!(msg.chunked_series[0].chunks.len(), 1);
+        assert_eq!(msg.chunked_series[0].chunks[0].min_time_ms, (idx as i64) * 100);
+    }
+}

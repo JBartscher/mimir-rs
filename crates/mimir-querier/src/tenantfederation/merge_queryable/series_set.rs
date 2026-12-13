@@ -239,10 +239,6 @@ impl MergeSeriesSet {
             }
             warnings.extend(set.warnings());
         }
-        if limit > 0 {
-            all.truncate(limit);
-        }
-
         all.sort_by(|a, b| a.labels().cmp(b.labels()));
         let mut merged: Vec<Arc<dyn Series>> = Vec::new();
         let mut group: Vec<Arc<dyn Series>> = Vec::new();
@@ -256,6 +252,9 @@ impl MergeSeriesSet {
         }
         if !group.is_empty() {
             merged.push(chain_group(group));
+        }
+        if limit > 0 {
+            merged.truncate(limit);
         }
 
         Self {
@@ -293,11 +292,21 @@ impl Series for ChainedSeries {
 
     fn iterator(&self) -> Box<dyn ChunkIterator + '_> {
         let mut samples = Vec::new();
+        let mut err = None;
         for source in &self.sources {
             let mut iter = source.iterator();
             while iter.next() != SampleValueKind::None {
                 samples.push(iter.at());
             }
+            if err.is_none() {
+                err = iter.err();
+            }
+            if err.is_some() {
+                break;
+            }
+        }
+        if let Some(err) = err {
+            return Box::new(VecChunkIterator::with_err(Vec::new(), Some(err)));
         }
         samples.sort_by_key(|sample| sample.t);
         samples.dedup_by_key(|sample| sample.t);
@@ -336,14 +345,20 @@ pub(crate) struct VecChunkIterator {
     samples: Vec<Sample>,
     idx: isize,
     current_kind: SampleValueKind,
+    err: Option<String>,
 }
 
 impl VecChunkIterator {
     pub(crate) fn new(samples: Vec<Sample>) -> Self {
+        Self::with_err(samples, None)
+    }
+
+    pub(crate) fn with_err(samples: Vec<Sample>, err: Option<String>) -> Self {
         Self {
             samples,
             idx: -1,
             current_kind: SampleValueKind::None,
+            err,
         }
     }
 
@@ -358,6 +373,10 @@ impl VecChunkIterator {
 
 impl ChunkIterator for VecChunkIterator {
     fn next(&mut self) -> SampleValueKind {
+        if self.err.is_some() {
+            self.current_kind = SampleValueKind::None;
+            return SampleValueKind::None;
+        }
         let next = self.idx + 1;
         if next < 0 || next as usize >= self.samples.len() {
             self.idx = self.samples.len() as isize;
@@ -370,6 +389,10 @@ impl ChunkIterator for VecChunkIterator {
     }
 
     fn seek(&mut self, t: i64) -> SampleValueKind {
+        if self.err.is_some() {
+            self.current_kind = SampleValueKind::None;
+            return SampleValueKind::None;
+        }
         let mut idx = 0;
         while idx < self.samples.len() && self.samples[idx].t < t {
             idx += 1;
@@ -387,7 +410,7 @@ impl ChunkIterator for VecChunkIterator {
     }
 
     fn err(&self) -> Option<String> {
-        None
+        self.err.clone()
     }
 }
 

@@ -1187,3 +1187,255 @@ fn p2_9_consistency_headers_and_go_durations() {
         Some("1m0s")
     );
 }
+
+#[test]
+fn test_chained_series_overlapping_float_and_nan_conflict_resolution() {
+    struct FloatSeries {
+        labels: Labels,
+        samples: Vec<(i64, f64)>,
+    }
+
+    struct FloatIter {
+        samples: Vec<(i64, f64)>,
+        idx: isize,
+    }
+
+    impl SeriesIterator for FloatIter {
+        fn next(&mut self) -> ValueType {
+            self.idx += 1;
+            if (self.idx as usize) < self.samples.len() {
+                ValueType::Float
+            } else {
+                ValueType::None
+            }
+        }
+        fn seek(&mut self, t: i64) -> ValueType {
+            while self.next() != ValueType::None {
+                if self.at_t() >= t {
+                    return ValueType::Float;
+                }
+            }
+            ValueType::None
+        }
+        fn at(&self) -> (i64, f64) {
+            self.samples[self.idx as usize]
+        }
+        fn at_histogram(&self) -> (i64, PromHistogram) {
+            (0, Default::default())
+        }
+        fn at_float_histogram(&self) -> (i64, PromFloatHistogram) {
+            (0, Default::default())
+        }
+        fn at_t(&self) -> i64 {
+            self.samples[self.idx as usize].0
+        }
+        fn at_st(&self) -> i64 {
+            0
+        }
+        fn err(&self) -> Option<String> {
+            None
+        }
+    }
+
+    impl Series for FloatSeries {
+        fn labels(&self) -> Labels {
+            self.labels.clone()
+        }
+        fn iterator(&self) -> Box<dyn SeriesIterator> {
+            Box::new(FloatIter {
+                samples: self.samples.clone(),
+                idx: -1,
+            })
+        }
+    }
+
+    let lbls = Labels::from_pairs([("__name__", "overlap_metric")]);
+    let stale_nan = f64::from_bits(mimir_tsdb::chunkenc::STALE_NAN_BITS);
+    let plain_nan = f64::NAN;
+
+    let s1: Arc<dyn Series> = Arc::new(FloatSeries {
+        labels: lbls.clone(),
+        samples: vec![
+            (100, 5.0),
+            (200, stale_nan),
+            (300, -10.0),
+            (400, plain_nan),
+            (500, stale_nan),
+        ],
+    });
+    let s2: Arc<dyn Series> = Arc::new(FloatSeries {
+        labels: lbls.clone(),
+        samples: vec![
+            (100, 12.0),
+            (200, 7.5),
+            (300, stale_nan),
+            (400, -1.0),
+            (500, plain_nan),
+        ],
+    });
+
+    for order in [
+        vec![Arc::clone(&s1), Arc::clone(&s2)],
+        vec![Arc::clone(&s2), Arc::clone(&s1)],
+    ] {
+        let chained = ChainedSeries::new(lbls.clone(), order);
+        let mut iter = chained.iterator();
+        let mut got = Vec::new();
+        while iter.next() == ValueType::Float {
+            got.push(iter.at());
+        }
+        assert_eq!(iter.err(), None);
+        assert_eq!(got.len(), 5);
+        assert_eq!(got[0], (100, 12.0));
+        assert_eq!(got[1], (200, 7.5));
+        assert_eq!(got[2], (300, -10.0));
+        assert_eq!(got[3], (400, -1.0));
+        assert_eq!(got[4].0, 500);
+        assert!(got[4].1.is_nan() && !mimir_tsdb::chunkenc::is_stale_nan(got[4].1));
+    }
+}
+
+#[test]
+fn test_chained_series_histogram_conflict_and_counter_reset_hints() {
+    struct MultiHistSeries {
+        labels: Labels,
+        samples: Vec<(i64, PromHistogram)>,
+    }
+
+    struct MultiHistIter {
+        samples: Vec<(i64, PromHistogram)>,
+        idx: isize,
+    }
+
+    impl SeriesIterator for MultiHistIter {
+        fn next(&mut self) -> ValueType {
+            self.idx += 1;
+            if (self.idx as usize) < self.samples.len() {
+                ValueType::Histogram
+            } else {
+                ValueType::None
+            }
+        }
+        fn seek(&mut self, t: i64) -> ValueType {
+            while self.next() != ValueType::None {
+                if self.at_t() >= t {
+                    return ValueType::Histogram;
+                }
+            }
+            ValueType::None
+        }
+        fn at(&self) -> (i64, f64) {
+            (0, f64::NAN)
+        }
+        fn at_histogram(&self) -> (i64, PromHistogram) {
+            self.samples[self.idx as usize].clone()
+        }
+        fn at_float_histogram(&self) -> (i64, PromFloatHistogram) {
+            (0, Default::default())
+        }
+        fn at_t(&self) -> i64 {
+            self.samples[self.idx as usize].0
+        }
+        fn at_st(&self) -> i64 {
+            0
+        }
+        fn err(&self) -> Option<String> {
+            None
+        }
+    }
+
+    impl Series for MultiHistSeries {
+        fn labels(&self) -> Labels {
+            self.labels.clone()
+        }
+        fn iterator(&self) -> Box<dyn SeriesIterator> {
+            Box::new(MultiHistIter {
+                samples: self.samples.clone(),
+                idx: -1,
+            })
+        }
+    }
+
+    let mk_hist = |count: u64, sum: f64, hint: CounterResetHint| PromHistogram {
+        counter_reset_hint: hint as i32,
+        count,
+        sum,
+        ..Default::default()
+    };
+    let stale_nan = f64::from_bits(mimir_tsdb::chunkenc::STALE_NAN_BITS);
+    let lbls = Labels::from_pairs([("__name__", "hist_overlap")]);
+
+    let s0: Arc<dyn Series> = Arc::new(MultiHistSeries {
+        labels: lbls.clone(),
+        samples: vec![
+            (100, mk_hist(3, 10.0, CounterResetHint::NotCounterReset)),
+            (200, mk_hist(5, 20.0, CounterResetHint::NotCounterReset)),
+            (400, mk_hist(11, 40.0, CounterResetHint::NotCounterReset)),
+            (500, mk_hist(12, 50.0, CounterResetHint::GaugeType)),
+            (600, mk_hist(15, 60.0, CounterResetHint::NotCounterReset)),
+        ],
+    });
+    let s1: Arc<dyn Series> = Arc::new(MultiHistSeries {
+        labels: lbls.clone(),
+        samples: vec![
+            (200, mk_hist(9, 30.0, CounterResetHint::NotCounterReset)),
+            (300, mk_hist(10, 35.0, CounterResetHint::NotCounterReset)),
+            (600, mk_hist(99, stale_nan, CounterResetHint::NotCounterReset)),
+        ],
+    });
+
+    let chained = ChainedSeries::new(lbls.clone(), vec![Arc::clone(&s0), Arc::clone(&s1)]);
+    let mut iter = chained.iterator();
+    let mut out = Vec::new();
+    while iter.next() == ValueType::Histogram {
+        out.push(iter.at_histogram());
+    }
+    assert_eq!(iter.err(), None);
+    assert_eq!(out.len(), 6);
+
+    assert_eq!(out[0].0, 100);
+    assert_eq!(out[0].1.count, 3);
+    assert_eq!(out[1].0, 200);
+    assert_eq!(out[1].1.count, 9);
+    assert_eq!(
+        out[1].1.counter_reset_hint,
+        CounterResetHint::UnknownCounterReset as i32
+    );
+    assert_eq!(out[2].0, 300);
+    assert_eq!(out[2].1.count, 10);
+    assert_eq!(
+        out[2].1.counter_reset_hint,
+        CounterResetHint::NotCounterReset as i32
+    );
+    assert_eq!(out[3].0, 400);
+    assert_eq!(out[3].1.count, 11);
+    assert_eq!(
+        out[3].1.counter_reset_hint,
+        CounterResetHint::UnknownCounterReset as i32
+    );
+    assert_eq!(out[4].0, 500);
+    assert_eq!(
+        out[4].1.counter_reset_hint,
+        CounterResetHint::GaugeType as i32
+    );
+    assert_eq!(out[5].0, 600);
+    assert_eq!(out[5].1.count, 15);
+    assert_eq!(out[5].1.sum, 60.0);
+
+    let g0: Arc<dyn Series> = Arc::new(MultiHistSeries {
+        labels: lbls.clone(),
+        samples: vec![(100, mk_hist(1, 1.0, CounterResetHint::GaugeType))],
+    });
+    let g1: Arc<dyn Series> = Arc::new(MultiHistSeries {
+        labels: lbls.clone(),
+        samples: vec![(200, mk_hist(2, 2.0, CounterResetHint::GaugeType))],
+    });
+    let gauge_chained = ChainedSeries::new(lbls, vec![g0, g1]);
+    let mut giter = gauge_chained.iterator();
+    assert_eq!(giter.next(), ValueType::Histogram);
+    assert_eq!(giter.next(), ValueType::Histogram);
+    assert_eq!(
+        giter.at_histogram().1.counter_reset_hint,
+        CounterResetHint::GaugeType as i32
+    );
+}

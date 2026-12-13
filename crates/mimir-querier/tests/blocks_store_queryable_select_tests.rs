@@ -1003,7 +1003,7 @@ fn test_blocks_store_querier_select() {
                 ExpectedValue::FloatHistogram(min + 4, prom_fh(&set_not_counter_reset(fh(70)))),
                 ExpectedValue::FloatHistogram(min + 5, prom_fh(&set_not_counter_reset(fh(80)))),
                 ExpectedValue::FloatHistogram(min + 6, prom_fh(&set_not_counter_reset(fh(90)))),
-                ExpectedValue::FloatHistogram(min + 7, prom_fh(&set_not_counter_reset(fh(50)))),
+                ExpectedValue::FloatHistogram(min + 7, prom_fh(&fh(50))),
             ],
         }]),
         expected_series_count: 2,
@@ -1044,4 +1044,331 @@ fn test_blocks_store_querier_select() {
     for case in cases {
         run_select_case(case);
     }
+}
+
+#[test]
+fn test_blocks_store_querier_multi_selector_starts_each_stream_reader_once() {
+    use std::collections::{HashSet, VecDeque};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::thread::ThreadId;
+
+    use mimir_proto::storepb::{
+        LabelNamesRequest, LabelNamesResponse, LabelValuesRequest, LabelValuesResponse,
+        SearchLabelNamesRequest, SearchLabelValuesRequest, SeriesRequest, SeriesResponse,
+    };
+    use mimir_querier::blocks_store_queryable::{
+        BlocksStoreClient, BlocksStoreQueryContext, QueryError, SearchStream, SeriesStream,
+    };
+    use mimir_tsdb::matcher::{LabelMatcher, MatchType};
+
+    struct CountingStream {
+        responses: VecDeque<SeriesResponse>,
+        post_eos: bool,
+        in_flight: Arc<AtomicUsize>,
+        bg_threads: Arc<Mutex<HashSet<ThreadId>>>,
+    }
+
+    impl SeriesStream for CountingStream {
+        fn recv(&mut self) -> Result<Option<SeriesResponse>, QueryError> {
+            if self.post_eos {
+                let prev = self.in_flight.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(prev, 0, "duplicate background thread polled same stream");
+                self.bg_threads
+                    .lock()
+                    .unwrap()
+                    .insert(std::thread::current().id());
+                std::thread::sleep(Duration::from_millis(5));
+                let next = self.responses.pop_front();
+                self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                return Ok(next);
+            }
+            let next = self.responses.pop_front();
+            if let Some(mimir_proto::storepb::SeriesResponse {
+                result:
+                    Some(mimir_proto::storepb::series_response::Result::StreamingSeries(ref batch)),
+            }) = next
+            {
+                if batch.is_end_of_series_stream {
+                    self.post_eos = true;
+                }
+            }
+            Ok(next)
+        }
+    }
+
+    struct MultiSelectorClient {
+        block_id: Ulid,
+        per_call_threads: Arc<Mutex<Vec<Arc<Mutex<HashSet<ThreadId>>>>>>,
+        call_count: AtomicUsize,
+    }
+
+    impl BlocksStoreClient for MultiSelectorClient {
+        fn series(
+            &self,
+            _request: SeriesRequest,
+            _ctx: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
+        ) -> Result<Box<dyn SeriesStream>, QueryError> {
+            let call = self.call_count.fetch_add(1, Ordering::SeqCst);
+            let label = series_labels(&format!("metric_{call}"), None);
+            let responses: VecDeque<_> = support::SeriesResponseBuilder::default()
+                .add_value(label.clone(), support::MIN_T, 10.0 + call as f64)
+                .add_value(label, support::MIN_T + 1, 20.0 + call as f64)
+                .add_blocks(&[self.block_id])
+                .build()
+                .into();
+            let threads = Arc::new(Mutex::new(HashSet::new()));
+            self.per_call_threads
+                .lock()
+                .unwrap()
+                .push(Arc::clone(&threads));
+            Ok(Box::new(CountingStream {
+                responses,
+                post_eos: false,
+                in_flight: Arc::new(AtomicUsize::new(0)),
+                bg_threads: threads,
+            }))
+        }
+
+        fn label_names(
+            &self,
+            _: LabelNamesRequest,
+            _: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
+        ) -> Result<LabelNamesResponse, QueryError> {
+            Ok(LabelNamesResponse::default())
+        }
+
+        fn label_values(
+            &self,
+            _: LabelValuesRequest,
+            _: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
+        ) -> Result<LabelValuesResponse, QueryError> {
+            Ok(LabelValuesResponse::default())
+        }
+
+        fn search_label_names(
+            &self,
+            _: SearchLabelNamesRequest,
+            _: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
+        ) -> Result<Box<dyn SearchStream>, QueryError> {
+            Err(QueryError::new("unimplemented"))
+        }
+
+        fn search_label_values(
+            &self,
+            _: SearchLabelValuesRequest,
+            _: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
+        ) -> Result<Box<dyn SearchStream>, QueryError> {
+            Err(QueryError::new("unimplemented"))
+        }
+
+        fn remote_address(&self) -> String {
+            "1.1.1.1".into()
+        }
+
+        fn remote_zone(&self) -> String {
+            "zone-a".into()
+        }
+    }
+
+    let block1 = support::block(1).id;
+    let per_call_threads = Arc::new(Mutex::new(Vec::new()));
+    let client: Arc<dyn BlocksStoreClient> = Arc::new(MultiSelectorClient {
+        block_id: block1,
+        per_call_threads: Arc::clone(&per_call_threads),
+        call_count: AtomicUsize::new(0),
+    });
+    let stores: Arc<dyn mimir_querier::blocks_store_queryable::BlocksStoreSet> =
+        Arc::new(support::MockStore::new(vec![
+            StoreReply::Clients(vec![(Arc::clone(&client), vec![vec![block1]])]),
+            StoreReply::Clients(vec![(Arc::clone(&client), vec![vec![block1]])]),
+        ]));
+    let finder: Arc<dyn mimir_querier::blocks_store_queryable::BlocksFinder> =
+        Arc::new(support::MockFinder::new(Ok((
+            Blocks(vec![support::block(1)]),
+            Some(support::meta()),
+        ))));
+    let registry = Registry::new();
+    let mut querier = support::querier_with_compartments(
+        vec![finder],
+        vec![stores],
+        mimir_config::CompartmentsConfig::default(),
+        Some(&registry),
+        support::MIN_T,
+        support::MAX_T,
+    );
+
+    let ctx = BlocksStoreQueryContext::for_tenant("user-1");
+    let hints = SelectHints {
+        start: support::MIN_T,
+        end: support::MAX_T,
+        ..SelectHints::default()
+    };
+    let m0 = [LabelMatcher::new(MatchType::Equal, "__name__", "metric_0").unwrap()];
+    let m1 = [LabelMatcher::new(MatchType::Equal, "__name__", "metric_1").unwrap()];
+
+    // Issue two select() calls before iterating either SeriesSet (multi-selector query pattern).
+    let mut set0 = querier.select(&ctx, Some(&hints), &m0);
+    let mut set1 = querier.select(&ctx, Some(&hints), &m1);
+
+    let series0 = read_series(set0.as_mut());
+    let series1 = read_series(set1.as_mut());
+    assert_eq!(series0.len(), 1);
+    assert_eq!(series1.len(), 1);
+
+    let thread_sets = per_call_threads.lock().unwrap();
+    assert_eq!(thread_sets.len(), 2);
+    for (idx, threads) in thread_sets.iter().enumerate() {
+        assert_eq!(
+            threads.lock().unwrap().len(),
+            1,
+            "selector {idx}'s stream reader must be polled by exactly one thread"
+        );
+    }
+    querier.close().unwrap();
+}
+
+#[test]
+fn test_blocks_store_querier_limit_rejection_exits_reader_thread_promptly() {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    use mimir_proto::client::streaming::QueryLimiter;
+    use mimir_proto::storepb::{
+        LabelNamesRequest, LabelNamesResponse, LabelValuesRequest, LabelValuesResponse,
+        SearchLabelNamesRequest, SearchLabelValuesRequest, SeriesRequest, SeriesResponse,
+    };
+    use mimir_querier::blocks_store_queryable::{
+        BlocksStoreClient, BlocksStoreQueryContext, QueryError, SearchStream, SeriesStream,
+    };
+    use mimir_tsdb::matcher::{LabelMatcher, MatchType};
+
+    struct DropTrackedStream {
+        responses: VecDeque<SeriesResponse>,
+        dropped_tx: Option<std::sync::mpsc::Sender<()>>,
+    }
+
+    impl Drop for DropTrackedStream {
+        fn drop(&mut self) {
+            if let Some(tx) = self.dropped_tx.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    impl SeriesStream for DropTrackedStream {
+        fn recv(&mut self) -> Result<Option<SeriesResponse>, QueryError> {
+            Ok(self.responses.pop_front())
+        }
+    }
+
+    struct LimitRejectionClient {
+        block_id: Ulid,
+        dropped_tx: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    }
+
+    impl BlocksStoreClient for LimitRejectionClient {
+        fn series(
+            &self,
+            _request: SeriesRequest,
+            _ctx: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
+        ) -> Result<Box<dyn SeriesStream>, QueryError> {
+            let mut builder = support::SeriesResponseBuilder::default();
+            for i in 0..5 {
+                let lbl = series_labels("test_metric", Some(&format!("s{i}")));
+                builder = builder.add_value(lbl, support::MIN_T + i, i as f64);
+            }
+            let responses: VecDeque<_> = builder.add_blocks(&[self.block_id]).build().into();
+            Ok(Box::new(DropTrackedStream {
+                responses,
+                dropped_tx: self.dropped_tx.lock().unwrap().take(),
+            }))
+        }
+
+        fn label_names(
+            &self,
+            _: LabelNamesRequest,
+            _: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
+        ) -> Result<LabelNamesResponse, QueryError> {
+            Ok(LabelNamesResponse::default())
+        }
+
+        fn label_values(
+            &self,
+            _: LabelValuesRequest,
+            _: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
+        ) -> Result<LabelValuesResponse, QueryError> {
+            Ok(LabelValuesResponse::default())
+        }
+
+        fn search_label_names(
+            &self,
+            _: SearchLabelNamesRequest,
+            _: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
+        ) -> Result<Box<dyn SearchStream>, QueryError> {
+            Err(QueryError::new("unimplemented"))
+        }
+
+        fn search_label_values(
+            &self,
+            _: SearchLabelValuesRequest,
+            _: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
+        ) -> Result<Box<dyn SearchStream>, QueryError> {
+            Err(QueryError::new("unimplemented"))
+        }
+
+        fn remote_address(&self) -> String {
+            "1.1.1.1".into()
+        }
+
+        fn remote_zone(&self) -> String {
+            "zone-a".into()
+        }
+    }
+
+    let (dropped_tx, dropped_rx) = std::sync::mpsc::channel();
+    let block1 = support::block(1).id;
+    let client: Arc<dyn BlocksStoreClient> = Arc::new(LimitRejectionClient {
+        block_id: block1,
+        dropped_tx: Mutex::new(Some(dropped_tx)),
+    });
+    let stores: Arc<dyn mimir_querier::blocks_store_queryable::BlocksStoreSet> =
+        Arc::new(support::MockStore::new(vec![StoreReply::Clients(vec![(
+            client,
+            vec![vec![block1]],
+        )])]));
+    let finder: Arc<dyn mimir_querier::blocks_store_queryable::BlocksFinder> =
+        Arc::new(support::MockFinder::new(Ok((
+            Blocks(vec![support::block(1)]),
+            Some(support::meta()),
+        ))));
+    let registry = Registry::new();
+    let querier = support::querier_with_compartments(
+        vec![finder],
+        vec![stores],
+        mimir_config::CompartmentsConfig::default(),
+        Some(&registry),
+        support::MIN_T,
+        support::MAX_T,
+    );
+
+    let mut ctx = BlocksStoreQueryContext::for_tenant("user-1");
+    ctx.query_limiter = Arc::new(QueryLimiter::new(0, 0, 0, 1));
+    let hints = SelectHints {
+        start: support::MIN_T,
+        end: support::MAX_T,
+        ..SelectHints::default()
+    };
+    let matchers = [LabelMatcher::new(MatchType::Equal, "__name__", "test_metric").unwrap()];
+    let set = querier.select(&ctx, Some(&hints), &matchers);
+    let err = set.err().expect("expected estimated chunks limit error");
+    assert!(
+        err.contains("the estimated number of chunks"),
+        "unexpected error: {err}"
+    );
+    drop(set);
+
+    dropped_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("background reader thread must exit and drop stream promptly on limit rejection");
 }

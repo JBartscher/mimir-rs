@@ -25,15 +25,32 @@ use tower::Service;
 #[derive(Clone)]
 struct StoreGatewayGrpcClient {
     inner: RawStoreGatewayClient<GrpcCompressionChannel<ByteCountingService<Channel>>>,
+    cluster_validation_label: String,
+    invalid_cluster_validation: RequestInvalidClusterValidationLabels,
 }
 
 impl StoreGatewayGrpcClient {
-    fn new(inner: GrpcCompressionChannel<ByteCountingService<Channel>>) -> Self {
+    fn new(
+        inner: GrpcCompressionChannel<ByteCountingService<Channel>>,
+        cluster_validation_label: String,
+        invalid_cluster_validation: RequestInvalidClusterValidationLabels,
+    ) -> Self {
         Self {
             inner: RawStoreGatewayClient::new(inner)
                 .max_decoding_message_size(usize::MAX)
                 .max_encoding_message_size(usize::MAX),
+            cluster_validation_label,
+            invalid_cluster_validation,
         }
+    }
+
+    fn handle_unary_error(&self, method: &str, status: Status) -> Status {
+        if !self.cluster_validation_label.is_empty() && is_invalid_cluster_label(&status) {
+            let msg = format!("request rejected by the server: {}", status.message());
+            self.invalid_cluster_validation.report(&msg, method);
+            return Status::internal(msg);
+        }
+        wrap_store_gateway_status(status)
     }
 
     async fn series(
@@ -55,12 +72,15 @@ impl StoreGatewayGrpcClient {
         context: &StoreGatewayRequestContext,
     ) -> Result<LabelNamesResponse, Status> {
         let mut request = tonic::Request::new(request);
-        *request.metadata_mut() = outgoing_metadata(context);
+        *request.metadata_mut() =
+            outgoing_unary_metadata(context, &self.cluster_validation_label);
         self.inner
             .label_names(request)
             .await
             .map(|response| response.into_inner())
-            .map_err(wrap_store_gateway_status)
+            .map_err(|status| {
+                self.handle_unary_error("/gatewaypb.StoreGateway/LabelNames", status)
+            })
     }
 
     async fn label_values(
@@ -69,12 +89,15 @@ impl StoreGatewayGrpcClient {
         context: &StoreGatewayRequestContext,
     ) -> Result<LabelValuesResponse, Status> {
         let mut request = tonic::Request::new(request);
-        *request.metadata_mut() = outgoing_metadata(context);
+        *request.metadata_mut() =
+            outgoing_unary_metadata(context, &self.cluster_validation_label);
         self.inner
             .label_values(request)
             .await
             .map(|response| response.into_inner())
-            .map_err(wrap_store_gateway_status)
+            .map_err(|status| {
+                self.handle_unary_error("/gatewaypb.StoreGateway/LabelValues", status)
+            })
     }
 
     async fn search_label_names(
@@ -130,6 +153,7 @@ pub const INVALID_CLUSTER_VALIDATION_METRIC: &str =
     "cortex_client_invalid_cluster_validation_label_requests_total";
 pub const GRPC_CONTEXT_METADATA_TENANT_ID: &str = "__org_id__";
 pub const GRPC_CONTEXT_METADATA_BUCKET_INDEX_UPDATED_AT: &str = "__bktidx_updated_at__";
+pub const METADATA_CLUSTER_VALIDATION_LABEL_KEY: &str = "x-cluster";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoreGatewayRequestContext {
@@ -223,15 +247,19 @@ impl StoreGatewayClientFactory {
         let transferred_bytes = self
             .transferred_bytes
             .with_label_values(&[instance.zone.as_str()]);
-        let store = StoreGatewayGrpcClient::new(GrpcCompressionChannel::new(
-            ByteCountingService {
-                inner: channel.clone(),
-                transferred_bytes: transferred_bytes.clone(),
-            },
-            &self.client_cfg.grpc_compression,
-            self.client_cfg.max_recv_msg_size,
-            self.client_cfg.max_send_msg_size,
-        ));
+        let store = StoreGatewayGrpcClient::new(
+            GrpcCompressionChannel::new(
+                ByteCountingService {
+                    inner: channel.clone(),
+                    transferred_bytes: transferred_bytes.clone(),
+                },
+                &self.client_cfg.grpc_compression,
+                self.client_cfg.max_recv_msg_size,
+                self.client_cfg.max_send_msg_size,
+            ),
+            self.client_cfg.cluster_validation_label.clone(),
+            self.invalid_cluster_validation.clone(),
+        );
         let client = StoreGatewayClient {
             inner: store,
             conn: channel,
@@ -380,6 +408,35 @@ fn outgoing_metadata(context: &StoreGatewayRequestContext) -> tonic::metadata::M
         }
     }
     metadata
+}
+
+fn outgoing_unary_metadata(
+    context: &StoreGatewayRequestContext,
+    cluster_validation_label: &str,
+) -> tonic::metadata::MetadataMap {
+    let mut metadata = outgoing_metadata(context);
+    if !cluster_validation_label.is_empty() {
+        if let Ok(value) = tonic::metadata::MetadataValue::try_from(cluster_validation_label) {
+            metadata.insert(METADATA_CLUSTER_VALIDATION_LABEL_KEY, value);
+        }
+    }
+    metadata
+}
+
+fn is_invalid_cluster_label(status: &Status) -> bool {
+    use mimir_proto::grpcutilpb::{
+        decode_status_details, unpack_any, ErrorCause, ErrorDetails,
+        GRPCUTIL_ERROR_DETAILS_TYPE_URL,
+    };
+    let Ok(decoded) = decode_status_details(status) else {
+        return false;
+    };
+    let [detail] = decoded.details.as_slice() else {
+        return false;
+    };
+    unpack_any::<ErrorDetails>(detail, GRPCUTIL_ERROR_DETAILS_TYPE_URL)
+        .and_then(Result::ok)
+        .is_some_and(|details| details.cause == ErrorCause::WrongClusterValidationLabel as i32)
 }
 
 impl StoreGatewayClient {

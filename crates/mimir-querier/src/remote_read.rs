@@ -746,11 +746,21 @@ struct StreamingQuery {
     set: Box<dyn RemoteChunkSeriesSet>,
 }
 
+struct ActiveSeries {
+    index: usize,
+    min_t: i64,
+    max_t: i64,
+    labels: Vec<LabelPair>,
+    label_bytes: usize,
+    remaining_chunks: std::vec::IntoIter<RemoteChunkMeta>,
+}
+
 /// Streaming remote-read body. It owns the per-query chunk sets and produces
-/// one framed chunk series at a time instead of buffering the whole response.
+/// one bounded frame at a time instead of buffering the whole response.
 pub struct RemoteReadStreamBody {
     queries: std::collections::VecDeque<StreamingQuery>,
     current: Option<StreamingQuery>,
+    active_series: Option<ActiveSeries>,
     max_bytes_in_frame: usize,
     stats: Option<Arc<crate::stats::SafeStats>>,
     frame: Vec<u8>,
@@ -781,6 +791,7 @@ impl RemoteReadStreamBody {
         Ok(Self {
             queries,
             current: None,
+            active_series: None,
             max_bytes_in_frame,
             stats,
             frame: Vec::new(),
@@ -791,6 +802,49 @@ impl RemoteReadStreamBody {
 
     fn fill_frame(&mut self) -> Result<(), String> {
         loop {
+            if let Some(mut active) = self.active_series.take() {
+                let mut used = active.label_bytes;
+                let mut chunks = Vec::new();
+                while let Some(chunk) = active.remaining_chunks.next() {
+                    let (physical, equivalent, err) =
+                        sample_counts_for_chunk(&chunk.chunk, active.min_t, active.max_t);
+                    if let Some(stats) = &self.stats {
+                        stats.add_physical_samples_read(physical);
+                        stats.add_equivalent_samples_read(equivalent);
+                    }
+                    if let Some(err) = err {
+                        return Err(format!("compute sample counts: {err}"));
+                    }
+                    let chunk = RemoteChunk {
+                        min_time_ms: chunk.min_time,
+                        max_time_ms: chunk.max_time,
+                        r#type: encoding_to_prompb(chunk.chunk.encoding()),
+                        data: chunk.chunk.as_bytes().to_vec(),
+                    };
+                    used += chunk.encoded_len();
+                    chunks.push(chunk);
+                    if used >= self.max_bytes_in_frame {
+                        let has_more = active.remaining_chunks.len() > 0;
+                        let index = active.index;
+                        let labels = if has_more {
+                            active.labels.clone()
+                        } else {
+                            std::mem::take(&mut active.labels)
+                        };
+                        if has_more {
+                            self.active_series = Some(active);
+                        }
+                        self.write_frame(index, labels, chunks)?;
+                        return Ok(());
+                    }
+                }
+                if !chunks.is_empty() {
+                    self.write_frame(active.index, active.labels, chunks)?;
+                    return Ok(());
+                }
+                continue;
+            }
+
             if self.current.is_none() {
                 self.current = self.queries.pop_front();
                 if self.current.is_none() {
@@ -814,49 +868,30 @@ impl RemoteReadStreamBody {
                 }
                 continue;
             }
-            let Some(series) = set.at() else {
-                if let Some(current) = self.current.as_mut() {
-                    current.set = set;
-                }
+            let series = set.at();
+            if let Some(current) = self.current.as_mut() {
+                current.set = set;
+            }
+            let Some(series) = series else {
                 continue;
             };
+            let series_chunks = series.chunks()?;
+            if series_chunks.is_empty() {
+                continue;
+            }
             let labels = labels_to_prompb(&series.labels());
             let label_bytes = labels
                 .iter()
                 .map(|label| label.encoded_len())
                 .sum::<usize>();
-            let mut used = label_bytes;
-            let mut chunks = Vec::new();
-            for chunk in series.chunks()? {
-                let (physical, equivalent, err) =
-                    sample_counts_for_chunk(&chunk.chunk, min_t, max_t);
-                if let Some(stats) = &self.stats {
-                    stats.add_physical_samples_read(physical);
-                    stats.add_equivalent_samples_read(equivalent);
-                }
-                if let Some(err) = err {
-                    return Err(format!("compute sample counts: {err}"));
-                }
-                let chunk = RemoteChunk {
-                    min_time_ms: chunk.min_time,
-                    max_time_ms: chunk.max_time,
-                    r#type: encoding_to_prompb(chunk.chunk.encoding()),
-                    data: chunk.chunk.as_bytes().to_vec(),
-                };
-                used += chunk.encoded_len();
-                chunks.push(chunk);
-                if used >= self.max_bytes_in_frame {
-                    self.write_frame(index, labels.clone(), std::mem::take(&mut chunks))?;
-                    used = label_bytes;
-                }
-            }
-            if !chunks.is_empty() {
-                self.write_frame(index, labels, chunks)?;
-            }
-            if let Some(current) = self.current.as_mut() {
-                current.set = set;
-            }
-            return Ok(());
+            self.active_series = Some(ActiveSeries {
+                index,
+                min_t,
+                max_t,
+                labels,
+                label_bytes,
+                remaining_chunks: series_chunks.into_iter(),
+            });
         }
     }
 
@@ -875,6 +910,9 @@ impl RemoteReadStreamBody {
 
 impl std::io::Read for RemoteReadStreamBody {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         if self.frame_offset >= self.frame.len() && !self.done {
             self.frame.clear();
             self.frame_offset = 0;

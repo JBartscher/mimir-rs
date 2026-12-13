@@ -707,3 +707,168 @@ fn test_store_gateway_stream_reader_received_more_series_than_expected() {
         }
     }
 }
+
+#[test]
+fn test_store_gateway_stream_reader_start_buffering_is_idempotent() {
+    use std::collections::HashSet;
+    use std::sync::atomic::AtomicUsize;
+    use std::thread::ThreadId;
+
+    struct SingleThreadCheckingClient {
+        messages: Vec<SeriesResponse>,
+        in_flight: Arc<AtomicUsize>,
+        seen_threads: Arc<Mutex<HashSet<ThreadId>>>,
+        closed: Arc<AtomicBool>,
+    }
+
+    impl StoreGatewayStreamClient for SingleThreadCheckingClient {
+        fn recv(&mut self) -> Result<Option<SeriesResponse>, StreamError> {
+            let prev = self.in_flight.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(prev, 0, "concurrent recv detected from duplicate reader thread");
+            self.seen_threads
+                .lock()
+                .unwrap()
+                .insert(std::thread::current().id());
+            std::thread::sleep(Duration::from_millis(5));
+            let next = if self.messages.is_empty() {
+                None
+            } else {
+                Some(self.messages.remove(0))
+            };
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok(next)
+        }
+
+        fn close_send(&mut self) -> Result<(), StreamError> {
+            self.closed.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let batches: Vec<StreamingChunksBatch> = (0..3)
+        .map(|idx| StreamingChunksBatch {
+            series: vec![StreamingChunks {
+                series_index: idx,
+                chunks: vec![create_chunk(1000 + idx as i64, idx as f64)],
+            }],
+        })
+        .collect();
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let seen_threads = Arc::new(Mutex::new(HashSet::new()));
+    let closed = Arc::new(AtomicBool::new(false));
+    let registry = prometheus::Registry::new();
+    let metrics = Arc::new(BlocksStoreQueryableMetrics::new(
+        CompartmentsConfig::default(),
+        Some(&registry),
+    ));
+    let reader = StoreGatewayStreamReader::new(
+        StreamContext::background(),
+        Box::new(SingleThreadCheckingClient {
+            messages: messages(3, &batches),
+            in_flight: Arc::clone(&in_flight),
+            seen_threads: Arc::clone(&seen_threads),
+            closed: Arc::clone(&closed),
+        }),
+        3,
+        unlimited_limiter(),
+        unlimited_memory(),
+        Arc::new(SafeStats::default()),
+        metrics,
+        None,
+    );
+
+    reader.start_buffering();
+    reader.start_buffering();
+    reader.start_buffering();
+
+    assert_eq!(reader.estimate_chunk_count(), 3);
+    for idx in 0..3 {
+        assert_eq!(reader.get_chunks(idx).unwrap().len(), 1);
+    }
+    assert!(wait_until(Duration::from_secs(2), || closed.load(Ordering::SeqCst)));
+    assert_eq!(
+        seen_threads.lock().unwrap().len(),
+        1,
+        "reader must spawn at most one background thread"
+    );
+}
+
+#[test]
+fn test_store_gateway_stream_reader_abort_exits_thread_promptly() {
+    struct DropNotifyingClient {
+        messages: Vec<SeriesResponse>,
+        dropped: Option<std::sync::mpsc::Sender<()>>,
+        closed: Arc<AtomicBool>,
+    }
+
+    impl Drop for DropNotifyingClient {
+        fn drop(&mut self) {
+            if let Some(tx) = self.dropped.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    impl StoreGatewayStreamClient for DropNotifyingClient {
+        fn recv(&mut self) -> Result<Option<SeriesResponse>, StreamError> {
+            if self.messages.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(self.messages.remove(0)))
+            }
+        }
+
+        fn close_send(&mut self) -> Result<(), StreamError> {
+            self.closed.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let batches: Vec<StreamingChunksBatch> = (0..5)
+        .map(|idx| StreamingChunksBatch {
+            series: vec![StreamingChunks {
+                series_index: idx,
+                chunks: vec![create_chunk(1000 + idx as i64, idx as f64)],
+            }],
+        })
+        .collect();
+    let (drop_tx, drop_rx) = std::sync::mpsc::channel();
+    let closed = Arc::new(AtomicBool::new(false));
+    let registry = prometheus::Registry::new();
+    let metrics = Arc::new(BlocksStoreQueryableMetrics::new(
+        CompartmentsConfig::default(),
+        Some(&registry),
+    ));
+    let reader = StoreGatewayStreamReader::new(
+        StreamContext::background(),
+        Box::new(DropNotifyingClient {
+            messages: messages(5, &batches),
+            dropped: Some(drop_tx),
+            closed: Arc::clone(&closed),
+        }),
+        5,
+        unlimited_limiter(),
+        unlimited_memory(),
+        Arc::new(SafeStats::default()),
+        metrics,
+        None,
+    );
+
+    reader.start_buffering();
+    assert_eq!(reader.estimate_chunk_count(), 5);
+    // Give the background thread a moment to fill the capacity-1 channel and park in send_with_cancel.
+    std::thread::sleep(Duration::from_millis(20));
+
+    let weak = Arc::downgrade(&reader);
+    reader.abort();
+    drop(reader);
+
+    drop_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("stream client must be dropped promptly on abort");
+    assert!(
+        wait_until(Duration::from_secs(2), || weak.strong_count() == 0),
+        "background reader thread must exit and release Arc<StoreGatewayStreamReader>"
+    );
+    assert!(closed.load(Ordering::SeqCst));
+}

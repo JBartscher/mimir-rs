@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -175,12 +176,13 @@ pub struct StoreGatewayStreamReader {
     stats: Arc<SafeStats>,
     metrics: Arc<BlocksStoreQueryableMetrics>,
     log: Arc<dyn Logger>,
+    started: AtomicBool,
     estimate_tx: Mutex<Option<std::sync::mpsc::SyncSender<u64>>>,
-    estimate_rx: Mutex<std::sync::mpsc::Receiver<u64>>,
+    estimate_rx: Mutex<Option<std::sync::mpsc::Receiver<u64>>>,
     series_tx: Mutex<Option<std::sync::mpsc::SyncSender<SeriesResponse>>>,
-    series_rx: Mutex<std::sync::mpsc::Receiver<SeriesResponse>>,
+    series_rx: Mutex<Option<std::sync::mpsc::Receiver<SeriesResponse>>>,
     error_tx: Mutex<Option<std::sync::mpsc::SyncSender<StreamError>>>,
-    error_rx: Mutex<std::sync::mpsc::Receiver<StreamError>>,
+    error_rx: Mutex<Option<std::sync::mpsc::Receiver<StreamError>>>,
     last_message: Mutex<Option<SeriesResponse>>,
     chunks_batch: Mutex<VecDeque<mimir_proto::storepb::StreamingChunks>>,
     err: Mutex<Option<StreamError>>,
@@ -210,12 +212,13 @@ impl StoreGatewayStreamReader {
             stats,
             metrics,
             log: log.unwrap_or_else(|| Arc::new(NopLogger)),
+            started: AtomicBool::new(false),
             estimate_tx: Mutex::new(Some(estimate_tx)),
-            estimate_rx: Mutex::new(estimate_rx),
+            estimate_rx: Mutex::new(Some(estimate_rx)),
             series_tx: Mutex::new(Some(series_tx)),
-            series_rx: Mutex::new(series_rx),
+            series_rx: Mutex::new(Some(series_rx)),
             error_tx: Mutex::new(Some(error_tx)),
-            error_rx: Mutex::new(error_rx),
+            error_rx: Mutex::new(Some(error_rx)),
             last_message: Mutex::new(None),
             chunks_batch: Mutex::new(VecDeque::new()),
             err: Mutex::new(None),
@@ -233,6 +236,32 @@ impl StoreGatewayStreamReader {
                         ("err", &err.to_string()),
                     ],
                 );
+            }
+        }
+    }
+
+    pub fn abort(&self) {
+        self.ctx.cancel();
+        self.free_buffer();
+        self.estimate_tx.lock().ok().and_then(|mut tx| tx.take());
+        self.series_tx.lock().ok().and_then(|mut tx| tx.take());
+        self.error_tx.lock().ok().and_then(|mut tx| tx.take());
+        self.estimate_rx.lock().ok().and_then(|mut rx| rx.take());
+        self.series_rx.lock().ok().and_then(|mut rx| rx.take());
+        self.error_rx.lock().ok().and_then(|mut rx| rx.take());
+        if !self.started.load(Ordering::Acquire) {
+            self.close();
+        } else if let Ok(mut client) = self.client.try_lock() {
+            if let Some(mut client) = client.take() {
+                if let Err(err) = client.close_send() {
+                    self.log.log(
+                        LogLevel::Warn,
+                        &[
+                            ("msg", "closing store-gateway client stream failed"),
+                            ("err", &err.to_string()),
+                        ],
+                    );
+                }
             }
         }
     }
@@ -273,6 +302,13 @@ impl StoreGatewayStreamReader {
     }
 
     pub fn start_buffering(self: &Arc<Self>) {
+        if self
+            .started
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
         let reader = Arc::clone(self);
         thread::spawn(move || {
             let result = reader.read_stream();
@@ -295,7 +331,7 @@ impl StoreGatewayStreamReader {
         self.estimate_rx
             .lock()
             .ok()
-            .and_then(|rx| rx.recv().ok())
+            .and_then(|rx| rx.as_ref().and_then(|rx| rx.recv().ok()))
             .unwrap_or(0) as usize
     }
 
@@ -335,7 +371,11 @@ impl StoreGatewayStreamReader {
             )));
         }
         if series_index as usize == self.expected_series_count.saturating_sub(1) {
-            let result = self.error_rx.lock().ok().and_then(|rx| rx.recv().ok());
+            let result = self
+                .error_rx
+                .lock()
+                .ok()
+                .and_then(|rx| rx.as_ref().and_then(|rx| rx.recv().ok()));
             if let Some(err) = result {
                 return Err(StreamError {
                     message: format!("attempted to read series at index {series_index} from store-gateway chunks stream, but the stream has failed: {err}"),
@@ -348,9 +388,17 @@ impl StoreGatewayStreamReader {
 
     fn read_next_batch(&self, series_index: u64) -> Result<(), StreamError> {
         self.free_buffer();
-        let message = self.series_rx.lock().ok().and_then(|rx| rx.recv().ok());
+        let message = self
+            .series_rx
+            .lock()
+            .ok()
+            .and_then(|rx| rx.as_ref().and_then(|rx| rx.recv().ok()));
         let Some(message) = message else {
-            let err = self.error_rx.lock().ok().and_then(|rx| rx.try_recv().ok());
+            let err = self
+                .error_rx
+                .lock()
+                .ok()
+                .and_then(|rx| rx.as_ref().and_then(|rx| rx.try_recv().ok()));
             if let Some(err) = err {
                 if err.is_limit() {
                     return Err(err);
@@ -387,7 +435,9 @@ impl StoreGatewayStreamReader {
         let mut total_series = 0usize;
         let mut total_chunks = 0usize;
         let result = self.read_stream_inner(&mut total_series, &mut total_chunks);
-        self.metrics.chunks_total.inc_by(total_chunks as f64);
+        if !matches!(&result, Err(err) if err.is_canceled()) {
+            self.metrics.chunks_total.inc_by(total_chunks as f64);
+        }
         result
     }
 
@@ -456,6 +506,9 @@ impl StoreGatewayStreamReader {
     }
 
     fn recv_message(&self, total_series: usize) -> Result<Option<SeriesResponse>, StreamError> {
+        if self.ctx.is_cancelled() {
+            return Err(self.cancelled_error());
+        }
         let mut client = self
             .client
             .lock()
@@ -550,7 +603,9 @@ fn send_with_cancel<T>(
             Ok(()) => return Ok(()),
             Err(std::sync::mpsc::TrySendError::Full(returned)) => {
                 value = returned;
-                thread::sleep(Duration::from_millis(1));
+                if ctx.wait_timeout(Duration::from_millis(1)) {
+                    return Err(value);
+                }
             }
             Err(std::sync::mpsc::TrySendError::Disconnected(returned)) => return Err(returned),
         }
@@ -640,5 +695,17 @@ impl StreamContext {
             state.canceled = true;
         }
         self.inner.1.notify_all();
+    }
+    pub fn wait_timeout(&self, dur: Duration) -> bool {
+        let Ok(guard) = self.inner.0.lock() else {
+            return true;
+        };
+        if guard.canceled {
+            return true;
+        }
+        match self.inner.1.wait_timeout_while(guard, dur, |s| !s.canceled) {
+            Ok((state, _)) => state.canceled,
+            Err(_) => true,
+        }
     }
 }

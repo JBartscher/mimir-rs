@@ -346,11 +346,23 @@ impl LabelAccessStorageSeriesSet {
         }
     }
 
-    fn skip_series(series: &dyn mimir_storage::series::Series) -> Option<String> {
-        // Advancing a skipped streaming series iterator ensures the underlying
-        // chunk stream stays aligned with subsequent series indices.
-        let iter = series.iterator();
-        iter.err()
+}
+
+struct SkipPreviousSeries {
+    series_to_skip: Vec<std::sync::Arc<dyn mimir_storage::series::Series>>,
+    inner: std::sync::Arc<dyn mimir_storage::series::Series>,
+}
+
+impl mimir_storage::series::Series for SkipPreviousSeries {
+    fn labels(&self) -> Labels {
+        self.inner.labels()
+    }
+
+    fn iterator(&self) -> Box<dyn mimir_storage::series::SeriesIterator> {
+        for series in &self.series_to_skip {
+            let _ = series.iterator();
+        }
+        self.inner.iterator()
     }
 }
 
@@ -360,6 +372,7 @@ impl mimir_storage::series::SeriesSet for LabelAccessStorageSeriesSet {
             self.current = None;
             return false;
         }
+        let mut series_to_skip = Vec::new();
         while self.upstream.next() {
             let Some(series) = self.upstream.at() else {
                 continue;
@@ -368,14 +381,17 @@ impl mimir_storage::series::SeriesSet for LabelAccessStorageSeriesSet {
             if self.selectors.is_empty()
                 || self.selectors.iter().any(|selector| selector.matches(&labels))
             {
-                self.current = Some(series);
+                self.current = Some(if series_to_skip.is_empty() {
+                    series
+                } else {
+                    std::sync::Arc::new(SkipPreviousSeries {
+                        series_to_skip,
+                        inner: series,
+                    })
+                });
                 return true;
             }
-            if let Some(err) = Self::skip_series(series.as_ref()) {
-                self.err = Some(err);
-                self.current = None;
-                return false;
-            }
+            series_to_skip.push(series);
         }
         self.current = None;
         false

@@ -1214,7 +1214,7 @@ impl BlocksStoreQuerier {
             .store(true, std::sync::atomic::Ordering::Release);
         if let Ok(mut readers) = self.stream_readers.lock() {
             for reader in readers.drain(..) {
-                reader.free_buffer();
+                reader.abort();
             }
         }
     }
@@ -1226,16 +1226,32 @@ impl BlocksStoreQuerier {
     }
 
     pub fn start_buffering(&self) -> Result<(), QueryError> {
+        self.start_buffering_readers(&[])
+    }
+
+    fn start_buffering_readers(
+        &self,
+        new_readers: &[Arc<StoreGatewayStreamReader>],
+    ) -> Result<(), QueryError> {
+        let Ok(mut readers) = self.stream_readers.lock() else {
+            return Err(QueryError::new(ERR_ALREADY_CLOSED));
+        };
         if self.is_closed() {
-            if let Ok(mut readers) = self.stream_readers.lock() {
-                for reader in readers.drain(..) {
-                    reader.close();
-                }
+            for reader in readers.drain(..) {
+                reader.abort();
+            }
+            for reader in new_readers {
+                reader.abort();
             }
             return Err(QueryError::new(ERR_ALREADY_CLOSED));
         }
-        if let Ok(readers) = self.stream_readers.lock() {
+        if new_readers.is_empty() {
             for reader in readers.iter() {
+                reader.start_buffering();
+            }
+        } else {
+            readers.extend(new_readers.iter().cloned());
+            for reader in new_readers {
                 reader.start_buffering();
             }
         }
@@ -1293,6 +1309,94 @@ impl BufferedSample {
             Self::Float { .. } => ValueType::Float,
             Self::Histogram { .. } => ValueType::Histogram,
             Self::FloatHistogram { .. } => ValueType::FloatHistogram,
+        }
+    }
+
+    fn reset_counter_reset_hint_on_switch(&mut self) {
+        let gauge = mimir_proto::compat::CounterResetHint::GaugeType as i32;
+        let unknown = mimir_proto::compat::CounterResetHint::UnknownCounterReset as i32;
+        match self {
+            Self::Histogram { histogram, .. } => {
+                if histogram.counter_reset_hint != gauge && histogram.counter_reset_hint != unknown {
+                    histogram.counter_reset_hint = unknown;
+                }
+            }
+            Self::FloatHistogram { histogram, .. } => {
+                if histogram.counter_reset_hint != gauge && histogram.counter_reset_hint != unknown {
+                    histogram.counter_reset_hint = unknown;
+                }
+            }
+            Self::Float { .. } => {}
+        }
+    }
+
+    /// Deterministic conflict resolution for duplicate timestamps across overlapping
+    /// blocks/compartments, returning true if `self` strictly beats `other`.
+    fn beats(&self, other: &Self) -> bool {
+        fn float_beats(candidate: f64, existing: f64) -> bool {
+            let cand_nan = candidate.is_nan();
+            let exist_nan = existing.is_nan();
+            match (cand_nan, exist_nan) {
+                (false, true) => true,
+                (true, false) => false,
+                (true, true) => {
+                    let cand_stale = mimir_tsdb::chunkenc::is_stale_nan(candidate);
+                    let exist_stale = mimir_tsdb::chunkenc::is_stale_nan(existing);
+                    match (cand_stale, exist_stale) {
+                        (false, true) => true,
+                        (true, false) => false,
+                        _ => false,
+                    }
+                }
+                (false, false) => candidate > existing,
+            }
+        }
+
+        match (self, other) {
+            (Self::Float { value: cand, .. }, Self::Float { value: exist, .. }) => {
+                float_beats(*cand, *exist)
+            }
+            (
+                Self::Histogram {
+                    histogram: cand, ..
+                },
+                Self::Histogram {
+                    histogram: exist, ..
+                },
+            ) => {
+                if cand.sum.is_nan() || exist.sum.is_nan() {
+                    return float_beats(cand.sum, exist.sum);
+                }
+                if cand.count == exist.count {
+                    float_beats(cand.sum, exist.sum)
+                } else {
+                    cand.count > exist.count
+                }
+            }
+            (
+                Self::FloatHistogram {
+                    histogram: cand, ..
+                },
+                Self::FloatHistogram {
+                    histogram: exist, ..
+                },
+            ) => {
+                if cand.sum.is_nan() || exist.sum.is_nan() {
+                    return float_beats(cand.sum, exist.sum);
+                }
+                if cand.count.is_nan() || exist.count.is_nan() {
+                    return float_beats(cand.count, exist.count);
+                }
+                if cand.count == exist.count {
+                    float_beats(cand.sum, exist.sum)
+                } else {
+                    cand.count > exist.count
+                }
+            }
+            (Self::FloatHistogram { .. }, _) => true,
+            (_, Self::FloatHistogram { .. }) => false,
+            (Self::Histogram { .. }, _) => true,
+            (_, Self::Histogram { .. }) => false,
         }
     }
 }
@@ -1479,16 +1583,17 @@ impl Series for ChainedSeries {
         self.labels.clone()
     }
     fn iterator(&self) -> Box<dyn SeriesIterator> {
-        let mut samples = Vec::new();
+        let mut per_source: Vec<Vec<BufferedSample>> = Vec::with_capacity(self.sources.len());
         let mut err = None;
         for source in &self.sources {
             let mut iter = source.iterator();
+            let mut source_samples = Vec::new();
             loop {
                 match iter.next() {
                     ValueType::None => break,
                     ValueType::Float => {
                         let (t, value) = iter.at();
-                        samples.push(BufferedSample::Float {
+                        source_samples.push(BufferedSample::Float {
                             t,
                             st: iter.at_st(),
                             value,
@@ -1496,7 +1601,7 @@ impl Series for ChainedSeries {
                     }
                     ValueType::FloatHistogram => {
                         let (t, histogram) = iter.at_float_histogram();
-                        samples.push(BufferedSample::FloatHistogram {
+                        source_samples.push(BufferedSample::FloatHistogram {
                             t,
                             st: iter.at_st(),
                             histogram,
@@ -1504,7 +1609,7 @@ impl Series for ChainedSeries {
                     }
                     ValueType::Histogram => {
                         let (t, histogram) = iter.at_histogram();
-                        samples.push(BufferedSample::Histogram {
+                        source_samples.push(BufferedSample::Histogram {
                             t,
                             st: iter.at_st(),
                             histogram,
@@ -1515,12 +1620,17 @@ impl Series for ChainedSeries {
             if err.is_none() {
                 err = iter.err();
             }
+            if err.is_some() {
+                break;
+            }
+            source_samples.sort_by_key(BufferedSample::t);
+            per_source.push(source_samples);
         }
-        if err.is_some() {
-            samples.clear();
-        }
-        samples.sort_by_key(BufferedSample::t);
-        samples.dedup_by_key(|sample| sample.t());
+        let samples = if err.is_some() {
+            Vec::new()
+        } else {
+            merge_chained_samples(&per_source)
+        };
         Box::new(BufferedSeriesIterator {
             samples,
             pos: 0,
@@ -1528,6 +1638,57 @@ impl Series for ChainedSeries {
             err,
         })
     }
+}
+
+fn merge_chained_samples(sources: &[Vec<BufferedSample>]) -> Vec<BufferedSample> {
+    let mut positions = vec![0_usize; sources.len()];
+    let mut out: Vec<(usize, BufferedSample)> = Vec::new();
+    let mut prev_source_idx: Option<usize> = None;
+    loop {
+        let mut best: Option<(usize, &BufferedSample)> = None;
+        for (src_idx, samples) in sources.iter().enumerate() {
+            let Some(sample) = samples.get(positions[src_idx]) else {
+                continue;
+            };
+            let replace = match best {
+                None => true,
+                Some((_, current)) => sample.t() < current.t(),
+            };
+            if replace {
+                best = Some((src_idx, sample));
+            }
+        }
+        let Some((src_idx, sample)) = best else {
+            break;
+        };
+        positions[src_idx] += 1;
+        if out.last().is_some_and(|(_, last)| last.t() == sample.t()) {
+            let out_len = out.len();
+            let prior_source = if out_len >= 2 {
+                Some(out[out_len - 2].0)
+            } else {
+                None
+            };
+            let (last_src, last) = &mut out[out_len - 1];
+            if sample.beats(last) {
+                let mut chosen = sample.clone();
+                if prior_source.is_some_and(|prev| prev != src_idx) {
+                    chosen.reset_counter_reset_hint_on_switch();
+                }
+                *last = chosen;
+                *last_src = src_idx;
+                prev_source_idx = Some(src_idx);
+            }
+            continue;
+        }
+        let mut chosen = sample.clone();
+        if prev_source_idx.is_some_and(|prev| prev != src_idx) {
+            chosen.reset_counter_reset_hint_on_switch();
+        }
+        prev_source_idx = Some(src_idx);
+        out.push((src_idx, chosen));
+    }
+    out.into_iter().map(|(_, sample)| sample).collect()
 }
 
 pub struct MergedSeriesSet {
@@ -1895,14 +2056,11 @@ impl BlocksStoreQuerier {
             &mut query_fn,
         ) {
             for reader in &result.stream_readers {
-                reader.close();
+                reader.abort();
             }
             return Box::new(ErrorSeriesSet::new(err.to_string()));
         }
-        if let Ok(mut readers) = self.stream_readers.lock() {
-            readers.extend(result.stream_readers.iter().cloned());
-        }
-        if let Err(err) = self.start_buffering() {
+        if let Err(err) = self.start_buffering_readers(&result.stream_readers) {
             return Box::new(ErrorSeriesSet::new(err.to_string()));
         }
         for reader in &result.stream_readers {

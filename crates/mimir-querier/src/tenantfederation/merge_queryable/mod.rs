@@ -456,6 +456,19 @@ impl mimir_storage::lazyquery::Querier for FederatedMergeQuerier {
         }
         let (matched, rewritten) =
             super::filter_values_by_matchers(&self.id_label_name, &tenants, matchers);
+        if name == self.id_label_name {
+            let label_values: Vec<String> = tenants
+                .into_iter()
+                .filter(|id| matched.contains(id))
+                .collect();
+            return Ok((label_values, mimir_storage::series::Annotations::new()));
+        }
+        let retained = format!("{}{}", super::RETAIN_EXISTING_PREFIX, self.id_label_name);
+        let query_name = if name == retained {
+            self.id_label_name.as_str()
+        } else {
+            name
+        };
         let active: Vec<String> = tenants
             .into_iter()
             .filter(|id| matched.contains(id))
@@ -464,7 +477,9 @@ impl mimir_storage::lazyquery::Querier for FederatedMergeQuerier {
         let (values, _) = merge_distinct_string_slice_with_tenants(&active, |tenant| {
             let mut sub_ctx = ctx.clone();
             sub_ctx.tenant_id = Some(tenant.to_string());
-            let (vals, w) = self.upstream.label_values(&sub_ctx, name, hints, &rewritten)?;
+            let (vals, w) = self
+                .upstream
+                .label_values(&sub_ctx, query_name, hints, &rewritten)?;
             all_warnings.merge(&w);
             Ok((vals, Vec::new()))
         })?;

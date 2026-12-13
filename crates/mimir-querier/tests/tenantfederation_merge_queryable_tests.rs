@@ -955,3 +955,287 @@ fn test_tracing_merge_queryable() {
     assert_span_exists(&spans, "mockTenantQuerier.select", &["team-a"]);
     assert_span_exists(&spans, "mockTenantQuerier.select", &["team-b"]);
 }
+
+#[test]
+fn test_federated_merge_querier_label_values_synthetic_and_original_id_label() {
+    use std::sync::{Arc, Mutex};
+
+    use mimir_querier::tenantfederation::merge_queryable::FederatedMergeQueryable;
+    use mimir_storage::lazyquery::{
+        Context as LazyContext, LabelHints as LazyLabelHints, Querier as LazyQuerier,
+        Queryable as LazyQueryable, SelectHints as LazySelectHints,
+    };
+    use mimir_storage::series::{Annotations, ConcreteSeriesSet, SeriesSet as StorageSeriesSet};
+
+    struct RecordingLazyQueryable {
+        calls: Arc<Mutex<Vec<(String, String)>>>,
+        per_tenant_values: BTreeMap<(String, String), Vec<String>>,
+    }
+
+    struct RecordingLazyQuerier {
+        calls: Arc<Mutex<Vec<(String, String)>>>,
+        per_tenant_values: BTreeMap<(String, String), Vec<String>>,
+    }
+
+    impl LazyQueryable for RecordingLazyQueryable {
+        fn querier(&self, _: i64, _: i64) -> Result<Box<dyn LazyQuerier>, String> {
+            Ok(Box::new(RecordingLazyQuerier {
+                calls: Arc::clone(&self.calls),
+                per_tenant_values: self.per_tenant_values.clone(),
+            }))
+        }
+    }
+
+    impl LazyQuerier for RecordingLazyQuerier {
+        fn select(
+            &self,
+            _: &LazyContext,
+            _: bool,
+            _: Option<&LazySelectHints>,
+            _: &[LabelMatcher],
+        ) -> Box<dyn StorageSeriesSet> {
+            Box::new(ConcreteSeriesSet::from_sorted_series(Vec::new()))
+        }
+
+        fn label_values(
+            &self,
+            ctx: &LazyContext,
+            name: &str,
+            _: Option<&LazyLabelHints>,
+            _: &[LabelMatcher],
+        ) -> Result<(Vec<String>, Annotations), String> {
+            let tenant = ctx.tenant_id.clone().unwrap_or_default();
+            self.calls
+                .lock()
+                .unwrap()
+                .push((tenant.clone(), name.to_string()));
+            let vals = self
+                .per_tenant_values
+                .get(&(tenant, name.to_string()))
+                .cloned()
+                .unwrap_or_default();
+            Ok((vals, Annotations::new()))
+        }
+
+        fn label_names(
+            &self,
+            _: &LazyContext,
+            _: Option<&LazyLabelHints>,
+            _: &[LabelMatcher],
+        ) -> Result<(Vec<String>, Annotations), String> {
+            Ok((Vec::new(), Annotations::new()))
+        }
+
+        fn close(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut per_tenant_values = BTreeMap::new();
+    per_tenant_values.insert(
+        ("tenant-a".into(), DEFAULT_TENANT_LABEL.into()),
+        vec!["orig-a".into()],
+    );
+    per_tenant_values.insert(
+        ("tenant-b".into(), DEFAULT_TENANT_LABEL.into()),
+        vec!["orig-b".into()],
+    );
+    per_tenant_values.insert(
+        ("tenant-a".into(), "env".into()),
+        vec!["dev".into()],
+    );
+    per_tenant_values.insert(
+        ("tenant-b".into(), "env".into()),
+        vec!["prod".into()],
+    );
+
+    let upstream = Arc::new(RecordingLazyQueryable {
+        calls: Arc::clone(&calls),
+        per_tenant_values,
+    });
+    let federated = FederatedMergeQueryable::new(upstream, DEFAULT_TENANT_LABEL, 0);
+    let querier = federated.querier(0, 1000).unwrap();
+    let ctx = LazyContext {
+        tenant_id: Some("tenant-a|tenant-b".into()),
+        ..LazyContext::default()
+    };
+
+    // 1. Synthetic id_label_name returns matched tenant IDs without calling upstream.
+    let (vals, _) = querier
+        .label_values(&ctx, DEFAULT_TENANT_LABEL, None, &[])
+        .unwrap();
+    assert_eq!(vals, ids(&["tenant-a", "tenant-b"]));
+    assert!(calls.lock().unwrap().is_empty());
+
+    // 2. Synthetic id_label_name respects matchers on id_label_name.
+    let (vals, _) = querier
+        .label_values(
+            &ctx,
+            DEFAULT_TENANT_LABEL,
+            None,
+            &[eq(DEFAULT_TENANT_LABEL, "tenant-b")],
+        )
+        .unwrap();
+    assert_eq!(vals, ids(&["tenant-b"]));
+    assert!(calls.lock().unwrap().is_empty());
+
+    // 3. original_<id_label_name> rewrites to <id_label_name> before querying upstream.
+    let (vals, _) = querier
+        .label_values(&ctx, ORIGINAL_DEFAULT_TENANT_LABEL, None, &[])
+        .unwrap();
+    assert_eq!(vals, ids(&["orig-a", "orig-b"]));
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![
+            ("tenant-a".to_string(), DEFAULT_TENANT_LABEL.to_string()),
+            ("tenant-b".to_string(), DEFAULT_TENANT_LABEL.to_string()),
+        ]
+    );
+}
+
+#[test]
+fn test_merge_series_set_applies_limit_after_sort_and_dedup() {
+    let mk_sample = |t: i64, f: f64| Sample {
+        t,
+        f,
+        ..Sample::default()
+    };
+    let set1: Box<dyn SeriesSet> = Box::new(TestSeriesSet::new(
+        vec![
+            TestSeries {
+                labels: labels(&[("__name__", "m"), ("k", "z")]),
+                samples: vec![mk_sample(10, 1.0)],
+            },
+            TestSeries {
+                labels: labels(&[("__name__", "m"), ("k", "a")]),
+                samples: vec![mk_sample(10, 2.0)],
+            },
+        ],
+        None,
+        Vec::new(),
+    ));
+    let set2: Box<dyn SeriesSet> = Box::new(TestSeriesSet::new(
+        vec![
+            TestSeries {
+                labels: labels(&[("__name__", "m"), ("k", "a")]),
+                samples: vec![mk_sample(20, 3.0)],
+            },
+            TestSeries {
+                labels: labels(&[("__name__", "m"), ("k", "b")]),
+                samples: vec![mk_sample(10, 4.0)],
+            },
+        ],
+        None,
+        Vec::new(),
+    ));
+
+    let mut merged = MergeSeriesSet::new(vec![set1, set2], 2);
+    let mut keys = Vec::new();
+    let mut a_samples = Vec::new();
+    while merged.next() {
+        let s = merged.at();
+        let k = s.labels().get("k").to_string();
+        if k == "a" {
+            let mut iter = s.iterator();
+            while iter.next() != SampleValueKind::None {
+                let sample = iter.at();
+                a_samples.push((sample.t, sample.f));
+            }
+            assert_eq!(iter.err(), None);
+        }
+        keys.push(k);
+    }
+    assert_eq!(merged.err(), None);
+    assert_eq!(keys, vec!["a", "b"]);
+    assert_eq!(a_samples, vec![(10, 2.0), (20, 3.0)]);
+}
+
+#[test]
+fn test_merge_series_set_chained_series_propagates_iterator_err() {
+    struct ErrSeries {
+        labels: Labels,
+        err: String,
+    }
+
+    struct ErrIter {
+        err: String,
+    }
+
+    impl ChunkIterator for ErrIter {
+        fn next(&mut self) -> SampleValueKind {
+            SampleValueKind::None
+        }
+        fn seek(&mut self, _: i64) -> SampleValueKind {
+            SampleValueKind::None
+        }
+        fn at(&self) -> Sample {
+            Sample::default()
+        }
+        fn err(&self) -> Option<String> {
+            Some(self.err.clone())
+        }
+    }
+
+    impl Series for ErrSeries {
+        fn labels(&self) -> &Labels {
+            &self.labels
+        }
+        fn iterator(&self) -> Box<dyn ChunkIterator + '_> {
+            Box::new(ErrIter {
+                err: self.err.clone(),
+            })
+        }
+    }
+
+    struct SingleArcSet {
+        series: Option<std::sync::Arc<dyn Series>>,
+        current: Option<std::sync::Arc<dyn Series>>,
+    }
+
+    impl SeriesSet for SingleArcSet {
+        fn next(&mut self) -> bool {
+            self.current = self.series.take();
+            self.current.is_some()
+        }
+        fn at(&self) -> &dyn Series {
+            self.current.as_ref().unwrap().as_ref()
+        }
+        fn at_arc(&self) -> Option<std::sync::Arc<dyn Series>> {
+            self.current.clone()
+        }
+        fn err(&self) -> Option<String> {
+            None
+        }
+        fn warnings(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    let lbls = labels(&[("__name__", "metric_err")]);
+    let set1: Box<dyn SeriesSet> = Box::new(TestSeriesSet::new(
+        vec![TestSeries {
+            labels: lbls.clone(),
+            samples: vec![Sample {
+                t: 10,
+                f: 1.0,
+                ..Sample::default()
+            }],
+        }],
+        None,
+        Vec::new(),
+    ));
+    let set2: Box<dyn SeriesSet> = Box::new(SingleArcSet {
+        series: Some(std::sync::Arc::new(ErrSeries {
+            labels: lbls,
+            err: "iterator read failed".to_string(),
+        })),
+        current: None,
+    });
+
+    let mut merged = MergeSeriesSet::new(vec![set1, set2], 0);
+    assert!(merged.next());
+    let mut iter = merged.at().iterator();
+    assert_eq!(iter.next(), SampleValueKind::None);
+    assert_eq!(iter.err(), Some("iterator read failed".to_string()));
+}
