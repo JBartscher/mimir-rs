@@ -1,0 +1,2738 @@
+//! Blocks storage queryable backed by store-gateways.
+//!
+//! Ported from github.com/grafana/mimir/pkg/querier/blocks_store_queryable.go
+
+#![allow(clippy::too_many_arguments, clippy::type_complexity)]
+
+use std::collections::{BTreeMap, HashMap};
+use std::error::Error as StdError;
+use std::fmt;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::blocks_store_search::{
+    build_search_label_names_request, build_search_label_values_request, read_search_header,
+};
+use mimir_common::compartments::{CompartmentMatcher, Router};
+use mimir_common::errors::{
+    error_has_context_error, extract_status_from_error_chain, ContextError,
+    STORE_CONSISTENCY_CHECK_FAILED,
+};
+use mimir_common::slice_ops::merge_slices;
+use mimir_config::CompartmentsConfig;
+use mimir_proto::storepb::{
+    LabelMatcher, LabelNamesRequest, LabelNamesRequestHints, LabelNamesResponse,
+    LabelValuesRequest, LabelValuesRequestHints, LabelValuesResponse, SearchLabelNamesRequest,
+    SearchLabelValuesRequest, SearchResultBatch, SeriesRequest, SeriesRequestHints, SeriesResponse,
+};
+use mimir_storage::lazyquery::{
+    new_empty_search_result_set, new_err_search_result_set, SearchHints, SearchParams,
+    SearchResultSet, SelectHints,
+};
+use mimir_storage::series::{Annotations, Labels, Series, SeriesIterator, SeriesSet, ValueType};
+use mimir_storage::sharding::{
+    parse_shard_id_label_value, shard_from_matchers, ShardSelector,
+};
+use mimir_storage::tsdb_blocks::bucketindex::{Blocks, Metadata};
+use mimir_tsdb::matcher::LabelMatcher as TsdbMatcher;
+use mimir_tsdb::matcher::MatchType;
+use prometheus::{Counter, Histogram, HistogramOpts, Registry};
+use tonic::{Code, Status};
+use ulid::Ulid;
+
+use crate::block::{convert_matchers_to_label_matcher, new_block_querier_series_iterator};
+use crate::block_streaming::{
+    BlocksStoreQueryableMetrics as StreamingMetrics, StoreGatewayStreamReader,
+};
+use crate::blocks_consistency_checker::BlocksConsistency;
+use crate::blocks_store_search::BLOCK_ID_LABEL;
+use crate::querier::{
+    clamp_max_time_signed, clamp_to_max_label_query_length, should_query_block_store,
+};
+use crate::stats::SafeStats;
+
+pub const ERR_ALREADY_CLOSED: &str = "querier already closed";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreConsistencyCheckFailedErr {
+    pub remaining_blocks: Vec<Ulid>,
+}
+
+impl StoreConsistencyCheckFailedErr {
+    pub fn new(remaining_blocks: &[Ulid]) -> Self {
+        let mut remaining_blocks = remaining_blocks.to_vec();
+        remaining_blocks.sort();
+        Self { remaining_blocks }
+    }
+
+    pub fn is(&self, target: &(dyn StdError + 'static)) -> bool {
+        target.is::<StoreConsistencyCheckFailedErr>()
+    }
+}
+
+impl fmt::Display for StoreConsistencyCheckFailedErr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let blocks = self
+            .remaining_blocks
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        write!(
+            f,
+            "{}. The failed blocks are: {}",
+            STORE_CONSISTENCY_CHECK_FAILED.message("failed to fetch some blocks"),
+            blocks
+        )
+    }
+}
+
+impl StdError for StoreConsistencyCheckFailedErr {}
+
+pub fn new_store_consistency_check_failed_error(
+    remaining_blocks: &[Ulid],
+) -> StoreConsistencyCheckFailedErr {
+    StoreConsistencyCheckFailedErr::new(remaining_blocks)
+}
+
+/// Returns whether a failed store-gateway request should be retried.
+pub fn should_retry(err: &(dyn StdError + 'static)) -> bool {
+    if error_has_context_error(err, ContextError::Canceled)
+        || error_has_context_error(err, ContextError::DeadlineExceeded)
+    {
+        return false;
+    }
+
+    let status_is_retryable = |status: &tonic::Status| -> bool {
+        if !status.details().is_empty() {
+            if let Ok(rpc_status) = mimir_proto::grpcutilpb::decode_status_details(status) {
+                return rpc_status.code != 422;
+            }
+        }
+        true
+    };
+
+    if let Some(status) = extract_status_from_error_chain(err) {
+        return status_is_retryable(&status);
+    }
+
+    if err
+        .downcast_ref::<mimir_proto::client::streaming::LimitError>()
+        .is_some()
+        || mimir_config::limits::is_limit_error(err)
+    {
+        return false;
+    }
+
+    if let Some(query_error) = err.downcast_ref::<QueryError>() {
+        if query_error.kind == QueryErrorKind::Limit || query_error.is_canceled() {
+            return false;
+        }
+        if let Some(status) = &query_error.status {
+            return status_is_retryable(status);
+        }
+        return true;
+    }
+
+    true
+}
+
+/// Returns whether the block with the given compactor shard can contain the query shard.
+///
+/// The second return value reports whether the shard counts were divisible.
+pub fn can_block_with_compactor_shard_index_contain_query_shard(
+    query_shard_index: u64,
+    query_shard_count: u64,
+    compactor_shard_index: u64,
+    compactor_shard_count: u64,
+) -> (bool, bool) {
+    if query_shard_count >= compactor_shard_count
+        && compactor_shard_count != 0
+        && query_shard_count.is_multiple_of(compactor_shard_count)
+    {
+        return (
+            compactor_shard_index == query_shard_index % compactor_shard_count,
+            true,
+        );
+    }
+
+    if compactor_shard_count >= query_shard_count
+        && query_shard_count != 0
+        && compactor_shard_count.is_multiple_of(query_shard_count)
+    {
+        return (
+            query_shard_index == compactor_shard_index % query_shard_count,
+            true,
+        );
+    }
+
+    (true, false)
+}
+
+/// Removes blocks which cannot contain the query shard.
+///
+/// Also returns the number of blocks with an incompatible compactor shard count.
+pub fn filter_blocks_by_shard(
+    mut blocks: Blocks,
+    query_shard_index: u64,
+    query_shard_count: u64,
+) -> (Blocks, usize) {
+    let mut incompatible_blocks = 0;
+    let mut index = 0;
+
+    while index < blocks.len() {
+        if blocks[index].compactor_shard_id.is_empty() {
+            index += 1;
+            continue;
+        }
+
+        let Ok((compactor_shard_index, compactor_shard_count)) =
+            parse_shard_id_label_value(&blocks[index].compactor_shard_id)
+        else {
+            index += 1;
+            continue;
+        };
+
+        let (contains, divisible) = can_block_with_compactor_shard_index_contain_query_shard(
+            query_shard_index,
+            query_shard_count,
+            compactor_shard_index,
+            compactor_shard_count,
+        );
+        if !divisible {
+            incompatible_blocks += 1;
+        }
+
+        if contains {
+            index += 1;
+        } else {
+            blocks.0.remove(index);
+        }
+    }
+
+    (blocks, incompatible_blocks)
+}
+
+pub fn convert_ulids_to_string(ids: &[Ulid]) -> Vec<String> {
+    ids.iter().map(ToString::to_string).collect()
+}
+
+fn store_gateway_request_context(
+    ctx: &BlocksStoreQueryContext,
+    tenant_id: &str,
+    index_meta: Option<&Metadata>,
+) -> crate::store_gateway_client::StoreGatewayRequestContext {
+    let _ = ctx;
+    crate::store_gateway_client::StoreGatewayRequestContext {
+        tenant_id: Some(tenant_id.to_string()),
+        bucket_index_updated_at: index_meta.map(|metadata| metadata.updated_at),
+    }
+}
+
+pub fn create_series_request(
+    min_t: i64,
+    max_t: i64,
+    matchers: Vec<LabelMatcher>,
+    skip_chunks: bool,
+    hints: Option<&SelectHints>,
+    block_ids: &[Ulid],
+    mut streaming_batch_size: u64,
+) -> Result<SeriesRequest, String> {
+    let limit = hints
+        .filter(|hints| hints.limit > 0)
+        .map(|hints| hints.limit as i64)
+        .unwrap_or(0);
+
+    let request_hints = SeriesRequestHints {
+        block_matchers: vec![LabelMatcher {
+            r#type: 2,
+            name: BLOCK_ID_LABEL.to_string(),
+            value: convert_ulids_to_string(block_ids).join("|"),
+        }],
+    };
+
+    if skip_chunks {
+        streaming_batch_size = 0;
+    }
+
+    Ok(SeriesRequest {
+        min_time: min_t,
+        max_time: max_t,
+        matchers,
+        skip_chunks,
+        request_hints: Some(request_hints),
+        limit,
+        streaming_chunks_batch_size: streaming_batch_size,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryErrorKind {
+    Other,
+    Canceled,
+    DeadlineExceeded,
+    Limit,
+}
+
+#[derive(Debug, Clone)]
+pub struct QueryError {
+    message: String,
+    kind: QueryErrorKind,
+    status: Option<Box<Status>>,
+    context_cause: bool,
+}
+
+impl QueryError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: QueryErrorKind::Other,
+            status: None,
+            context_cause: false,
+        }
+    }
+
+    pub fn canceled(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: QueryErrorKind::Canceled,
+            status: None,
+            context_cause: false,
+        }
+    }
+
+    pub fn deadline_exceeded(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: QueryErrorKind::DeadlineExceeded,
+            status: None,
+            context_cause: false,
+        }
+    }
+
+    pub fn limit(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: QueryErrorKind::Limit,
+            status: None,
+            context_cause: false,
+        }
+    }
+
+    pub fn from_status(status: Status) -> Self {
+        let kind = match status.code() {
+            Code::Cancelled => QueryErrorKind::Canceled,
+            Code::DeadlineExceeded => QueryErrorKind::DeadlineExceeded,
+            _ => QueryErrorKind::Other,
+        };
+        let message = format!(
+            "rpc error: code = Code({}) desc = {}",
+            status.code() as i32,
+            status.message()
+        );
+        Self {
+            message,
+            kind,
+            status: Some(Box::new(status)),
+            context_cause: false,
+        }
+    }
+
+    pub fn from_context_cause(message: impl Into<String>, kind: QueryErrorKind) -> Self {
+        Self {
+            message: message.into(),
+            kind,
+            status: None,
+            context_cause: true,
+        }
+    }
+
+    pub fn is_context_cause(&self) -> bool {
+        self.context_cause
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+    pub fn kind(&self) -> QueryErrorKind {
+        self.kind
+    }
+    pub fn status(&self) -> Option<&Status> {
+        self.status.as_deref()
+    }
+    pub fn into_status(self) -> Option<Status> {
+        self.status.map(|status| *status)
+    }
+    pub fn is_canceled(&self) -> bool {
+        self.kind == QueryErrorKind::Canceled
+    }
+    pub fn is_limit(&self) -> bool {
+        self.kind == QueryErrorKind::Limit
+    }
+}
+
+impl fmt::Display for QueryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl StdError for QueryError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        if let Some(status) = &self.status {
+            return Some(status.as_ref());
+        }
+        match self.kind {
+            QueryErrorKind::Canceled => Some(&ContextError::Canceled),
+            QueryErrorKind::DeadlineExceeded => Some(&ContextError::DeadlineExceeded),
+            _ => None,
+        }
+    }
+}
+
+impl From<String> for QueryError {
+    fn from(value: String) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<&str> for QueryError {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<Status> for QueryError {
+    fn from(value: Status) -> Self {
+        Self::from_status(value)
+    }
+}
+
+impl From<ContextError> for QueryError {
+    fn from(value: ContextError) -> Self {
+        match value {
+            ContextError::Canceled => Self::canceled(value.to_string()),
+            ContextError::DeadlineExceeded => Self::deadline_exceeded(value.to_string()),
+        }
+    }
+}
+
+impl From<mimir_proto::client::streaming::LimitError> for QueryError {
+    fn from(value: mimir_proto::client::streaming::LimitError) -> Self {
+        Self::limit(value.to_string())
+    }
+}
+
+impl From<crate::block_streaming::StreamError> for QueryError {
+    fn from(value: crate::block_streaming::StreamError) -> Self {
+        let kind = if value.is_canceled() {
+            QueryErrorKind::Canceled
+        } else if value.is_limit() {
+            QueryErrorKind::Limit
+        } else {
+            QueryErrorKind::Other
+        };
+        Self {
+            message: value.to_string(),
+            kind,
+            status: None,
+            context_cause: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct BlocksStoreQueryContext {
+    pub tenant_id: Option<String>,
+    pub query_limiter: Arc<mimir_proto::client::streaming::QueryLimiter>,
+    pub memory_tracker: Arc<mimir_proto::client::streaming::MemoryConsumptionTracker>,
+    pub deduplicator: Arc<mimir_proto::client::streaming::SeriesLabelsDeduplicator>,
+    pub stats: Arc<SafeStats>,
+    pub cancellation: crate::block_streaming::StreamContext,
+}
+
+impl Default for BlocksStoreQueryContext {
+    fn default() -> Self {
+        Self {
+            tenant_id: None,
+            query_limiter: Arc::new(mimir_proto::client::streaming::QueryLimiter::new(
+                0, 0, 0, 0,
+            )),
+            memory_tracker: Arc::new(
+                mimir_proto::client::streaming::MemoryConsumptionTracker::unlimited(),
+            ),
+            deduplicator: Arc::new(
+                mimir_proto::client::streaming::SeriesLabelsDeduplicator::new(
+                    mimir_proto::client::streaming::SeriesDeduplicatorMetrics::new(None),
+                ),
+            ),
+            stats: Arc::new(SafeStats::default()),
+            cancellation: crate::block_streaming::StreamContext::background(),
+        }
+    }
+}
+
+impl BlocksStoreQueryContext {
+    pub fn for_tenant(tenant_id: impl Into<String>) -> Self {
+        Self {
+            tenant_id: Some(tenant_id.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn tenant_id(&self) -> Result<&str, QueryError> {
+        self.tenant_id
+            .as_deref()
+            .ok_or_else(|| QueryError::new("no org id"))
+    }
+}
+
+pub const BLOCKS_FOUND_METRIC: &str = "cortex_querier_blocks_found_total";
+pub const BLOCKS_QUERIED_METRIC: &str = "cortex_querier_blocks_queried_total";
+pub const BLOCKS_INCOMPATIBLE_SHARD_METRIC: &str =
+    "cortex_querier_blocks_with_compactor_shard_but_incompatible_query_shard_total";
+pub const STORES_HIT_METRIC: &str = "cortex_querier_storegateway_instances_hit_per_query";
+pub const STORES_QUERIED_METRIC: &str = "cortex_querier_storegateway_queried_per_query";
+pub const REFETCHES_METRIC: &str = "cortex_querier_storegateway_refetches_per_query";
+pub const COMPARTMENTS_HIT_METRIC: &str = "cortex_querier_compartments_hit_per_query";
+
+#[derive(Clone)]
+pub struct BlocksStoreQueryableMetrics {
+    pub stores_hit: Histogram,
+    pub stores_queried: Histogram,
+    pub refetches: Histogram,
+    pub blocks_found: Counter,
+    pub blocks_queried: Counter,
+    pub blocks_with_compactor_shard_but_incompatible_query_shard: Counter,
+    pub chunks_total: Counter,
+    pub compartments_hit: Option<Histogram>,
+    pub streaming: Arc<StreamingMetrics>,
+}
+
+impl BlocksStoreQueryableMetrics {
+    pub fn new(compartments: CompartmentsConfig, registry: Option<&Registry>) -> Self {
+        let streaming = Arc::new(StreamingMetrics::new(compartments.clone(), registry));
+        let mut metrics = Self {
+            stores_hit: histogram(STORES_HIT_METRIC, "Number of store-gateway instances hit for a single query.", &[0.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0, 2048.0], registry),
+            stores_queried: histogram(STORES_QUERIED_METRIC, "Number of requests to store-gateway instances for a single query. Splitting queried blocks into partitions can produce more than one request per store-gateway instance per query.", &[1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0, 2048.0, 4096.0], registry),
+            refetches: histogram(REFETCHES_METRIC, "Number of re-fetches attempted while querying store-gateway instances due to missing blocks.", &[0.0, 1.0, 2.0], registry),
+            blocks_found: counter(BLOCKS_FOUND_METRIC, "Number of blocks found based on query time range.", registry),
+            blocks_queried: counter(BLOCKS_QUERIED_METRIC, "Number of blocks queried to satisfy query. Compared to blocks found, some blocks may have been filtered out thanks to query and compactor sharding.", registry),
+            blocks_with_compactor_shard_but_incompatible_query_shard: counter(BLOCKS_INCOMPATIBLE_SHARD_METRIC, "Blocks that couldn't be checked for query and compactor sharding optimization due to incompatible shard counts.", registry),
+            chunks_total: streaming.chunks_total.clone(),
+            compartments_hit: None,
+            streaming,
+        };
+        if compartments.enabled {
+            let max = compartments.read.num_compartments.max(1) as usize;
+            metrics.compartments_hit = Some(histogram_with_labels(
+                COMPARTMENTS_HIT_METRIC,
+                "Number of read compartments queried for a single query.",
+                (0..=max).map(|v| v as f64).collect(),
+                &[("storage", "store-gateway")],
+                registry,
+            ));
+        }
+        metrics
+    }
+
+    pub fn observe(&self, stats: &StoreGatewayQueryStats, compartments: usize) {
+        self.stores_hit.observe(stats.stores_hit as f64);
+        self.stores_queried.observe(stats.stores_queried as f64);
+        if let Some(compartments_hit) = &self.compartments_hit {
+            compartments_hit.observe(compartments as f64);
+        }
+        if stats.queried {
+            self.refetches.observe(stats.refetches as f64);
+        }
+    }
+}
+
+fn counter(name: &str, help: &str, registry: Option<&Registry>) -> Counter {
+    let counter =
+        Counter::new(name, help).unwrap_or_else(|err| panic!("invalid metric {name}: {err}"));
+    if let Some(registry) = registry {
+        let _ = registry.register(Box::new(counter.clone()));
+    }
+    counter
+}
+
+fn histogram(name: &str, help: &str, buckets: &[f64], registry: Option<&Registry>) -> Histogram {
+    histogram_with_labels(name, help, buckets.to_vec(), &[], registry)
+}
+
+fn histogram_with_labels(
+    name: &str,
+    help: &str,
+    buckets: Vec<f64>,
+    labels: &[(&str, &str)],
+    registry: Option<&Registry>,
+) -> Histogram {
+    let mut opts = HistogramOpts::new(name, help).buckets(buckets);
+    for (key, value) in labels {
+        opts = opts.const_label(*key, *value);
+    }
+    let histogram =
+        Histogram::with_opts(opts).unwrap_or_else(|err| panic!("invalid metric {name}: {err}"));
+    if let Some(registry) = registry {
+        let _ = registry.register(Box::new(histogram.clone()));
+    }
+    histogram
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct StoreGatewayQueryStats {
+    pub stores_hit: usize,
+    pub stores_queried: usize,
+    pub refetches: usize,
+    pub queried: bool,
+}
+
+#[derive(Clone)]
+pub enum StoreResult {
+    Series(Vec<Labels>),
+    Error(QueryError),
+}
+
+impl StoreResult {
+    pub fn series(labels: Vec<Labels>) -> Self {
+        Self::Series(labels)
+    }
+    pub fn error(err: impl Into<QueryError>) -> Self {
+        Self::Error(err.into())
+    }
+}
+
+pub trait BlocksFinder: Send + Sync {
+    fn get_blocks(
+        &self,
+        ctx: &BlocksStoreQueryContext,
+        user_id: &str,
+        min_t: i64,
+        max_t: i64,
+    ) -> Result<(Blocks, Option<Metadata>), QueryError>;
+}
+
+pub trait SeriesStream: Send {
+    fn recv(&mut self) -> Result<Option<SeriesResponse>, QueryError>;
+    fn close(&mut self) -> Result<(), QueryError> {
+        Ok(())
+    }
+}
+
+pub trait SearchStream: Send {
+    fn recv(&mut self) -> Result<Option<SearchResultBatch>, QueryError>;
+    fn close(&mut self) -> Result<(), QueryError> {
+        Ok(())
+    }
+}
+
+pub trait BlocksStoreClient: Send + Sync {
+    fn series(
+        &self,
+        request: SeriesRequest,
+        context: crate::store_gateway_client::StoreGatewayRequestContext,
+    ) -> Result<Box<dyn SeriesStream>, QueryError>;
+    fn label_names(
+        &self,
+        request: LabelNamesRequest,
+        context: crate::store_gateway_client::StoreGatewayRequestContext,
+    ) -> Result<LabelNamesResponse, QueryError>;
+    fn label_values(
+        &self,
+        request: LabelValuesRequest,
+        context: crate::store_gateway_client::StoreGatewayRequestContext,
+    ) -> Result<LabelValuesResponse, QueryError>;
+    fn search_label_names(
+        &self,
+        _request: SearchLabelNamesRequest,
+        _context: crate::store_gateway_client::StoreGatewayRequestContext,
+    ) -> Result<Box<dyn SearchStream>, QueryError> {
+        Err(QueryError::new("search label names not implemented"))
+    }
+    fn search_label_values(
+        &self,
+        _request: SearchLabelValuesRequest,
+        _context: crate::store_gateway_client::StoreGatewayRequestContext,
+    ) -> Result<Box<dyn SearchStream>, QueryError> {
+        Err(QueryError::new("search label values not implemented"))
+    }
+    fn remote_address(&self) -> String;
+    fn remote_zone(&self) -> String {
+        String::new()
+    }
+}
+
+pub type BlockClients = Vec<(Arc<dyn BlocksStoreClient>, Vec<Vec<Ulid>>)>;
+pub type BlocksStoreSetResult = Result<BlockClients, QueryError>;
+
+pub trait BlocksStoreSet: Send + Sync {
+    fn get_clients_for(
+        &self,
+        user_id: &str,
+        blocks: &Blocks,
+        exclude: &HashMap<Ulid, Vec<String>>,
+    ) -> BlocksStoreSetResult;
+}
+
+#[derive(Clone)]
+pub struct BlocksStoreCompartment {
+    pub finder: Arc<dyn BlocksFinder>,
+    pub stores: Arc<dyn BlocksStoreSet>,
+}
+
+impl BlocksStoreCompartment {
+    pub fn new<F, S>(finder: F, stores: S) -> Self
+    where
+        F: BlocksFinder + 'static,
+        S: BlocksStoreSet + 'static,
+    {
+        Self {
+            finder: Arc::new(finder),
+            stores: Arc::new(stores),
+        }
+    }
+
+    pub fn from_arcs(finder: Arc<dyn BlocksFinder>, stores: Arc<dyn BlocksStoreSet>) -> Self {
+        Self { finder, stores }
+    }
+}
+
+pub trait BlocksStoreLimitsProvider: Send + Sync {
+    fn max_labels_query_length(&self, user_id: &str) -> Duration;
+}
+
+impl<F> BlocksStoreLimitsProvider for F
+where
+    F: Fn(&str) -> Duration + Send + Sync,
+{
+    fn max_labels_query_length(&self, user_id: &str) -> Duration {
+        self(user_id)
+    }
+}
+
+pub struct BlocksStoreQueryable {
+    pub compartments: Vec<BlocksStoreCompartment>,
+    pub router: Option<Router>,
+    pub dynamic_replication: Arc<dyn mimir_storegateway::dynamic_replication::DynamicReplication>,
+    pub consistency: Arc<BlocksConsistency>,
+    pub limits: Arc<dyn BlocksStoreLimitsProvider>,
+    pub metrics: Arc<BlocksStoreQueryableMetrics>,
+    pub query_store_after: Duration,
+    pub streaming_chunks_batch_size: u64,
+    pub closed: bool,
+}
+
+impl BlocksStoreQueryable {
+    pub fn new(
+        compartments: Vec<BlocksStoreCompartment>,
+        compartments_cfg: CompartmentsConfig,
+        dynamic_replication: Arc<dyn mimir_storegateway::dynamic_replication::DynamicReplication>,
+        consistency: Arc<BlocksConsistency>,
+        limits: Arc<dyn BlocksStoreLimitsProvider>,
+        query_store_after: Duration,
+        streaming_chunks_batch_size: u64,
+        registry: Option<&Registry>,
+    ) -> Result<Self, QueryError> {
+        if compartments.is_empty() {
+            return Err(QueryError::new(
+                "blocks storage queryable requires at least one compartment",
+            ));
+        }
+        let router = if compartments_cfg.enabled {
+            let router = Router::new(compartments.len());
+            if router.num_compartments() != compartments_cfg.read.num_compartments.max(0) as usize {
+                return Err(QueryError::new(format!(
+                    "blocks storage queryable has {} compartments but the router expects {}",
+                    compartments.len(),
+                    router.num_compartments()
+                )));
+            }
+            Some(router)
+        } else {
+            None
+        };
+        Ok(Self {
+            compartments,
+            router,
+            dynamic_replication,
+            consistency,
+            limits,
+            metrics: Arc::new(BlocksStoreQueryableMetrics::new(compartments_cfg, registry)),
+            query_store_after,
+            streaming_chunks_batch_size,
+            closed: false,
+        })
+    }
+
+    pub fn querier(&self, min_t: i64, max_t: i64) -> Result<BlocksStoreQuerier, QueryError> {
+        if self.closed {
+            return Err(QueryError::new(
+                "BlocksStoreQueryable is not running: Terminated",
+            ));
+        }
+        Ok(BlocksStoreQuerier {
+            min_t,
+            max_t,
+            compartments: self.compartments.clone(),
+            router: self.router.clone(),
+            dynamic_replication: Arc::clone(&self.dynamic_replication),
+            metrics: Arc::clone(&self.metrics),
+            limits: Arc::clone(&self.limits),
+            consistency: Arc::clone(&self.consistency),
+            streaming_chunks_batch_size: self.streaming_chunks_batch_size,
+            query_store_after: self.query_store_after,
+            closed: false,
+            closed_atomic: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            stream_readers: Arc::new(Mutex::new(Vec::new())),
+        })
+    }
+}
+
+pub struct BlocksStoreQuerier {
+    pub min_t: i64,
+    pub max_t: i64,
+    pub compartments: Vec<BlocksStoreCompartment>,
+    pub router: Option<Router>,
+    pub dynamic_replication: Arc<dyn mimir_storegateway::dynamic_replication::DynamicReplication>,
+    pub metrics: Arc<BlocksStoreQueryableMetrics>,
+    pub limits: Arc<dyn BlocksStoreLimitsProvider>,
+    pub consistency: Arc<BlocksConsistency>,
+    pub streaming_chunks_batch_size: u64,
+    pub query_store_after: Duration,
+    pub closed: bool,
+    pub closed_atomic: Arc<std::sync::atomic::AtomicBool>,
+    pub stream_readers: Arc<Mutex<Vec<Arc<StoreGatewayStreamReader>>>>,
+}
+
+fn tsdb_labels_from_adapters(adapters: &[mimir_proto::compat::LabelAdapter]) -> Labels {
+    let pairs = adapters
+        .iter()
+        .map(|label| (label.name.as_str(), label.value.as_str()))
+        .collect::<Vec<_>>();
+    Labels::from_pairs(pairs)
+}
+
+fn convert_block_hints_to_ulids(
+    hints: &[mimir_proto::storepb::Block],
+) -> Result<Vec<Ulid>, QueryError> {
+    hints
+        .iter()
+        .map(|block| {
+            Ulid::from_string(&block.id).map_err(|err| {
+                QueryError::new(format!("failed to parse block ID {}: {err}", block.id))
+            })
+        })
+        .collect()
+}
+
+pub fn create_label_names_request(
+    min_t: i64,
+    max_t: i64,
+    block_ids: &[Ulid],
+    limit: usize,
+    matchers: Vec<LabelMatcher>,
+) -> Result<LabelNamesRequest, QueryError> {
+    let limit = if limit > 0 { limit as i64 } else { 0 };
+    Ok(LabelNamesRequest {
+        start: min_t,
+        end: max_t,
+        matchers,
+        limit,
+        request_hints: Some(LabelNamesRequestHints {
+            block_matchers: vec![LabelMatcher {
+                r#type: 2,
+                name: BLOCK_ID_LABEL.to_string(),
+                value: convert_ulids_to_string(block_ids).join("|"),
+            }],
+        }),
+    })
+}
+
+pub fn create_label_values_request(
+    min_t: i64,
+    max_t: i64,
+    label: &str,
+    block_ids: &[Ulid],
+    limit: usize,
+    matchers: Vec<LabelMatcher>,
+) -> Result<LabelValuesRequest, QueryError> {
+    let limit = if limit > 0 { limit as i64 } else { 0 };
+    Ok(LabelValuesRequest {
+        start: min_t,
+        end: max_t,
+        label: label.to_string(),
+        matchers,
+        limit,
+        request_hints: Some(LabelValuesRequestHints {
+            block_matchers: vec![LabelMatcher {
+                r#type: 2,
+                name: BLOCK_ID_LABEL.to_string(),
+                value: convert_ulids_to_string(block_ids).join("|"),
+            }],
+        }),
+    })
+}
+
+impl BlocksStoreQuerier {
+    fn search_query_context(ctx: &mimir_storage::lazyquery::Context) -> BlocksStoreQueryContext {
+        let mut query_ctx = BlocksStoreQueryContext {
+            tenant_id: ctx.tenant_id.clone(),
+            ..BlocksStoreQueryContext::default()
+        };
+        query_ctx.query_limiter =
+            mimir_proto::client::streaming::query_limiter_from_context_with_fallback();
+        query_ctx
+    }
+}
+
+impl mimir_storage::lazyquery::SearchQuerier for BlocksStoreQuerier {
+    fn search_label_names(
+        &self,
+        ctx: &mimir_storage::lazyquery::Context,
+        params: Option<&SearchParams>,
+        hints: Option<&SearchHints>,
+        matchers: &[TsdbMatcher],
+    ) -> Box<dyn SearchResultSet> {
+        self.search_label_names(&Self::search_query_context(ctx), params, hints, matchers)
+    }
+
+    fn search_label_values(
+        &self,
+        ctx: &mimir_storage::lazyquery::Context,
+        name: &str,
+        params: Option<&SearchParams>,
+        hints: Option<&SearchHints>,
+        matchers: &[TsdbMatcher],
+    ) -> Box<dyn SearchResultSet> {
+        self.search_label_values(&Self::search_query_context(ctx), name, params, hints, matchers)
+    }
+}
+
+impl mimir_storage::lazyquery::Querier for BlocksStoreQuerier {
+    fn as_search_querier(&self) -> Option<&dyn mimir_storage::lazyquery::SearchQuerier> {
+        Some(self)
+    }
+
+    fn select(
+        &self,
+        ctx: &mimir_storage::lazyquery::Context,
+        _sort_series: bool,
+        hints: Option<&SelectHints>,
+        matchers: &[TsdbMatcher],
+    ) -> Box<dyn SeriesSet> {
+        let mut query_ctx = BlocksStoreQueryContext {
+            tenant_id: ctx.tenant_id.clone(),
+            ..BlocksStoreQueryContext::default()
+        };
+        if let Ok(tracker) =
+            mimir_proto::client::streaming::memory_consumption_tracker_from_context()
+        {
+            query_ctx.memory_tracker = tracker;
+        }
+        query_ctx.query_limiter =
+            mimir_proto::client::streaming::query_limiter_from_context_with_fallback();
+        if let Ok(deduplicator) =
+            mimir_proto::client::streaming::series_labels_deduplicator_from_context()
+        {
+            query_ctx.deduplicator = deduplicator;
+        }
+        self.select(&query_ctx, hints, matchers)
+    }
+
+    fn label_values(
+        &self,
+        ctx: &mimir_storage::lazyquery::Context,
+        name: &str,
+        hints: Option<&mimir_storage::lazyquery::LabelHints>,
+        matchers: &[TsdbMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
+        let mut query_ctx = BlocksStoreQueryContext {
+            tenant_id: ctx.tenant_id.clone(),
+            ..BlocksStoreQueryContext::default()
+        };
+        query_ctx.query_limiter =
+            mimir_proto::client::streaming::query_limiter_from_context_with_fallback();
+        if let Ok(deduplicator) =
+            mimir_proto::client::streaming::series_labels_deduplicator_from_context()
+        {
+            query_ctx.deduplicator = deduplicator;
+        }
+        self.label_values(&query_ctx, name, hints.map_or(0, |hints| hints.limit), matchers)
+            .map_err(|err| err.to_string())
+    }
+
+    fn label_names(
+        &self,
+        ctx: &mimir_storage::lazyquery::Context,
+        hints: Option<&mimir_storage::lazyquery::LabelHints>,
+        matchers: &[TsdbMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
+        let mut query_ctx = BlocksStoreQueryContext {
+            tenant_id: ctx.tenant_id.clone(),
+            ..BlocksStoreQueryContext::default()
+        };
+        query_ctx.query_limiter =
+            mimir_proto::client::streaming::query_limiter_from_context_with_fallback();
+        if let Ok(deduplicator) =
+            mimir_proto::client::streaming::series_labels_deduplicator_from_context()
+        {
+            query_ctx.deduplicator = deduplicator;
+        }
+        self.label_names(&query_ctx, hints.map_or(0, |hints| hints.limit), matchers)
+            .map_err(|err| err.to_string())
+    }
+
+    fn close(&self) -> Result<(), String> {
+        self.close_shared();
+        Ok(())
+    }
+}
+
+impl mimir_storage::lazyquery::Queryable for BlocksStoreQueryable {
+    fn querier(
+        &self,
+        mint: i64,
+        maxt: i64,
+    ) -> Result<Box<dyn mimir_storage::lazyquery::Querier>, String> {
+        let querier = self.querier(mint, maxt).map_err(|err| err.to_string())?;
+        Ok(Box::new(querier))
+    }
+}
+
+impl BlocksStoreQuerier {
+    pub fn query_with_consistency_check(
+        &self,
+        ctx: &BlocksStoreQueryContext,
+        finder: &Arc<dyn BlocksFinder>,
+        stores: &Arc<dyn BlocksStoreSet>,
+        min_t: i64,
+        max_t: i64,
+        tenant_id: &str,
+        shard: Option<&ShardSelector>,
+        mut query_fn: impl FnMut(
+            &BlocksStoreQueryContext,
+            &[(Arc<dyn BlocksStoreClient>, Vec<Vec<Ulid>>)],
+            i64,
+            i64,
+            Option<&Metadata>,
+        ) -> Result<Vec<Ulid>, QueryError>,
+    ) -> Result<StoreGatewayQueryStats, QueryError> {
+        let now = SystemTime::now();
+        let now_ms = now
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .min(i64::MAX as u128) as i64;
+
+        if !should_query_block_store(self.query_store_after, now_ms, min_t) {
+            return Ok(StoreGatewayQueryStats::default());
+        }
+        let max_t = clamp_max_time_signed(
+            max_t,
+            now_ms,
+            -(self.query_store_after.as_millis().min(i64::MAX as u128) as i64),
+        );
+
+        let (mut known_blocks, index_meta) = finder.get_blocks(ctx, tenant_id, min_t, max_t)?;
+        if known_blocks.is_empty() {
+            return Ok(StoreGatewayQueryStats::default());
+        }
+        self.metrics.blocks_found.inc_by(known_blocks.len() as f64);
+
+        if let Some(shard) = shard.filter(|shard| shard.shard_count > 0) {
+            let (filtered, incompatible) =
+                filter_blocks_by_shard(known_blocks, shard.shard_index, shard.shard_count);
+            self.metrics
+                .blocks_with_compactor_shard_but_incompatible_query_shard
+                .inc_by(incompatible as f64);
+            known_blocks = filtered;
+        }
+        self.metrics
+            .blocks_queried
+            .inc_by(known_blocks.len() as f64);
+
+        let mut remaining_blocks = known_blocks.clone();
+        let mut attempted_blocks: HashMap<Ulid, Vec<String>> = HashMap::new();
+        let mut touched_stores: HashMap<String, ()> = HashMap::new();
+        let mut queried_stores = 0usize;
+        let mut consistency = self.consistency.new_tracker(&known_blocks, None);
+
+        let max_attempts = self.dynamic_replication.max_replication_factor().max(1);
+        for attempt in 1..=max_attempts {
+            let clients =
+                match stores.get_clients_for(tenant_id, &remaining_blocks, &attempted_blocks) {
+                    Ok(clients) => clients,
+                    Err(_) if attempt > 1 => break,
+                    Err(err) => return Err(err),
+                };
+
+            let queried_blocks = query_fn(ctx, &clients, min_t, max_t, index_meta.as_ref())?;
+            if ctx.cancellation.is_cancelled() {
+                return Err(QueryError::from_context_cause(
+                    ctx.cancellation
+                        .cause()
+                        .unwrap_or_else(|| "context canceled".to_string()),
+                    QueryErrorKind::Canceled,
+                ));
+            }
+            for (client, partitions) in &clients {
+                touched_stores.insert(client.remote_address(), ());
+                queried_stores += partitions.len();
+                for partition in partitions {
+                    for block_id in partition {
+                        let addresses = attempted_blocks.entry(*block_id).or_default();
+                        if !addresses.contains(&client.remote_address()) {
+                            addresses.push(client.remote_address());
+                        }
+                    }
+                }
+            }
+
+            remaining_blocks = consistency.check(&queried_blocks);
+            if remaining_blocks.is_empty() {
+                let stats = StoreGatewayQueryStats {
+                    stores_hit: touched_stores.len(),
+                    stores_queried: queried_stores,
+                    refetches: attempt as usize - 1,
+                    queried: true,
+                };
+                consistency.complete();
+                return Ok(stats);
+            }
+        }
+
+        let ids = remaining_blocks.get_ulids();
+        let err = QueryError::new(new_store_consistency_check_failed_error(&ids).to_string());
+        consistency.complete();
+        Err(err)
+    }
+
+    pub fn query_compartments_with_consistency_check(
+        &self,
+        ctx: &BlocksStoreQueryContext,
+        targets: &[usize],
+        min_t: i64,
+        max_t: i64,
+        tenant_id: &str,
+        shard: Option<&ShardSelector>,
+        mut query_fn: impl FnMut(
+            &BlocksStoreQueryContext,
+            &[(Arc<dyn BlocksStoreClient>, Vec<Vec<Ulid>>)],
+            i64,
+            i64,
+            Option<&Metadata>,
+        ) -> Result<Vec<Ulid>, QueryError>,
+    ) -> Result<(), QueryError> {
+        let mut aggregate = StoreGatewayQueryStats::default();
+        let mut first_error: Option<QueryError> = None;
+
+        for &target in targets {
+            if let Some(err) = &first_error {
+                if err.is_context_cause() {
+                    break;
+                }
+            }
+            let Some(compartment) = self.compartments.get(target) else {
+                return Err(QueryError::new(format!(
+                    "invalid read compartment {target}"
+                )));
+            };
+            match self.query_with_consistency_check(
+                ctx,
+                &compartment.finder,
+                &compartment.stores,
+                min_t,
+                max_t,
+                tenant_id,
+                shard,
+                &mut query_fn,
+            ) {
+                Ok(stats) => {
+                    aggregate.stores_hit += stats.stores_hit;
+                    aggregate.stores_queried += stats.stores_queried;
+                    aggregate.refetches += stats.refetches;
+                    aggregate.queried |= stats.queried;
+                }
+                Err(err) => {
+                    let wrapped = self.wrap_compartment_error(target, err);
+                    first_error = Some(wrapped);
+                    break;
+                }
+            }
+        }
+
+        if let Some(err) = first_error {
+            if !err.is_canceled() && !err.is_context_cause() {
+                return Err(err);
+            }
+            return Err(err);
+        }
+        self.metrics.observe(&aggregate, targets.len());
+        Ok(())
+    }
+
+    fn wrap_compartment_error(&self, compartment: usize, err: QueryError) -> QueryError {
+        if self.router.is_some() {
+            let mut wrapped = QueryError::new(format!("read compartment {compartment}: {err}"));
+            wrapped.kind = err.kind;
+            wrapped.context_cause = err.context_cause;
+            wrapped
+        } else {
+            err
+        }
+    }
+
+    pub fn target_compartments(&self, tenant_id: &str, matchers: &[TsdbMatcher]) -> Vec<usize> {
+        let Some(router) = &self.router else {
+            return vec![0];
+        };
+        router.compartments_for_matchers(
+            tenant_id,
+            matchers.iter().map(|matcher| match matcher.match_type {
+                MatchType::Equal => CompartmentMatcher::Equal {
+                    name: &matcher.name,
+                    value: &matcher.value,
+                },
+                MatchType::RegexMatch => CompartmentMatcher::Regexp {
+                    name: &matcher.name,
+                    set_matches: matcher.set_matches(),
+                },
+                _ => CompartmentMatcher::Other {
+                    name: &matcher.name,
+                },
+            }),
+        )
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed || self.closed_atomic.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn close_shared(&self) {
+        self.closed_atomic
+            .store(true, std::sync::atomic::Ordering::Release);
+        if let Ok(mut readers) = self.stream_readers.lock() {
+            for reader in readers.drain(..) {
+                reader.free_buffer();
+            }
+        }
+    }
+
+    pub fn close(&mut self) -> Result<(), QueryError> {
+        self.closed = true;
+        self.close_shared();
+        Ok(())
+    }
+
+    pub fn start_buffering(&self) -> Result<(), QueryError> {
+        if self.is_closed() {
+            if let Ok(mut readers) = self.stream_readers.lock() {
+                for reader in readers.drain(..) {
+                    reader.close();
+                }
+            }
+            return Err(QueryError::new(ERR_ALREADY_CLOSED));
+        }
+        if let Ok(readers) = self.stream_readers.lock() {
+            for reader in readers.iter() {
+                reader.start_buffering();
+            }
+        }
+        Ok(())
+    }
+}
+
+fn labels_to_prom(labels: &Labels) -> mimir_proto::compat::PromLabels {
+    mimir_proto::compat::PromLabels::from_strings(
+        &labels
+            .iter()
+            .flat_map(|(name, value)| [name, value])
+            .collect::<Vec<_>>(),
+    )
+}
+
+#[derive(Clone)]
+enum BufferedSample {
+    Float {
+        t: i64,
+        st: i64,
+        value: f64,
+    },
+    Histogram {
+        t: i64,
+        st: i64,
+        histogram: mimir_proto::compat::PromHistogram,
+    },
+    FloatHistogram {
+        t: i64,
+        st: i64,
+        histogram: mimir_proto::compat::PromFloatHistogram,
+    },
+}
+
+impl BufferedSample {
+    fn t(&self) -> i64 {
+        match self {
+            Self::Float { t, .. }
+            | Self::Histogram { t, .. }
+            | Self::FloatHistogram { t, .. } => *t,
+        }
+    }
+
+    fn st(&self) -> i64 {
+        match self {
+            Self::Float { st, .. }
+            | Self::Histogram { st, .. }
+            | Self::FloatHistogram { st, .. } => *st,
+        }
+    }
+
+    fn value_type(&self) -> ValueType {
+        match self {
+            Self::Float { .. } => ValueType::Float,
+            Self::Histogram { .. } => ValueType::Histogram,
+            Self::FloatHistogram { .. } => ValueType::FloatHistogram,
+        }
+    }
+}
+
+fn prom_histogram_to_float(
+    h: &mimir_proto::compat::PromHistogram,
+) -> mimir_proto::compat::PromFloatHistogram {
+    mimir_proto::compat::PromFloatHistogram {
+        counter_reset_hint: h.counter_reset_hint,
+        schema: h.schema,
+        zero_threshold: h.zero_threshold,
+        zero_count: h.zero_count as f64,
+        count: h.count as f64,
+        sum: h.sum,
+        positive_spans: h.positive_spans.clone(),
+        negative_spans: h.negative_spans.clone(),
+        positive_buckets: mimir_proto::compat::deltas_to_counts(&h.positive_buckets),
+        negative_buckets: mimir_proto::compat::deltas_to_counts(&h.negative_buckets),
+        custom_values: h.custom_values.clone(),
+    }
+}
+
+#[derive(Clone)]
+struct BufferedSeries {
+    labels: Labels,
+    samples: Vec<BufferedSample>,
+    chunks: Vec<mimir_proto::storepb::AggrChunk>,
+    stream_reader: Option<Arc<StoreGatewayStreamReader>>,
+    query_limiter: Option<Arc<mimir_proto::client::streaming::QueryLimiter>>,
+    stats: Option<Arc<SafeStats>>,
+    series_index: usize,
+    accounted: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl BufferedSeries {
+    fn iterator(&self) -> Box<dyn SeriesIterator> {
+        if let Some(reader) = &self.stream_reader {
+            let chunks = match reader.get_chunks(self.series_index as u64) {
+                Ok(chunks) => chunks,
+                Err(err) => return mimir_storage::series::new_err_iterator(err.to_string()),
+            };
+            return new_block_querier_series_iterator(None, self.labels.clone(), chunks);
+        }
+        if !self.chunks.is_empty() {
+            if !self
+                .accounted
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+            {
+                let chunk_bytes: usize =
+                    self.chunks.iter().map(|chunk| chunk.raw.data.len()).sum();
+                if let Some(limiter) = &self.query_limiter {
+                    if let Err(err) = limiter.add_chunks(self.chunks.len()) {
+                        return mimir_storage::series::new_err_iterator(err.to_string());
+                    }
+                    if let Err(err) = limiter.add_chunk_bytes(chunk_bytes) {
+                        return mimir_storage::series::new_err_iterator(err.to_string());
+                    }
+                }
+                if let Some(stats) = &self.stats {
+                    stats.add_fetched_chunks(self.chunks.len() as u64);
+                    stats.add_fetched_chunk_bytes(chunk_bytes as u64);
+                }
+            }
+            return new_block_querier_series_iterator(
+                None,
+                self.labels.clone(),
+                self.chunks.clone(),
+            );
+        }
+        Box::new(BufferedSeriesIterator {
+            samples: self.samples.clone(),
+            pos: 0,
+            current: None,
+            err: None,
+        })
+    }
+}
+
+impl Series for BufferedSeries {
+    fn labels(&self) -> Labels {
+        self.labels.clone()
+    }
+    fn iterator(&self) -> Box<dyn SeriesIterator> {
+        self.iterator()
+    }
+}
+
+struct BufferedSeriesIterator {
+    samples: Vec<BufferedSample>,
+    pos: usize,
+    current: Option<usize>,
+    err: Option<String>,
+}
+
+impl SeriesIterator for BufferedSeriesIterator {
+    fn next(&mut self) -> ValueType {
+        if self.err.is_some() || self.pos >= self.samples.len() {
+            self.current = None;
+            return ValueType::None;
+        }
+        let idx = self.pos;
+        self.pos += 1;
+        self.current = Some(idx);
+        self.samples[idx].value_type()
+    }
+
+    fn seek(&mut self, timestamp: i64) -> ValueType {
+        if self.err.is_some() {
+            self.current = None;
+            return ValueType::None;
+        }
+        if let Some(cur) = self.current {
+            if self.samples[cur].t() >= timestamp {
+                return self.samples[cur].value_type();
+            }
+        }
+        let start = self.pos.min(self.samples.len());
+        let offset = self.samples[start..].partition_point(|s| s.t() < timestamp);
+        let idx = start + offset;
+        if idx >= self.samples.len() {
+            self.pos = self.samples.len();
+            self.current = None;
+            return ValueType::None;
+        }
+        self.pos = idx + 1;
+        self.current = Some(idx);
+        self.samples[idx].value_type()
+    }
+
+    fn at(&self) -> (i64, f64) {
+        match self.current.and_then(|idx| self.samples.get(idx)) {
+            Some(BufferedSample::Float { t, value, .. }) => (*t, *value),
+            _ => (0, 0.0),
+        }
+    }
+
+    fn at_histogram(&self) -> (i64, mimir_proto::compat::PromHistogram) {
+        match self.current.and_then(|idx| self.samples.get(idx)) {
+            Some(BufferedSample::Histogram { t, histogram, .. }) => (*t, histogram.clone()),
+            _ => (0, mimir_proto::compat::PromHistogram::default()),
+        }
+    }
+
+    fn at_float_histogram(&self) -> (i64, mimir_proto::compat::PromFloatHistogram) {
+        match self.current.and_then(|idx| self.samples.get(idx)) {
+            Some(BufferedSample::FloatHistogram { t, histogram, .. }) => (*t, histogram.clone()),
+            Some(BufferedSample::Histogram { t, histogram, .. }) => {
+                (*t, prom_histogram_to_float(histogram))
+            }
+            _ => (0, mimir_proto::compat::PromFloatHistogram::default()),
+        }
+    }
+
+    fn at_t(&self) -> i64 {
+        self.current
+            .and_then(|idx| self.samples.get(idx))
+            .map_or(0, BufferedSample::t)
+    }
+
+    fn at_st(&self) -> i64 {
+        self.current
+            .and_then(|idx| self.samples.get(idx))
+            .map_or(0, BufferedSample::st)
+    }
+
+    fn err(&self) -> Option<String> {
+        self.err.clone()
+    }
+}
+
+pub struct ChainedSeries {
+    labels: Labels,
+    sources: Vec<Arc<dyn Series>>,
+}
+
+impl ChainedSeries {
+    pub fn new(labels: Labels, sources: Vec<Arc<dyn Series>>) -> Self {
+        Self { labels, sources }
+    }
+}
+
+impl Series for ChainedSeries {
+    fn labels(&self) -> Labels {
+        self.labels.clone()
+    }
+    fn iterator(&self) -> Box<dyn SeriesIterator> {
+        let mut samples = Vec::new();
+        let mut err = None;
+        for source in &self.sources {
+            let mut iter = source.iterator();
+            loop {
+                match iter.next() {
+                    ValueType::None => break,
+                    ValueType::Float => {
+                        let (t, value) = iter.at();
+                        samples.push(BufferedSample::Float {
+                            t,
+                            st: iter.at_st(),
+                            value,
+                        });
+                    }
+                    ValueType::FloatHistogram => {
+                        let (t, histogram) = iter.at_float_histogram();
+                        samples.push(BufferedSample::FloatHistogram {
+                            t,
+                            st: iter.at_st(),
+                            histogram,
+                        });
+                    }
+                    ValueType::Histogram => {
+                        let (t, histogram) = iter.at_histogram();
+                        samples.push(BufferedSample::Histogram {
+                            t,
+                            st: iter.at_st(),
+                            histogram,
+                        });
+                    }
+                }
+            }
+            if err.is_none() {
+                err = iter.err();
+            }
+        }
+        if err.is_some() {
+            samples.clear();
+        }
+        samples.sort_by_key(BufferedSample::t);
+        samples.dedup_by_key(|sample| sample.t());
+        Box::new(BufferedSeriesIterator {
+            samples,
+            pos: 0,
+            current: None,
+            err,
+        })
+    }
+}
+
+pub struct MergedSeriesSet {
+    series: Vec<Arc<dyn Series>>,
+    index: isize,
+    err: Option<String>,
+    warnings: Annotations,
+}
+
+impl MergedSeriesSet {
+    pub fn new(mut sets: Vec<Box<dyn SeriesSet>>, warnings: Annotations) -> Self {
+        let mut all: Vec<Arc<dyn Series>> = Vec::new();
+        let mut err = None;
+        let mut merged_warnings = warnings;
+        for set in &mut sets {
+            while set.next() {
+                if let Some(series) = set.at() {
+                    all.push(series);
+                }
+            }
+            if err.is_none() {
+                err = set.err();
+            }
+            merged_warnings.merge(&set.warnings());
+        }
+        all.sort_by_key(|a| a.labels());
+        let mut series: Vec<Arc<dyn Series>> = Vec::new();
+        let mut group: Vec<Arc<dyn Series>> = Vec::new();
+        for item in all {
+            if let Some(first) = group.first() {
+                if first.labels() != item.labels() {
+                    series.push(merge_group(std::mem::take(&mut group)));
+                }
+            }
+            group.push(item);
+        }
+        if !group.is_empty() {
+            series.push(merge_group(group));
+        }
+        Self {
+            series,
+            index: -1,
+            err,
+            warnings: merged_warnings,
+        }
+    }
+}
+
+fn merge_group(group: Vec<Arc<dyn Series>>) -> Arc<dyn Series> {
+    if group.len() == 1 {
+        return group.into_iter().next().unwrap_or_else(|| {
+            Arc::new(BufferedSeries {
+                labels: Labels::empty(),
+                samples: Vec::new(),
+                chunks: Vec::new(),
+                stream_reader: None,
+                query_limiter: None,
+                stats: None,
+                series_index: 0,
+                accounted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            })
+        });
+    }
+    let labels = group
+        .first()
+        .map(|series| series.labels())
+        .unwrap_or_default();
+    Arc::new(ChainedSeries {
+        labels,
+        sources: group,
+    })
+}
+
+impl SeriesSet for MergedSeriesSet {
+    fn next(&mut self) -> bool {
+        self.index += 1;
+        self.index < self.series.len() as isize
+    }
+
+    fn at(&mut self) -> Option<Arc<dyn Series>> {
+        self.series.get(self.index.max(0) as usize).cloned()
+    }
+
+    fn err(&self) -> Option<String> {
+        self.err.clone()
+    }
+    fn warnings(&self) -> Annotations {
+        self.warnings.clone()
+    }
+}
+
+pub(crate) fn search_params_to_streaming_params(
+    params: Option<&SearchParams>,
+) -> Option<crate::streaminglabelvalues::params::Params> {
+    use crate::streaminglabelvalues::params::{FuzzAlg, Params};
+    use mimir_storage::lazyquery::SearchFuzzAlg;
+
+    params.map(|params| Params {
+        Terms: params.terms.clone(),
+        CaseSensitive: params.case_sensitive,
+        FuzzAlg: match params.fuzz_alg {
+            SearchFuzzAlg::Subsequence => FuzzAlg::Subsequence,
+            SearchFuzzAlg::JaroWinkler => FuzzAlg::JaroWinkler,
+            SearchFuzzAlg::SubstringLeft => FuzzAlg::SubstringLeft,
+            SearchFuzzAlg::Substring => FuzzAlg::Substring,
+        },
+        FuzzThreshold: params.fuzz_threshold,
+    })
+}
+
+fn search_hints_ordering(hints: Option<&SearchHints>) -> crate::search_handler::SearchOrdering {
+    use crate::search_handler::SearchOrdering as LocalOrdering;
+    use mimir_storage::lazyquery::SearchOrdering;
+
+    match hints.map(|hints| hints.order_by).unwrap_or_default() {
+        SearchOrdering::ValueAsc => LocalOrdering::ValueAsc,
+        SearchOrdering::ValueDesc => LocalOrdering::ValueDesc,
+        SearchOrdering::ScoreDesc => LocalOrdering::ScoreDesc,
+    }
+}
+
+struct SearchSourceResult {
+    sources: Vec<Box<dyn SearchResultSet>>,
+    queried_blocks: Vec<Ulid>,
+}
+
+struct SearchStreamResult {
+    stream: Mutex<Box<dyn SearchStream>>,
+    header_warnings: Vec<String>,
+    state: Mutex<SearchStreamState>,
+}
+
+#[derive(Default)]
+struct SearchStreamState {
+    current: Option<mimir_storage::lazyquery::SearchResult>,
+    pending: std::collections::VecDeque<mimir_storage::lazyquery::SearchResult>,
+    warnings: Vec<String>,
+    err: Option<String>,
+    done: bool,
+}
+
+impl SearchStreamResult {
+    fn new(stream: Box<dyn SearchStream>, header_warnings: Vec<String>) -> Box<Self> {
+        Box::new(Self {
+            stream: Mutex::new(stream),
+            header_warnings,
+            state: Mutex::new(SearchStreamState::default()),
+        })
+    }
+}
+
+impl SearchResultSet for SearchStreamResult {
+    fn next(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.done {
+            return false;
+        }
+        if let Some(result) = state.pending.pop_front() {
+            state.current = Some(result);
+            return true;
+        }
+        loop {
+            let batch = {
+                let mut stream = self.stream.lock().unwrap_or_else(|e| e.into_inner());
+                match stream.recv() {
+                    Ok(Some(batch)) => batch,
+                    Ok(None) => {
+                        state.done = true;
+                        return false;
+                    }
+                    Err(err) => {
+                        state.err = Some(err.to_string());
+                        state.done = true;
+                        return false;
+                    }
+                }
+            };
+            state.warnings.extend(batch.warnings.iter().cloned());
+            state.pending.extend(batch.results.iter().map(|result| {
+                mimir_storage::lazyquery::SearchResult {
+                    value: result.value.clone(),
+                    score: result.score,
+                    metadata: None,
+                }
+            }));
+            if let Some(result) = state.pending.pop_front() {
+                state.current = Some(result);
+                return true;
+            }
+        }
+    }
+
+    fn at(&self) -> mimir_storage::lazyquery::SearchResult {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.current.clone())
+            .unwrap_or_default()
+    }
+
+    fn warnings(&self) -> Annotations {
+        let mut warnings = Annotations::new();
+        for warning in &self.header_warnings {
+            warnings.add(warning);
+        }
+        if let Ok(state) = self.state.lock() {
+            for warning in &state.warnings {
+                warnings.add(warning);
+            }
+        }
+        warnings
+    }
+
+    fn err(&self) -> Option<String> {
+        self.state.lock().ok().and_then(|state| state.err.clone())
+    }
+
+    fn close(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn search_min_time(
+    min_t: i64,
+    max_t: i64,
+    limits: &Arc<dyn BlocksStoreLimitsProvider>,
+    tenant_id: &str,
+) -> i64 {
+    let max_query_length = limits.max_labels_query_length(tenant_id);
+    if max_query_length.is_zero() {
+        min_t
+    } else {
+        clamp_to_max_label_query_length(
+            min_t,
+            max_t,
+            now_ms(),
+            max_query_length.as_millis().min(i64::MAX as u128) as i64,
+        )
+    }
+}
+
+fn merge_search_sources(
+    sources: Vec<Box<dyn SearchResultSet>>,
+    hints: Option<&SearchHints>,
+) -> Box<dyn SearchResultSet> {
+    if sources.is_empty() {
+        return new_empty_search_result_set();
+    }
+    let mut merged: BTreeMap<String, mimir_storage::lazyquery::SearchResult> = BTreeMap::new();
+    let mut warnings = Annotations::new();
+    let mut errors = Vec::new();
+    for source in &sources {
+        while source.next() {
+            let result = source.at();
+            match merged.get(&result.value) {
+                Some(existing) if existing.score >= result.score => {}
+                _ => {
+                    merged.insert(result.value.clone(), result);
+                }
+            }
+        }
+        warnings.merge(&source.warnings());
+        if let Some(err) = source.err() {
+            errors.push(err);
+        }
+        let _ = source.close();
+    }
+
+    let order = hints.map(|h| h.order_by).unwrap_or_default();
+    let limit = hints.map(|h| h.limit).unwrap_or(0);
+    let mut values: Vec<_> = merged.into_values().collect();
+    match order {
+        mimir_storage::lazyquery::SearchOrdering::ValueAsc => {
+            values.sort_by(|a, b| a.value.cmp(&b.value));
+        }
+        mimir_storage::lazyquery::SearchOrdering::ValueDesc => {
+            values.sort_by(|a, b| b.value.cmp(&a.value));
+        }
+        mimir_storage::lazyquery::SearchOrdering::ScoreDesc => {
+            values.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| a.value.cmp(&b.value))
+            });
+        }
+    }
+    if limit > 0 {
+        values.truncate(limit);
+    }
+    let err = (!errors.is_empty()).then(|| errors.join("; "));
+    Box::new(mimir_storage::lazyquery::VecSearchResultSet::new(
+        values, warnings, err,
+    ))
+}
+
+struct LabelsResult {
+    sets: Vec<Vec<String>>,
+    queried_blocks: Vec<Ulid>,
+    warnings: Annotations,
+}
+
+struct SeriesResult {
+    sets: Vec<Box<dyn SeriesSet>>,
+    queried_blocks: Vec<Ulid>,
+    warnings: Annotations,
+    stream_readers: Vec<Arc<StoreGatewayStreamReader>>,
+    chunk_estimates: Vec<usize>,
+    chunks_received: usize,
+    chunks_received_at_error: usize,
+}
+
+impl BlocksStoreQuerier {
+    pub fn select(
+        &self,
+        ctx: &BlocksStoreQueryContext,
+        hints: Option<&SelectHints>,
+        matchers: &[TsdbMatcher],
+    ) -> Box<dyn SeriesSet> {
+        let tenant_id = match ctx.tenant_id() {
+            Ok(tenant_id) => tenant_id.to_string(),
+            Err(err) => return Box::new(ErrorSeriesSet::new(err.to_string())),
+        };
+        let shard = match shard_from_matchers(matchers) {
+            Ok(shard) => shard.map(|(shard, _)| shard),
+            Err(err) => return Box::new(ErrorSeriesSet::new(err.to_string())),
+        };
+        let converted = convert_matchers_to_label_matcher(matchers);
+        let min_t = hints.map_or(self.min_t, |hints| hints.start);
+        let max_t = hints.map_or(self.max_t, |hints| hints.end);
+        let targets = self.target_compartments(&tenant_id, matchers);
+        let mut result = SeriesResult {
+            sets: Vec::new(),
+            queried_blocks: Vec::new(),
+            warnings: Annotations::new(),
+            stream_readers: Vec::new(),
+            chunk_estimates: Vec::new(),
+            chunks_received: 0,
+            chunks_received_at_error: 0,
+        };
+        let mut query_fn = |ctx: &BlocksStoreQueryContext,
+                            clients: &[(Arc<dyn BlocksStoreClient>, Vec<Vec<Ulid>>)],
+                            min_t: i64,
+                            max_t: i64,
+                            index_meta: Option<&Metadata>| {
+            let fetched = self.fetch_series_from_stores(
+                ctx, hints, clients, min_t, max_t, &tenant_id, &converted, index_meta,
+            )?;
+            let compartment_blocks = fetched.queried_blocks.clone();
+            result.sets.extend(fetched.sets);
+            result.queried_blocks.extend(fetched.queried_blocks);
+            result.warnings.merge(&fetched.warnings);
+            result.stream_readers.extend(fetched.stream_readers);
+            result.chunk_estimates.extend(fetched.chunk_estimates);
+            result.chunks_received += fetched.chunks_received;
+            result.chunks_received_at_error += fetched.chunks_received_at_error;
+            Ok(compartment_blocks)
+        };
+        if let Err(err) = self.query_compartments_with_consistency_check(
+            ctx,
+            &targets,
+            min_t,
+            max_t,
+            &tenant_id,
+            shard.as_ref(),
+            &mut query_fn,
+        ) {
+            for reader in &result.stream_readers {
+                reader.close();
+            }
+            return Box::new(ErrorSeriesSet::new(err.to_string()));
+        }
+        if let Ok(mut readers) = self.stream_readers.lock() {
+            readers.extend(result.stream_readers.iter().cloned());
+        }
+        if let Err(err) = self.start_buffering() {
+            return Box::new(ErrorSeriesSet::new(err.to_string()));
+        }
+        for reader in &result.stream_readers {
+            let est = reader.estimate_chunk_count();
+            if let Err(err) = ctx.query_limiter.add_estimated_chunks(est) {
+                self.close_shared();
+                return Box::new(ErrorSeriesSet::new(err.to_string()));
+            }
+        }
+        for estimate in &result.chunk_estimates {
+            if let Err(err) = ctx.query_limiter.add_estimated_chunks(*estimate) {
+                self.close_shared();
+                return Box::new(ErrorSeriesSet::new(err.to_string()));
+            }
+        }
+        if result.chunks_received > 0 {
+            self.metrics
+                .chunks_total
+                .inc_by(result.chunks_received as f64);
+        }
+        let mut all = result.sets;
+        all.push(Box::new(EmptySeriesSet));
+        Box::new(MergedSeriesSet::new(all, result.warnings))
+    }
+
+    pub fn label_names(
+        &self,
+        ctx: &BlocksStoreQueryContext,
+        hints_limit: usize,
+        matchers: &[TsdbMatcher],
+    ) -> Result<(Vec<String>, Annotations), QueryError> {
+        let tenant_id = ctx.tenant_id()?.to_string();
+        let max_query_length = self.limits.max_labels_query_length(&tenant_id);
+        let min_t = if max_query_length.is_zero() {
+            self.min_t
+        } else {
+            clamp_to_max_label_query_length(
+                self.min_t,
+                self.max_t,
+                now_ms(),
+                max_query_length.as_millis().min(i64::MAX as u128) as i64,
+            )
+        };
+        let converted = convert_matchers_to_label_matcher(matchers);
+        let targets = self.target_compartments(&tenant_id, matchers);
+        let mut sets = Vec::new();
+        let mut warnings = Annotations::new();
+        let mut query_fn = |ctx: &BlocksStoreQueryContext,
+                            clients: &[(Arc<dyn BlocksStoreClient>, Vec<Vec<Ulid>>)],
+                            min_t: i64,
+                            max_t: i64,
+                            index_meta: Option<&Metadata>| {
+            let result = self.fetch_label_names_from_store(
+                ctx,
+                clients,
+                min_t,
+                max_t,
+                &tenant_id,
+                hints_limit,
+                &converted,
+                index_meta,
+            )?;
+            sets.extend(result.sets);
+            warnings.merge(&result.warnings);
+            Ok(result.queried_blocks)
+        };
+        self.query_compartments_with_consistency_check(
+            ctx,
+            &targets,
+            min_t,
+            self.max_t,
+            &tenant_id,
+            None,
+            &mut query_fn,
+        )?;
+        let refs = sets.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        Ok((merge_slices(&refs).unwrap_or_default(), warnings))
+    }
+
+    pub fn label_values(
+        &self,
+        ctx: &BlocksStoreQueryContext,
+        name: &str,
+        hints_limit: usize,
+        matchers: &[TsdbMatcher],
+    ) -> Result<(Vec<String>, Annotations), QueryError> {
+        let tenant_id = ctx.tenant_id()?.to_string();
+        let max_query_length = self.limits.max_labels_query_length(&tenant_id);
+        let min_t = if max_query_length.is_zero() {
+            self.min_t
+        } else {
+            clamp_to_max_label_query_length(
+                self.min_t,
+                self.max_t,
+                now_ms(),
+                max_query_length.as_millis().min(i64::MAX as u128) as i64,
+            )
+        };
+        let converted = convert_matchers_to_label_matcher(matchers);
+        let targets = self.target_compartments(&tenant_id, matchers);
+        let mut sets = Vec::new();
+        let mut warnings = Annotations::new();
+        let mut query_fn = |ctx: &BlocksStoreQueryContext,
+                            clients: &[(Arc<dyn BlocksStoreClient>, Vec<Vec<Ulid>>)],
+                            min_t: i64,
+                            max_t: i64,
+                            index_meta: Option<&Metadata>| {
+            let result = self.fetch_label_values_from_store(
+                ctx,
+                clients,
+                name,
+                min_t,
+                max_t,
+                &tenant_id,
+                hints_limit,
+                &converted,
+                index_meta,
+            )?;
+            sets.extend(result.sets);
+            warnings.merge(&result.warnings);
+            Ok(result.queried_blocks)
+        };
+        self.query_compartments_with_consistency_check(
+            ctx,
+            &targets,
+            min_t,
+            self.max_t,
+            &tenant_id,
+            None,
+            &mut query_fn,
+        )?;
+        let refs = sets.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        Ok((merge_slices(&refs).unwrap_or_default(), warnings))
+    }
+
+    pub fn search_label_names(
+        &self,
+        ctx: &BlocksStoreQueryContext,
+        params: Option<&SearchParams>,
+        hints: Option<&SearchHints>,
+        matchers: &[TsdbMatcher],
+    ) -> Box<dyn SearchResultSet> {
+        let Some(tenant_id) = ctx.tenant_id.clone() else {
+            return new_err_search_result_set("no org id");
+        };
+        let min_t = search_min_time(self.min_t, self.max_t, &self.limits, &tenant_id);
+        let targets = self.target_compartments(&tenant_id, matchers);
+        let converted = convert_matchers_to_label_matcher(matchers);
+        let mut sources: Vec<Box<dyn SearchResultSet>> = Vec::new();
+        let mut query_fn = |ctx: &BlocksStoreQueryContext,
+                            clients: &[(Arc<dyn BlocksStoreClient>, Vec<Vec<Ulid>>)],
+                            min_t: i64,
+                            max_t: i64,
+                            index_meta: Option<&Metadata>| {
+            let result = self.fetch_search_label_names_from_store(
+                ctx, &tenant_id, clients, min_t, max_t, params, hints, &converted, index_meta,
+            )?;
+            sources.extend(result.sources);
+            Ok(result.queried_blocks)
+        };
+        if let Err(err) = self.query_compartments_with_consistency_check(
+            ctx,
+            &targets,
+            min_t,
+            self.max_t,
+            &tenant_id,
+            None,
+            &mut query_fn,
+        ) {
+            for source in &sources {
+                let _ = source.close();
+            }
+            return new_err_search_result_set(err.to_string());
+        }
+        merge_search_sources(sources, hints)
+    }
+
+    pub fn search_label_values(
+        &self,
+        ctx: &BlocksStoreQueryContext,
+        name: &str,
+        params: Option<&SearchParams>,
+        hints: Option<&SearchHints>,
+        matchers: &[TsdbMatcher],
+    ) -> Box<dyn SearchResultSet> {
+        let Some(tenant_id) = ctx.tenant_id.clone() else {
+            return new_err_search_result_set("no org id");
+        };
+        let min_t = search_min_time(self.min_t, self.max_t, &self.limits, &tenant_id);
+        let targets = self.target_compartments(&tenant_id, matchers);
+        let converted = convert_matchers_to_label_matcher(matchers);
+        let mut sources: Vec<Box<dyn SearchResultSet>> = Vec::new();
+        let mut query_fn = |ctx: &BlocksStoreQueryContext,
+                            clients: &[(Arc<dyn BlocksStoreClient>, Vec<Vec<Ulid>>)],
+                            min_t: i64,
+                            max_t: i64,
+                            index_meta: Option<&Metadata>| {
+            let result = self.fetch_search_label_values_from_store(
+                ctx, &tenant_id, clients, name, min_t, max_t, params, hints, &converted, index_meta,
+            )?;
+            sources.extend(result.sources);
+            Ok(result.queried_blocks)
+        };
+        if let Err(err) = self.query_compartments_with_consistency_check(
+            ctx,
+            &targets,
+            min_t,
+            self.max_t,
+            &tenant_id,
+            None,
+            &mut query_fn,
+        ) {
+            for source in &sources {
+                let _ = source.close();
+            }
+            return new_err_search_result_set(err.to_string());
+        }
+        merge_search_sources(sources, hints)
+    }
+
+    fn fetch_search_label_names_from_store(
+        &self,
+        ctx: &BlocksStoreQueryContext,
+        tenant_id: &str,
+        clients: &[(Arc<dyn BlocksStoreClient>, Vec<Vec<Ulid>>)],
+        min_t: i64,
+        max_t: i64,
+        params: Option<&SearchParams>,
+        hints: Option<&SearchHints>,
+        matchers: &[LabelMatcher],
+        index_meta: Option<&Metadata>,
+    ) -> Result<SearchSourceResult, QueryError> {
+        let mut result = SearchSourceResult {
+            sources: Vec::new(),
+            queried_blocks: Vec::new(),
+        };
+        for (client, partitions) in clients {
+            for block_ids in partitions {
+                let request = build_search_label_names_request(
+                    min_t,
+                    max_t,
+                    &convert_ulids_to_string(block_ids),
+                    search_params_to_streaming_params(params).as_ref(),
+                    Some(search_hints_ordering(hints)),
+                    hints.map(|h| h.limit as i64).unwrap_or(0),
+                    matchers.to_vec(),
+                )
+                .map_err(QueryError::new)?;
+                let mut stream = match client.search_label_names(
+                    request,
+                    store_gateway_request_context(ctx, tenant_id, index_meta),
+                ) {
+                    Ok(stream) => stream,
+                    Err(err) if should_retry(&err) => continue,
+                    Err(err) => return Err(err),
+                };
+                let header =
+                    read_search_header(stream.recv()?.as_ref()).map_err(QueryError::new)?;
+                result.queried_blocks.extend(
+                    header
+                        .queried_blocks
+                        .iter()
+                        .filter_map(|id| Ulid::from_string(id).ok()),
+                );
+                result
+                    .sources
+                    .push(SearchStreamResult::new(stream, header.warnings));
+            }
+        }
+        Ok(result)
+    }
+
+    fn fetch_search_label_values_from_store(
+        &self,
+        ctx: &BlocksStoreQueryContext,
+        tenant_id: &str,
+        clients: &[(Arc<dyn BlocksStoreClient>, Vec<Vec<Ulid>>)],
+        name: &str,
+        min_t: i64,
+        max_t: i64,
+        params: Option<&SearchParams>,
+        hints: Option<&SearchHints>,
+        matchers: &[LabelMatcher],
+        index_meta: Option<&Metadata>,
+    ) -> Result<SearchSourceResult, QueryError> {
+        let mut result = SearchSourceResult {
+            sources: Vec::new(),
+            queried_blocks: Vec::new(),
+        };
+        for (client, partitions) in clients {
+            for block_ids in partitions {
+                let request = build_search_label_values_request(
+                    min_t,
+                    max_t,
+                    name,
+                    &convert_ulids_to_string(block_ids),
+                    search_params_to_streaming_params(params).as_ref(),
+                    Some(search_hints_ordering(hints)),
+                    hints.map(|h| h.limit as i64).unwrap_or(0),
+                    matchers.to_vec(),
+                )
+                .map_err(QueryError::new)?;
+                let mut stream = match client.search_label_values(
+                    request,
+                    store_gateway_request_context(ctx, tenant_id, index_meta),
+                ) {
+                    Ok(stream) => stream,
+                    Err(err) if should_retry(&err) => continue,
+                    Err(err) => return Err(err),
+                };
+                let header =
+                    read_search_header(stream.recv()?.as_ref()).map_err(QueryError::new)?;
+                result.queried_blocks.extend(
+                    header
+                        .queried_blocks
+                        .iter()
+                        .filter_map(|id| Ulid::from_string(id).ok()),
+                );
+                result
+                    .sources
+                    .push(SearchStreamResult::new(stream, header.warnings));
+            }
+        }
+        Ok(result)
+    }
+
+    fn fetch_label_names_from_store(
+        &self,
+        ctx: &BlocksStoreQueryContext,
+        clients: &[(Arc<dyn BlocksStoreClient>, Vec<Vec<Ulid>>)],
+        min_t: i64,
+        max_t: i64,
+        tenant_id: &str,
+        limit: usize,
+        matchers: &[LabelMatcher],
+        index_meta: Option<&Metadata>,
+    ) -> Result<LabelsResult, QueryError> {
+        let mut result = LabelsResult {
+            sets: Vec::new(),
+            queried_blocks: Vec::new(),
+            warnings: Annotations::new(),
+        };
+        for (client, partitions) in clients {
+            for block_ids in partitions {
+                let request =
+                    create_label_names_request(min_t, max_t, block_ids, limit, matchers.to_vec())?;
+                let response = match client.label_names(
+                    request,
+                    store_gateway_request_context(ctx, tenant_id, index_meta),
+                ) {
+                    Ok(response) => response,
+                    Err(err) if should_retry(&err) => continue,
+                    Err(err) => {
+                        return Err(QueryError::new(format!(
+                            "non-retriable error while fetching label names from store: {err}"
+                        )))
+                    }
+                };
+                if let Some(hints) = response.response_hints {
+                    result
+                        .queried_blocks
+                        .extend(convert_block_hints_to_ulids(&hints.queried_blocks)?);
+                }
+                result.sets.push(response.names);
+                for warning in response.warnings {
+                    result.warnings.add(warning);
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    fn fetch_label_values_from_store(
+        &self,
+        ctx: &BlocksStoreQueryContext,
+        clients: &[(Arc<dyn BlocksStoreClient>, Vec<Vec<Ulid>>)],
+        name: &str,
+        min_t: i64,
+        max_t: i64,
+        tenant_id: &str,
+        limit: usize,
+        matchers: &[LabelMatcher],
+        index_meta: Option<&Metadata>,
+    ) -> Result<LabelsResult, QueryError> {
+        let mut result = LabelsResult {
+            sets: Vec::new(),
+            queried_blocks: Vec::new(),
+            warnings: Annotations::new(),
+        };
+        for (client, partitions) in clients {
+            for block_ids in partitions {
+                let request = create_label_values_request(
+                    min_t,
+                    max_t,
+                    name,
+                    block_ids,
+                    limit,
+                    matchers.to_vec(),
+                )?;
+                let response = match client.label_values(
+                    request,
+                    store_gateway_request_context(ctx, tenant_id, index_meta),
+                ) {
+                    Ok(response) => response,
+                    Err(err) if should_retry(&err) => continue,
+                    Err(err) => {
+                        return Err(QueryError::new(format!(
+                            "non-retriable error while fetching label values from store: {err}"
+                        )))
+                    }
+                };
+                if let Some(hints) = response.response_hints {
+                    result
+                        .queried_blocks
+                        .extend(convert_block_hints_to_ulids(&hints.queried_blocks)?);
+                }
+                let mut values = response.values;
+                values.sort();
+                result.sets.push(values);
+                for warning in response.warnings {
+                    result.warnings.add(warning);
+                }
+            }
+        }
+        Ok(result)
+    }
+}
+
+impl BlocksStoreQuerier {
+    fn fetch_series_from_stores(
+        &self,
+        ctx: &BlocksStoreQueryContext,
+        hints: Option<&SelectHints>,
+        clients: &[(Arc<dyn BlocksStoreClient>, Vec<Vec<Ulid>>)],
+        min_t: i64,
+        max_t: i64,
+        tenant_id: &str,
+        matchers: &[LabelMatcher],
+        index_meta: Option<&Metadata>,
+    ) -> Result<SeriesResult, QueryError> {
+        let mut result = SeriesResult {
+            sets: Vec::new(),
+            queried_blocks: Vec::new(),
+            warnings: Annotations::new(),
+            stream_readers: Vec::new(),
+            chunk_estimates: Vec::new(),
+            chunks_received: 0,
+            chunks_received_at_error: 0,
+        };
+        let skip_chunks = hints.is_some_and(|hints| hints.func == "series");
+        for (client, partitions) in clients {
+            for block_ids in partitions {
+                let request = create_series_request(
+                    min_t,
+                    max_t,
+                    matchers.to_vec(),
+                    skip_chunks,
+                    hints,
+                    block_ids,
+                    self.streaming_chunks_batch_size,
+                )?;
+                let stream = match client.series(
+                    request,
+                    store_gateway_request_context(ctx, tenant_id, index_meta),
+                ) {
+                    Ok(stream) => stream,
+                    Err(err) if should_retry(&err) => continue,
+                    Err(err) => return Err(err),
+                };
+                let mut chunks_received = 0;
+                match receive_series(
+                    ctx,
+                    stream,
+                    skip_chunks,
+                    &self.metrics.streaming,
+                    &mut chunks_received,
+                ) {
+                    Ok((series, hints_blocks, warnings, estimate, stream_reader)) => {
+                        result.queried_blocks.extend(hints_blocks);
+                        result.warnings.merge(&warnings);
+                        if let Some(reader) = stream_reader {
+                            result.stream_readers.push(reader);
+                        } else if estimate > 0 {
+                            result.chunk_estimates.push(estimate);
+                        }
+                        result.chunks_received += chunks_received;
+                        if !series.is_empty() {
+                            result
+                                .sets
+                                .push(Box::new(BufferedSeriesSet { series, index: -1 }));
+                        }
+                    }
+                    Err(err) if should_retry(&err) => {
+                        result.chunks_received_at_error += chunks_received;
+                        continue;
+                    }
+                    Err(err) => {
+                        result.chunks_received_at_error += chunks_received;
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
+}
+
+struct SeriesStreamClientAdapter(Box<dyn SeriesStream>);
+
+impl crate::block_streaming::StoreGatewayStreamClient for SeriesStreamClientAdapter {
+    fn recv(&mut self) -> Result<Option<SeriesResponse>, crate::block_streaming::StreamError> {
+        self.0.recv().map_err(|err| {
+            if err.is_canceled() {
+                crate::block_streaming::StreamError::canceled(err.to_string())
+            } else {
+                crate::block_streaming::StreamError::new(err.to_string())
+            }
+        })
+    }
+
+    fn close_send(&mut self) -> Result<(), crate::block_streaming::StreamError> {
+        self.0
+            .close()
+            .map_err(|err| crate::block_streaming::StreamError::new(err.to_string()))
+    }
+}
+
+fn receive_series(
+    ctx: &BlocksStoreQueryContext,
+    mut stream: Box<dyn SeriesStream>,
+    skip_chunks: bool,
+    streaming_metrics: &Arc<StreamingMetrics>,
+    chunks_received: &mut usize,
+) -> Result<
+    (
+        Vec<BufferedSeries>,
+        Vec<Ulid>,
+        Annotations,
+        usize,
+        Option<Arc<StoreGatewayStreamReader>>,
+    ),
+    QueryError,
+> {
+    let mut series = Vec::new();
+    let mut queried_blocks = Vec::new();
+    let mut warnings = Annotations::new();
+    let mut chunks = HashMap::new();
+    let mut estimate = 0usize;
+    let mut eos = false;
+    loop {
+        if ctx.cancellation.is_cancelled() {
+            return Err(QueryError::from_context_cause(
+                ctx.cancellation
+                    .cause()
+                    .unwrap_or_else(|| "context canceled".to_string()),
+                QueryErrorKind::Canceled,
+            ));
+        }
+        let Some(message) = stream.recv()? else { break };
+        match message.result {
+            Some(mimir_proto::storepb::series_response::Result::Warning(warning)) => {
+                if !warning.is_empty() {
+                    warnings.add(warning);
+                }
+            }
+            Some(mimir_proto::storepb::series_response::Result::ResponseHints(hints)) => {
+                queried_blocks.extend(convert_block_hints_to_ulids(&hints.queried_blocks)?);
+            }
+            Some(mimir_proto::storepb::series_response::Result::Stats(stats)) => {
+                ctx.stats.add_fetched_index_bytes(stats.fetched_index_bytes);
+            }
+            Some(mimir_proto::storepb::series_response::Result::StreamingSeries(batch)) => {
+                for item in batch.series {
+                    let labels = tsdb_labels_from_adapters(&item.labels);
+                    let labels = ctx
+                        .deduplicator
+                        .deduplicate(labels_to_prom(&labels), &ctx.memory_tracker)
+                        .map_err(QueryError::from)?;
+                    ctx.query_limiter
+                        .add_series(&labels)
+                        .map_err(QueryError::from)?;
+                    let labels = labels_from_prom_labels(&labels);
+                    series.push(BufferedSeries {
+                        labels,
+                        samples: Vec::new(),
+                        chunks: Vec::new(),
+                        stream_reader: None,
+                        query_limiter: Some(Arc::clone(&ctx.query_limiter)),
+                        stats: Some(Arc::clone(&ctx.stats)),
+                        series_index: series.len(),
+                        accounted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    });
+                }
+                if batch.is_end_of_series_stream {
+                    eos = true;
+                    if !skip_chunks && !series.is_empty() {
+                        break;
+                    }
+                }
+            }
+            Some(mimir_proto::storepb::series_response::Result::StreamingChunksEstimate(est)) => {
+                estimate = est.estimated_chunk_count as usize;
+            }
+            Some(mimir_proto::storepb::series_response::Result::StreamingChunks(batch)) => {
+                for item in batch.series {
+                    *chunks_received += item.chunks.len();
+                    chunks
+                        .entry(item.series_index as usize)
+                        .or_insert_with(Vec::new)
+                        .extend(item.chunks);
+                }
+            }
+            None => {}
+        }
+    }
+    if ctx.cancellation.is_cancelled() {
+        return Err(QueryError::from_context_cause(
+            ctx.cancellation
+                .cause()
+                .unwrap_or_else(|| "context canceled".to_string()),
+            QueryErrorKind::Canceled,
+        ));
+    }
+    ctx.stats.add_fetched_series(series.len() as u64);
+    if eos && !skip_chunks && !series.is_empty() {
+        let reader = StoreGatewayStreamReader::new(
+            ctx.cancellation.clone(),
+            Box::new(SeriesStreamClientAdapter(stream)),
+            series.len(),
+            Arc::clone(&ctx.query_limiter),
+            Arc::clone(&ctx.memory_tracker),
+            Arc::clone(&ctx.stats),
+            Arc::clone(streaming_metrics),
+            None,
+        );
+        for item in &mut series {
+            item.stream_reader = Some(Arc::clone(&reader));
+        }
+        return Ok((series, queried_blocks, warnings, 0, Some(reader)));
+    }
+    for item in &mut series {
+        item.chunks = chunks.remove(&item.series_index).unwrap_or_default();
+        if skip_chunks {
+            item.chunks.clear();
+        }
+    }
+    Ok((series, queried_blocks, warnings, estimate, None))
+}
+
+struct BufferedSeriesSet {
+    series: Vec<BufferedSeries>,
+    index: isize,
+}
+
+impl SeriesSet for BufferedSeriesSet {
+    fn next(&mut self) -> bool {
+        self.index += 1;
+        self.index < self.series.len() as isize
+    }
+
+    fn at(&mut self) -> Option<Arc<dyn Series>> {
+        self.series
+            .get(self.index.max(0) as usize)
+            .cloned()
+            .map(|series| Arc::new(series) as Arc<dyn Series>)
+    }
+
+    fn err(&self) -> Option<String> {
+        None
+    }
+    fn warnings(&self) -> Annotations {
+        Annotations::new()
+    }
+}
+
+pub struct ErrorSeriesSet(pub String);
+
+impl ErrorSeriesSet {
+    pub fn new(err: impl Into<String>) -> Self {
+        Self(err.into())
+    }
+}
+
+impl SeriesSet for ErrorSeriesSet {
+    fn next(&mut self) -> bool {
+        false
+    }
+    fn at(&mut self) -> Option<Arc<dyn Series>> {
+        None
+    }
+    fn err(&self) -> Option<String> {
+        Some(self.0.clone())
+    }
+    fn warnings(&self) -> Annotations {
+        Annotations::new()
+    }
+}
+
+pub struct EmptySeriesSet;
+impl SeriesSet for EmptySeriesSet {
+    fn next(&mut self) -> bool {
+        false
+    }
+    fn at(&mut self) -> Option<Arc<dyn Series>> {
+        None
+    }
+    fn err(&self) -> Option<String> {
+        None
+    }
+    fn warnings(&self) -> Annotations {
+        Annotations::new()
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(i64::MAX as u128) as i64
+}
+
+fn labels_from_prom_labels(labels: &mimir_proto::compat::PromLabels) -> Labels {
+    Labels::from_sorted_pairs(
+        labels
+            .labels
+            .iter()
+            .map(|label| (label.name.as_str(), label.value.as_str())),
+    )
+}
+
+struct StoreGatewaySeriesStream {
+    responses: std::collections::VecDeque<SeriesResponse>,
+    err: Option<QueryError>,
+}
+
+impl SeriesStream for StoreGatewaySeriesStream {
+    fn recv(&mut self) -> Result<Option<SeriesResponse>, QueryError> {
+        if let Some(response) = self.responses.pop_front() {
+            return Ok(Some(response));
+        }
+        match self.err.take() {
+            Some(err) => Err(err),
+            None => Ok(None),
+        }
+    }
+}
+
+pub struct VecBlocksStoreClient {
+    pub remote_addr: String,
+    pub remote_zone: String,
+    pub series_responses: Vec<SeriesResponse>,
+    pub series_err: Option<QueryError>,
+    pub label_names_response: LabelNamesResponse,
+    pub label_names_err: Option<QueryError>,
+    pub label_values_response: LabelValuesResponse,
+    pub label_values_err: Option<QueryError>,
+    pub series_requests: Mutex<Vec<SeriesRequest>>,
+    pub label_names_requests: Mutex<Vec<LabelNamesRequest>>,
+    pub label_values_requests: Mutex<Vec<LabelValuesRequest>>,
+}
+
+impl VecBlocksStoreClient {
+    pub fn new(remote_addr: impl Into<String>) -> Self {
+        Self {
+            remote_addr: remote_addr.into(),
+            remote_zone: String::new(),
+            series_responses: Vec::new(),
+            series_err: None,
+            label_names_response: LabelNamesResponse::default(),
+            label_names_err: None,
+            label_values_response: LabelValuesResponse::default(),
+            label_values_err: None,
+            series_requests: Mutex::new(Vec::new()),
+            label_names_requests: Mutex::new(Vec::new()),
+            label_values_requests: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl BlocksStoreClient for VecBlocksStoreClient {
+    fn series(
+        &self,
+        request: SeriesRequest,
+        _context: crate::store_gateway_client::StoreGatewayRequestContext,
+    ) -> Result<Box<dyn SeriesStream>, QueryError> {
+        if let Ok(mut requests) = self.series_requests.lock() {
+            requests.push(request);
+        }
+        if let Some(err) = &self.series_err {
+            return Err(err.clone());
+        }
+        Ok(Box::new(StoreGatewaySeriesStream {
+            responses: self.series_responses.clone().into(),
+            err: None,
+        }))
+    }
+
+    fn label_names(
+        &self,
+        request: LabelNamesRequest,
+        _context: crate::store_gateway_client::StoreGatewayRequestContext,
+    ) -> Result<LabelNamesResponse, QueryError> {
+        if let Ok(mut requests) = self.label_names_requests.lock() {
+            requests.push(request);
+        }
+        match &self.label_names_err {
+            Some(err) => Err(err.clone()),
+            None => Ok(self.label_names_response.clone()),
+        }
+    }
+
+    fn label_values(
+        &self,
+        request: LabelValuesRequest,
+        _context: crate::store_gateway_client::StoreGatewayRequestContext,
+    ) -> Result<LabelValuesResponse, QueryError> {
+        if let Ok(mut requests) = self.label_values_requests.lock() {
+            requests.push(request);
+        }
+        match &self.label_values_err {
+            Some(err) => Err(err.clone()),
+            None => Ok(self.label_values_response.clone()),
+        }
+    }
+
+    fn remote_address(&self) -> String {
+        self.remote_addr.clone()
+    }
+    fn remote_zone(&self) -> String {
+        self.remote_zone.clone()
+    }
+}

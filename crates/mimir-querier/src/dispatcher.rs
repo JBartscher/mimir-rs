@@ -1,0 +1,1752 @@
+//! Ported from github.com/grafana/mimir/pkg/querier/dispatcher.go.
+
+#![allow(clippy::too_many_arguments)]
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::error::Error as StdError;
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
+
+use mimir_common::errors::{extract_status_from_error_chain, ContextError};
+use mimir_common::logging::Logger;
+use mimir_common::native_histogram::{
+    HistogramOpts as NativeHistogramOpts, HistogramVec as NativeHistogramVec,
+};
+use mimir_common::propagation::{Carrier, Context, Extractor};
+use mimir_frontend::querymiddleware::{APIError, APIErrorType};
+use mimir_frontend::v2::frontendv2pb::{QueryResultStream, QueryResultStreamError};
+use mimir_proto::compat::PromFloatHistogram;
+use mimir_proto::cortexpb::{FloatHistogramPair, FloatSample, QueryErrorType};
+use mimir_proto::frontendv2pb::query_result_stream_request::Data;
+use mimir_proto::frontendv2pb::QueryResultStreamRequest;
+use mimir_proto::querierpb::evaluate_query_response::Message as ResponseMessage;
+use mimir_proto::querierpb::{
+    Annotations, Error as QueryError, EvaluateQueryRequest, EvaluateQueryResponse,
+    EvaluateQueryResponseEvaluationCompleted, EvaluateQueryResponseInstantVectorSeriesData,
+    EvaluateQueryResponseRangeVectorStepData, EvaluateQueryResponseScalarValue,
+    EvaluateQueryResponseSeriesMetadata, EvaluateQueryResponseStringValue, InstantVectorSeriesData,
+    SeriesMetadata,
+};
+use mimir_proto::statspb;
+use mimir_storage::lazyquery::{Context as QueryableContext, Querier, Queryable, SelectHints};
+use mimir_streamingpromql::materialize::{
+    materialize_node, MaterializeContext, MaterializedOperator,
+};
+use mimir_streamingpromql::planning::{decode_nodes, decode_parameters, Node};
+use mimir_streamingpromql::types::{
+    Error, InstantVectorOperator, InstantVectorSeriesData as MqInstantVectorSeriesData,
+    PrepareParams, QueryTimeRange, RangeVectorOperator, RangeVectorStepData, ScalarData,
+    ScalarOperator, SeriesMetadata as MqSeriesMetadata, StringOperator,
+};
+use mimir_streamingpromql::{
+    Engine, EvaluationObserver, EvaluationSummary, Evaluator, NodeCompletionInfo,
+    NodeEvaluationRequest,
+};
+use mimir_tsdb::chunkenc::{CounterResetHint, FloatHistogram, HistogramSpan, ValueType};
+use mimir_tsdb::labels::Labels;
+use prometheus::{
+    CounterVec, Gauge, GaugeVec, Histogram as PromHistogram, HistogramOpts, HistogramVec, Opts,
+    Registry,
+};
+use prost::Message;
+
+use crate::stats::SafeStats;
+use crate::worker::context::{log_debug, log_warn, WorkerContext};
+use crate::worker::scheduler_processor::stats_to_proto;
+
+pub const EVALUATE_QUERY_REQUEST_MESSAGE_NAME: &str = "querierpb.EvaluateQueryRequest";
+pub const ERR_MQE_NOT_ENABLED: &str = "MQE is not enabled on this querier";
+pub const ERR_ZERO_BATCH_SIZE: &str =
+    "requested batch size cannot be 0 for an instant vector result";
+pub const ERR_NO_NODES_IN_REQUEST: &str = "request contains no nodes to evaluate";
+const DEF_BUCKETS: &[f64] = &[
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0,
+];
+
+/// Ported from RequestMetrics in pkg/querier/querier.go.
+pub struct RequestMetrics {
+    pub request_duration: Option<HistogramVec>,
+    pub received_message_size: Option<HistogramVec>,
+    pub sent_message_size: Option<HistogramVec>,
+    pub inflight_requests: Option<GaugeVec>,
+    pub plans_received: Option<CounterVec>,
+    pub nodes_per_query_evaluation_request: Option<PromHistogram>,
+}
+
+impl RequestMetrics {
+    pub fn new(registry: Option<&Registry>) -> Self {
+        let request_duration = HistogramVec::new(
+            HistogramOpts::new(
+                "cortex_querier_request_duration_seconds",
+                "Time (in seconds) spent serving HTTP requests to the querier.",
+            )
+            .buckets(DEF_BUCKETS.to_vec()),
+            &["method", "route", "status_code", "ws"],
+        )
+        .ok();
+        let received_message_size = HistogramVec::new(
+            HistogramOpts::new(
+                "cortex_querier_request_message_bytes",
+                "Size (in bytes) of messages received in the request to the querier.",
+            )
+            .buckets(prometheus::exponential_buckets(4.0, 4.0, 15).unwrap_or_default()),
+            &["method", "route"],
+        )
+        .ok();
+        let sent_message_size = HistogramVec::new(
+            HistogramOpts::new(
+                "cortex_querier_response_message_bytes",
+                "Size (in bytes) of messages sent in response by the querier.",
+            )
+            .buckets(prometheus::exponential_buckets(4.0, 4.0, 15).unwrap_or_default()),
+            &["method", "route"],
+        )
+        .ok();
+        let inflight_requests = GaugeVec::new(
+            Opts::new(
+                "cortex_querier_inflight_requests",
+                "Current number of inflight requests to the querier.",
+            ),
+            &["method", "route"],
+        )
+        .ok();
+        let plans_received = CounterVec::new(
+            Opts::new(
+                "cortex_querier_received_query_plans_total",
+                "Total number of query plans received by the querier.",
+            ),
+            &["version"],
+        )
+        .ok();
+        let nodes_per_query_evaluation_request = PromHistogram::with_opts(
+            HistogramOpts::new(
+                "cortex_querier_nodes_per_query_evaluation_request",
+                "Number of nodes requested to be evaluated per query evaluation request.",
+            )
+            .buckets(vec![
+                1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0,
+            ]),
+        )
+        .ok();
+        if let Some(registry) = registry {
+            if let Some(metric) = &request_duration {
+                let _ = registry.register(Box::new(metric.clone()));
+            }
+            if let Some(metric) = &received_message_size {
+                let _ = registry.register(Box::new(metric.clone()));
+            }
+            if let Some(metric) = &sent_message_size {
+                let _ = registry.register(Box::new(metric.clone()));
+            }
+            if let Some(metric) = &inflight_requests {
+                let _ = registry.register(Box::new(metric.clone()));
+            }
+            if let Some(metric) = &plans_received {
+                let _ = registry.register(Box::new(metric.clone()));
+            }
+            if let Some(metric) = &nodes_per_query_evaluation_request {
+                let _ = registry.register(Box::new(metric.clone()));
+            }
+        }
+        Self {
+            request_duration,
+            received_message_size,
+            sent_message_size,
+            inflight_requests,
+            plans_received,
+            nodes_per_query_evaluation_request,
+        }
+    }
+
+    pub fn gather_names(&self) -> [&'static str; 6] {
+        [
+            "cortex_querier_request_duration_seconds",
+            "cortex_querier_request_message_bytes",
+            "cortex_querier_response_message_bytes",
+            "cortex_querier_inflight_requests",
+            "cortex_querier_received_query_plans_total",
+            "cortex_querier_nodes_per_query_evaluation_request",
+        ]
+    }
+}
+
+/// The subset of dskit server metrics used by the dispatcher.
+/// Go `server.Metrics`: the dskit server's own metrics, which the dispatcher reuses.
+pub struct ServerMetrics {
+    pub request_duration: Option<NativeHistogramVec>,
+    pub per_tenant_request_duration: Option<NativeHistogramVec>,
+    pub per_tenant_request_total: Option<CounterVec>,
+    pub received_message_size: Option<NativeHistogramVec>,
+    pub sent_message_size: Option<NativeHistogramVec>,
+    pub inflight_requests: Option<GaugeVec>,
+}
+
+impl ServerMetrics {
+    pub fn new(registry: Option<&Registry>, namespace: &str) -> Self {
+        let duration = || {
+            NativeHistogramOpts::new(
+                format!("{namespace}_request_duration_seconds"),
+                "Time (in seconds) spent serving HTTP requests.",
+            )
+            .buckets(DEF_BUCKETS.to_vec())
+        };
+        let per_tenant_duration = || {
+            NativeHistogramOpts::new(
+                format!("{namespace}_per_tenant_request_duration_seconds"),
+                "Time (in seconds) spent serving HTTP requests for a particular tenant.",
+            )
+            .buckets(DEF_BUCKETS.to_vec())
+        };
+        let request_duration =
+            NativeHistogramVec::new(duration(), &["method", "route", "status_code", "ws"]).ok();
+        let per_tenant_request_duration = NativeHistogramVec::new(
+            per_tenant_duration(),
+            &["method", "route", "status_code", "ws", "tenant"],
+        )
+        .ok();
+        let per_tenant_request_total = CounterVec::new(
+            Opts::new(
+                format!("{namespace}_per_tenant_request_total"),
+                "Total count of requests for a particular tenant.",
+            ),
+            &["method", "route", "status_code", "ws", "tenant"],
+        )
+        .ok();
+        let received_message_size = NativeHistogramVec::new(
+            NativeHistogramOpts::new(
+                format!("{namespace}_request_message_bytes"),
+                "Size (in bytes) of messages received in the request.",
+            )
+            .buckets(prometheus::exponential_buckets(4.0, 4.0, 15).unwrap_or_default()),
+            &["method", "route"],
+        )
+        .ok();
+        let sent_message_size = NativeHistogramVec::new(
+            NativeHistogramOpts::new(
+                format!("{namespace}_response_message_bytes"),
+                "Size (in bytes) of messages sent in response.",
+            )
+            .buckets(prometheus::exponential_buckets(4.0, 4.0, 15).unwrap_or_default()),
+            &["method", "route"],
+        )
+        .ok();
+        let inflight_requests = GaugeVec::new(
+            Opts::new(
+                format!("{namespace}_inflight_requests"),
+                "Current number of inflight requests.",
+            ),
+            &["method", "route"],
+        )
+        .ok();
+        if let Some(registry) = registry {
+            if let Some(metric) = &request_duration {
+                let _ = registry.register(Box::new(metric.clone()));
+            }
+            if let Some(metric) = &per_tenant_request_duration {
+                let _ = registry.register(Box::new(metric.clone()));
+            }
+            if let Some(metric) = &per_tenant_request_total {
+                let _ = registry.register(Box::new(metric.clone()));
+            }
+            if let Some(metric) = &received_message_size {
+                let _ = registry.register(Box::new(metric.clone()));
+            }
+            if let Some(metric) = &sent_message_size {
+                let _ = registry.register(Box::new(metric.clone()));
+            }
+            if let Some(metric) = &inflight_requests {
+                let _ = registry.register(Box::new(metric.clone()));
+            }
+        }
+        Self {
+            request_duration,
+            per_tenant_request_duration,
+            per_tenant_request_total,
+            received_message_size,
+            sent_message_size,
+            inflight_requests,
+        }
+    }
+}
+
+struct QueryableStorage {
+    inner: Arc<dyn Queryable>,
+    tenant_id: Option<String>,
+    propagated: Context,
+}
+
+impl QueryableStorage {
+    fn new(inner: Arc<dyn Queryable>, tenant_id: Option<String>, propagated: Context) -> Self {
+        Self {
+            inner,
+            tenant_id,
+            propagated,
+        }
+    }
+}
+
+impl mimir_streamingpromql::operators::selectors::Storage for QueryableStorage {
+    fn querier(
+        &self,
+        mint: i64,
+        maxt: i64,
+    ) -> Result<Box<dyn mimir_streamingpromql::operators::selectors::StorageQuerier>, Error> {
+        let propagated = self.propagated.clone();
+        self.inner
+            .querier(mint, maxt)
+            .map(|querier| {
+                Box::new(QueryableStorageQuerier {
+                    inner: querier,
+                    tenant_id: self.tenant_id.clone(),
+                    propagated,
+                }) as Box<dyn mimir_streamingpromql::operators::selectors::StorageQuerier>
+            })
+            .map_err(|err| storage_error(&err))
+    }
+}
+
+struct QueryableStorageQuerier {
+    inner: Box<dyn Querier>,
+    tenant_id: Option<String>,
+    propagated: Context,
+}
+
+impl mimir_streamingpromql::operators::selectors::StorageQuerier for QueryableStorageQuerier {
+    fn select(
+        &mut self,
+        hints: &mimir_streamingpromql::operators::selectors::SelectHints,
+        matchers: &[mimir_tsdb::matcher::LabelMatcher],
+    ) -> Result<Box<dyn mimir_streamingpromql::operators::selectors::StorageSeriesSet>, Error> {
+        let hints = SelectHints {
+            start: hints.start,
+            end: hints.end,
+            step: hints.step,
+            range: hints.range,
+            ..SelectHints::default()
+        };
+        let context = QueryableContext {
+            tenant_id: self.tenant_id.clone(),
+            propagation: self.propagated.clone(),
+        };
+        let mut set = self
+            .inner
+            .select(&context, false, Some(&hints), matchers);
+        if let Some(err) = set.err() {
+            return Err(storage_error(&err));
+        }
+        let mut series = Vec::new();
+        while set.next() {
+            if let Some(item) = set.at() {
+                let labels = item.labels();
+                let mut samples = Vec::new();
+                let mut iterator = item.iterator();
+                loop {
+                    match iterator.next() {
+                        ValueType::None => break,
+                        ValueType::Float => {
+                            let (t, f) = iterator.at();
+                            samples.push(
+                                mimir_streamingpromql::operators::selectors::StorageSample::Float(
+                                    mimir_streamingpromql::types::FPoint::new(t, f),
+                                ),
+                            );
+                        }
+                        ValueType::Histogram | ValueType::FloatHistogram => {
+                            let (t, h) = iterator.at_float_histogram();
+                            samples.push(
+                                mimir_streamingpromql::operators::selectors::StorageSample::Histogram(
+                                    mimir_streamingpromql::types::HPoint::new(
+                                        t,
+                                        Some(Arc::new(float_histogram_from_prom_model(&h))),
+                                    ),
+                                ),
+                            );
+                        }
+                    }
+                }
+                if let Some(err) = iterator.err() {
+                    return Err(storage_error(&err));
+                }
+                series.push(Arc::new(StorageSeriesAdapter { labels, samples })
+                    as Arc<
+                        dyn mimir_streamingpromql::operators::selectors::StorageSeries,
+                    >);
+            }
+        }
+        if let Some(err) = set.err() {
+            return Err(storage_error(&err));
+        }
+        Ok(Box::new(StorageSeriesSetAdapter {
+            series,
+            next_index: None,
+        }))
+    }
+}
+
+struct StorageSeriesAdapter {
+    labels: Labels,
+    samples: Vec<mimir_streamingpromql::operators::selectors::StorageSample>,
+}
+
+impl mimir_streamingpromql::operators::selectors::StorageSeries for StorageSeriesAdapter {
+    fn labels(&self) -> &Labels {
+        &self.labels
+    }
+
+    fn samples(&self) -> &[mimir_streamingpromql::operators::selectors::StorageSample] {
+        &self.samples
+    }
+}
+
+struct StorageSeriesSetAdapter {
+    series: Vec<Arc<dyn mimir_streamingpromql::operators::selectors::StorageSeries>>,
+    next_index: Option<usize>,
+}
+
+impl mimir_streamingpromql::operators::selectors::StorageSeriesSet for StorageSeriesSetAdapter {
+    fn next(&mut self) -> bool {
+        let next = self.next_index.map_or(0, |index| index + 1);
+        if next >= self.series.len() {
+            self.next_index = Some(next);
+            return false;
+        }
+        self.next_index = Some(next);
+        true
+    }
+
+    fn at(&self) -> Option<Arc<dyn mimir_streamingpromql::operators::selectors::StorageSeries>> {
+        self.next_index
+            .and_then(|index| self.series.get(index).cloned())
+    }
+
+    fn err(&self) -> Option<Error> {
+        None
+    }
+}
+
+const STORAGE_ERROR_MARKER: &str = "\u{1f}mimir-dispatcher-storage-error\u{1f}";
+
+fn storage_error(err: &str) -> Error {
+    let lower = err.to_ascii_lowercase();
+    let kind = if lower.contains("context canceled") || lower.contains("query was canceled") {
+        "canceled"
+    } else if lower.contains("context deadline exceeded")
+        || lower.contains("query timed out")
+        || lower.contains("too busy")
+        || lower.contains("error_cause_too_busy")
+    {
+        "timeout"
+    } else if lower.contains("(err-mimir-")
+        || lower.contains("exceeded the maximum")
+        || lower.contains("the query hit the max")
+        || lower.contains("the query time range exceeds the limit")
+        || lower.contains("limit exceeded")
+        || lower.contains("too many samples")
+        || lower.contains("max_fetched_")
+        || lower.contains("max_estimated_")
+    {
+        "execution"
+    } else {
+        "internal"
+    };
+    Error::Message(format!("{STORAGE_ERROR_MARKER}{kind}\u{1f}{err}"))
+}
+
+fn split_storage_error(err: &str) -> Option<(QueryErrorType, &str)> {
+    let rest = err.strip_prefix(STORAGE_ERROR_MARKER)?;
+    let (kind, message) = rest.split_once('\u{1f}')?;
+    let typ = match kind {
+        "internal" => QueryErrorType::Internal,
+        "canceled" => QueryErrorType::Canceled,
+        "timeout" => QueryErrorType::Timeout,
+        _ => QueryErrorType::Execution,
+    };
+    Some((typ, message))
+}
+
+#[derive(Debug)]
+struct MessageError(String);
+
+impl std::fmt::Display for MessageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl StdError for MessageError {}
+
+fn float_histogram_from_prom_model(h: &PromFloatHistogram) -> FloatHistogram {
+    FloatHistogram {
+        counter_reset_hint: match h.counter_reset_hint {
+            1 => CounterResetHint::CounterReset,
+            2 => CounterResetHint::NotCounterReset,
+            3 => CounterResetHint::GaugeType,
+            _ => CounterResetHint::UnknownCounterReset,
+        },
+        schema: h.schema,
+        zero_threshold: h.zero_threshold,
+        zero_count: h.zero_count,
+        count: h.count,
+        sum: h.sum,
+        positive_spans: h
+            .positive_spans
+            .iter()
+            .map(|span| HistogramSpan {
+                offset: span.offset,
+                length: span.length,
+            })
+            .collect(),
+        negative_spans: h
+            .negative_spans
+            .iter()
+            .map(|span| HistogramSpan {
+                offset: span.offset,
+                length: span.length,
+            })
+            .collect(),
+        positive_buckets: h.positive_buckets.clone(),
+        negative_buckets: h.negative_buckets.clone(),
+        custom_values: h.custom_values.clone(),
+    }
+}
+
+fn error_type_for_error(err: &(dyn StdError + 'static), fallback: APIErrorType) -> QueryErrorType {
+    let api_type = api_error_type(err, fallback);
+    QueryErrorType::from_api_error_type(api_type.as_str()).unwrap_or(QueryErrorType::Internal)
+}
+
+fn api_error_type(err: &(dyn StdError + 'static), fallback: APIErrorType) -> APIErrorType {
+    let mut current = Some(err);
+    while let Some(err) = current {
+        if let Some(api) = err.downcast_ref::<APIError>() {
+            return api.error_type;
+        }
+        if let Some(context) = err.downcast_ref::<ContextError>() {
+            return match context {
+                ContextError::Canceled => APIErrorType::Canceled,
+                ContextError::DeadlineExceeded => APIErrorType::Timeout,
+            };
+        }
+        current = err.source();
+    }
+    if let Some(status) = extract_status_from_error_chain(err) {
+        return match status.code() {
+            tonic::Code::Cancelled => APIErrorType::Canceled,
+            tonic::Code::Internal => APIErrorType::Internal,
+            tonic::Code::DeadlineExceeded => APIErrorType::Timeout,
+            tonic::Code::Unavailable => APIErrorType::Unavailable,
+            tonic::Code::NotFound => APIErrorType::NotFound,
+            tonic::Code::InvalidArgument => APIErrorType::BadData,
+            tonic::Code::ResourceExhausted => {
+                if err.to_string().contains("message larger than max") {
+                    APIErrorType::TooLargeEntry
+                } else {
+                    fallback
+                }
+            }
+            _ => fallback,
+        };
+    }
+    fallback
+}
+
+pub struct QueryResponseWriter {
+    stream: Arc<dyn QueryResultStream>,
+    querier_metrics: Arc<RequestMetrics>,
+    server_metrics: Arc<ServerMetrics>,
+    logger: Arc<dyn Logger>,
+    querier_inflight_requests: Option<Gauge>,
+    server_inflight_requests: Option<Gauge>,
+    querier_response_message_bytes: Option<PromHistogram>,
+    server_response_message_bytes: Option<Arc<mimir_common::native_histogram::Histogram>>,
+    start_time: Instant,
+    route_name: String,
+    status: String,
+    tenant_id: String,
+}
+
+impl QueryResponseWriter {
+    pub fn new(
+        stream: Arc<dyn QueryResultStream>,
+        querier_metrics: Arc<RequestMetrics>,
+        server_metrics: Arc<ServerMetrics>,
+        logger: Arc<dyn Logger>,
+    ) -> Self {
+        Self {
+            stream,
+            querier_metrics,
+            server_metrics,
+            logger,
+            querier_inflight_requests: None,
+            server_inflight_requests: None,
+            querier_response_message_bytes: None,
+            server_response_message_bytes: None,
+            start_time: Instant::now(),
+            route_name: String::new(),
+            status: String::new(),
+            tenant_id: String::new(),
+        }
+    }
+
+    pub fn start(&mut self, route_name: &str, payload_size: usize) {
+        let route_name = if route_name.is_empty() {
+            "<invalid>"
+        } else {
+            route_name
+        };
+        self.route_name = route_name.to_string();
+        self.status = "OK".to_string();
+        self.start_time = Instant::now();
+        self.querier_inflight_requests = self
+            .querier_metrics
+            .inflight_requests
+            .as_ref()
+            .map(|metric| metric.with_label_values(&["gRPC", route_name]));
+        self.server_inflight_requests = self
+            .server_metrics
+            .inflight_requests
+            .as_ref()
+            .map(|metric| metric.with_label_values(&["gRPC", route_name]));
+        if let Some(gauge) = &self.querier_inflight_requests {
+            gauge.inc();
+        }
+        if let Some(gauge) = &self.server_inflight_requests {
+            gauge.inc();
+        }
+        if let Some(metric) = &self.querier_metrics.received_message_size {
+            metric
+                .with_label_values(&["gRPC", route_name])
+                .observe(payload_size as f64);
+        }
+        if let Some(metric) = &self.server_metrics.received_message_size {
+            metric
+                .with_label_values(&["gRPC", route_name])
+                .observe(payload_size as f64);
+        }
+        self.querier_response_message_bytes = self
+            .querier_metrics
+            .sent_message_size
+            .as_ref()
+            .map(|metric| metric.with_label_values(&["gRPC", route_name]));
+        self.server_response_message_bytes = self
+            .server_metrics
+            .sent_message_size
+            .as_ref()
+            .map(|metric| metric.with_label_values(&["gRPC", route_name]));
+    }
+
+    pub fn finish(&mut self) {
+        let duration = self.start_time.elapsed().as_secs_f64();
+        if let Some(metric) = &self.querier_metrics.request_duration {
+            metric
+                .with_label_values(&["gRPC", &self.route_name, &self.status, "false"])
+                .observe(duration);
+        }
+        if let Some(metric) = &self.server_metrics.request_duration {
+            metric
+                .with_label_values(&["gRPC", &self.route_name, &self.status, "false"])
+                .observe(duration);
+        }
+        if let Some(metric) = &self.server_metrics.per_tenant_request_duration {
+            metric
+                .with_label_values(&[
+                    "gRPC",
+                    &self.route_name,
+                    &self.status,
+                    "false",
+                    &self.tenant_id,
+                ])
+                .observe(duration);
+        }
+        if let Some(metric) = &self.server_metrics.per_tenant_request_total {
+            metric
+                .with_label_values(&[
+                    "gRPC",
+                    &self.route_name,
+                    &self.status,
+                    "false",
+                    &self.tenant_id,
+                ])
+                .inc();
+        }
+        if let Some(gauge) = &self.querier_inflight_requests {
+            gauge.dec();
+        }
+        if let Some(gauge) = &self.server_inflight_requests {
+            gauge.dec();
+        }
+    }
+
+    pub fn write(&self, response: EvaluateQueryResponse) -> Result<(), QueryResultStreamError> {
+        self.write_message(QueryResultStreamRequest {
+            query_id: 0,
+            data: Some(Data::EvaluateQueryResponse(response)),
+        })
+    }
+
+    pub fn write_error(&mut self, fallback_type: APIErrorType, err: &(dyn StdError + 'static)) {
+        let raw = err.to_string();
+        let (typ, message) = if let Some((typ, message)) = split_storage_error(&raw) {
+            (typ, message.to_string())
+        } else {
+            (error_type_for_error(err, fallback_type), raw)
+        };
+        if typ == QueryErrorType::Canceled {
+            log_debug(
+                &self.logger,
+                &[
+                    ("msg", "returning cancelled status"),
+                    ("type", &format!("{typ:?}")),
+                    ("err", &message),
+                ],
+            );
+        } else {
+            log_warn(
+                &self.logger,
+                &[
+                    ("msg", "returning error"),
+                    ("type", &format!("{typ:?}")),
+                    ("err", &message),
+                ],
+            );
+        }
+        self.status = format!("ERROR_{}", api_type_name(typ));
+        let response = QueryResultStreamRequest {
+            query_id: 0,
+            data: Some(Data::Error(QueryError {
+                r#type: typ as i32,
+                message,
+            })),
+        };
+        let _ = self.write_message(response);
+    }
+
+    pub fn write_typed_error(&mut self, typ: QueryErrorType, message: &str) {
+        self.status = format!("ERROR_{}", api_type_name(typ));
+        let _ = self.write_message(QueryResultStreamRequest {
+            query_id: 0,
+            data: Some(Data::Error(QueryError {
+                r#type: typ as i32,
+                message: message.to_string(),
+            })),
+        });
+    }
+
+    fn write_message(
+        &self,
+        response: QueryResultStreamRequest,
+    ) -> Result<(), QueryResultStreamError> {
+        if let Some(observer) = &self.querier_response_message_bytes {
+            observer.observe(response.encoded_len() as f64);
+        }
+        if let Some(observer) = &self.server_response_message_bytes {
+            observer.observe(response.encoded_len() as f64);
+        }
+        self.stream.write(&Context::background(), &response)
+    }
+}
+
+fn api_type_name(typ: QueryErrorType) -> &'static str {
+    match typ {
+        QueryErrorType::None => "NONE",
+        QueryErrorType::Timeout => "TIMEOUT",
+        QueryErrorType::Canceled => "CANCELED",
+        QueryErrorType::Execution => "EXECUTION",
+        QueryErrorType::BadData => "BAD_DATA",
+        QueryErrorType::Internal => "INTERNAL",
+        QueryErrorType::Unavailable => "UNAVAILABLE",
+        QueryErrorType::NotFound => "NOT_FOUND",
+        QueryErrorType::NotAcceptable => "NOT_ACCEPTABLE",
+        QueryErrorType::TooManyRequests => "TOO_MANY_REQUESTS",
+        QueryErrorType::TooLargeEntry => "TOO_LARGE_ENTRY",
+        QueryErrorType::CostLimit => "COST_LIMIT",
+    }
+}
+
+pub struct Dispatcher {
+    engine: Option<Arc<Engine>>,
+    queryable: Option<Arc<dyn Queryable>>,
+    extractor: Arc<dyn Extractor>,
+    logger: Arc<dyn Logger>,
+    querier_metrics: Arc<RequestMetrics>,
+    server_metrics: Arc<ServerMetrics>,
+    time_now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    default_lookback_delta: std::time::Duration,
+}
+
+impl Dispatcher {
+    pub fn new(
+        engine: Option<Arc<Engine>>,
+        queryable: Option<Arc<dyn Queryable>>,
+        querier_metrics: Arc<RequestMetrics>,
+        server_metrics: Arc<ServerMetrics>,
+        extractor: Arc<dyn Extractor>,
+        logger: Arc<dyn Logger>,
+    ) -> Self {
+        Self {
+            engine,
+            queryable,
+            extractor,
+            logger,
+            querier_metrics,
+            server_metrics,
+            time_now: Arc::new(SystemTime::now),
+            default_lookback_delta: std::time::Duration::from_secs(300),
+        }
+    }
+
+    pub fn with_default_lookback_delta(mut self, lookback_delta: std::time::Duration) -> Self {
+        self.default_lookback_delta = lookback_delta;
+        self
+    }
+
+    pub fn with_time_now(
+        mut self,
+        time_now: impl Fn() -> SystemTime + Send + Sync + 'static,
+    ) -> Self {
+        self.time_now = Arc::new(time_now);
+        self
+    }
+
+    pub fn set_time_now(&mut self, time_now: impl Fn() -> SystemTime + Send + Sync + 'static) {
+        self.time_now = Arc::new(time_now);
+    }
+
+    pub fn handle_protobuf(
+        &self,
+        ctx: &WorkerContext,
+        req: Option<&mimir_proto::prost_types::Any>,
+        metadata: Option<&dyn Carrier>,
+        stream: Arc<dyn QueryResultStream>,
+    ) {
+        let mut writer = QueryResponseWriter::new(
+            stream,
+            Arc::clone(&self.querier_metrics),
+            Arc::clone(&self.server_metrics),
+            Arc::clone(&self.logger),
+        );
+        let (message_name, any_error) = match req {
+            Some(req) => any_message_name(req),
+            None => (String::new(), Some("message is nil".to_string())),
+        };
+        let payload_size = req.map(|req| req.value.len()).unwrap_or_default();
+        writer.start(&message_name, payload_size);
+
+        (|writer: &mut QueryResponseWriter| {
+            if let Some(err) = any_error {
+                let type_url = req.map(|req| req.type_url.as_str()).unwrap_or_default();
+                writer.write_error(
+                    APIErrorType::BadData,
+                    &MessageError(format!("malformed query request type {type_url:?}: {err}")),
+                );
+                return;
+            }
+
+            let Some(tenant_id) = ctx.org_id() else {
+                writer.write_error(APIErrorType::BadData, &MessageError("no org id".into()));
+                return;
+            };
+            let propagated = match metadata {
+                Some(metadata) => self
+                    .extractor
+                    .extract_from_carrier(&Context::background(), metadata),
+                None => Ok(Context::background()),
+            };
+            let propagated = match propagated {
+                Ok(propagated) => propagated,
+                Err(err) => {
+                    writer.write_error(APIErrorType::BadData, err.as_ref());
+                    return;
+                }
+            };
+            writer.tenant_id = tenant_id.to_string();
+
+            match message_name.as_str() {
+                EVALUATE_QUERY_REQUEST_MESSAGE_NAME => {
+                    let body = req.map(|req| req.value.as_slice()).unwrap_or_default();
+                    self.evaluate_query(ctx, &propagated, body, writer);
+                }
+                _ => {
+                    let type_url = req.map(|req| req.type_url.as_str()).unwrap_or_default();
+                    writer.write_error(
+                        APIErrorType::BadData,
+                        &MessageError(format!("unknown query request type {type_url:?}")),
+                    );
+                }
+            }
+        })(&mut writer);
+        writer.finish();
+    }
+
+    fn evaluate_query(
+        &self,
+        ctx: &WorkerContext,
+        propagated: &Context,
+        body: &[u8],
+        resp: &mut QueryResponseWriter,
+    ) {
+        let start_time = (self.time_now)();
+        let Some(engine) = &self.engine else {
+            resp.write_error(
+                APIErrorType::NotFound,
+                &MessageError(ERR_MQE_NOT_ENABLED.into()),
+            );
+            return;
+        };
+        let req = match EvaluateQueryRequest::decode(body) {
+            Ok(req) => req,
+            Err(err) => {
+                resp.write_error(
+                    APIErrorType::Internal,
+                    &MessageError(format!("could not read request body: {err}")),
+                );
+                return;
+            }
+        };
+        if let Some(metric) = &self.querier_metrics.plans_received {
+            metric
+                .with_label_values(&[&req.plan.version.to_string()])
+                .inc();
+        }
+        if let Some(metric) = &self.querier_metrics.nodes_per_query_evaluation_request {
+            metric.observe(req.nodes.len() as f64);
+        }
+
+        if req.nodes.is_empty() {
+            resp.write_error(
+                APIErrorType::BadData,
+                &MessageError(ERR_NO_NODES_IN_REQUEST.into()),
+            );
+            return;
+        }
+        let node_indices: Vec<i64> = req.nodes.iter().map(|node| node.node_index).collect();
+        let nodes = match decode_nodes(&req.plan, &node_indices) {
+            Ok(nodes) => nodes,
+            Err(err) => {
+                resp.write_error(
+                    APIErrorType::BadData,
+                    &MessageError(format!("could not decode plan: {err}")),
+                );
+                return;
+            }
+        };
+
+        let mut params = decode_parameters(&req.plan);
+        if params.lookback_delta.is_zero() {
+            // Older query-frontends don't send the lookback delta; use the
+            // configured default like upstream's Engine.NewEvaluator.
+            params.lookback_delta = self.default_lookback_delta;
+        }
+        let mut requests = Vec::with_capacity(nodes.len());
+        let mut node_indices_by_ptr = HashMap::new();
+        let mut seen_node_indices = HashSet::new();
+        for node in &req.nodes {
+            seen_node_indices.insert(node.node_index);
+        }
+        if seen_node_indices.len() != req.nodes.len() {
+            resp.write_error(
+                APIErrorType::BadData,
+                &MessageError(format!(
+                    "request contains at least one node multiple times: have {} requested node(s), but only {} unique node(s)",
+                    req.nodes.len(),
+                    seen_node_indices.len()
+                )),
+            );
+            return;
+        }
+        let memory_tracker = engine
+            .memory_tracker_factory()
+            .new_memory_consumption_tracker(
+                engine.limits().max_estimated_memory_consumption_per_query,
+                params.original_expression.clone(),
+                None,
+            );
+        // Go limiter.AddMemoryTrackerToContext: queryables called from the selectors look the
+        // tracker up in the context.
+        let query_context = futures::executor::block_on(
+            mimir_proto::client::streaming::with_memory_tracker(Arc::clone(&memory_tracker), async {
+                mimir_proto::client::streaming::QueryContextSnapshot::capture()
+            }),
+        );
+        query_context.sync_scope(|| {
+        let context = match materialize_context(
+            engine,
+            self.queryable.clone(),
+            ctx.org_id().map(str::to_string),
+            propagated.clone(),
+            &params,
+            Arc::clone(&memory_tracker),
+            ctx.stats(),
+        ) {
+            Ok(context) => context,
+            Err(err) => {
+                resp.write_error(
+                    APIErrorType::BadData,
+                    &MessageError(format!("could not materialize query: {err}")),
+                );
+                return;
+            }
+        };
+        let mut instant_vector_node_count = 0;
+        for (idx, node) in nodes.into_iter().enumerate() {
+            let time_range = QueryTimeRange::decode(&req.nodes[idx].time_range);
+            match node.result_type() {
+                Ok(mimir_streamingpromql::ValueType::Vector) => instant_vector_node_count += 1,
+                Err(err) => {
+                    resp.write_error(
+                        APIErrorType::Internal,
+                        &MessageError(format!("could not get result type for node: {err}")),
+                    );
+                    return;
+                }
+                _ => {}
+            }
+            node_indices_by_ptr.insert(node_key(node.as_ref()), req.nodes[idx].node_index);
+            let operator = match materialize_node(node.as_ref(), time_range, &context) {
+                Ok(operator) => operator,
+                Err(err) => {
+                    resp.write_error(
+                        APIErrorType::BadData,
+                        &MessageError(format!("could not materialize query: {err}")),
+                    );
+                    return;
+                }
+            };
+            requests.push(NodeEvaluationRequest::new(
+                node,
+                time_range,
+                operator,
+                Arc::clone(&memory_tracker),
+            ));
+        }
+        let mut evaluator = match Evaluator::new(requests, params.original_expression.clone()) {
+            Ok(evaluator) => evaluator,
+            Err(err) => {
+                resp.write_error(
+                    APIErrorType::BadData,
+                    &MessageError(format!("could not materialize query: {err}")),
+                );
+                return;
+            }
+        };
+        let mut observer = EvaluationObserverAdapter {
+            writer: resp,
+            node_indices: node_indices_by_ptr,
+            batch_size: req.batch_size,
+            series_metadata_batch_size: req.series_metadata_batch_size,
+            send_per_node_annotations: req.enable_per_node_annotations,
+            start_time,
+            time_now: Arc::clone(&self.time_now),
+            instant_vector_batches: HashMap::with_capacity(instant_vector_node_count),
+            original_expression: params.original_expression,
+            stats: ctx.stats(),
+            node_indices_by_request: req.nodes.iter().map(|node| node.node_index).collect(),
+        };
+        if let Err(err) = evaluate_requests(&mut evaluator, &mut observer) {
+            if let Some((typ, message)) = split_storage_error(&err.to_string()) {
+                observer.writer.write_typed_error(typ, message);
+            } else {
+                observer.writer.write_error(APIErrorType::Exec, &err);
+            }
+        }
+        });
+    }
+}
+
+fn any_message_name(any: &mimir_proto::prost_types::Any) -> (String, Option<String>) {
+    match any.type_url.rfind('/') {
+        Some(index) => (any.type_url[index + 1..].to_string(), None),
+        None => (
+            String::new(),
+            Some(format!("message type url {:?} is invalid", any.type_url)),
+        ),
+    }
+}
+
+fn node_key(node: &dyn Node) -> usize {
+    if node.graph_id() == 0 {
+        node as *const dyn Node as *const () as usize
+    } else {
+        node.graph_id()
+    }
+}
+
+/// Go `Engine.materializeAndCreateEvaluator` uses one Materializer for every node in the
+/// request, so nodes sharing a subexpression share its operator.
+fn materialize_context(
+    engine: &Engine,
+    queryable: Option<Arc<dyn Queryable>>,
+    tenant_id: Option<String>,
+    propagated: Context,
+    params: &mimir_streamingpromql::planning::QueryParameters,
+    memory_tracker: Arc<mimir_streamingpromql::MemoryConsumptionTracker>,
+    stats: Option<Arc<SafeStats>>,
+) -> Result<MaterializeContext, Error> {
+    let query_context = tenant_id.as_ref().map(|tenant_id| {
+        Arc::new(crate::query_context::TenantQueryContext::new(
+            tenant_id.clone(),
+            &propagated,
+            stats,
+        )) as mimir_streamingpromql::planning::QueryContext
+    });
+    let storage: Arc<dyn mimir_streamingpromql::operators::selectors::Storage> = match queryable {
+        Some(queryable) => Arc::new(QueryableStorage::new(queryable, tenant_id, propagated)),
+        None => {
+            return Err(Error::Message(
+                "no queryable configured for query evaluation".into(),
+            ));
+        }
+    };
+    Ok(MaterializeContext::new(
+        storage,
+        params.clone(),
+        memory_tracker,
+        engine.options().eager_load_selectors,
+    )
+    .with_custom_materializer(engine.custom_materializer())
+    .with_query_context(query_context))
+}
+
+struct EvaluationObserverAdapter<'a> {
+    writer: &'a mut QueryResponseWriter,
+    node_indices: HashMap<usize, i64>,
+    batch_size: u64,
+    series_metadata_batch_size: u64,
+    send_per_node_annotations: bool,
+    start_time: SystemTime,
+    time_now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    instant_vector_batches: HashMap<usize, InstantVectorBatch>,
+    original_expression: String,
+    stats: Option<Arc<SafeStats>>,
+    node_indices_by_request: Vec<i64>,
+}
+
+struct InstantVectorBatch {
+    unsent_series: Vec<MqInstantVectorSeriesData>,
+    node_index: i64,
+}
+
+impl EvaluationObserverAdapter<'_> {
+    fn node_to_index(&self, node: &dyn Node) -> Result<i64, Error> {
+        self.node_indices
+            .get(&node_key(node))
+            .copied()
+            .ok_or_else(|| {
+                Error::Message(format!(
+                    "observer received data for unexpected node of type {}: {}",
+                    node.type_name(),
+                    node.describe()
+                ))
+            })
+    }
+
+    fn send_instant_vector_batch(&mut self, batch: &mut InstantVectorBatch) -> Result<(), Error> {
+        let series: Vec<InstantVectorSeriesData> = batch
+            .unsent_series
+            .drain(..)
+            .map(|data| encode_instant_vector_series_data(&data))
+            .collect();
+        if series.is_empty() {
+            return Ok(());
+        }
+        self.writer
+            .write(EvaluateQueryResponse {
+                message: Some(ResponseMessage::InstantVectorSeriesData(
+                    EvaluateQueryResponseInstantVectorSeriesData {
+                        node_index: batch.node_index,
+                        series,
+                    },
+                )),
+            })
+            .map_err(|err| Error::Message(err.to_string()))
+    }
+
+    fn populate_stats(&self, node_info: &BTreeMap<usize, NodeCompletionInfo>) -> statspb::Stats {
+        let Some(stats) = &self.stats else {
+            return statspb::Stats::default();
+        };
+        let elapsed = (self.time_now)()
+            .duration_since(self.start_time)
+            .unwrap_or_default();
+        stats.add_wall_time(elapsed);
+        let total_samples_processed: i64 = node_info
+            .values()
+            .map(|info| info.stats.get_total_samples_processed())
+            .sum();
+        stats.add_samples_processed(total_samples_processed.max(0) as u64);
+        stats_to_proto(Some(Arc::new(stats.copy())))
+            .map(statspb::Stats::from)
+            .unwrap_or_default()
+    }
+}
+
+impl EvaluationObserver for EvaluationObserverAdapter<'_> {
+    fn series_metadata_evaluated(
+        &mut self,
+        node: &dyn Node,
+        series: Vec<MqSeriesMetadata>,
+    ) -> Result<(), Error> {
+        let node_index = self.node_to_index(node)?;
+        let batch_size = if self.series_metadata_batch_size == 0 {
+            series.len()
+        } else {
+            self.series_metadata_batch_size as usize
+        };
+        let batch_size = batch_size.max(1);
+        let mut sent_one = false;
+        let mut start = 0;
+        while start < series.len() || (series.is_empty() && !sent_one) {
+            let end = (start + batch_size).min(series.len());
+            let batch = &series[start..end];
+            self.writer
+                .write(EvaluateQueryResponse {
+                    message: Some(ResponseMessage::SeriesMetadata(
+                        EvaluateQueryResponseSeriesMetadata {
+                            node_index,
+                            series: batch.iter().map(encode_series_metadata).collect(),
+                            total_series_count_for_node: series.len() as i64,
+                        },
+                    )),
+                })
+                .map_err(|err| Error::Message(err.to_string()))?;
+            sent_one = true;
+            start += batch_size;
+        }
+        Ok(())
+    }
+
+    fn instant_vector_series_data_evaluated(
+        &mut self,
+        node: &dyn Node,
+        series_index: usize,
+        series_count: usize,
+        data: MqInstantVectorSeriesData,
+    ) -> Result<(), Error> {
+        if self.batch_size == 0 {
+            return Err(Error::Message(ERR_ZERO_BATCH_SIZE.into()));
+        }
+        let key = node_key(node);
+        let batch = self
+            .instant_vector_batches
+            .entry(key)
+            .or_insert_with(|| InstantVectorBatch {
+                unsent_series: Vec::new(),
+                node_index: self.node_indices.get(&key).copied().unwrap_or(-1),
+            });
+        batch.unsent_series.push(data);
+        let is_last_series = series_index == series_count.saturating_sub(1);
+        if batch.unsent_series.len() >= self.batch_size as usize || is_last_series {
+            let mut batch =
+                self.instant_vector_batches
+                    .remove(&key)
+                    .unwrap_or(InstantVectorBatch {
+                        unsent_series: Vec::new(),
+                        node_index: -1,
+                    });
+            self.send_instant_vector_batch(&mut batch)?;
+        }
+        Ok(())
+    }
+
+    fn range_vector_step_samples_evaluated(
+        &mut self,
+        node: &dyn Node,
+        series_index: usize,
+        _step_index: usize,
+        step: &RangeVectorStepData,
+    ) -> Result<(), Error> {
+        let node_index = self.node_to_index(node)?;
+        let floats = step
+            .floats
+            .as_ref()
+            .map(|view| view.copy_points_untracked())
+            .transpose()?
+            .unwrap_or_default();
+        let histograms = step
+            .histograms
+            .as_ref()
+            .map(|view| view.copy_points_untracked())
+            .transpose()?
+            .unwrap_or_default();
+        self.writer
+            .write(EvaluateQueryResponse {
+                message: Some(ResponseMessage::RangeVectorStepData(
+                    EvaluateQueryResponseRangeVectorStepData {
+                        node_index,
+                        series_index: series_index as i64,
+                        step_t: step.step_t,
+                        range_start: step.range_start,
+                        range_end: step.range_end,
+                        floats: floats.iter().map(encode_float_sample).collect(),
+                        histograms: histograms.iter().map(encode_histogram_point).collect(),
+                    },
+                )),
+            })
+            .map_err(|err| Error::Message(err.to_string()))
+    }
+
+    fn scalar_evaluated(&mut self, node: &dyn Node, data: ScalarData) -> Result<(), Error> {
+        let node_index = self.node_to_index(node)?;
+        self.writer
+            .write(EvaluateQueryResponse {
+                message: Some(ResponseMessage::ScalarValue(
+                    EvaluateQueryResponseScalarValue {
+                        node_index,
+                        values: data.samples.iter().map(encode_float_sample).collect(),
+                    },
+                )),
+            })
+            .map_err(|err| Error::Message(err.to_string()))
+    }
+
+    fn string_evaluated(&mut self, node: &dyn Node, value: &str) -> Result<(), Error> {
+        let node_index = self.node_to_index(node)?;
+        self.writer
+            .write(EvaluateQueryResponse {
+                message: Some(ResponseMessage::StringValue(
+                    EvaluateQueryResponseStringValue {
+                        node_index,
+                        value: value.to_string(),
+                    },
+                )),
+            })
+            .map_err(|err| Error::Message(err.to_string()))
+    }
+
+    fn evaluation_completed(&mut self, summary: &mut EvaluationSummary) -> Result<(), Error> {
+        let mut batches: Vec<InstantVectorBatch> = self
+            .instant_vector_batches
+            .drain()
+            .map(|(_, batch)| batch)
+            .collect();
+        for batch in &mut batches {
+            self.send_instant_vector_batch(batch)?;
+        }
+        let mut combined_annotations = mimir_streamingpromql::types::Annotations::new();
+        let mut encoded_stats = HashMap::new();
+        let mut encoded_annotations = HashMap::new();
+        for (request_index, info) in &summary.completed_nodes {
+            let Some(node_index) = self.node_indices_by_request.get(*request_index).copied() else {
+                return Err(Error::Message(format!(
+                    "evaluation completed for unexpected request index {request_index}"
+                )));
+            };
+            encoded_stats.insert(node_index, info.stats.encode());
+            if self.send_per_node_annotations {
+                if !info.annotations.is_empty() {
+                    encoded_annotations.insert(
+                        node_index,
+                        encode_annotations(&info.annotations, &self.original_expression),
+                    );
+                }
+            } else {
+                combined_annotations.merge(&info.annotations);
+            }
+        }
+        let stats = self.populate_stats(&summary.completed_nodes);
+        self.writer
+            .write(EvaluateQueryResponse {
+                message: Some(ResponseMessage::EvaluationCompleted(
+                    EvaluateQueryResponseEvaluationCompleted {
+                        annotations: encode_annotations(
+                            &combined_annotations,
+                            &self.original_expression,
+                        ),
+                        stats,
+                        per_node_stats: encoded_stats,
+                        per_node_annotations: encoded_annotations,
+                    },
+                )),
+            })
+            .map_err(|err| Error::Message(err.to_string()))
+    }
+}
+
+fn encode_series_metadata(metadata: &MqSeriesMetadata) -> SeriesMetadata {
+    let labels: Vec<(String, String)> = metadata
+        .labels
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    SeriesMetadata {
+        labels: labels
+            .into_iter()
+            .map(|(name, value)| mimir_proto::compat::LabelAdapter { name, value })
+            .collect(),
+        drop_name: metadata.drop_name,
+    }
+}
+
+fn encode_instant_vector_series_data(data: &MqInstantVectorSeriesData) -> InstantVectorSeriesData {
+    InstantVectorSeriesData {
+        floats: data.floats.iter().map(encode_float_sample).collect(),
+        histograms: data.histograms.iter().map(encode_histogram_point).collect(),
+    }
+}
+
+fn encode_float_sample(point: &mimir_streamingpromql::types::FPoint) -> FloatSample {
+    FloatSample {
+        value: point.f,
+        timestamp_ms: point.t,
+    }
+}
+
+fn encode_histogram_point(point: &mimir_streamingpromql::types::HPoint) -> FloatHistogramPair {
+    FloatHistogramPair {
+        timestamp_ms: point.t,
+        histogram: point.h.as_deref().map(encode_histogram),
+    }
+}
+
+fn encode_histogram(histogram: &FloatHistogram) -> mimir_proto::cortexpb::FloatHistogram {
+    mimir_proto::cortexpb::FloatHistogram {
+        count: histogram.count,
+        sum: histogram.sum,
+        schema: histogram.schema,
+        zero_threshold: histogram.zero_threshold,
+        zero_count: histogram.zero_count,
+        negative_spans: histogram
+            .negative_spans
+            .iter()
+            .map(|span| mimir_proto::cortexpb::BucketSpan {
+                offset: span.offset,
+                length: span.length,
+            })
+            .collect(),
+        negative_buckets: histogram.negative_buckets.clone(),
+        positive_spans: histogram
+            .positive_spans
+            .iter()
+            .map(|span| mimir_proto::cortexpb::BucketSpan {
+                offset: span.offset,
+                length: span.length,
+            })
+            .collect(),
+        positive_buckets: histogram.positive_buckets.clone(),
+        counter_reset_hint: histogram.counter_reset_hint as u32,
+        custom_values: histogram.custom_values.clone(),
+    }
+}
+
+fn encode_annotations(
+    annotations: &mimir_streamingpromql::types::Annotations,
+    original_expression: &str,
+) -> Annotations {
+    let (warnings, infos) = annotations.as_strings(original_expression, 0, 0);
+    Annotations { warnings, infos }
+}
+
+enum NodeWork {
+    Instant {
+        node: Box<dyn Node>,
+        operator: Box<dyn InstantVectorOperator>,
+        series_count: Option<usize>,
+        next_series_index: usize,
+        done: bool,
+        finished: bool,
+    },
+    Range {
+        node: Box<dyn Node>,
+        operator: Box<dyn RangeVectorOperator>,
+        series_count: Option<usize>,
+        next_series_index: usize,
+        done: bool,
+        finished: bool,
+    },
+    Scalar {
+        node: Box<dyn Node>,
+        operator: Box<dyn ScalarOperator>,
+        done: bool,
+        finished: bool,
+    },
+    String {
+        node: Box<dyn Node>,
+        operator: Box<dyn StringOperator>,
+        done: bool,
+        finished: bool,
+    },
+}
+
+impl NodeWork {
+    fn is_done(&self) -> bool {
+        match self {
+            Self::Instant { done, .. } | Self::Range { done, .. } => *done,
+            Self::Scalar { done, .. } | Self::String { done, .. } => *done,
+        }
+    }
+
+    fn finish(&mut self) -> Result<(), Error> {
+        match self {
+            Self::Instant {
+                operator, finished, ..
+            } => {
+                if !*finished {
+                    operator.finished_reading()?;
+                    *finished = true;
+                }
+                Ok(())
+            }
+            Self::Range {
+                operator, finished, ..
+            } => {
+                if !*finished {
+                    operator.finished_reading()?;
+                    *finished = true;
+                }
+                Ok(())
+            }
+            Self::Scalar {
+                operator, finished, ..
+            } => {
+                if !*finished {
+                    operator.finished_reading()?;
+                    *finished = true;
+                }
+                Ok(())
+            }
+            Self::String {
+                operator, finished, ..
+            } => {
+                if !*finished {
+                    operator.finished_reading()?;
+                    *finished = true;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn finalize(
+        self,
+    ) -> Result<
+        (
+            mimir_streamingpromql::types::OperatorEvaluationStats,
+            mimir_streamingpromql::types::Annotations,
+        ),
+        Error,
+    > {
+        match self {
+            Self::Instant { mut operator, .. } => operator.finalize(),
+            Self::Range { mut operator, .. } => operator.finalize(),
+            Self::Scalar { mut operator, .. } => operator.finalize(),
+            Self::String { mut operator, .. } => operator.finalize(),
+        }
+    }
+
+    fn perform_work(&mut self, observer: &mut dyn EvaluationObserver) -> Result<bool, Error> {
+        match self {
+            Self::Instant {
+                node,
+                operator,
+                series_count,
+                next_series_index,
+                done,
+                ..
+            } => {
+                if *done {
+                    return Ok(false);
+                }
+                let Some(count) = *series_count else {
+                    let metadata = operator.series_metadata(
+                        &[],
+                        Arc::new(mimir_streamingpromql::MemoryConsumptionTracker::unlimited()),
+                    )?;
+                    let count = metadata.len();
+                    *series_count = Some(count);
+                    observer.series_metadata_evaluated(node.as_ref(), metadata)?;
+                    if count == 0 {
+                        *done = true;
+                        return Ok(false);
+                    }
+                    return Ok(true);
+                };
+                if *next_series_index >= count {
+                    *done = true;
+                    return Ok(false);
+                }
+                match operator.next_series() {
+                    Ok(data) => {
+                        let index = *next_series_index;
+                        *next_series_index += 1;
+                        observer.instant_vector_series_data_evaluated(
+                            node.as_ref(),
+                            index,
+                            count,
+                            data,
+                        )?;
+                        if *next_series_index >= count {
+                            *done = true;
+                        }
+                        Ok(!*done)
+                    }
+                    Err(err) if err.is_eos() => Err(Error::Message(format!(
+                        "expected {count} series, but only received {next_series_index}"
+                    ))),
+                    Err(err) => Err(err),
+                }
+            }
+            Self::Range {
+                node,
+                operator,
+                series_count,
+                next_series_index,
+                done,
+                ..
+            } => {
+                if *done {
+                    return Ok(false);
+                }
+                let Some(count) = *series_count else {
+                    let metadata = operator.series_metadata(
+                        &[],
+                        Arc::new(mimir_streamingpromql::MemoryConsumptionTracker::unlimited()),
+                    )?;
+                    let count = metadata.len();
+                    *series_count = Some(count);
+                    observer.series_metadata_evaluated(node.as_ref(), metadata)?;
+                    if count == 0 {
+                        *done = true;
+                        return Ok(false);
+                    }
+                    return Ok(true);
+                };
+                if *next_series_index >= count {
+                    *done = true;
+                    return Ok(false);
+                }
+                operator.next_series()?;
+                let mut step_index = 0;
+                loop {
+                    match operator.next_step_samples() {
+                        Ok(step) => {
+                            observer.range_vector_step_samples_evaluated(
+                                node.as_ref(),
+                                *next_series_index,
+                                step_index,
+                                &step,
+                            )?;
+                            step_index += 1;
+                        }
+                        Err(err) if err.is_eos() => break,
+                        Err(err) => return Err(err),
+                    }
+                }
+                *next_series_index += 1;
+                if *next_series_index >= count {
+                    *done = true;
+                }
+                Ok(!*done)
+            }
+            Self::Scalar {
+                node,
+                operator,
+                done,
+                ..
+            } => {
+                if *done {
+                    return Ok(false);
+                }
+                let data = operator.get_values()?;
+                observer.scalar_evaluated(node.as_ref(), data)?;
+                *done = true;
+                Ok(false)
+            }
+            Self::String {
+                node,
+                operator,
+                done,
+                ..
+            } => {
+                if *done {
+                    return Ok(false);
+                }
+                let value = operator.get_value();
+                observer.string_evaluated(node.as_ref(), &value)?;
+                *done = true;
+                Ok(false)
+            }
+        }
+    }
+}
+
+fn evaluate_requests(
+    evaluator: &mut Evaluator,
+    observer: &mut dyn EvaluationObserver,
+) -> Result<(), Error> {
+    let mut requests = std::mem::take(&mut evaluator.node_requests);
+    let mut work = Vec::with_capacity(requests.len());
+    for request in &mut requests {
+        request
+            .operator
+            .as_operator()
+            .prepare(&PrepareParams::default(), Arc::clone(&request.tracker))?;
+    }
+    for request in &mut requests {
+        request.operator.as_operator().after_prepare()?;
+    }
+    for request in requests {
+        let node = request.node;
+        let tracker = request.tracker;
+        let _ = tracker;
+        let item = match request.operator {
+            MaterializedOperator::Instant(operator) => NodeWork::Instant {
+                node,
+                operator,
+                series_count: None,
+                next_series_index: 0,
+                done: false,
+                finished: false,
+            },
+            MaterializedOperator::Range(operator) => NodeWork::Range {
+                node,
+                operator,
+                series_count: None,
+                next_series_index: 0,
+                done: false,
+                finished: false,
+            },
+            MaterializedOperator::Scalar(operator) => NodeWork::Scalar {
+                node,
+                operator,
+                done: false,
+                finished: false,
+            },
+            MaterializedOperator::String(operator) => NodeWork::String {
+                node,
+                operator,
+                done: false,
+                finished: false,
+            },
+            MaterializedOperator::Info(_) => {
+                return Err(Error::Message(
+                    "data label selector cannot be evaluated as a top-level result".into(),
+                ));
+            }
+        };
+        work.push(item);
+    }
+
+    let mut remaining: Vec<usize> = (0..work.len()).collect();
+    while !remaining.is_empty() {
+        let mut next_remaining = Vec::with_capacity(remaining.len());
+        for index in remaining {
+            let more = work[index].perform_work(observer)?;
+            if more || !work[index].is_done() {
+                next_remaining.push(index);
+            } else {
+                work[index].finish()?;
+            }
+        }
+        remaining = next_remaining;
+    }
+
+    let mut completed_nodes = BTreeMap::new();
+    for (index, item) in work.into_iter().enumerate() {
+        let (stats, annotations) = item.finalize()?;
+        completed_nodes.insert(index, NodeCompletionInfo { annotations, stats });
+    }
+    let mut summary = EvaluationSummary { completed_nodes };
+    observer.evaluation_completed(&mut summary)?;
+    evaluator.summary = Some(summary);
+    Ok(())
+}

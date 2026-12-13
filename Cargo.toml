@@ -26,6 +26,8 @@ members = [
     "crates/mimir-frontend",
     "crates/mimirtool",
     "crates/mimir-streamingpromql",
+    "crates/mimir-ruler",
+    "crates/mimir-querier",
 ]
 
 [workspace.package]

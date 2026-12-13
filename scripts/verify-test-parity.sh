@@ -138,7 +138,7 @@ FILTER="${1:-}"
 mapfile -t GO_TEST_FILES < <(
   cd "$REF"
   {
-    find cmd/mimir pkg/mimir pkg/api pkg/ingester pkg/storage/ingest pkg/storage/bucket \
+    find cmd/mimir pkg/mimir pkg/api pkg/ingester pkg/storage/ingest pkg/storage/bucket pkg/querier pkg/ruler \
       pkg/mimirpb pkg/compartments pkg/usagestats \
       pkg/util/activitytracker pkg/util/atomicfs pkg/util/globalerror pkg/util/grpcencoding \
       pkg/util/limiter pkg/util/log pkg/util/shutdownmarker \

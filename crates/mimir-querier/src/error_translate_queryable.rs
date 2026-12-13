@@ -1,0 +1,720 @@
+//! Ported from github.com/grafana/mimir/pkg/querier/error_translate_queryable.go
+
+use std::error::Error as StdError;
+use std::fmt;
+use std::sync::Arc;
+
+use mimir_common::errors::{extract_status_from_error_chain, ContextError};
+use mimir_config::limits::is_limit_error;
+use mimir_proto::cortexpb::{self, ErrorCause};
+use mimir_proto::grpcutilpb;
+use mimir_storage::lazyquery::{Annotations, Context, LabelHints, Querier, Queryable, SelectHints};
+use mimir_storage::series::{Labels, Series, SeriesIterator, SeriesSet, ValueType};
+use mimir_tsdb::matcher::LabelMatcher;
+
+/// Errors understood by the Prometheus query API.
+///
+/// The API maps these to HTTP status codes as follows:
+///
+/// * `Storage` -> 500
+/// * `QueryCanceled` -> 499
+/// * `QueryTimeout` -> 503
+/// * anything else (`LimitExceeded`, `TooManySamples`, `Client`) -> 422
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromqlApiError {
+    Storage(String),
+    QueryCanceled(String),
+    QueryTimeout(String),
+    TooManySamples(String),
+    LimitExceeded(String),
+    Client(String),
+}
+
+impl PromqlApiError {
+    /// HTTP status code the Prometheus query API uses for this error.
+    pub fn status_code(&self) -> u16 {
+        match self {
+            Self::Storage(_) => 500,
+            Self::QueryCanceled(_) => 499,
+            Self::QueryTimeout(_) => 503,
+            Self::TooManySamples(_) | Self::LimitExceeded(_) | Self::Client(_) => 422,
+        }
+    }
+
+    pub fn error_type(&self) -> &'static str {
+        match self {
+            Self::Storage(_) => "internal",
+            Self::QueryCanceled(_) => "canceled",
+            Self::QueryTimeout(_) => "timeout",
+            Self::TooManySamples(_) | Self::LimitExceeded(_) | Self::Client(_) => "execution",
+        }
+    }
+
+    /// Prometheus-compatible JSON error body.
+    pub fn to_json(&self) -> String {
+        let message = serde_json::to_string(&self.to_string()).unwrap_or_else(|_| "\"\"".into());
+        format!(
+            "{{\"status\":\"error\",\"errorType\":\"{}\",\"error\":{message}}}",
+            self.error_type()
+        )
+    }
+}
+
+impl fmt::Display for PromqlApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(msg)
+            | Self::QueryCanceled(msg)
+            | Self::QueryTimeout(msg)
+            | Self::TooManySamples(msg)
+            | Self::LimitExceeded(msg)
+            | Self::Client(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl StdError for PromqlApiError {}
+
+fn find_in_chain<'a, T: StdError + 'static>(
+    mut current: Option<&'a (dyn StdError + 'static)>,
+) -> Option<&'a T> {
+    while let Some(err) = current {
+        if let Some(found) = err.downcast_ref::<T>() {
+            return Some(found);
+        }
+        current = err.source();
+    }
+    None
+}
+
+fn status_to_promql_error(
+    status: &tonic::Status,
+    original: &dyn StdError,
+) -> Option<PromqlApiError> {
+    let rpc_status = grpcutilpb::decode_status_details(status).ok();
+    let status_code = rpc_status
+        .as_ref()
+        .map(|status| status.code)
+        .unwrap_or(status.code() as i32);
+
+    if (100..600).contains(&status_code) {
+        if status_code == 503 {
+            return Some(PromqlApiError::QueryTimeout(status.message().to_string()));
+        }
+        if (400..500).contains(&status_code) {
+            return Some(PromqlApiError::Client(original.to_string()));
+        }
+        return Some(PromqlApiError::Storage(original.to_string()));
+    }
+
+    let rpc_status = rpc_status?;
+    if rpc_status.details.len() != 1 {
+        return None;
+    }
+    let details = grpcutilpb::unpack_any::<cortexpb::ErrorDetails>(
+        &rpc_status.details[0],
+        grpcutilpb::CORTEXPB_ERROR_DETAILS_TYPE_URL,
+    )?
+    .ok()?;
+    if details.cause == ErrorCause::TooBusy as i32 {
+        return Some(PromqlApiError::QueryTimeout(status.message().to_string()));
+    }
+    None
+}
+
+/// Translates an error produced by the querier into one of the error types
+/// understood by the PromQL API, matching `TranslateToPromqlAPIError`.
+pub fn translate_to_promql_api_error(err: &(dyn StdError + 'static)) -> PromqlApiError {
+    if let Some(context_error) = find_in_chain::<ContextError>(Some(err)) {
+        return match context_error {
+            ContextError::Canceled => PromqlApiError::QueryCanceled(err.to_string()),
+            ContextError::DeadlineExceeded => PromqlApiError::Storage(err.to_string()),
+        };
+    }
+    if is_limit_error(err) {
+        return PromqlApiError::LimitExceeded(err.to_string());
+    }
+    if let Some(engine_error) = find_in_chain::<mimir_promql::engine::EngineError>(Some(err)) {
+        return match engine_error {
+            mimir_promql::engine::EngineError::QueryCanceled => {
+                PromqlApiError::QueryCanceled(engine_error.to_string())
+            }
+            mimir_promql::engine::EngineError::QueryTimeout => {
+                PromqlApiError::QueryTimeout(engine_error.to_string())
+            }
+            mimir_promql::engine::EngineError::TooManySamples => {
+                PromqlApiError::TooManySamples(engine_error.to_string())
+            }
+            mimir_promql::engine::EngineError::Storage(message) => {
+                PromqlApiError::Storage(message.clone())
+            }
+            other => PromqlApiError::Storage(other.to_string()),
+        };
+    }
+    if let Some(status) = extract_status_from_error_chain(err) {
+        if let Some(translated) = status_to_promql_error(&status, err) {
+            return translated;
+        }
+    }
+    PromqlApiError::Storage(err.to_string())
+}
+
+/// `ErrTranslateFn` from the upstream implementation.
+pub type ErrTranslateFn = dyn Fn(&(dyn StdError + 'static)) -> PromqlApiError + Send + Sync;
+
+#[derive(Debug)]
+struct StringError(String);
+
+impl fmt::Display for StringError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl StdError for StringError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ErrorClassification {
+    pub status: u16,
+    pub error_type: &'static str,
+}
+
+/// Reconstructs a typed error when crossing the string-based `mimir_storage::lazyquery`
+/// boundary so 422/499/503/limit/canceled errors are never collapsed into HTTP 500 `internal`.
+pub fn classify_error_string(err: &str) -> PromqlApiError {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("context canceled") || lower.contains("query was canceled") {
+        return PromqlApiError::QueryCanceled(err.to_string());
+    }
+    if lower.contains("context deadline exceeded")
+        || lower.contains("query timed out")
+        || lower.contains("too busy")
+        || lower.contains("error_cause_too_busy")
+        || lower.contains("status code 503")
+        || lower.contains("code = code(503)")
+    {
+        return PromqlApiError::QueryTimeout(err.to_string());
+    }
+    if lower.contains("too many samples") {
+        return PromqlApiError::TooManySamples(err.to_string());
+    }
+    if lower.contains("(err-mimir-")
+        || lower.contains("exceeded the maximum")
+        || lower.contains("the query hit the max")
+        || lower.contains("the query time range exceeds the limit")
+        || lower.contains("limit exceeded")
+        || lower.contains("max_fetched_")
+        || lower.contains("max_estimated_")
+        || lower.contains("max_query_")
+    {
+        return PromqlApiError::LimitExceeded(err.to_string());
+    }
+    if lower.contains("status code 422")
+        || lower.contains("code = code(422)")
+        || lower.contains("status code 400")
+        || lower.contains("code = code(400)")
+        || lower.contains("unprocessable entity")
+    {
+        return PromqlApiError::Client(err.to_string());
+    }
+    PromqlApiError::Storage(err.to_string())
+}
+
+fn translate_to_typed_from_string(translate: &ErrTranslateFn, err: &str) -> PromqlApiError {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("context canceled") || lower.contains("query was canceled") {
+        return translate(&ContextError::Canceled);
+    }
+    if lower.contains("too many samples") {
+        return translate(&mimir_promql::engine::EngineError::TooManySamples);
+    }
+    if lower.contains("query timed out") {
+        return translate(&mimir_promql::engine::EngineError::QueryTimeout);
+    }
+    if lower.contains("too busy") || lower.contains("error_cause_too_busy") {
+        let status = grpcutilpb::status_with_cortex_error_details(
+            tonic::Code::Unavailable,
+            err,
+            &cortexpb::ErrorDetails {
+                cause: ErrorCause::TooBusy as i32,
+                ..Default::default()
+            },
+        );
+        return translate(&status);
+    }
+    if lower.contains("(err-mimir-")
+        || lower.contains("exceeded the maximum")
+        || lower.contains("the query hit the max")
+        || lower.contains("the query time range exceeds the limit")
+        || lower.contains("limit exceeded")
+        || lower.contains("max_fetched_")
+        || lower.contains("max_estimated_")
+        || lower.contains("max_query_")
+    {
+        return translate(&mimir_config::limits::LimitError(err.to_string()));
+    }
+    if lower.contains("status code 503") || lower.contains("code = code(503)") {
+        let status = grpcutilpb::status_with_http_response(
+            &mimir_proto::httpgrpcpb::HttpResponse {
+                code: 503,
+                ..Default::default()
+            },
+            err,
+        );
+        return translate(&status);
+    }
+    if lower.contains("status code 422")
+        || lower.contains("code = code(422)")
+        || lower.contains("unprocessable entity")
+    {
+        let status = grpcutilpb::status_with_http_response(
+            &mimir_proto::httpgrpcpb::HttpResponse {
+                code: 422,
+                ..Default::default()
+            },
+            err,
+        );
+        return translate(&status);
+    }
+    if lower.contains("status code 400") || lower.contains("code = code(400)") {
+        let status = grpcutilpb::status_with_http_response(
+            &mimir_proto::httpgrpcpb::HttpResponse {
+                code: 400,
+                ..Default::default()
+            },
+            err,
+        );
+        return translate(&status);
+    }
+    translate(&StringError(err.to_string()))
+}
+
+// Per thread: a query's storage calls run synchronously on the thread serving the request, so a
+// process-wide slot would hand one query's classification to another concurrent query.
+thread_local! {
+    static LAST_CLASSIFICATION_SLOT: std::cell::Cell<Option<ErrorClassification>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub fn clear_last_error_classification() {
+    LAST_CLASSIFICATION_SLOT.with(|slot| slot.set(None));
+}
+
+pub fn take_last_error_classification() -> Option<ErrorClassification> {
+    LAST_CLASSIFICATION_SLOT.with(|slot| slot.take())
+}
+
+/// Hands a classification taken on a helper thread back to the thread serving the request.
+pub fn restore_last_error_classification(classification: Option<ErrorClassification>) {
+    if classification.is_some() {
+        LAST_CLASSIFICATION_SLOT.with(|slot| slot.set(classification));
+    }
+}
+
+fn classify(err: &PromqlApiError) -> ErrorClassification {
+    ErrorClassification {
+        status: err.status_code(),
+        error_type: err.error_type(),
+    }
+}
+
+fn translate_string(translate: &ErrTranslateFn, err: &str) -> String {
+    let translated = translate_to_typed_from_string(translate, err);
+    LAST_CLASSIFICATION_SLOT.with(|slot| slot.set(Some(classify(&translated))));
+    translated.to_string()
+}
+
+/// Typed storage error preserving the full `StdError` chain end-to-end without stringifying.
+pub type TypedStorageError = Arc<dyn StdError + Send + Sync + 'static>;
+
+pub trait TypedSeriesIterator: Send {
+    fn next(&mut self) -> ValueType;
+    fn seek(&mut self, timestamp: i64) -> ValueType;
+    fn at(&self) -> (i64, f64);
+    fn at_histogram(&self) -> (i64, mimir_proto::compat::PromHistogram);
+    fn at_float_histogram(&self) -> (i64, mimir_proto::compat::PromFloatHistogram);
+    fn at_t(&self) -> i64;
+    fn at_st(&self) -> i64 {
+        0
+    }
+    fn err(&self) -> Option<TypedStorageError>;
+}
+
+pub trait TypedSeries: Send + Sync {
+    fn labels(&self) -> Labels;
+    fn iterator(&self) -> Box<dyn TypedSeriesIterator>;
+}
+
+pub trait TypedSeriesSet: Send {
+    fn next(&mut self) -> bool;
+    fn at(&mut self) -> Option<Arc<dyn TypedSeries>>;
+    fn err(&self) -> Option<TypedStorageError>;
+    fn warnings(&self) -> Annotations;
+}
+
+pub trait TypedQuerier: Send + Sync {
+    fn select(
+        &self,
+        ctx: &Context,
+        sort_series: bool,
+        hints: Option<&SelectHints>,
+        matchers: &[LabelMatcher],
+    ) -> Box<dyn TypedSeriesSet>;
+    fn label_values(
+        &self,
+        ctx: &Context,
+        name: &str,
+        hints: Option<&LabelHints>,
+        matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), TypedStorageError>;
+    fn label_names(
+        &self,
+        ctx: &Context,
+        hints: Option<&LabelHints>,
+        matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), TypedStorageError>;
+    fn close(&self) -> Result<(), TypedStorageError> {
+        Ok(())
+    }
+}
+
+pub trait TypedQueryable: Send + Sync {
+    fn querier(&self, mint: i64, maxt: i64) -> Result<Box<dyn TypedQuerier>, TypedStorageError>;
+}
+
+#[derive(Clone)]
+pub struct ErrorTranslateTypedQueryable {
+    inner: Arc<dyn TypedQueryable>,
+    translate: Arc<ErrTranslateFn>,
+}
+
+impl ErrorTranslateTypedQueryable {
+    pub fn new(inner: Arc<dyn TypedQueryable>) -> Self {
+        Self {
+            inner,
+            translate: Arc::new(translate_to_promql_api_error),
+        }
+    }
+
+    pub fn with_fn(inner: Arc<dyn TypedQueryable>, translate: Arc<ErrTranslateFn>) -> Self {
+        Self { inner, translate }
+    }
+
+    pub fn querier(&self, mint: i64, maxt: i64) -> Result<ErrorTranslateTypedQuerier, PromqlApiError> {
+        match self.inner.querier(mint, maxt) {
+            Ok(inner) => Ok(ErrorTranslateTypedQuerier {
+                inner,
+                translate: Arc::clone(&self.translate),
+            }),
+            Err(err) => Err((self.translate)(err.as_ref())),
+        }
+    }
+}
+
+pub struct ErrorTranslateTypedQuerier {
+    inner: Box<dyn TypedQuerier>,
+    translate: Arc<ErrTranslateFn>,
+}
+
+impl ErrorTranslateTypedQuerier {
+    pub fn select(
+        &self,
+        ctx: &Context,
+        sort_series: bool,
+        hints: Option<&SelectHints>,
+        matchers: &[LabelMatcher],
+    ) -> ErrorTranslateTypedSeriesSet {
+        ErrorTranslateTypedSeriesSet {
+            inner: self.inner.select(ctx, sort_series, hints, matchers),
+            translate: Arc::clone(&self.translate),
+        }
+    }
+
+    pub fn label_values(
+        &self,
+        ctx: &Context,
+        name: &str,
+        hints: Option<&LabelHints>,
+        matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), PromqlApiError> {
+        self.inner
+            .label_values(ctx, name, hints, matchers)
+            .map_err(|err| (self.translate)(err.as_ref()))
+    }
+
+    pub fn label_names(
+        &self,
+        ctx: &Context,
+        hints: Option<&LabelHints>,
+        matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), PromqlApiError> {
+        self.inner
+            .label_names(ctx, hints, matchers)
+            .map_err(|err| (self.translate)(err.as_ref()))
+    }
+
+    pub fn close(&self) -> Result<(), PromqlApiError> {
+        self.inner
+            .close()
+            .map_err(|err| (self.translate)(err.as_ref()))
+    }
+}
+
+pub struct ErrorTranslateTypedSeriesSet {
+    inner: Box<dyn TypedSeriesSet>,
+    translate: Arc<ErrTranslateFn>,
+}
+
+impl ErrorTranslateTypedSeriesSet {
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> bool {
+        self.inner.next()
+    }
+
+    pub fn at(&mut self) -> Option<ErrorTranslateTypedSeries> {
+        self.inner.at().map(|inner| ErrorTranslateTypedSeries {
+            inner,
+            translate: Arc::clone(&self.translate),
+        })
+    }
+
+    pub fn err(&self) -> Option<PromqlApiError> {
+        self.inner.err().map(|err| (self.translate)(err.as_ref()))
+    }
+
+    pub fn warnings(&self) -> Annotations {
+        self.inner.warnings()
+    }
+}
+
+pub struct ErrorTranslateTypedSeries {
+    inner: Arc<dyn TypedSeries>,
+    translate: Arc<ErrTranslateFn>,
+}
+
+impl ErrorTranslateTypedSeries {
+    pub fn labels(&self) -> Labels {
+        self.inner.labels()
+    }
+
+    pub fn iterator(&self) -> ErrorTranslateTypedSeriesIterator {
+        ErrorTranslateTypedSeriesIterator {
+            inner: self.inner.iterator(),
+            translate: Arc::clone(&self.translate),
+        }
+    }
+}
+
+pub struct ErrorTranslateTypedSeriesIterator {
+    inner: Box<dyn TypedSeriesIterator>,
+    translate: Arc<ErrTranslateFn>,
+}
+
+impl ErrorTranslateTypedSeriesIterator {
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> ValueType {
+        self.inner.next()
+    }
+
+    pub fn seek(&mut self, timestamp: i64) -> ValueType {
+        self.inner.seek(timestamp)
+    }
+
+    pub fn at(&self) -> (i64, f64) {
+        self.inner.at()
+    }
+
+    pub fn at_histogram(&self) -> (i64, mimir_proto::compat::PromHistogram) {
+        self.inner.at_histogram()
+    }
+
+    pub fn at_float_histogram(&self) -> (i64, mimir_proto::compat::PromFloatHistogram) {
+        self.inner.at_float_histogram()
+    }
+
+    pub fn at_t(&self) -> i64 {
+        self.inner.at_t()
+    }
+
+    pub fn at_st(&self) -> i64 {
+        self.inner.at_st()
+    }
+
+    pub fn err(&self) -> Option<PromqlApiError> {
+        self.inner.err().map(|err| (self.translate)(err.as_ref()))
+    }
+}
+
+#[derive(Clone)]
+pub struct ErrorTranslateQueryable {
+    inner: Arc<dyn Queryable>,
+    translate: Arc<ErrTranslateFn>,
+}
+
+impl ErrorTranslateQueryable {
+    pub fn new(inner: Arc<dyn Queryable>) -> Self {
+        Self {
+            inner,
+            translate: Arc::new(translate_to_promql_api_error),
+        }
+    }
+
+    pub fn with_fn(inner: Arc<dyn Queryable>, translate: Arc<ErrTranslateFn>) -> Self {
+        Self { inner, translate }
+    }
+}
+
+impl Queryable for ErrorTranslateQueryable {
+    fn querier(&self, mint: i64, maxt: i64) -> Result<Box<dyn Querier>, String> {
+        match self.inner.querier(mint, maxt) {
+            Ok(querier) => Ok(Box::new(ErrorTranslateQuerier {
+                inner: querier,
+                translate: Arc::clone(&self.translate),
+            })),
+            Err(err) => Err(translate_string(self.translate.as_ref(), &err)),
+        }
+    }
+}
+
+pub struct ErrorTranslateQuerier {
+    pub inner: Box<dyn Querier>,
+    pub translate: Arc<ErrTranslateFn>,
+}
+
+impl Querier for ErrorTranslateQuerier {
+    fn select(
+        &self,
+        ctx: &Context,
+        sort_series: bool,
+        hints: Option<&SelectHints>,
+        matchers: &[LabelMatcher],
+    ) -> Box<dyn SeriesSet> {
+        Box::new(ErrorTranslateSeriesSet {
+            inner: self.inner.select(ctx, sort_series, hints, matchers),
+            translate: Arc::clone(&self.translate),
+        })
+    }
+
+    fn label_values(
+        &self,
+        ctx: &Context,
+        name: &str,
+        hints: Option<&LabelHints>,
+        matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
+        self.inner
+            .label_values(ctx, name, hints, matchers)
+            .map_err(|err| translate_string(self.translate.as_ref(), &err))
+    }
+
+    fn label_names(
+        &self,
+        ctx: &Context,
+        hints: Option<&LabelHints>,
+        matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
+        self.inner
+            .label_names(ctx, hints, matchers)
+            .map_err(|err| translate_string(self.translate.as_ref(), &err))
+    }
+
+    fn close(&self) -> Result<(), String> {
+        self.inner
+            .close()
+            .map_err(|err| translate_string(self.translate.as_ref(), &err))
+    }
+}
+
+pub struct ErrorTranslateSeriesSet {
+    pub inner: Box<dyn SeriesSet>,
+    pub translate: Arc<ErrTranslateFn>,
+}
+
+impl SeriesSet for ErrorTranslateSeriesSet {
+    fn next(&mut self) -> bool {
+        self.inner.next()
+    }
+
+    fn at(&mut self) -> Option<Arc<dyn Series>> {
+        self.inner.at().map(|series| {
+            Arc::new(ErrorTranslateSeries {
+                inner: series,
+                translate: Arc::clone(&self.translate),
+            }) as Arc<dyn Series>
+        })
+    }
+
+    fn err(&self) -> Option<String> {
+        self.inner
+            .err()
+            .map(|err| translate_string(self.translate.as_ref(), &err))
+    }
+
+    fn warnings(&self) -> Annotations {
+        self.inner.warnings()
+    }
+}
+
+pub struct ErrorTranslateSeries {
+    inner: Arc<dyn Series>,
+    translate: Arc<ErrTranslateFn>,
+}
+
+impl Series for ErrorTranslateSeries {
+    fn labels(&self) -> Labels {
+        self.inner.labels()
+    }
+
+    fn iterator(&self) -> Box<dyn SeriesIterator> {
+        Box::new(ErrorTranslateSeriesIterator {
+            inner: self.inner.iterator(),
+            translate: Arc::clone(&self.translate),
+        })
+    }
+}
+
+pub struct ErrorTranslateSeriesIterator {
+    inner: Box<dyn SeriesIterator>,
+    translate: Arc<ErrTranslateFn>,
+}
+
+impl SeriesIterator for ErrorTranslateSeriesIterator {
+    fn next(&mut self) -> ValueType {
+        self.inner.next()
+    }
+
+    fn seek(&mut self, timestamp: i64) -> ValueType {
+        self.inner.seek(timestamp)
+    }
+
+    fn at(&self) -> (i64, f64) {
+        self.inner.at()
+    }
+
+    fn at_histogram(&self) -> (i64, mimir_proto::compat::PromHistogram) {
+        self.inner.at_histogram()
+    }
+
+    fn at_float_histogram(&self) -> (i64, mimir_proto::compat::PromFloatHistogram) {
+        self.inner.at_float_histogram()
+    }
+
+    fn at_t(&self) -> i64 {
+        self.inner.at_t()
+    }
+
+    fn at_st(&self) -> i64 {
+        self.inner.at_st()
+    }
+
+    fn err(&self) -> Option<String> {
+        self.inner
+            .err()
+            .map(|err| translate_string(self.translate.as_ref(), &err))
+    }
+}
+
+/// Builds an error-translating queryable with the default PromQL translation.
+pub fn new_error_translate_queryable(inner: Arc<dyn Queryable>) -> ErrorTranslateQueryable {
+    ErrorTranslateQueryable::new(inner)
+}
