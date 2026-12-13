@@ -83,10 +83,21 @@ pub static NOW: LazyLock<(String, String)> = LazyLock::new(|| {
 });
 
 pub fn fill_now(s: &str) -> String {
-    if !s.contains("{{NOW") {
+    if !s.contains("{{NOW") && !s.contains("{{NUM_CPU") {
         return s.to_string();
     }
-    s.replace("{{NOW-1H}}", &NOW.1).replace("{{NOW}}", &NOW.0)
+    let mut out = s.replace("{{NOW-1H}}", &NOW.1).replace("{{NOW}}", &NOW.0);
+    if out.contains("{{NUM_CPU") {
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .to_string();
+        let pad = " ".repeat(15usize.saturating_sub(cpus.len()).max(2));
+        out = out
+            .replace("{{NUM_CPU_PAD}}", &format!("{cpus}{pad}"))
+            .replace("{{NUM_CPU}}", &cpus);
+    }
+    out
 }
 
 pub static APP: LazyLock<Cmd> = LazyLock::new(|| {
