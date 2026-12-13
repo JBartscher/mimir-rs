@@ -122,6 +122,27 @@ pub(crate) fn alertmanager_config(cfg: &MimirConfig) -> MultitenantAlertmanagerC
     c
 }
 
+pub(crate) fn alertmanager_bucket_config(cfg: &MimirConfig) -> Result<mimir_config::BucketConfig> {
+    let val = cfg
+        .effective_section_value_unmasked("alertmanager_storage")
+        .map_err(|e| anyhow!("invalid alertmanager_storage config: {e}"))?;
+    let mut filtered = serde_yaml::Mapping::new();
+    if let Some(map) = val.as_mapping() {
+        for (k, v) in map {
+            if let Some(ks) = k.as_str() {
+                if matches!(
+                    ks,
+                    "backend" | "storage_prefix" | "s3" | "gcs" | "azure" | "swift" | "filesystem"
+                ) {
+                    filtered.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    serde_yaml::from_value(serde_yaml::Value::Mapping(filtered))
+        .map_err(|e| anyhow!("invalid alertmanager_storage config: {e}"))
+}
+
 fn alert_store(cfg: &MimirConfig, registry: &Registry) -> Result<Arc<dyn AlertStore>> {
     let backend = extra_str(
         cfg,
@@ -140,22 +161,7 @@ fn alert_store(cfg: &MimirConfig, registry: &Registry) -> Result<Arc<dyn AlertSt
             Ok(Arc::new(LocalStore::new(LocalStoreConfig { path })?))
         }
         _ => {
-            let mut bc = mimir_config::BucketConfig::default();
-            if let Some(val) = cfg.extra_sections.get("alertmanager_storage") {
-                let mut filtered = serde_yaml::Mapping::new();
-                if let Some(map) = val.as_mapping() {
-                    for (k, v) in map {
-                        if let Some(ks) = k.as_str() {
-                            if matches!(ks, "backend" | "storage_prefix" | "s3" | "gcs" | "azure" | "filesystem") {
-                                filtered.insert(k.clone(), v.clone());
-                            }
-                        }
-                    }
-                }
-                if let Ok(parsed) = serde_yaml::from_value(serde_yaml::Value::Mapping(filtered)) {
-                    bc = parsed;
-                }
-            }
+            let bc = alertmanager_bucket_config(cfg)?;
             let bucket = BucketClient::new_client(&bc, "alertmanager", Some(registry))?;
             Ok(Arc::new(BucketBackedAlertStore { bucket }))
         }
@@ -408,24 +414,7 @@ fn alertmanager_ring_store(
     runtime_config: Option<Arc<mimir_config::RuntimeConfigManager>>,
     registry: &Registry,
 ) -> Result<Arc<dyn mimir_ring::kv::KvClient>> {
-    const PREFIX: &str = "alertmanagers/";
-    let mut kv_cfg = mimir_config::ingester::KVStoreConfig {
-        prefix: PREFIX.to_string(),
-        ..Default::default()
-    };
-    let configured = cfg
-        .extra_sections
-        .get("alertmanager")
-        .and_then(|am| am.get("sharding_ring"))
-        .and_then(|ring| ring.get("kvstore"));
-    if let Some(value) = configured {
-        let mut parsed: mimir_config::ingester::KVStoreConfig =
-            serde_yaml::from_value(value.clone())?;
-        if value.get("prefix").is_none() {
-            parsed.prefix = PREFIX.to_string();
-        }
-        kv_cfg = parsed;
-    }
+    let kv_cfg = crate::targets::kv_store_config(cfg, "alertmanager", &["sharding_ring"])?;
     mimir_ring::kv::build_kv_client_with_multi_config_provider(
         &kv_cfg,
         mimir_ring::ring::model::ring_desc_codec(),
@@ -559,10 +548,47 @@ impl mimir_alertmanager::distributor::AlertmanagerRing for AlertmanagerRing {
     }
 }
 
+pub(crate) fn alertmanager_client_settings(
+    cfg: &MimirConfig,
+) -> Result<(mimir_common::grpc::GrpcClientSettings, String)> {
+    let mut val = crate::targets::effective_value(cfg, "alertmanager", &["alertmanager_client"])?;
+    if let Some(map) = val.as_mapping_mut() {
+        map.remove(serde_yaml::Value::String("remote_timeout".to_string()));
+        map.remove(serde_yaml::Value::String(
+            "health_check_grace_period".to_string(),
+        ));
+    }
+    let g: mimir_config::ingester::GRPCClientConfig = serde_yaml::from_value(val)
+        .map_err(|e| anyhow!("invalid alertmanager.alertmanager_client config: {e}"))?;
+    let settings = mimir_common::grpc::GrpcClientSettings {
+        max_recv_msg_size: g.max_recv_msg_size.max(0) as usize,
+        max_send_msg_size: g.max_send_msg_size.max(0) as usize,
+        grpc_compression: g.grpc_compression,
+        initial_stream_window_size: g.initial_stream_window_size.0 as u32,
+        initial_connection_window_size: g.initial_connection_window_size.0 as u32,
+        tls_enabled: g.tls_enabled,
+        tls_cert_path: g.tls_cert_path,
+        tls_key_path: g.tls_key_path,
+        tls_ca_path: g.tls_ca_path,
+        tls_server_name: g.tls_server_name,
+        tls_insecure_skip_verify: g.tls_insecure_skip_verify,
+        tls_cipher_suites: g.tls_cipher_suites,
+        tls_min_version: g.tls_min_version,
+        connect_timeout: g.connect_timeout.as_std().unwrap_or(Duration::from_secs(5)),
+        keepalive_time: g.keepalive_time.as_std().unwrap_or(Duration::from_secs(20)),
+        keepalive_timeout: g
+            .keepalive_timeout
+            .as_std()
+            .unwrap_or(Duration::from_secs(10)),
+    };
+    Ok((settings, g.cluster_validation.label))
+}
+
 /// Go `dialAlertmanagerClient` with `grpcclient.Instrument(requestDuration)`.
 struct GrpcAlertmanagerClient {
     addr: String,
-    channel: tonic::transport::Channel,
+    channel: crate::grpc::CustomCompressionChannel,
+    cluster_label: String,
     request_duration: prometheus::HistogramVec,
 }
 
@@ -596,21 +622,32 @@ impl GrpcAlertmanagerClient {
             .observe(start.elapsed().as_secs_f64());
     }
 
-    fn with_org_id<T>(msg: T, user: &str) -> Result<tonic::Request<T>, String> {
+    fn with_org_id<T>(&self, msg: T, user: &str) -> Result<tonic::Request<T>, String> {
         let mut req = tonic::Request::new(msg);
         let value = tonic::metadata::MetadataValue::try_from(user).map_err(|e| e.to_string())?;
         req.metadata_mut()
             .insert(mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME, value);
+        if !self.cluster_label.is_empty() {
+            let label = tonic::metadata::MetadataValue::try_from(self.cluster_label.as_str())
+                .map_err(|e| e.to_string())?;
+            req.metadata_mut().insert(
+                crate::ingester_query_client::CLUSTER_VALIDATION_LABEL_MD_KEY,
+                label,
+            );
+        }
         Ok(req)
     }
 
     fn client(
         &self,
-    ) -> mimir_alertmanager::alertmanagerpb::alertmanager_client::AlertmanagerClient<tonic::transport::Channel>
-    {
+    ) -> mimir_alertmanager::alertmanagerpb::alertmanager_client::AlertmanagerClient<
+        crate::grpc::CustomCompressionChannel,
+    > {
         mimir_alertmanager::alertmanagerpb::alertmanager_client::AlertmanagerClient::new(
             self.channel.clone(),
         )
+        .max_decoding_message_size(usize::MAX)
+        .max_encoding_message_size(usize::MAX)
     }
 }
 
@@ -627,7 +664,7 @@ impl mimir_alertmanager::alertmanager_client::AlertmanagerClient for GrpcAlertma
             .find(|h| h.key.eq_ignore_ascii_case(mimir_common::tenant::ORG_ID_HEADER_NAME))
             .and_then(|h| h.values.first().cloned())
             .unwrap_or_default();
-        let request = Self::with_org_id(req.clone(), &user).map_err(ClientError::Other)?;
+        let request = self.with_org_id(req.clone(), &user).map_err(ClientError::Other)?;
         let start = std::time::Instant::now();
         let result = self.client().handle_request(request).await;
         self.observe("/alertmanagerpb.Alertmanager/HandleRequest", start, &result);
@@ -656,7 +693,7 @@ impl mimir_alertmanager::alertmanager_client::AlertmanagerClient for GrpcAlertma
         user: &str,
         part: &mimir_alertmanager::clusterpb::Part,
     ) -> Result<mimir_alertmanager::alertmanagerpb::UpdateStateResponse, String> {
-        let request = Self::with_org_id(part.clone(), user)?;
+        let request = self.with_org_id(part.clone(), user)?;
         let start = std::time::Instant::now();
         let result = self.client().update_state(request).await;
         self.observe("/alertmanagerpb.Alertmanager/UpdateState", start, &result);
@@ -668,7 +705,7 @@ impl mimir_alertmanager::alertmanager_client::AlertmanagerClient for GrpcAlertma
         user: &str,
         req: &mimir_alertmanager::alertmanagerpb::ReadStateRequest,
     ) -> Result<mimir_alertmanager::alertmanagerpb::ReadStateResponse, String> {
-        let request = Self::with_org_id(req.clone(), user)?;
+        let request = self.with_org_id(req.clone(), user)?;
         let start = std::time::Instant::now();
         let result = self.client().read_state(request).await;
         self.observe("/alertmanagerpb.Alertmanager/ReadState", start, &result);
@@ -683,9 +720,11 @@ impl mimir_alertmanager::alertmanager_client::AlertmanagerClient for GrpcAlertma
     async fn health_check(
         &self,
     ) -> Result<mimir_alertmanager::alertmanager_client::HealthCheckResponse, String> {
-        let mut grpc = tonic::client::Grpc::new(self.channel.clone());
+        let mut grpc = tonic::client::Grpc::new(self.channel.clone())
+            .max_decoding_message_size(usize::MAX)
+            .max_encoding_message_size(usize::MAX);
         grpc.ready().await.map_err(|e| e.to_string())?;
-        let request = Self::with_org_id(crate::grpc::HealthCheckRequest::default(), "0")?;
+        let request = self.with_org_id(crate::grpc::HealthCheckRequest::default(), "0")?;
         let codec = tonic::codec::ProstCodec::<
             crate::grpc::HealthCheckRequest,
             crate::grpc::HealthCheckResponse,
@@ -716,11 +755,19 @@ pub(crate) struct AlertmanagerClientsPool {
     request_duration: prometheus::HistogramVec,
     clients_count: prometheus::Gauge,
     health_check_grace_period: Duration,
+    client_settings: mimir_common::grpc::GrpcClientSettings,
+    cluster_label: String,
     ring: Arc<Ring>,
 }
 
 impl AlertmanagerClientsPool {
-    fn new(registry: &Registry, ring: Arc<Ring>, health_check_grace_period: Duration) -> Result<Self> {
+    fn new(
+        registry: &Registry,
+        ring: Arc<Ring>,
+        health_check_grace_period: Duration,
+        client_settings: mimir_common::grpc::GrpcClientSettings,
+        cluster_label: String,
+    ) -> Result<Self> {
         let request_duration = prometheus::HistogramVec::new(
             prometheus::HistogramOpts::new(
                 "cortex_alertmanager_distributor_client_request_duration_seconds",
@@ -741,6 +788,8 @@ impl AlertmanagerClientsPool {
             request_duration,
             clients_count,
             health_check_grace_period,
+            client_settings,
+            cluster_label,
             ring,
         })
     }
@@ -810,12 +859,21 @@ impl mimir_alertmanager::alertmanager_client::ClientsPool for AlertmanagerClient
         if let Some(c) = clients.get(addr) {
             return Ok(Arc::clone(c) as _);
         }
-        let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
+        let channel = self
+            .client_settings
+            .connect(addr)
             .map_err(|e| format!("failed to dial alertmanager {addr}: {e}"))?
             .connect_lazy();
+        let channel = crate::grpc::CustomCompressionChannel::new(
+            channel,
+            &self.client_settings.grpc_compression,
+            self.client_settings.max_recv_msg_size,
+            self.client_settings.max_send_msg_size,
+        );
         let client = Arc::new(GrpcAlertmanagerClient {
             addr: addr.to_string(),
             channel,
+            cluster_label: self.cluster_label.clone(),
             request_duration: self.request_duration.clone(),
         });
         clients.insert(addr.to_string(), Arc::clone(&client));
@@ -927,10 +985,13 @@ pub(crate) fn init(
         "alertmanager.alertmanager-client.remote-timeout",
         Duration::from_secs(2),
     );
+    let (client_settings, cluster_label) = alertmanager_client_settings(cfg)?;
     let pool = Arc::new(AlertmanagerClientsPool::new(
         registry,
         Arc::clone(&ring),
         health_check_grace_period,
+        client_settings,
+        cluster_label,
     )?);
     let am_ring = Arc::new(AlertmanagerRing {
         ring: Arc::clone(&ring),
@@ -1548,7 +1609,16 @@ mod tests {
             None,
         )
         .unwrap();
-        let pool = Arc::new(AlertmanagerClientsPool::new(&registry, ring, Duration::ZERO).unwrap());
+        let pool = Arc::new(
+            AlertmanagerClientsPool::new(
+                &registry,
+                ring,
+                Duration::ZERO,
+                mimir_common::grpc::GrpcClientSettings::default(),
+                String::new(),
+            )
+            .unwrap(),
+        );
         Arc::new(AmDistributor::new(
             Default::default(),
             1 << 20,
@@ -1650,5 +1720,228 @@ mod tests {
             .insert("x-scope-orgid", "user-1".parse().unwrap());
         let resp = grpc.update_state_grpc(req).unwrap();
         assert_eq!(resp.status, UpdateStateStatus::UserNotFound as i32);
+    }
+
+    fn parse_cfg(args: &[&str], yaml: &str) -> MimirConfig {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mimir.yaml");
+        let mut all: Vec<String> = Vec::new();
+        if !yaml.is_empty() {
+            std::fs::write(&path, yaml).unwrap();
+            all.push(format!("-config.file={}", path.display()));
+        }
+        all.extend(args.iter().map(|a| a.to_string()));
+        let outcome = crate::cli::parse_cli_for_run("mimir", &all);
+        outcome
+            .config
+            .unwrap_or_else(|| panic!("parse failed: {}", outcome.stderr))
+    }
+
+    #[test]
+    fn cli_only_alertmanager_storage_flags_build_s3_bucket_config() {
+        let cfg = parse_cfg(
+            &[
+                "-target=alertmanager",
+                "-alertmanager-storage.backend=s3",
+                "-alertmanager-storage.s3.bucket-name=test-bucket",
+                "-alertmanager-storage.s3.endpoint=127.0.0.1:9000",
+                "-alertmanager-storage.s3.access-key-id=test-key",
+                "-alertmanager-storage.s3.secret-access-key=test-secret",
+                "-alertmanager-storage.s3.insecure=true",
+            ],
+            "",
+        );
+        let bc = alertmanager_bucket_config(&cfg).expect("bucket config");
+        assert_eq!(bc.backend_cfg.backend, "s3");
+        assert_eq!(bc.backend_cfg.s3.bucket_name, "test-bucket");
+        assert_eq!(bc.backend_cfg.s3.endpoint, "127.0.0.1:9000");
+        assert_eq!(bc.backend_cfg.s3.access_key_id, "test-key");
+        assert_eq!(bc.backend_cfg.s3.secret_access_key, "test-secret");
+        assert!(bc.backend_cfg.s3.insecure);
+
+        // Building the store must use the S3 config (not fall back to local filesystem).
+        let _store = alert_store(&cfg, &Registry::new()).expect("s3 alert store");
+    }
+
+    #[tokio::test]
+    async fn alertmanager_peer_client_uses_configured_tls_settings() {
+        use mimir_alertmanager::alertmanager_client::ClientsPool as _;
+        use mimir_alertmanager::alertmanagerpb::alertmanager_server::{
+            Alertmanager as AlertmanagerRpc, AlertmanagerServer,
+        };
+
+        let cert_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/testdata/exporter_toolkit_web");
+        let server_cert = cert_dir.join("server.crt");
+        let server_key = cert_dir.join("server.key");
+        let ca_cert = cert_dir.join("tls-ca-chain.pem");
+
+        let cfg = parse_cfg(
+            &[
+                "-target=alertmanager",
+                "-alertmanager.alertmanager-client.tls-enabled=true",
+                &format!(
+                    "-alertmanager.alertmanager-client.tls-ca-path={}",
+                    ca_cert.display()
+                ),
+                "-alertmanager.alertmanager-client.tls-server-name=localhost",
+                "-alertmanager.alertmanager-client.cluster-validation.label=am-cluster",
+            ],
+            "",
+        );
+        let (settings, cluster_label) = alertmanager_client_settings(&cfg).expect("client settings");
+        assert!(settings.tls_enabled);
+        assert_eq!(settings.tls_ca_path, ca_cert.to_string_lossy());
+        assert_eq!(settings.tls_server_name, "localhost");
+        assert_eq!(cluster_label, "am-cluster");
+
+        #[derive(Clone, Default)]
+        struct TlsPeerAm {
+            seen_cluster: Arc<parking_lot::Mutex<Vec<Option<String>>>>,
+        }
+
+        #[tonic::async_trait]
+        impl AlertmanagerRpc for TlsPeerAm {
+            async fn handle_request(
+                &self,
+                request: tonic::Request<HttpRequest>,
+            ) -> std::result::Result<tonic::Response<HttpResponse>, tonic::Status> {
+                let cluster = request
+                    .metadata()
+                    .get("x-cluster")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                self.seen_cluster.lock().push(cluster);
+                Ok(tonic::Response::new(HttpResponse {
+                    code: 200,
+                    headers: Vec::new(),
+                    body: b"ok".to_vec(),
+                }))
+            }
+            async fn update_state(
+                &self,
+                _: tonic::Request<mimir_alertmanager::clusterpb::Part>,
+            ) -> std::result::Result<
+                tonic::Response<mimir_alertmanager::alertmanagerpb::UpdateStateResponse>,
+                tonic::Status,
+            > {
+                Ok(tonic::Response::new(Default::default()))
+            }
+            async fn read_state(
+                &self,
+                _: tonic::Request<mimir_alertmanager::alertmanagerpb::ReadStateRequest>,
+            ) -> std::result::Result<
+                tonic::Response<mimir_alertmanager::alertmanagerpb::ReadStateResponse>,
+                tonic::Status,
+            > {
+                Ok(tonic::Response::new(
+                    mimir_alertmanager::alertmanagerpb::ReadStateResponse {
+                        status: mimir_alertmanager::alertmanagerpb::ReadStateStatus::ReadOk
+                            as i32,
+                        error: String::new(),
+                        state: None,
+                    },
+                ))
+            }
+        }
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let identity = tonic::transport::Identity::from_pem(
+            std::fs::read(&server_cert).unwrap(),
+            std::fs::read(&server_key).unwrap(),
+        );
+        let tls_cfg = tonic::transport::ServerTlsConfig::new().identity(identity);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+        let peer = TlsPeerAm::default();
+        let seen_cluster = Arc::clone(&peer.seen_cluster);
+        let srv = tokio::spawn(async move {
+            let _ = tonic::transport::Server::builder()
+                .tls_config(tls_cfg)
+                .unwrap()
+                .add_service(AlertmanagerServer::new(peer))
+                .serve_with_incoming(incoming)
+                .await;
+        });
+
+        let ring_kv = mimir_ring::kv::build_kv_client::<Registry>(
+            &mimir_config::ingester::KVStoreConfig {
+                store: "inmemory".to_string(),
+                ..Default::default()
+            },
+            mimir_ring::ring::model::ring_desc_codec(),
+            None,
+            None,
+        )
+        .unwrap();
+        let ring = Ring::with_store_and_strategy(
+            RingSettings {
+                heartbeat_timeout: Duration::from_secs(60),
+                replication_factor: 1,
+                zone_awareness_enabled: false,
+                excluded_zones: Vec::new(),
+                subring_cache_disabled: false,
+            },
+            RING_NAME_FOR_SERVER,
+            RING_KEY,
+            ring_kv,
+            Arc::new(IgnoreUnhealthyInstancesReplicationStrategy),
+            None,
+        )
+        .unwrap();
+
+        let tls_pool = AlertmanagerClientsPool::new(
+            &Registry::new(),
+            Arc::clone(&ring),
+            Duration::ZERO,
+            settings,
+            cluster_label,
+        )
+        .unwrap();
+        let client = tls_pool.get_client_for(&addr.to_string()).await.unwrap();
+        let read_resp = client
+            .read_state("tenant-a", &Default::default())
+            .await
+            .expect("TLS peer read_state must succeed");
+        assert_eq!(
+            read_resp.status,
+            mimir_alertmanager::alertmanagerpb::ReadStateStatus::ReadOk as i32
+        );
+        let req = HttpRequest {
+            method: "GET".to_string(),
+            url: "/alertmanager/api/v2/status".to_string(),
+            headers: vec![mimir_alertmanager::alertmanagerpb::HttpHeader {
+                key: "X-Scope-OrgID".to_string(),
+                values: vec!["tenant-a".to_string()],
+            }],
+            body: Vec::new(),
+        };
+        let fwd_resp = client
+            .handle_request(&req)
+            .await
+            .expect("TLS peer handle_request must succeed");
+        assert_eq!(fwd_resp.code, 200);
+        assert_eq!(fwd_resp.body, b"ok");
+        assert_eq!(*seen_cluster.lock(), vec![Some("am-cluster".to_string())]);
+
+        // Plaintext pool must fail against the TLS-only peer.
+        let plain_pool = AlertmanagerClientsPool::new(
+            &Registry::new(),
+            ring,
+            Duration::ZERO,
+            mimir_common::grpc::GrpcClientSettings::default(),
+            String::new(),
+        )
+        .unwrap();
+        let plain_client = plain_pool.get_client_for(&addr.to_string()).await.unwrap();
+        assert!(
+            plain_client
+                .read_state("tenant-a", &Default::default())
+                .await
+                .is_err(),
+            "plaintext client must fail against TLS-only alertmanager peer"
+        );
+        srv.abort();
     }
 }

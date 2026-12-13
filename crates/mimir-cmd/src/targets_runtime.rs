@@ -89,18 +89,123 @@ pub(crate) fn enabled(cfg: &MimirConfig) -> bool {
         || cfg.vault_enabled().unwrap_or(false)
 }
 
+pub(crate) fn kv_uses_memberlist(kv: &mimir_config::ingester::KVStoreConfig) -> bool {
+    kv.store == "memberlist"
+        || (kv.store == "multi"
+            && (kv.multi.primary == "memberlist" || kv.multi.secondary == "memberlist"))
+}
+
+fn kv_section_uses_memberlist(cfg: &MimirConfig, section: &str, path: &[&str]) -> bool {
+    targets::kv_store_config(cfg, section, path)
+        .map(|kv| kv_uses_memberlist(&kv))
+        .unwrap_or(false)
+}
+
+fn query_scheduler_uses_ring(cfg: &MimirConfig) -> bool {
+    extra_str(
+        cfg,
+        &["query_scheduler", "service_discovery_mode"],
+        "query-scheduler.service-discovery-mode",
+        mimir_scheduler::schedulerdiscovery::config::MODE_DNS,
+    ) == mimir_frontend::v2::frontend::QUERY_SCHEDULER_MODE_RING
+}
+
+/// Returns true only when at least one active non-ingester target/module actually configures
+/// `memberlist` (directly or as a `multi` primary/secondary) for one of its KV clients.
 pub(crate) fn needs_memberlist(cfg: &MimirConfig) -> bool {
-    cfg.is_module_explicitly_targeted("all")
-        || cfg.is_module_explicitly_targeted("overrides-exporter")
-        || cfg.is_module_explicitly_targeted("distributor")
-        || cfg.is_module_explicitly_targeted("usage-tracker")
-        || cfg.is_module_explicitly_targeted("alertmanager")
-        || cfg.is_module_explicitly_targeted("store-gateway")
-        || cfg.is_module_explicitly_targeted("compactor")
-        || cfg.is_query_scheduler_enabled()
-        || cfg.is_query_frontend_enabled()
+    if (cfg.is_distributor_enabled()
         || cfg.is_querier_enabled()
         || cfg.is_ruler_enabled()
+        || cfg.is_query_frontend_enabled())
+        && (kv_uses_memberlist(&cfg.ingester.ring.kvstore)
+            || (cfg.ingest_storage.enabled
+                && kv_uses_memberlist(&cfg.ingester.partition_ring.kvstore)))
+    {
+        return true;
+    }
+
+    if cfg.is_module_explicitly_targeted("overrides-exporter") {
+        let oc = targets_overrides::build_config(cfg);
+        if oc.ring.enabled && kv_uses_memberlist(&oc.ring.common.kvstore) {
+            return true;
+        }
+    }
+
+    if usage_tracker_wiring(cfg).0 {
+        let ut = targets_usage_tracker::build_config(cfg);
+        if kv_uses_memberlist(&ut.instance_ring.kvstore)
+            || kv_uses_memberlist(&ut.partition_ring.kvstore)
+        {
+            return true;
+        }
+    }
+
+    if cfg.is_distributor_enabled() {
+        if kv_section_uses_memberlist(cfg, "distributor", &["ring"]) {
+            return true;
+        }
+        let ha_enabled = extra_bool(
+            cfg,
+            &["distributor", "ha_tracker", "enable_ha_tracker"],
+            "distributor.ha-tracker.enable",
+            false,
+        );
+        if ha_enabled && kv_section_uses_memberlist(cfg, "distributor", &["ha_tracker"]) {
+            return true;
+        }
+    }
+
+    if cfg.is_module_explicitly_targeted("alertmanager")
+        && kv_section_uses_memberlist(cfg, "alertmanager", &["sharding_ring"])
+    {
+        return true;
+    }
+
+    if cfg.is_store_gateway_enabled()
+        && kv_section_uses_memberlist(cfg, "store_gateway", &["sharding_ring"])
+    {
+        return true;
+    }
+
+    if cfg.is_compactor_enabled()
+        && kv_section_uses_memberlist(cfg, "compactor", &["sharding_ring"])
+    {
+        return true;
+    }
+
+    let scheduler_ring = query_scheduler_uses_ring(cfg);
+    if (cfg.is_query_scheduler_enabled()
+        || cfg.is_query_frontend_enabled()
+        || cfg.is_querier_enabled())
+        && scheduler_ring
+        && kv_section_uses_memberlist(cfg, "query_scheduler", &["ring"])
+    {
+        return true;
+    }
+
+    if (cfg.is_query_frontend_enabled() || cfg.is_querier_enabled())
+        && kv_section_uses_memberlist(cfg, "querier", &["ring"])
+    {
+        return true;
+    }
+
+    if (cfg.is_querier_enabled() || cfg.is_ruler_enabled())
+        && kv_section_uses_memberlist(cfg, "store_gateway", &["sharding_ring"])
+    {
+        return true;
+    }
+
+    let ruler_active = cfg.is_ruler_enabled()
+        && (!cfg.is_module_explicitly_targeted("all")
+            || cfg.extra_sections.contains_key("ruler_storage")
+            || cfg.extra_cli_flag_value("ruler-storage.backend").is_some()
+            || cfg
+                .extra_cli_flag_value("ruler-storage.filesystem.dir")
+                .is_some()
+            || cfg
+                .extra_cli_flag_value("ruler-storage.local.directory")
+                .is_some());
+    ruler_active && kv_section_uses_memberlist(cfg, "ruler", &["ring"])
 }
 
 /// Go `initUsageTrackerInstanceRing` / `initUsageTrackerPartitionRing` and, when `with_tracker`
@@ -814,6 +919,9 @@ pub(crate) fn add_grpc_services(
     routes: tonic::service::Routes,
 ) -> Result<tonic::service::Routes> {
     let mut routes = routes;
+    // DistributorServer and UsageTrackerServer configure tonic::server::Grpc with
+    // max_{decoding,encoding}_message_size(usize::MAX) internally; the gRPC server layer
+    // enforces -server.grpc-max-{recv,send}-msg-size-bytes via GrpcCompressionEchoService.
     if let Some(m) = &targets.distributor {
         if let Some(svc) = targets_distributor::grpc_service(m) {
             routes = routes.add_service(
@@ -911,5 +1019,328 @@ mod tests {
         assert_eq!(usage_tracker_wiring(&with(&["store-gateway"], true)), (false, false));
         assert_eq!(usage_tracker_wiring(&with(&["usage-tracker"], true)), (true, true));
         assert_eq!(usage_tracker_wiring(&with(&["all"], true)), (true, false));
+    }
+
+    fn parse_cfg(args: &[&str], yaml: &str) -> MimirConfig {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mimir.yaml");
+        let mut all: Vec<String> = Vec::new();
+        if !yaml.is_empty() {
+            std::fs::write(&path, yaml).unwrap();
+            all.push(format!("-config.file={}", path.display()));
+        }
+        all.extend(args.iter().map(|a| a.to_string()));
+        let outcome = crate::cli::parse_cli_for_run("mimir", &all);
+        outcome
+            .config
+            .unwrap_or_else(|| panic!("parse failed: {}", outcome.stderr))
+    }
+
+    #[test]
+    fn needs_memberlist_is_lazy_for_non_memberlist_kvstores() {
+        // Pure consul/etcd/inmemory setups must NOT require memberlist.
+        let dist_consul = parse_cfg(
+            &["-target=distributor"],
+            "ingester:
+  ring:
+    kvstore:
+      store: consul
+distributor:
+  ring:
+    kvstore:
+      store: etcd
+      etcd:
+        endpoints: [127.0.0.1:2379]
+",
+        );
+        assert!(!needs_memberlist(&dist_consul));
+
+        let am_consul = parse_cfg(
+            &["-target=alertmanager"],
+            "alertmanager:
+  sharding_ring:
+    kvstore:
+      store: consul
+",
+        );
+        assert!(!needs_memberlist(&am_consul));
+
+        let sched_dns = parse_cfg(&["-target=query-scheduler"], "");
+        assert!(!needs_memberlist(&sched_dns));
+
+        let sched_ring_etcd = parse_cfg(
+            &["-target=query-scheduler"],
+            "query_scheduler:
+  service_discovery_mode: ring
+  ring:
+    kvstore:
+      store: etcd
+      etcd:
+        endpoints: [127.0.0.1:2379]
+",
+        );
+        assert!(!needs_memberlist(&sched_ring_etcd));
+
+        let oe_no_ring = parse_cfg(&["-target=overrides-exporter"], "");
+        assert!(!needs_memberlist(&oe_no_ring));
+
+        let oe_ring_consul = parse_cfg(
+            &["-target=overrides-exporter"],
+            "overrides_exporter:
+  ring:
+    enabled: true
+    kvstore:
+      store: consul
+",
+        );
+        assert!(!needs_memberlist(&oe_ring_consul));
+
+        let sg_inmemory = parse_cfg(
+            &["-target=store-gateway"],
+            "store_gateway:
+  sharding_ring:
+    kvstore:
+      store: inmemory
+",
+        );
+        assert!(!needs_memberlist(&sg_inmemory));
+
+        let comp_inmemory = parse_cfg(
+            &["-target=compactor"],
+            "compactor:
+  sharding_ring:
+    kvstore:
+      store: inmemory
+",
+        );
+        assert!(!needs_memberlist(&comp_inmemory));
+
+        let fe_etcd = parse_cfg(
+            &["-target=query-frontend"],
+            "ingester:
+  ring:
+    kvstore:
+      store: etcd
+      etcd:
+        endpoints: [127.0.0.1:2379]
+querier:
+  ring:
+    kvstore:
+      store: etcd
+      etcd:
+        endpoints: [127.0.0.1:2379]
+",
+        );
+        assert!(!needs_memberlist(&fe_etcd));
+
+        // Direct memberlist or multi with memberlist MUST return true.
+        let am_ml = parse_cfg(
+            &["-target=alertmanager"],
+            "alertmanager:
+  sharding_ring:
+    kvstore:
+      store: memberlist
+",
+        );
+        assert!(needs_memberlist(&am_ml));
+
+        let am_multi_ml = parse_cfg(
+            &["-target=alertmanager"],
+            "alertmanager:
+  sharding_ring:
+    kvstore:
+      store: multi
+      multi:
+        primary: consul
+        secondary: memberlist
+",
+        );
+        assert!(needs_memberlist(&am_multi_ml));
+
+        let sched_ring_ml = parse_cfg(
+            &["-target=query-scheduler"],
+            "query_scheduler:
+  service_discovery_mode: ring
+  ring:
+    kvstore:
+      store: memberlist
+",
+        );
+        assert!(needs_memberlist(&sched_ring_ml));
+
+        let oe_ring_ml = parse_cfg(
+            &["-target=overrides-exporter"],
+            "overrides_exporter:
+  ring:
+    enabled: true
+    kvstore:
+      store: memberlist
+",
+        );
+        assert!(needs_memberlist(&oe_ring_ml));
+    }
+
+    #[tokio::test]
+    async fn distributor_and_usage_tracker_grpc_accept_messages_over_4mib() {
+        use prost::Message as _;
+        use tower::ServiceExt as _;
+
+        struct LargeDist;
+        #[async_trait::async_trait]
+        impl mimir_distributor::distributorpb::Distributor for LargeDist {
+            async fn push(
+                &self,
+                request: tonic::Request<mimir_proto::cortexpb::WriteRequest>,
+            ) -> std::result::Result<tonic::Response<mimir_proto::cortexpb::WriteResponse>, tonic::Status>
+            {
+                assert!(!request.get_ref().timeseries.is_empty());
+                Ok(tonic::Response::new(mimir_proto::cortexpb::WriteResponse {}))
+            }
+        }
+
+        struct LargeUt;
+        #[async_trait::async_trait]
+        impl mimir_usagetracker::usagetrackerpb::usage_tracker_server::UsageTracker for LargeUt {
+            async fn track_series_batch(
+                &self,
+                request: tonic::Request<mimir_usagetracker::usagetrackerpb::TrackSeriesBatchRequest>,
+            ) -> std::result::Result<
+                tonic::Response<mimir_usagetracker::usagetrackerpb::TrackSeriesBatchResponse>,
+                tonic::Status,
+            > {
+                assert!(!request.get_ref().partitions.is_empty());
+                Ok(tonic::Response::new(
+                    mimir_usagetracker::usagetrackerpb::TrackSeriesBatchResponse {
+                        rejections: Vec::new(),
+                    },
+                ))
+            }
+            async fn get_users_close_to_limit(
+                &self,
+                _: tonic::Request<mimir_usagetracker::usagetrackerpb::GetUsersCloseToLimitRequest>,
+            ) -> std::result::Result<
+                tonic::Response<mimir_usagetracker::usagetrackerpb::GetUsersCloseToLimitResponse>,
+                tonic::Status,
+            > {
+                Ok(tonic::Response::new(
+                    mimir_usagetracker::usagetrackerpb::GetUsersCloseToLimitResponse::default(),
+                ))
+            }
+        }
+
+        fn grpc_frame(payload: &[u8]) -> bytes::Bytes {
+            let mut out = Vec::with_capacity(5 + payload.len());
+            out.push(0);
+            out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            out.extend_from_slice(payload);
+            bytes::Bytes::from(out)
+        }
+
+        let routes = tonic::service::Routes::new(
+            mimir_distributor::distributorpb::DistributorServer::new(LargeDist),
+        )
+        .add_service(
+            mimir_usagetracker::usagetrackerpb::usage_tracker_server::UsageTrackerServer::new(
+                LargeUt,
+            ),
+        )
+        .prepare();
+
+        // > 4 MiB WriteRequest (~5 MiB payload).
+        let big_write = mimir_proto::cortexpb::WriteRequest {
+            timeseries: vec![mimir_proto::cortexpb::TimeSeries {
+                labels: vec![mimir_proto::cortexpb::LabelPair {
+                    name: bytes::Bytes::from_static(b"__name__"),
+                    value: bytes::Bytes::from(vec![b'm'; 5 << 20]),
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+        .encode_to_vec();
+        assert!(big_write.len() > (4 << 20));
+
+        // > 4 MiB TrackSeriesBatchRequest (~5 MiB payload).
+        let big_ut = mimir_usagetracker::usagetrackerpb::TrackSeriesBatchRequest {
+            partitions: vec![mimir_usagetracker::usagetrackerpb::TrackSeriesBatchPartition {
+                partition: 0,
+                users: vec![mimir_usagetracker::usagetrackerpb::TrackSeriesBatchUser {
+                    user_id: "u".repeat(5 << 20),
+                    series_hashes: Vec::new(),
+                }],
+            }],
+        }
+        .encode_to_vec();
+        assert!(big_ut.len() > (4 << 20));
+
+        let send = |svc: crate::grpc::GrpcCompressionEchoService<tonic::service::Routes>,
+                    path: &'static str,
+                    payload: &[u8]| {
+            let body = tonic::body::boxed(http_body_util::Full::new(grpc_frame(payload)));
+            let req = http::Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("content-type", "application/grpc")
+                .body(body)
+                .unwrap();
+            async move {
+                let resp = svc.oneshot(req).await.unwrap();
+                let header_status = resp
+                    .headers()
+                    .get("grpc-status")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                if let Some(code) = header_status {
+                    return code;
+                }
+                let collected = http_body_util::BodyExt::collect(resp.into_body())
+                    .await
+                    .unwrap();
+                collected
+                    .trailers()
+                    .and_then(|t| t.get("grpc-status"))
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("0")
+                    .to_string()
+            }
+        };
+
+        let large_limit = crate::grpc::GrpcCompressionEchoService::new_with_limits(
+            routes.clone(),
+            16 << 20,
+            16 << 20,
+        );
+        assert_eq!(
+            send(large_limit.clone(), "/distributor.Distributor/Push", &big_write).await,
+            "0"
+        );
+        assert_eq!(
+            send(
+                large_limit,
+                "/usagetrackerpb.UsageTracker/TrackSeriesBatch",
+                &big_ut
+            )
+            .await,
+            "0"
+        );
+
+        let small_limit = crate::grpc::GrpcCompressionEchoService::new_with_limits(
+            routes,
+            4 << 20,
+            4 << 20,
+        );
+        assert_eq!(
+            send(small_limit.clone(), "/distributor.Distributor/Push", &big_write).await,
+            "8"
+        );
+        assert_eq!(
+            send(
+                small_limit,
+                "/usagetrackerpb.UsageTracker/TrackSeriesBatch",
+                &big_ut
+            )
+            .await,
+            "8"
+        );
     }
 }

@@ -316,18 +316,7 @@ fn frontend_config(cfg: &MimirConfig) -> Result<FrontendConfig> {
         == mimir_frontend::v2::frontend::QUERY_SCHEDULER_MODE_RING
     {
         let mut ring = mimir_scheduler::schedulerdiscovery::RingConfig::default();
-        ring.kvstore.store = extra_str(
-            cfg,
-            &["query_scheduler", "ring", "kvstore", "store"],
-            "query-scheduler.ring.store",
-            "memberlist",
-        );
-        ring.kvstore.prefix = extra_str(
-            cfg,
-            &["query_scheduler", "ring", "kvstore", "prefix"],
-            "query-scheduler.ring.prefix",
-            "collectors/",
-        );
+        ring.kvstore = crate::targets::kv_store_config(cfg, "query_scheduler", &["ring"])?;
         ring.heartbeat_period = mimir_config::GoDuration::from_nanos(
             extra_duration(
                 cfg,
@@ -3399,5 +3388,48 @@ mod tests {
             request_tenants(&request).expect("tenants"),
             vec!["no-auth".to_string()]
         );
+    }
+
+    #[test]
+    fn frontend_scheduler_ring_forwards_consul_etcd_and_multi_subconfigs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mimir.yaml");
+        std::fs::write(
+            &path,
+            "query_scheduler:
+  service_discovery_mode: ring
+  ring:
+    kvstore:
+      store: consul
+      prefix: sched/
+      consul:
+        host: consul.internal:8500
+        acl_token: tok-1
+      etcd:
+        endpoints: [etcd-a:2379]
+      multi:
+        primary: consul
+        secondary: etcd
+",
+        )
+        .unwrap();
+        let outcome = crate::cli::parse_cli_for_run(
+            "mimir",
+            &[
+                format!("-config.file={}", path.display()),
+                "-target=query-frontend".to_string(),
+                "-query-frontend.instance-addr=127.0.0.1".to_string(),
+            ],
+        );
+        let cfg = outcome.config.expect("parse config");
+        let fc = frontend_config(&cfg).expect("frontend config");
+        let kv = &fc.query_scheduler_discovery.ring.expect("ring").kvstore;
+        assert_eq!(kv.store, "consul");
+        assert_eq!(kv.prefix, "sched/");
+        assert_eq!(kv.consul.host, "consul.internal:8500");
+        assert_eq!(kv.consul.acl_token, "tok-1");
+        assert_eq!(kv.etcd.endpoints, vec!["etcd-a:2379".to_string()]);
+        assert_eq!(kv.multi.primary, "consul");
+        assert_eq!(kv.multi.secondary, "etcd");
     }
 }

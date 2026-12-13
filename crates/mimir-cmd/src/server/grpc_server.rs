@@ -1016,6 +1016,17 @@ where
     // interceptors (auth, cluster validation, instrumentation, logging) run.
     let compressor_rejection =
         mimir_common::grpc_compression::unregistered_compressor_response(req.headers());
+    // pkg/util/noauth/no_auth.go:45-62: when multi-tenancy is disabled, unconditionally inject
+    // no_auth_tenant on unary and streaming gRPC requests so callers omitting x-scope-orgid work
+    // and spoofed client headers are ignored across every gRPC service.
+    if compressor_rejection.is_none() && !cfg.multitenancy_enabled {
+        req.headers_mut()
+            .remove(mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME);
+        if let Ok(val) = http::HeaderValue::from_str(&cfg.no_auth_tenant) {
+            req.headers_mut()
+                .insert(mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME, val);
+        }
+    }
     let auth_rejection = (compressor_rejection.is_none()
         && cfg.multitenancy_enabled
         && known_method != Some(KnownGrpcMethod::IngesterPush))
@@ -2186,5 +2197,97 @@ mod tests {
             .unwrap();
         assert!(start.elapsed() >= Duration::from_millis(90), "elapsed {:?}", start.elapsed());
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn no_auth_grpc_injects_no_auth_tenant_on_omitted_and_spoofed_headers() {
+        #[derive(Clone, Default)]
+        struct CaptureOrgSvc {
+            seen: Arc<Mutex<Vec<Vec<String>>>>,
+        }
+
+        impl tonic::server::NamedService for CaptureOrgSvc {
+            const NAME: &'static str = "distributor.Distributor";
+        }
+
+        impl tower::Service<http::Request<tonic::body::BoxBody>> for CaptureOrgSvc {
+            type Response = GrpcResponse;
+            type Error = std::convert::Infallible;
+            type Future = std::pin::Pin<
+                Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>,
+            >;
+
+            fn poll_ready(
+                &mut self,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+
+            fn call(&mut self, req: http::Request<tonic::body::BoxBody>) -> Self::Future {
+                let vals: Vec<String> = req
+                    .headers()
+                    .get_all(mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok().map(str::to_string))
+                    .collect();
+                self.seen.lock().push(vals);
+                Box::pin(async move { Ok(tonic::Status::ok("").into_http()) })
+            }
+        }
+
+        let svc = CaptureOrgSvc::default();
+        let seen = Arc::clone(&svc.seen);
+        let mut fx = fixture(false);
+        fx.cfg.no_auth_tenant = "no-auth-tenant".to_string();
+        fx.routes = tonic::service::Routes::new(svc).prepare();
+
+        // 1. Omitted x-scope-orgid -> injected as no_auth_tenant.
+        let resp = fx.call("/distributor.Distributor/Push", &[]).await.unwrap();
+        assert_eq!(resp.headers().get("grpc-status").unwrap(), "0");
+
+        // 2. Spoofed x-scope-orgid -> overwritten with no_auth_tenant.
+        let resp = fx
+            .call(
+                "/distributor.Distributor/Push",
+                &[("x-scope-orgid", "spoofed-tenant")],
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.headers().get("grpc-status").unwrap(), "0");
+
+        // 3. Multiple spoofed x-scope-orgid headers -> collapsed to single no_auth_tenant.
+        let resp = fx
+            .call(
+                "/distributor.Distributor/Push",
+                &[("x-scope-orgid", "evil-1"), ("x-scope-orgid", "evil-2")],
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.headers().get("grpc-status").unwrap(), "0");
+
+        assert_eq!(
+            *seen.lock(),
+            vec![
+                vec!["no-auth-tenant".to_string()],
+                vec!["no-auth-tenant".to_string()],
+                vec!["no-auth-tenant".to_string()],
+            ]
+        );
+
+        // 4. With multitenancy enabled, omitted is rejected and real tenant passes through.
+        seen.lock().clear();
+        fx.cfg.multitenancy_enabled = true;
+        let rejected = fx.call("/distributor.Distributor/Push", &[]).await.unwrap();
+        assert_eq!(rejected.headers().get("grpc-status").unwrap(), "2");
+        let ok = fx
+            .call(
+                "/distributor.Distributor/Push",
+                &[("x-scope-orgid", "real-tenant")],
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.headers().get("grpc-status").unwrap(), "0");
+        assert_eq!(*seen.lock(), vec![vec!["real-tenant".to_string()]]);
     }
 }

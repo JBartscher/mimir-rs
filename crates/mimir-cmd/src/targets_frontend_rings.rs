@@ -119,57 +119,47 @@ fn duration_field(cfg: &MimirConfig, path: &[&str], flag: &str, default: Duratio
 }
 
 /// pkg/util/ring_config.go CommonRingConfig for querier.ring.
-fn querier_ring_config(cfg: &MimirConfig) -> mimir_config::ingester::RingConfig {
-    let mut rc = mimir_config::ingester::RingConfig::default();
-    rc.kvstore.store = extra_str(
-        cfg,
-        &["querier", "ring", "kvstore", "store"],
-        "querier.ring.store",
-        "memberlist",
-    );
-    rc.kvstore.prefix = extra_str(
-        cfg,
-        &["querier", "ring", "kvstore", "prefix"],
-        "querier.ring.prefix",
-        "collectors/",
-    );
-    rc.heartbeat_period = duration_field(
-        cfg,
-        &["querier", "ring", "heartbeat_period"],
-        "querier.ring.heartbeat-period",
-        Duration::from_secs(15),
-    );
-    rc.heartbeat_timeout = duration_field(
-        cfg,
-        &["querier", "ring", "heartbeat_timeout"],
-        "querier.ring.heartbeat-timeout",
-        Duration::from_secs(60),
-    );
-    rc.instance_id = extra_str(
-        cfg,
-        &["querier", "ring", "instance_id"],
-        "querier.ring.instance-id",
-        &mimir_config::ingester::default_hostname(),
-    );
-    rc.instance_port = extra_i64(
-        cfg,
-        &["querier", "ring", "instance_port"],
-        "querier.ring.instance-port",
-        0,
-    );
-    rc.instance_addr = extra_str(
-        cfg,
-        &["querier", "ring", "instance_addr"],
-        "querier.ring.instance-addr",
-        "",
-    );
-    rc.instance_enable_ipv6 = extra_bool(
-        cfg,
-        &["querier", "ring", "instance_enable_ipv6"],
-        "querier.ring.instance-enable-ipv6",
-        false,
-    );
-    rc
+pub(crate) fn querier_ring_config(cfg: &MimirConfig) -> mimir_config::ingester::RingConfig {
+    mimir_config::ingester::RingConfig {
+        kvstore: crate::targets::kv_store_config(cfg, "querier", &["ring"]).unwrap_or_default(),
+        heartbeat_period: duration_field(
+            cfg,
+            &["querier", "ring", "heartbeat_period"],
+            "querier.ring.heartbeat-period",
+            Duration::from_secs(15),
+        ),
+        heartbeat_timeout: duration_field(
+            cfg,
+            &["querier", "ring", "heartbeat_timeout"],
+            "querier.ring.heartbeat-timeout",
+            Duration::from_secs(60),
+        ),
+        instance_id: extra_str(
+            cfg,
+            &["querier", "ring", "instance_id"],
+            "querier.ring.instance-id",
+            &mimir_config::ingester::default_hostname(),
+        ),
+        instance_port: extra_i64(
+            cfg,
+            &["querier", "ring", "instance_port"],
+            "querier.ring.instance-port",
+            0,
+        ),
+        instance_addr: extra_str(
+            cfg,
+            &["querier", "ring", "instance_addr"],
+            "querier.ring.instance-addr",
+            "",
+        ),
+        instance_enable_ipv6: extra_bool(
+            cfg,
+            &["querier", "ring", "instance_enable_ipv6"],
+            "querier.ring.instance-enable-ipv6",
+            false,
+        ),
+        ..Default::default()
+    }
 }
 
 fn build_querier_ring(
@@ -506,4 +496,58 @@ pub(crate) fn router(
         router = router.route(path, get(get_handler).post(post_handler));
     }
     router
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn querier_ring_config_forwards_consul_etcd_and_multi_subconfigs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mimir.yaml");
+        std::fs::write(
+            &path,
+            "querier:
+  ring:
+    kvstore:
+      store: multi
+      prefix: custom/
+      consul:
+        host: consul.svc:8500
+        acl_token: secret-tok
+        consistent_reads: true
+      etcd:
+        endpoints: [etcd-0:2379, etcd-1:2379]
+        tls_enabled: true
+      multi:
+        primary: consul
+        secondary: etcd
+        mirror_enabled: true
+",
+        )
+        .unwrap();
+        let outcome = crate::cli::parse_cli_for_run(
+            "mimir",
+            &[
+                format!("-config.file={}", path.display()),
+                "-target=query-frontend".to_string(),
+            ],
+        );
+        let cfg = outcome.config.expect("parse config");
+        let rc = querier_ring_config(&cfg);
+        assert_eq!(rc.kvstore.store, "multi");
+        assert_eq!(rc.kvstore.prefix, "custom/");
+        assert_eq!(rc.kvstore.consul.host, "consul.svc:8500");
+        assert_eq!(rc.kvstore.consul.acl_token, "secret-tok");
+        assert!(rc.kvstore.consul.consistent_reads);
+        assert_eq!(
+            rc.kvstore.etcd.endpoints,
+            vec!["etcd-0:2379".to_string(), "etcd-1:2379".to_string()]
+        );
+        assert!(rc.kvstore.etcd.tls_enabled);
+        assert_eq!(rc.kvstore.multi.primary, "consul");
+        assert_eq!(rc.kvstore.multi.secondary, "etcd");
+        assert!(rc.kvstore.multi.mirror_enabled);
+    }
 }

@@ -54,18 +54,8 @@ fn duration_field(cfg: &MimirConfig, path: &[&str], flag: &str, default: Duratio
 
 fn ring_config(cfg: &MimirConfig) -> RingConfig {
     let mut c = RingConfig::default();
-    c.kvstore.store = extra_str(
-        cfg,
-        &["query_scheduler", "ring", "kvstore", "store"],
-        "query-scheduler.ring.store",
-        "memberlist",
-    );
-    c.kvstore.prefix = extra_str(
-        cfg,
-        &["query_scheduler", "ring", "kvstore", "prefix"],
-        "query-scheduler.ring.prefix",
-        "collectors/",
-    );
+    c.kvstore =
+        crate::targets::kv_store_config(cfg, "query_scheduler", &["ring"]).unwrap_or_default();
     c.heartbeat_period = duration_field(
         cfg,
         &["query_scheduler", "ring", "heartbeat_period"],
@@ -426,5 +416,50 @@ mod tests {
             notify_shutdown(&scheduler, None, frame(&raw, false), 1 << 20).await,
             "8"
         );
+    }
+
+    #[test]
+    fn scheduler_ring_forwards_consul_etcd_and_multi_subconfigs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mimir.yaml");
+        std::fs::write(
+            &path,
+            "query_scheduler:
+  service_discovery_mode: ring
+  ring:
+    kvstore:
+      store: etcd
+      prefix: qs/
+      consul:
+        host: consul.qs:8500
+      etcd:
+        endpoints: [e1:2379, e2:2379]
+        username: u1
+      multi:
+        primary: etcd
+        secondary: consul
+",
+        )
+        .unwrap();
+        let outcome = crate::cli::parse_cli_for_run(
+            "mimir",
+            &[
+                format!("-config.file={}", path.display()),
+                "-target=query-scheduler".to_string(),
+            ],
+        );
+        let cfg = outcome.config.expect("parse config");
+        let sc = scheduler_config(&cfg);
+        let kv = &sc.discovery.ring.kvstore;
+        assert_eq!(kv.store, "etcd");
+        assert_eq!(kv.prefix, "qs/");
+        assert_eq!(kv.consul.host, "consul.qs:8500");
+        assert_eq!(
+            kv.etcd.endpoints,
+            vec!["e1:2379".to_string(), "e2:2379".to_string()]
+        );
+        assert_eq!(kv.etcd.username, "u1");
+        assert_eq!(kv.multi.primary, "etcd");
+        assert_eq!(kv.multi.secondary, "consul");
     }
 }

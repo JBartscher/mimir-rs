@@ -447,6 +447,45 @@ fn now_ms() -> i64 {
 
 pub(crate) struct GrpcIngesterPushClient {
     client: IngesterClient<crate::grpc::CustomCompressionChannel>,
+    cluster_label: String,
+}
+
+fn build_ingester_push_request(
+    user_id: &str,
+    req: &WriteRequest,
+    metadata: &tonic::metadata::MetadataMap,
+    cluster_label: &str,
+) -> Result<tonic::Request<WriteRequest>, BoxDynError> {
+    let mut req = tonic::Request::new(req.clone());
+    if !user_id.is_empty() {
+        req.metadata_mut().insert(
+            mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME,
+            user_id
+                .parse()
+                .map_err(|e| Arc::new(std::io::Error::other(e)) as BoxDynError)?,
+        );
+    }
+    if !cluster_label.is_empty() {
+        req.metadata_mut().insert(
+            crate::ingester_query_client::CLUSTER_VALIDATION_LABEL_MD_KEY,
+            cluster_label
+                .parse()
+                .map_err(|e| Arc::new(std::io::Error::other(e)) as BoxDynError)?,
+        );
+    }
+    for key in ["content-type", "content-encoding"] {
+        if let Some(v) = metadata.get(key) {
+            if let Ok(v) = v.to_str() {
+                req.metadata_mut().insert(
+                    key,
+                    v.parse().map_err(|e| {
+                        Arc::new(std::io::Error::other(format!("metadata: {e}"))) as BoxDynError
+                    })?,
+                );
+            }
+        }
+    }
+    Ok(req)
 }
 
 impl IngesterPushClient for GrpcIngesterPushClient {
@@ -458,28 +497,7 @@ impl IngesterPushClient for GrpcIngesterPushClient {
         metadata: &'a tonic::metadata::MetadataMap,
     ) -> BoxFuture<'a, Result<WriteResponse, BoxDynError>> {
         Box::pin(async move {
-            let mut req = tonic::Request::new(req.clone());
-            if !user_id.is_empty() {
-                req.metadata_mut().insert(
-                    mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME,
-                    user_id
-                        .parse()
-                        .map_err(|e| Arc::new(std::io::Error::other(e)) as BoxDynError)?,
-                );
-            }
-            for key in ["content-type", "content-encoding"] {
-                if let Some(v) = metadata.get(key) {
-                    if let Ok(v) = v.to_str() {
-                        req.metadata_mut().insert(
-                            key,
-                            v.parse().map_err(|e| {
-                                Arc::new(std::io::Error::other(format!("metadata: {e}")))
-                                    as BoxDynError
-                            })?,
-                        );
-                    }
-                }
-            }
+            let req = build_ingester_push_request(user_id, req, metadata, &self.cluster_label)?;
             let mut client = self.client.clone();
             client
                 .push(req)
@@ -493,14 +511,21 @@ impl IngesterPushClient for GrpcIngesterPushClient {
 pub(crate) struct GrpcIngesterPushPool {
     pub user_id: String,
     client_config: mimir_common::grpc::GrpcClientSettings,
+    cluster_label: String,
     clients: parking_lot::Mutex<HashMap<String, Arc<dyn IngesterPushClient>>>,
 }
 
 impl GrpcIngesterPushPool {
     pub fn new(ingester_client_cfg: mimir_config::IngesterClientConfig, user_id: String) -> Self {
+        let cluster_label = ingester_client_cfg
+            .grpc_client_config
+            .cluster_validation
+            .label
+            .clone();
         Self {
             user_id,
             client_config: grpc_client_settings(&ingester_client_cfg),
+            cluster_label,
             clients: parking_lot::Mutex::new(HashMap::new()),
         }
     }
@@ -541,6 +566,7 @@ impl IngesterPushPool for GrpcIngesterPushPool {
         let addr = instance.addr.clone();
         let user_id = self.user_id.clone();
         let client_config = self.client_config.clone();
+        let cluster_label = self.cluster_label.clone();
         let existing = self.clients.lock().get(&addr).cloned();
         Box::pin(async move {
             if let Some(c) = existing {
@@ -564,6 +590,7 @@ impl IngesterPushPool for GrpcIngesterPushPool {
                 .max_encoding_message_size(usize::MAX);
             let client: Arc<dyn IngesterPushClient> = Arc::new(GrpcIngesterPushClient {
                 client,
+                cluster_label,
             });
             self.clients.lock().insert(addr, Arc::clone(&client));
             let _ = user_id;
@@ -614,12 +641,13 @@ pub(crate) fn init(
     let _ = &logger;
     let can_join_ring = cfg.is_distributor_enabled();
     let mut dcfg = build_distributor_config(cfg)?;
+    let default_limits = dcfg.default_limits.clone();
     let instance_limits_fn = {
         let rt = runtime_config.clone();
         Arc::new(move || {
             rt.as_ref()
                 .and_then(|m| m.get_config().distributor_limits.clone())
-                .unwrap_or_default()
+                .unwrap_or_else(|| default_limits.clone())
         }) as Arc<dyn Fn() -> DistributorInstanceLimits + Send + Sync>
     };
     dcfg.instance_limits_fn = Some(instance_limits_fn);
@@ -1258,6 +1286,11 @@ fn authenticate(http: &DistributorHttpConfig, headers: &HeaderMap) -> Option<Res
             ),
         ));
     }
+    // pkg/distributor/distributor.go:2378: writes only accept a single tenant ID even when
+    // tenant federation is enabled for reads.
+    if let Err(e) = mimir_common::tenant::parse_single_tenant_id(&org_id) {
+        return Some(go_http_error(StatusCode::BAD_REQUEST, &e.to_string()));
+    }
     None
 }
 
@@ -1296,12 +1329,33 @@ fn max_write_message_size_response(compressed: usize, actual: usize, limit: usiz
 /// `util.ParseProtoReader(..., maxRecvMsgSize, ..., util.RawSnappy)` size checks of the
 /// remote-write handler: the declared length, the bounded body read and the snappy decoded
 /// length are all checked against `-distributor.max-recv-msg-size` before decoding.
+#[allow(clippy::result_large_err)]
+fn extract_single_write_tenant(headers: &HeaderMap) -> Result<String, Response> {
+    match mimir_common::tenant::extract_org_id_from_http_headers(headers) {
+        Ok(org_id) => mimir_common::tenant::parse_single_tenant_id(&org_id)
+            .map_err(|e| go_http_error(StatusCode::BAD_REQUEST, &e.to_string())),
+        Err(mimir_common::tenant::TenantError::NoOrgID) => Ok(String::new()),
+        Err(e) => Err(go_http_error(StatusCode::BAD_REQUEST, &e.to_string())),
+    }
+}
+
 async fn handle_push(
     handler: mimir_distributor::http_server::HttpPushHandler,
     max: usize,
     req: Request,
 ) -> Response {
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
+    match extract_single_write_tenant(&parts.headers) {
+        Ok(tenant) if !tenant.is_empty() => {
+            if let Ok(val) = axum::http::HeaderValue::from_str(&tenant) {
+                parts
+                    .headers
+                    .insert(mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME, val);
+            }
+        }
+        Ok(_) => {}
+        Err(resp) => return resp,
+    }
     if let Some(len) = content_length(&parts.headers).filter(|len| *len > max) {
         return max_write_message_size_response(len, 0, max);
     }
@@ -1409,8 +1463,10 @@ async fn handle_otlp(d: Arc<Distributor>, http: &DistributorHttpConfig, req: Req
         Ok(v) => v,
         Err(e) => return go_http_error(StatusCode::BAD_REQUEST, &format!("read body: {e}")),
     };
-    let tenant = mimir_common::tenant::extract_org_id_from_http_headers(&parts.headers)
-        .unwrap_or_default();
+    let tenant = match extract_single_write_tenant(&parts.headers) {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
     let cfg = mimir_distributor::otel::OtlpHandlerConfig {
         max_recv_msg_size: max,
         allow_translation_headers: http.otlp_translation_headers,
@@ -1433,8 +1489,10 @@ async fn handle_influx(d: Arc<Distributor>, req: Request) -> Response {
         Ok(v) => v,
         Err(e) => return go_http_error(StatusCode::BAD_REQUEST, &format!("read body: {e}")),
     };
-    let tenant = mimir_common::tenant::extract_org_id_from_http_headers(&parts.headers)
-        .unwrap_or_default();
+    let tenant = match extract_single_write_tenant(&parts.headers) {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
     let cfg = mimir_distributor::otel::InfluxHandlerConfig {
         max_recv_msg_size: max,
         retry: otel_retry_config(&d.cfg.retry),
@@ -1768,8 +1826,10 @@ impl mimir_distributor::distributorpb::Distributor for DistributorGrpc {
         &self,
         request: tonic::Request<WriteRequest>,
     ) -> Result<tonic::Response<WriteResponse>, tonic::Status> {
-        let tenant = mimir_common::tenant::extract_org_id_from_grpc_metadata(request.metadata())
+        let org_id = mimir_common::tenant::extract_org_id_from_grpc_metadata(request.metadata())
             .map_err(|e| tonic::Status::unknown(e.to_string()))?;
+        let tenant = mimir_common::tenant::parse_single_tenant_id(&org_id)
+            .map_err(|e| tonic::Status::invalid_argument(e.to_string()))?;
         self.distributor
             .push_request(&tenant, request.into_inner())
             .await
@@ -1966,5 +2026,370 @@ mod tests {
         assert_eq!(counts.healthy_instances_count(), 3);
         assert_eq!(counts.healthy_instances_in_zone_count(), 2);
         assert_eq!(counts.zones_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn push_client_sends_configured_x_cluster_metadata() {
+        let md = tonic::metadata::MetadataMap::new();
+        let req = build_ingester_push_request("tenant-a", &WriteRequest::default(), &md, "prod-cluster")
+            .expect("build push request");
+        assert_eq!(req.metadata().get("x-cluster").unwrap(), "prod-cluster");
+        assert_eq!(req.metadata().get("x-scope-orgid").unwrap(), "tenant-a");
+
+        let bare = build_ingester_push_request("tenant-a", &WriteRequest::default(), &md, "")
+            .expect("build push request without cluster label");
+        assert!(bare.metadata().get("x-cluster").is_none());
+
+        #[derive(Clone, Default)]
+        struct CaptureIngester {
+            seen: Arc<parking_lot::Mutex<Vec<(Option<String>, Option<String>)>>>,
+        }
+
+        #[tonic::async_trait]
+        impl mimir_proto::ingesterpb::ingester_server::Ingester for CaptureIngester {
+            async fn push(
+                &self,
+                request: tonic::Request<WriteRequest>,
+            ) -> std::result::Result<tonic::Response<WriteResponse>, tonic::Status> {
+                let cluster = request
+                    .metadata()
+                    .get("x-cluster")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let org = request
+                    .metadata()
+                    .get("x-scope-orgid")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                self.seen.lock().push((cluster, org));
+                Ok(tonic::Response::new(WriteResponse {}))
+            }
+            type QueryStreamStream =
+                tokio_stream::wrappers::ReceiverStream<std::result::Result<mimir_proto::ingesterpb::QueryStreamResponse, tonic::Status>>;
+            async fn query_stream(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::QueryRequest>,
+            ) -> std::result::Result<tonic::Response<Self::QueryStreamStream>, tonic::Status> {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+            async fn query_exemplars(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::ExemplarQueryRequest>,
+            ) -> std::result::Result<tonic::Response<mimir_proto::ingesterpb::ExemplarQueryResponse>, tonic::Status> {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+            async fn label_values(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::LabelValuesRequest>,
+            ) -> std::result::Result<tonic::Response<mimir_proto::ingesterpb::LabelValuesResponse>, tonic::Status> {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+            async fn label_names(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::LabelNamesRequest>,
+            ) -> std::result::Result<tonic::Response<mimir_proto::ingesterpb::LabelNamesResponse>, tonic::Status> {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+            async fn user_stats(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::UserStatsRequest>,
+            ) -> std::result::Result<tonic::Response<mimir_proto::ingesterpb::UserStatsResponse>, tonic::Status> {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+            async fn all_user_stats(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::UserStatsRequest>,
+            ) -> std::result::Result<tonic::Response<mimir_proto::ingesterpb::UsersStatsResponse>, tonic::Status> {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+            async fn metrics_for_label_matchers(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::MetricsForLabelMatchersRequest>,
+            ) -> std::result::Result<tonic::Response<mimir_proto::ingesterpb::MetricsForLabelMatchersResponse>, tonic::Status> {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+            async fn metrics_metadata(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::MetricsMetadataRequest>,
+            ) -> std::result::Result<tonic::Response<mimir_proto::ingesterpb::MetricsMetadataResponse>, tonic::Status> {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+            type LabelNamesAndValuesStream =
+                tokio_stream::wrappers::ReceiverStream<std::result::Result<mimir_proto::ingesterpb::LabelNamesAndValuesResponse, tonic::Status>>;
+            async fn label_names_and_values(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::LabelNamesAndValuesRequest>,
+            ) -> std::result::Result<tonic::Response<Self::LabelNamesAndValuesStream>, tonic::Status> {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+            type LabelValuesCardinalityStream =
+                tokio_stream::wrappers::ReceiverStream<std::result::Result<mimir_proto::ingesterpb::LabelValuesCardinalityResponse, tonic::Status>>;
+            async fn label_values_cardinality(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::LabelValuesCardinalityRequest>,
+            ) -> std::result::Result<tonic::Response<Self::LabelValuesCardinalityStream>, tonic::Status> {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+            type ActiveSeriesStream =
+                tokio_stream::wrappers::ReceiverStream<std::result::Result<mimir_proto::ingesterpb::ActiveSeriesResponse, tonic::Status>>;
+            async fn active_series(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::ActiveSeriesRequest>,
+            ) -> std::result::Result<tonic::Response<Self::ActiveSeriesStream>, tonic::Status> {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+            type SearchLabelNamesStream =
+                tokio_stream::wrappers::ReceiverStream<std::result::Result<mimir_proto::ingesterpb::SearchResultBatch, tonic::Status>>;
+            async fn search_label_names(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::SearchLabelNamesRequest>,
+            ) -> std::result::Result<tonic::Response<Self::SearchLabelNamesStream>, tonic::Status> {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+            type SearchLabelValuesStream =
+                tokio_stream::wrappers::ReceiverStream<std::result::Result<mimir_proto::ingesterpb::SearchResultBatch, tonic::Status>>;
+            async fn search_label_values(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::SearchLabelValuesRequest>,
+            ) -> std::result::Result<tonic::Response<Self::SearchLabelValuesStream>, tonic::Status> {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+        let svc = CaptureIngester::default();
+        let seen = Arc::clone(&svc.seen);
+        let srv = tokio::spawn(async move {
+            let _ = tonic::transport::Server::builder()
+                .add_service(mimir_proto::ingesterpb::ingester_server::IngesterServer::new(svc))
+                .serve_with_incoming(incoming)
+                .await;
+        });
+
+        let mut client_cfg = mimir_config::IngesterClientConfig::default();
+        client_cfg.grpc_client_config.cluster_validation.label = "prod-cluster".to_string();
+        let pool = GrpcIngesterPushPool::new(client_cfg, String::new());
+        let inst = mimir_proto::ringpb::InstanceDesc {
+            addr: addr.to_string(),
+            ..Default::default()
+        };
+        let client = pool.get_client_for_instance(&inst).await.unwrap();
+        let ctx = RingContext::background();
+        client
+            .push(&ctx, "tenant-a", &WriteRequest::default(), &tonic::metadata::MetadataMap::new())
+            .await
+            .unwrap();
+        srv.abort();
+
+        let captured = seen.lock().clone();
+        assert_eq!(
+            captured,
+            vec![(Some("prod-cluster".to_string()), Some("tenant-a".to_string()))]
+        );
+    }
+
+    fn test_inmemory_ingester_ring() -> IngesterRingAccess {
+        let kv = mimir_ring::kv::build_kv_client::<Registry>(
+            &KVStoreConfig {
+                store: "inmemory".to_string(),
+                prefix: "collectors/".to_string(),
+                ..Default::default()
+            },
+            ring_desc_codec(),
+            None,
+            None,
+        )
+        .unwrap();
+        let ring = Ring::with_store_and_strategy(
+            RingSettings {
+                heartbeat_timeout: Duration::from_secs(60),
+                replication_factor: 1,
+                zone_awareness_enabled: false,
+                excluded_zones: Vec::new(),
+                subring_cache_disabled: false,
+            },
+            "ingester",
+            "ring",
+            kv,
+            Arc::new(DefaultReplicationStrategy),
+            None,
+        )
+        .unwrap();
+        IngesterRingAccess {
+            ring,
+            _partition_ring: None,
+            _partition_lifecycler: None,
+            _partition_ring_watchers: None,
+        }
+    }
+
+    #[test]
+    fn static_distributor_limits_apply_without_runtime_override() {
+        let c = cfg(
+            &[
+                "-target=distributor",
+                "-distributor.instance-limits.max-inflight-push-requests=77",
+            ],
+            "ingester:
+  ring:
+    kvstore:
+      store: inmemory
+distributor:
+  ring:
+    instance_addr: 127.0.0.1
+    kvstore:
+      store: inmemory
+  instance_limits:
+    max_ingestion_rate: 42000
+    max_inflight_push_requests_bytes: 123456
+",
+        );
+        let logger: Arc<dyn Logger> = Arc::new(mimir_common::logging::LogSink::new(
+            mimir_common::logging::LogFormat::Logfmt,
+            mimir_common::logging::LogLevel::Error,
+            Box::new(std::io::sink()),
+        ));
+        let module = init(
+            &c,
+            Overrides::new(c.limits.clone()),
+            test_inmemory_ingester_ring(),
+            None,
+            None,
+            false,
+            Arc::clone(&logger),
+            &Registry::new(),
+            9095,
+        )
+        .expect("distributor init");
+        let limits = (module
+            .distributor
+            .cfg
+            .instance_limits_fn
+            .as_ref()
+            .expect("instance_limits_fn"))();
+        assert_eq!(limits.max_ingestion_rate, 42000.0);
+        assert_eq!(limits.max_inflight_push_requests, 77);
+        assert_eq!(limits.max_inflight_push_requests_bytes, 123456);
+
+        // Also verify when a RuntimeConfigManager exists but has no distributor_limits override.
+        let rt_dir = tempfile::tempdir().unwrap();
+        let rt_path = rt_dir.path().join("runtime.yaml");
+        std::fs::write(&rt_path, "overrides: {}
+").unwrap();
+        let rt_mgr = mimir_config::RuntimeConfigManager::new_with_options(
+            mimir_config::RuntimeConfigManagerOptions {
+                cfg: mimir_config::RuntimeConfigConfig {
+                    file: mimir_config::StringSliceCSV(vec![rt_path
+                        .to_string_lossy()
+                        .into_owned()]),
+                    ..Default::default()
+                },
+                default_limits: c.limits.clone(),
+                default_ingester_limits: c.ingester.instance_limits.clone(),
+                default_distributor_limits: c.distributor_instance_limits().unwrap(),
+                querier_query_store_after: mimir_config::GoDuration::ZERO,
+                observer: None,
+                http_observer: None,
+            },
+        )
+        .unwrap();
+        let module_rt = init(
+            &c,
+            Overrides::new(c.limits.clone()),
+            test_inmemory_ingester_ring(),
+            None,
+            Some(rt_mgr),
+            false,
+            logger,
+            &Registry::new(),
+            9095,
+        )
+        .expect("distributor init with runtime config");
+        let limits_rt = (module_rt
+            .distributor
+            .cfg
+            .instance_limits_fn
+            .as_ref()
+            .expect("instance_limits_fn"))();
+        assert_eq!(limits_rt.max_ingestion_rate, 42000.0);
+        assert_eq!(limits_rt.max_inflight_push_requests, 77);
+        assert_eq!(limits_rt.max_inflight_push_requests_bytes, 123456);
+    }
+
+    #[tokio::test]
+    async fn write_endpoints_reject_federated_org_id_even_with_federation_enabled() {
+        use mimir_distributor::distributorpb::Distributor as _;
+        use tower::ServiceExt as _;
+
+        let c = cfg(
+            &["-target=distributor"],
+            "multitenancy_enabled: true
+tenant_federation:
+  enabled: true
+  max_tenants: 10
+ingester:
+  ring:
+    kvstore:
+      store: inmemory
+distributor:
+  ring:
+    instance_addr: 127.0.0.1
+    kvstore:
+      store: inmemory
+  influx_endpoint_enabled: true
+",
+        );
+        let logger: Arc<dyn Logger> = Arc::new(mimir_common::logging::LogSink::new(
+            mimir_common::logging::LogFormat::Logfmt,
+            mimir_common::logging::LogLevel::Error,
+            Box::new(std::io::sink()),
+        ));
+        let module = init(
+            &c,
+            Overrides::new(c.limits.clone()),
+            test_inmemory_ingester_ring(),
+            None,
+            None,
+            false,
+            logger,
+            &Registry::new(),
+            9095,
+        )
+        .expect("distributor init");
+        assert!(module.http.tenant_federation_enabled);
+
+        let app = router(&module);
+        for path in [
+            "/api/v1/push",
+            "/otlp/v1/metrics",
+            "/api/v1/push/influx/write",
+        ] {
+            let req = Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("X-Scope-OrgID", "tenant-a|tenant-b")
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "expected 400 on {path} for federated org ID"
+            );
+        }
+
+        let grpc = grpc_service(&module).expect("distributor grpc service");
+        let mut req = tonic::Request::new(WriteRequest::default());
+        req.metadata_mut()
+            .insert("x-scope-orgid", "tenant-a|tenant-b".parse().unwrap());
+        let err = grpc.push(req).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+        assert!(
+            err.message().contains("multiple org IDs present"),
+            "unexpected gRPC error: {}",
+            err.message()
+        );
     }
 }

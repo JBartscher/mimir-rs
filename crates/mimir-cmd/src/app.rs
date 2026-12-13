@@ -28,7 +28,7 @@ use mimir_common::tracing::{
     SpanExporterFn,
 };
 use mimir_common::services::{FnListener, ManagedBasicService, Service, ServiceContext, State};
-use mimir_config::ingester::KVStoreConfig;
+
 use mimir_config::{
     MimirConfig, Overrides, RuntimeConfigHttpObserver, RuntimeConfigManager,
     RuntimeConfigManagerOptions, RuntimeConfigObserver,
@@ -73,12 +73,6 @@ const INGEST_RING_NAME: &str = "ingester";
 const INGEST_RING_KEY: &str = "ring";
 const PARTITION_RING_NAME: &str = "ingester-partitions";
 const PARTITION_RING_KEY: &str = "ingester-partitions";
-
-fn kv_uses_memberlist(kv: &KVStoreConfig) -> bool {
-    kv.store == "memberlist"
-        || (kv.store == "multi"
-            && (kv.multi.primary == "memberlist" || kv.multi.secondary == "memberlist"))
-}
 
 fn convert_log_level(lvl: mimir_config::LogLevel) -> LogLevel {
     match lvl {
@@ -494,9 +488,9 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
     let needs_memberlist = cfg.is_module_explicitly_targeted("memberlist-kv")
         || targets_runtime::needs_memberlist(&cfg)
         || (ingester_enabled
-            && (kv_uses_memberlist(&cfg.ingester.ring.kvstore)
+            && (targets_runtime::kv_uses_memberlist(&cfg.ingester.ring.kvstore)
                 || (cfg.ingest_storage.enabled
-                    && kv_uses_memberlist(&cfg.ingester.partition_ring.kvstore))));
+                    && targets_runtime::kv_uses_memberlist(&cfg.ingester.partition_ring.kvstore))));
 
     let memberlist_module = ingester_enabled || needs_memberlist;
     let memberlist_dns_provider: Option<Arc<dyn mimir_ring::dns::DnsProvider>> =

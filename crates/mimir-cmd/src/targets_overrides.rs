@@ -69,18 +69,8 @@ pub(crate) fn build_config(cfg: &MimirConfig) -> Config {
         "overrides-exporter.ring.enabled",
         false,
     );
-    c.ring.common.kvstore.store = extra_str(
-        cfg,
-        &["overrides_exporter", "ring", "kvstore", "store"],
-        "overrides-exporter.ring.store",
-        "memberlist",
-    );
-    c.ring.common.kvstore.prefix = extra_str(
-        cfg,
-        &["overrides_exporter", "ring", "kvstore", "prefix"],
-        "overrides-exporter.ring.prefix",
-        "collectors/",
-    );
+    c.ring.common.kvstore =
+        crate::targets::kv_store_config(cfg, "overrides_exporter", &["ring"]).unwrap_or_default();
     c.ring.common.instance_id = extra_str(
         cfg,
         &["overrides_exporter", "ring", "instance_id"],
@@ -228,6 +218,54 @@ impl TenantLimits for OverridesTenantLimits {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overrides_exporter_ring_forwards_consul_etcd_and_multi_subconfigs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mimir.yaml");
+        std::fs::write(
+            &path,
+            "overrides_exporter:
+  ring:
+    enabled: true
+    kvstore:
+      store: consul
+      prefix: oe/
+      consul:
+        host: consul.oe:8500
+        acl_token: oe-tok
+      etcd:
+        endpoints: [oe-etcd:2379]
+      multi:
+        primary: consul
+        secondary: etcd
+",
+        )
+        .unwrap();
+        let outcome = crate::cli::parse_cli_for_run(
+            "mimir",
+            &[
+                format!("-config.file={}", path.display()),
+                "-target=overrides-exporter".to_string(),
+            ],
+        );
+        let cfg = outcome.config.expect("parse config");
+        let oc = build_config(&cfg);
+        let kv = &oc.ring.common.kvstore;
+        assert!(oc.ring.enabled);
+        assert_eq!(kv.store, "consul");
+        assert_eq!(kv.prefix, "oe/");
+        assert_eq!(kv.consul.host, "consul.oe:8500");
+        assert_eq!(kv.consul.acl_token, "oe-tok");
+        assert_eq!(kv.etcd.endpoints, vec!["oe-etcd:2379".to_string()]);
+        assert_eq!(kv.multi.primary, "consul");
+        assert_eq!(kv.multi.secondary, "etcd");
     }
 }
 
