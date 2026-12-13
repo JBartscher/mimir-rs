@@ -1,0 +1,765 @@
+//! store-gateway module (pkg/mimir/modules.go initStoreGateway,
+//! pkg/api/api.go RegisterStoreGateway).
+
+#![allow(
+    clippy::field_reassign_with_default,
+    clippy::type_complexity,
+    clippy::result_large_err
+)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{anyhow, Context, Result};
+use axum::extract::{Path as AxumPath, RawQuery, Request};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::routing::get;
+use axum::Router;
+use mimir_common::logging::Logger;
+use mimir_common::services::{Service, State};
+use mimir_config::{MimirConfig, Overrides};
+use mimir_proto::storepb::{
+    LabelNamesRequest, LabelNamesResponse, LabelValuesRequest, LabelValuesResponse,
+    SearchLabelNamesRequest, SearchLabelValuesRequest, SearchResultBatch, SeriesRequest,
+};
+use mimir_ring::kv::memberlist::MemberlistKv;
+use mimir_ring::kv::multi::runtime_config_provider;
+use mimir_ring::kv::{
+    build_kv_client_with_multi_config_provider, registerer_with_kv_name, Registerer,
+};
+use mimir_ring::ring::http::{RingPageHandler, StatusPageConfig};
+use mimir_ring::ring::model::ring_desc_codec;
+use mimir_storage::BucketClient;
+use mimir_storegateway::bucket_stores::{
+    get_user_id_from_grpc_context, map_label_error, SeriesResponseStream,
+    GRPC_CONTEXT_METADATA_TENANT_ID,
+};
+use mimir_storegateway::gateway::{new_store_gateway, Config, StoreGateway};
+use prometheus::Registry;
+
+use crate::modules::ModuleStates;
+use crate::targets::{
+    extra_bool, extra_duration, extra_i64, extra_str, module_failure_listener, start_service,
+    stop_service,
+};
+
+pub(crate) struct StoreGatewayModule {
+    pub gateway: Arc<StoreGateway>,
+    pub service: Arc<dyn Service>,
+}
+
+pub(crate) fn config(cfg: &MimirConfig, overrides: &Overrides) -> Result<Config> {
+    let mut c = Config::default();
+    let ring = &mut c.sharding_ring;
+    ring.kvstore.store = extra_str(
+        cfg,
+        &["store_gateway", "sharding_ring", "kvstore", "store"],
+        "store-gateway.sharding-ring.store",
+        "memberlist",
+    );
+    ring.kvstore.prefix = extra_str(
+        cfg,
+        &["store_gateway", "sharding_ring", "kvstore", "prefix"],
+        "store-gateway.sharding-ring.prefix",
+        "collectors/",
+    );
+    ring.kvstore.consul.host = extra_str(
+        cfg,
+        &["store_gateway", "sharding_ring", "kvstore", "consul", "host"],
+        "store-gateway.sharding-ring.consul.hostname",
+        "localhost:8500",
+    );
+    ring.kvstore.consul.acl_token = extra_str(
+        cfg,
+        &["store_gateway", "sharding_ring", "kvstore", "consul", "acl_token"],
+        "store-gateway.sharding-ring.consul.acl-token",
+        "",
+    );
+    ring.kvstore.consul.http_client_timeout = mimir_config::GoDuration::from_nanos(
+        extra_duration(
+            cfg,
+            &[
+                "store_gateway",
+                "sharding_ring",
+                "kvstore",
+                "consul",
+                "http_client_timeout",
+            ],
+            "store-gateway.sharding-ring.consul.client-timeout",
+            Duration::from_secs(20),
+        )
+        .as_nanos() as i64,
+    );
+    ring.kvstore.consul.consistent_reads = extra_bool(
+        cfg,
+        &[
+            "store_gateway",
+            "sharding_ring",
+            "kvstore",
+            "consul",
+            "consistent_reads",
+        ],
+        "store-gateway.sharding-ring.consul.consistent-reads",
+        false,
+    );
+    ring.kvstore.etcd.endpoints = extra_str(
+        cfg,
+        &["store_gateway", "sharding_ring", "kvstore", "etcd", "endpoints"],
+        "store-gateway.sharding-ring.etcd.endpoints",
+        "",
+    )
+    .split(',')
+    .filter(|s| !s.is_empty())
+    .map(str::to_string)
+    .collect();
+    ring.kvstore.etcd.dial_timeout = mimir_config::GoDuration::from_nanos(
+        extra_duration(
+            cfg,
+            &[
+                "store_gateway",
+                "sharding_ring",
+                "kvstore",
+                "etcd",
+                "dial_timeout",
+            ],
+            "store-gateway.sharding-ring.etcd.dial-timeout",
+            Duration::from_secs(10),
+        )
+        .as_nanos() as i64,
+    );
+    ring.kvstore.etcd.max_retries = extra_i64(
+        cfg,
+        &["store_gateway", "sharding_ring", "kvstore", "etcd", "max_retries"],
+        "store-gateway.sharding-ring.etcd.max-retries",
+        10,
+    );
+    ring.kvstore.etcd.tls_enabled = extra_bool(
+        cfg,
+        &["store_gateway", "sharding_ring", "kvstore", "etcd", "tls_enabled"],
+        "store-gateway.sharding-ring.etcd.tls-enabled",
+        false,
+    );
+    ring.kvstore.etcd.username = extra_str(
+        cfg,
+        &["store_gateway", "sharding_ring", "kvstore", "etcd", "username"],
+        "store-gateway.sharding-ring.etcd.username",
+        "",
+    );
+    ring.kvstore.etcd.password = extra_str(
+        cfg,
+        &["store_gateway", "sharding_ring", "kvstore", "etcd", "password"],
+        "store-gateway.sharding-ring.etcd.password",
+        "",
+    );
+    ring.kvstore.multi.primary = extra_str(
+        cfg,
+        &["store_gateway", "sharding_ring", "kvstore", "multi", "primary"],
+        "store-gateway.sharding-ring.multi.primary",
+        "",
+    );
+    ring.kvstore.multi.secondary = extra_str(
+        cfg,
+        &[
+            "store_gateway",
+            "sharding_ring",
+            "kvstore",
+            "multi",
+            "secondary",
+        ],
+        "store-gateway.sharding-ring.multi.secondary",
+        "",
+    );
+    ring.kvstore.multi.mirror_enabled = extra_bool(
+        cfg,
+        &[
+            "store_gateway",
+            "sharding_ring",
+            "kvstore",
+            "multi",
+            "mirror_enabled",
+        ],
+        "store-gateway.sharding-ring.multi.mirror-enabled",
+        false,
+    );
+    ring.kvstore.multi.mirror_timeout = mimir_config::GoDuration::from_nanos(
+        extra_duration(
+            cfg,
+            &[
+                "store_gateway",
+                "sharding_ring",
+                "kvstore",
+                "multi",
+                "mirror_timeout",
+            ],
+            "store-gateway.sharding-ring.multi.mirror-timeout",
+            Duration::from_secs(2),
+        )
+        .as_nanos() as i64,
+    );
+    ring.replication_factor = extra_i64(
+        cfg,
+        &["store_gateway", "sharding_ring", "replication_factor"],
+        "store-gateway.sharding-ring.replication-factor",
+        3,
+    );
+    ring.tokens_file_path = extra_str(
+        cfg,
+        &["store_gateway", "sharding_ring", "tokens_file_path"],
+        "store-gateway.sharding-ring.tokens-file-path",
+        "",
+    );
+    ring.num_tokens = extra_i64(
+        cfg,
+        &["store_gateway", "sharding_ring", "num_tokens"],
+        "store-gateway.sharding-ring.num-tokens",
+        512,
+    );
+    ring.instance_id = extra_str(
+        cfg,
+        &["store_gateway", "sharding_ring", "instance_id"],
+        "store-gateway.sharding-ring.instance-id",
+        &mimir_config::ingester::default_hostname(),
+    );
+    ring.instance_interface_names = effective_string_list(
+        cfg,
+        &["store_gateway", "sharding_ring", "instance_interface_names"],
+    )
+    .map_err(|e| anyhow!("store-gateway init: {e}"))?;
+    ring.instance_enable_ipv6 = extra_bool(
+        cfg,
+        &["store_gateway", "sharding_ring", "instance_enable_ipv6"],
+        "store-gateway.sharding-ring.instance-enable-ipv6",
+        false,
+    );
+    ring.auto_forget_enabled = extra_bool(
+        cfg,
+        &["store_gateway", "sharding_ring", "auto_forget_enabled"],
+        "store-gateway.sharding-ring.auto-forget-enabled",
+        true,
+    );
+    ring.instance_addr = extra_str(
+        cfg,
+        &["store_gateway", "sharding_ring", "instance_addr"],
+        "store-gateway.sharding-ring.instance-addr",
+        "",
+    );
+    ring.instance_port = extra_i64(
+        cfg,
+        &["store_gateway", "sharding_ring", "instance_port"],
+        "store-gateway.sharding-ring.instance-port",
+        0,
+    );
+    ring.instance_availability_zone = extra_str(
+        cfg,
+        &[
+            "store_gateway",
+            "sharding_ring",
+            "instance_availability_zone",
+        ],
+        "store-gateway.sharding-ring.instance-availability-zone",
+        "",
+    );
+    ring.heartbeat_period = extra_duration(
+        cfg,
+        &["store_gateway", "sharding_ring", "heartbeat_period"],
+        "store-gateway.sharding-ring.heartbeat-period",
+        Duration::from_secs(15),
+    );
+    ring.heartbeat_timeout = extra_duration(
+        cfg,
+        &["store_gateway", "sharding_ring", "heartbeat_timeout"],
+        "store-gateway.sharding-ring.heartbeat-timeout",
+        Duration::from_secs(60),
+    );
+    ring.auto_forget_unhealthy_periods = extra_i64(
+        cfg,
+        &[
+            "store_gateway",
+            "sharding_ring",
+            "auto_forget_unhealthy_periods",
+        ],
+        "store-gateway.sharding-ring.auto-forget-unhealthy-periods",
+        10,
+    );
+    ring.unregister_on_shutdown = extra_bool(
+        cfg,
+        &["store_gateway", "sharding_ring", "unregister_on_shutdown"],
+        "store-gateway.sharding-ring.unregister-on-shutdown",
+        true,
+    );
+    ring.zone_awareness_enabled = extra_bool(
+        cfg,
+        &["store_gateway", "sharding_ring", "zone_awareness_enabled"],
+        "store-gateway.sharding-ring.zone-awareness-enabled",
+        false,
+    );
+    ring.excluded_zones = extra_str(
+        cfg,
+        &["store_gateway", "sharding_ring", "excluded_zones"],
+        "store-gateway.sharding-ring.excluded-zones",
+        "",
+    )
+    .split(',')
+    .filter(|s| !s.is_empty())
+    .map(str::to_string)
+    .collect();
+    ring.wait_stability_min_duration = extra_duration(
+        cfg,
+        &[
+            "store_gateway",
+            "sharding_ring",
+            "wait_stability_min_duration",
+        ],
+        "store-gateway.sharding-ring.wait-stability-min-duration",
+        Duration::ZERO,
+    );
+    ring.wait_stability_max_duration = extra_duration(
+        cfg,
+        &[
+            "store_gateway",
+            "sharding_ring",
+            "wait_stability_max_duration",
+        ],
+        "store-gateway.sharding-ring.wait-stability-max-duration",
+        Duration::from_secs(5 * 60),
+    );
+    ring.listen_port = cfg.server.grpc_listen_port;
+    c.enabled_tenants = extra_str(
+        cfg,
+        &["store_gateway", "enabled_tenants"],
+        "store-gateway.enabled-tenants",
+        "",
+    )
+    .split(',')
+    .filter(|s| !s.is_empty())
+    .map(str::to_string)
+    .collect();
+    c.disabled_tenants = extra_str(
+        cfg,
+        &["store_gateway", "disabled_tenants"],
+        "store-gateway.disabled-tenants",
+        "",
+    )
+    .split(',')
+    .filter(|s| !s.is_empty())
+    .map(str::to_string)
+    .collect();
+    c.read_compartment_id = extra_i64(
+        cfg,
+        &["store_gateway", "read_compartment_id"],
+        "store-gateway.read-compartment-id",
+        0,
+    );
+    c.dynamic_replication.enabled = extra_bool(
+        cfg,
+        &["store_gateway", "dynamic_replication", "enabled"],
+        "store-gateway.dynamic-replication.enabled",
+        false,
+    );
+    c.dynamic_replication.max_time_threshold = extra_duration(
+        cfg,
+        &["store_gateway", "dynamic_replication", "max_time_threshold"],
+        "store-gateway.dynamic-replication.max-time-threshold",
+        Duration::from_secs(25 * 3600),
+    );
+    c.dynamic_replication.multiple = extra_i64(
+        cfg,
+        &["store_gateway", "dynamic_replication", "multiple"],
+        "store-gateway.dynamic-replication.multiple",
+        5,
+    );
+    c.compartments = cfg.compartments.clone();
+    c.validate(&overrides.defaults())
+        .map_err(|e| anyhow!("store-gateway init: {e}"))?;
+    Ok(c)
+}
+
+/// Effective `[]string` config value (schema default, YAML list, repeated CLI flag), as Go's
+/// `flagext.StringSlice` fields such as `instance_interface_names` load it.
+pub(crate) fn effective_string_list(cfg: &MimirConfig, path: &[&str]) -> Result<Vec<String>> {
+    let (section, rest) = path
+        .split_first()
+        .ok_or_else(|| anyhow!("empty config path"))?;
+    let mut cur = cfg
+        .effective_section_value_unmasked(section)
+        .map_err(|e| anyhow!("{e}"))?;
+    for key in rest {
+        cur = match cur.get(*key) {
+            Some(v) => v.clone(),
+            None => return Ok(Vec::new()),
+        };
+    }
+    match cur {
+        serde_yaml::Value::Null => Ok(Vec::new()),
+        serde_yaml::Value::Sequence(items) => items
+            .into_iter()
+            .map(|item| match item {
+                serde_yaml::Value::String(s) => Ok(s),
+                other => Err(anyhow!(
+                    "{}: expected a list of strings, got {other:?}",
+                    path.join(".")
+                )),
+            })
+            .collect(),
+        other => Err(anyhow!(
+            "{}: expected a list of strings, got {other:?}",
+            path.join(".")
+        )),
+    }
+}
+
+pub(crate) fn init(
+    cfg: &MimirConfig,
+    overrides: Overrides,
+    memberlist: Option<Arc<MemberlistKv>>,
+    runtime_config: Option<Arc<mimir_config::RuntimeConfigManager>>,
+    _logger: Arc<dyn Logger>,
+    registry: &Registry,
+) -> Result<StoreGatewayModule> {
+    let gateway_cfg = config(cfg, &overrides)?;
+    let kv_cfg: mimir_config::ingester::KVStoreConfig = (&gateway_cfg.sharding_ring.kvstore).into();
+    let kv = build_kv_client_with_multi_config_provider(
+        &kv_cfg,
+        ring_desc_codec(),
+        memberlist,
+        registerer_with_kv_name(
+            Some(&Registerer::new(registry).wrap_with_prefix("cortex_")),
+            "store-gateway-ring",
+        )
+        .as_ref(),
+        runtime_config.as_ref().map(runtime_config_provider),
+    )
+    .context("creating store-gateway ring KV client")?;
+    let bucket = Arc::new(
+        BucketClient::from_config(&cfg.blocks_storage.bucket)
+            .context("creating store-gateway bucket client")?,
+    );
+    let gateway = new_store_gateway(
+        gateway_cfg,
+        cfg.blocks_storage.clone(),
+        bucket,
+        kv,
+        Arc::new(overrides),
+        None,
+        Some(registry),
+        None,
+    )
+    .map_err(|e| anyhow!("store-gateway init: {e}"))?;
+    let service = gateway.service();
+    Ok(StoreGatewayModule { gateway, service })
+}
+
+pub(crate) async fn start(
+    module: &StoreGatewayModule,
+    logger: &dyn Logger,
+    modules: &Arc<ModuleStates>,
+    module_failed_tx: tokio::sync::mpsc::UnboundedSender<(String, String)>,
+) -> Result<()> {
+    modules.add("store-gateway", {
+        let svc = Arc::clone(&module.service);
+        Arc::new(move || svc.state())
+    });
+    start_service(logger, "store-gateway", &module.service).await?;
+    module_failure_listener(
+        &module.service,
+        "store-gateway".to_string(),
+        module_failed_tx,
+    );
+    Ok(())
+}
+
+pub(crate) async fn stop(module: &StoreGatewayModule, logger: &dyn Logger) {
+    stop_service(logger, "store-gateway", &module.service).await;
+}
+
+pub(crate) fn index_links(_module: &StoreGatewayModule) -> Vec<crate::http::IndexPageLink> {
+    vec![
+        crate::http::IndexPageLink {
+            desc: "Ring status".to_string(),
+            path: "store-gateway/ring".to_string(),
+            dangerous: false,
+        },
+        crate::http::IndexPageLink {
+            desc: "Tenants & Blocks".to_string(),
+            path: "store-gateway/tenants".to_string(),
+            dangerous: false,
+        },
+    ]
+}
+
+fn accept(headers: &HeaderMap) -> &str {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+}
+
+fn text_response(status: u16, body: String, content_type: &str) -> Response {
+    let mut resp = Response::new(axum::body::Body::from(body));
+    *resp.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    if let Ok(value) = header::HeaderValue::from_str(content_type) {
+        resp.headers_mut().insert(header::CONTENT_TYPE, value);
+    }
+    resp
+}
+
+pub(crate) fn router(module: &StoreGatewayModule) -> Router {
+    let ring_get = {
+        let gateway = Arc::clone(&module.gateway);
+        move |headers: HeaderMap, RawQuery(query): RawQuery| {
+            let gateway = Arc::clone(&gateway);
+            async move {
+                let accept = accept(&headers);
+                // Go: RingHandler delegates to the ring's ServeHTTP when running (dskit
+                // RingPageHandler), and only renders the store-gateway template while
+                // the gateway is not Running.
+                if gateway.state() == State::Running {
+                    let access: Arc<dyn mimir_ring::ring::http::RingAccess> =
+                        gateway.ring.clone();
+                    let handler = RingPageHandler::new(
+                        access,
+                        gateway.gateway_cfg.sharding_ring.heartbeat_timeout,
+                        StatusPageConfig::default(),
+                    );
+                    return handler.handle_get(&headers, query.as_deref()).await;
+                }
+                let page = gateway.ring_handler(accept);
+                text_response(page.status, page.body, "text/html; charset=utf-8")
+            }
+        }
+    };
+    let ring_post = {
+        let gateway = Arc::clone(&module.gateway);
+        move |req: Request| {
+            let gateway = Arc::clone(&gateway);
+            async move {
+                let access: Arc<dyn mimir_ring::ring::http::RingAccess> = gateway.ring.clone();
+                let handler = RingPageHandler::new(
+                    access,
+                    gateway.gateway_cfg.sharding_ring.heartbeat_timeout,
+                    StatusPageConfig::default(),
+                );
+                handler.handle_post(req).await
+            }
+        }
+    };
+    let tenants = {
+        let gateway = Arc::clone(&module.gateway);
+        move |headers: HeaderMap| {
+            let gateway = Arc::clone(&gateway);
+            async move {
+                let (status, content_type, body) = gateway.tenants_handler(accept(&headers));
+                text_response(status, body, &content_type)
+            }
+        }
+    };
+    let blocks = {
+        let gateway = Arc::clone(&module.gateway);
+        move |AxumPath(tenant): AxumPath<String>, RawQuery(query): RawQuery, headers: HeaderMap| {
+            let gateway = Arc::clone(&gateway);
+            async move {
+                let (status, content_type, body) = gateway.blocks_handler(
+                    &tenant,
+                    query.as_deref().unwrap_or(""),
+                    accept(&headers),
+                );
+                text_response(status, body, &content_type)
+            }
+        }
+    };
+    let prepare = {
+        let gateway = Arc::clone(&module.gateway);
+        move |req: Request| {
+            let gateway = Arc::clone(&gateway);
+            async move {
+                let resp = gateway.prepare_shutdown_handler(req.method().as_str());
+                text_response(resp.status, resp.body, "text/plain; charset=utf-8")
+            }
+        }
+    };
+    Router::new()
+        .route("/store-gateway/ring", get(ring_get).post(ring_post))
+        .route("/store-gateway/tenants", get(tenants))
+        .route("/store-gateway/tenant/:tenant/blocks", get(blocks))
+        .route(
+            "/store-gateway/prepare-shutdown",
+            get(prepare.clone()).post(prepare.clone()).delete(prepare),
+        )
+}
+
+pub(crate) struct StoreGatewayGrpc {
+    gateway: Arc<StoreGateway>,
+}
+
+pub(crate) fn store_gateway_server(module: &StoreGatewayModule) -> StoreGatewayGrpc {
+    StoreGatewayGrpc {
+        gateway: Arc::clone(&module.gateway),
+    }
+}
+
+fn tenant_from_metadata<T>(request: &tonic::Request<T>) -> Result<String, tonic::Status> {
+    let values: Vec<String> = request
+        .metadata()
+        .get_all(GRPC_CONTEXT_METADATA_TENANT_ID)
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(str::to_string))
+        .collect();
+    let tenant = get_user_id_from_grpc_context(&values);
+    if tenant.is_empty() {
+        return Err(tonic::Status::unknown("no userID"));
+    }
+    Ok(tenant)
+}
+
+type SearchStream = std::pin::Pin<
+    Box<dyn tokio_stream::Stream<Item = Result<SearchResultBatch, tonic::Status>> + Send + 'static>,
+>;
+
+#[async_trait::async_trait]
+impl mimir_proto::storegatewaypb::store_gateway_server::StoreGateway for StoreGatewayGrpc {
+    async fn label_names(
+        &self,
+        request: tonic::Request<LabelNamesRequest>,
+    ) -> Result<tonic::Response<LabelNamesResponse>, tonic::Status> {
+        let tenant = tenant_from_metadata(&request)?;
+        self.gateway
+            .stores
+            .label_names(&tenant, &request.into_inner())
+            .map(tonic::Response::new)
+            .map_err(|err| map_label_error(&err))
+    }
+
+    async fn label_values(
+        &self,
+        request: tonic::Request<LabelValuesRequest>,
+    ) -> Result<tonic::Response<LabelValuesResponse>, tonic::Status> {
+        let tenant = tenant_from_metadata(&request)?;
+        self.gateway
+            .stores
+            .label_values(&tenant, &request.into_inner())
+            .map(tonic::Response::new)
+            .map_err(|err| map_label_error(&err))
+    }
+
+    type SeriesStream = SeriesResponseStream;
+
+    async fn series(
+        &self,
+        request: tonic::Request<SeriesRequest>,
+    ) -> Result<tonic::Response<Self::SeriesStream>, tonic::Status> {
+        let tenant = tenant_from_metadata(&request)?;
+        Ok(tonic::Response::new(
+            self.gateway.stores.series_stream(&tenant, request.into_inner()),
+        ))
+    }
+
+    type SearchLabelNamesStream = SearchStream;
+
+    async fn search_label_names(
+        &self,
+        request: tonic::Request<SearchLabelNamesRequest>,
+    ) -> Result<tonic::Response<Self::SearchLabelNamesStream>, tonic::Status> {
+        let tenant = tenant_from_metadata(&request)?;
+        let responses = self
+            .gateway
+            .stores
+            .search_label_names(&tenant, &request.into_inner())
+            .map_err(|err| map_label_error(&err))?;
+        Ok(tonic::Response::new(Box::pin(tokio_stream::iter(
+            responses.into_iter().map(Ok),
+        ))))
+    }
+
+    type SearchLabelValuesStream = SearchStream;
+
+    async fn search_label_values(
+        &self,
+        request: tonic::Request<SearchLabelValuesRequest>,
+    ) -> Result<tonic::Response<Self::SearchLabelValuesStream>, tonic::Status> {
+        let tenant = tenant_from_metadata(&request)?;
+        let responses = self
+            .gateway
+            .stores
+            .search_label_values(&tenant, &request.into_inner())
+            .map_err(|err| map_label_error(&err))?;
+        Ok(tonic::Response::new(Box::pin(tokio_stream::iter(
+            responses.into_iter().map(Ok),
+        ))))
+    }
+}
+
+pub(crate) fn add_grpc_services(
+    module: &StoreGatewayModule,
+    routes: tonic::service::Routes,
+) -> tonic::service::Routes {
+    routes.add_service(
+        mimir_proto::storegatewaypb::store_gateway_server::StoreGatewayServer::new(
+            store_gateway_server(module),
+        )
+        .max_decoding_message_size(usize::MAX)
+        .max_encoding_message_size(usize::MAX),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn overrides() -> Overrides {
+        Overrides::new(mimir_config::LimitsConfig::default())
+    }
+
+    fn cfg_from_yaml(yaml: &str) -> MimirConfig {
+        let mut cfg = MimirConfig::default();
+        cfg.load_config_from_bytes(yaml.as_bytes(), false).unwrap();
+        cfg
+    }
+
+    #[test]
+    fn store_gateway_dynamic_replication_is_loaded_and_validated() {
+        let c = config(&MimirConfig::default(), &overrides()).unwrap();
+        assert!(!c.dynamic_replication.enabled);
+        assert_eq!(c.dynamic_replication.max_time_threshold, Duration::from_secs(25 * 3600));
+        assert_eq!(c.dynamic_replication.multiple, 5);
+
+        let cfg = cfg_from_yaml(
+            "store_gateway:\n  dynamic_replication:\n    enabled: true\n    max_time_threshold: 2h\n    multiple: 3\n",
+        );
+        let c = config(&cfg, &overrides()).unwrap();
+        assert!(c.dynamic_replication.enabled);
+        assert_eq!(c.dynamic_replication.max_time_threshold, Duration::from_secs(7200));
+        assert_eq!(c.dynamic_replication.multiple, 3);
+
+        let cfg = cfg_from_yaml(
+            "store_gateway:\n  dynamic_replication:\n    enabled: true\n    multiple: 1\n",
+        );
+        let err = config(&cfg, &overrides()).unwrap_err().to_string();
+        assert!(
+            err.contains("invalid dynamic replication factor, the value must be at least 2"),
+            "{err}"
+        );
+
+        let cfg = cfg_from_yaml(
+            "store_gateway:\n  dynamic_replication:\n    enabled: true\n    max_time_threshold: 30m\n",
+        );
+        assert!(config(&cfg, &overrides()).is_err());
+    }
+
+    #[test]
+    fn store_gateway_instance_interface_names_yaml_list_and_default() {
+        let c = config(&MimirConfig::default(), &overrides()).unwrap();
+        assert_eq!(
+            c.sharding_ring.instance_interface_names,
+            mimir_common::netutil::default_instance_interface_names()
+        );
+        assert!(!c.sharding_ring.instance_interface_names.is_empty());
+
+        let cfg = cfg_from_yaml(
+            "store_gateway:\n  sharding_ring:\n    instance_interface_names: [ethX, ethY]\n    excluded_zones: zone-a,zone-b\n",
+        );
+        let c = config(&cfg, &overrides()).unwrap();
+        assert_eq!(c.sharding_ring.instance_interface_names, vec!["ethX", "ethY"]);
+        assert_eq!(c.sharding_ring.excluded_zones, vec!["zone-a", "zone-b"]);
+    }
+}

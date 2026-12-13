@@ -904,9 +904,12 @@ fn test_shuffle_nodes() {
         NodeStateType::Dead,
         NodeStateType::Alive,
     ];
+    // 3 Dead + 5 Alive has C(8,3)=56 multiset permutations (1/56 single-draw identity chance).
     let mut nodes = orig.clone();
-    shuffle_nodes(&mut nodes);
-    assert_ne!(nodes, orig);
+    assert!((0..5).any(|_| {
+        shuffle_nodes(&mut nodes);
+        nodes != orig
+    }));
 }
 
 // Upstream: github.com/hashicorp/memberlist/util_test.go::TestPushPullScale

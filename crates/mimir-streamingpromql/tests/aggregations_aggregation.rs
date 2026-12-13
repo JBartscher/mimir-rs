@@ -100,6 +100,42 @@ fn aggregator_returns_groups_finished_first_earliest() {
     }
 }
 
+// Regression: grouping must stay linear in the number of series. `count by (pod)` over a
+// high-cardinality metric has about as many groups as series; the old implementation rescanned
+// every series for every group.
+#[test]
+fn aggregator_computes_many_groups_in_one_pass() {
+    let pods = 20_000usize;
+    let mut input = Vec::with_capacity(pods * 2);
+    for round in ["a", "b"] {
+        for pod in 0..pods {
+            input.push(SeriesMetadata {
+                labels: labels(&[("pod", &format!("pod-{pod}")), ("replica", round)]),
+                drop_name: round == "b" && pod == 7,
+            });
+        }
+    }
+    let tracker = tracker();
+    let mut aggregator = Aggregator::new(
+        ItemType::Count,
+        vec!["pod".to_string()],
+        false,
+        tracker.clone(),
+        instant_range(0),
+        PositionRange::default(),
+    )
+    .expect("aggregator");
+    let start = std::time::Instant::now();
+    let output = aggregator.compute_groups(&input).expect("groups");
+    let elapsed = start.elapsed();
+    assert_eq!(output.len(), pods);
+    for (pod, metadata) in output.iter().enumerate() {
+        assert_eq!(metadata.labels, labels(&[("pod", &format!("pod-{pod}"))]));
+        assert_eq!(metadata.drop_name, pod == 7, "pod {pod}");
+    }
+    assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
+}
+
 #[test]
 fn aggregator_group_labelling() {
     let metric = |name: &str, pairs: &[(&str, &str)]| {

@@ -794,18 +794,66 @@ runtime_config:
 
 #[tokio::test]
 async fn test_mimir_binary_path_prefix_and_unsupported_target() {
-    // 1. Unsupported standalone target returns explicit non-zero error.
     let bin = env!("CARGO_BIN_EXE_mimir");
-    let out = Command::new(bin)
-        .arg("-target=compactor")
-        .output()
-        .expect("run mimir -target=compactor");
-    assert_ne!(out.status.code(), Some(0));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("compactor") && stderr.contains("not yet implemented"),
-        "expected explicit unsupported target error, got: {stderr}"
-    );
+    let dir = tempdir().unwrap();
+    let http_port = free_tcp_port();
+    let grpc_port = free_tcp_port();
+    let config_path = dir.path().join("mimir.yaml");
+    fs::write(
+        &config_path,
+        format!(
+            r#"
+target: ingester
+server:
+  http_listen_address: 127.0.0.1
+  http_listen_port: {http_port}
+  grpc_listen_address: 127.0.0.1
+  grpc_listen_port: {grpc_port}
+ingester:
+  ring:
+    kvstore:
+      store: inmemory
+    instance_id: ingester-0
+    instance_addr: 127.0.0.1
+    min_ready_duration: 0s
+    replication_factor: 1
+blocks_storage:
+  backend: filesystem
+  filesystem:
+    dir: {}
+  tsdb:
+    dir: {}
+activity_tracker:
+  filepath: ""
+"#,
+            dir.path().join("blocks").display(),
+            dir.path().join("tsdb").display()
+        ),
+    )
+    .unwrap();
+    let mut child = Command::new(bin)
+        .arg(format!("-config.file={}", config_path.display()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mimir -target=ingester");
+    let client = reqwest::Client::new();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Ok(resp) = client
+            .get(format!("http://127.0.0.1:{http_port}/ready"))
+            .send()
+            .await
+        {
+            if resp.status().as_u16() == 200 {
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "did not become ready");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 
     // 2. server.http_path_prefix + /ingester/shutdown graceful exit
     let dir = tempdir().unwrap();

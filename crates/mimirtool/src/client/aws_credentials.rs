@@ -35,10 +35,26 @@ struct Chain<'a> {
     config_file: String,
 }
 
+/// Validates `AWS_EC2_METADATA_V1_DISABLED` per AWS SDK Go `env_config.go`
+/// (`setBoolPtrFromEnvVal`): only `true` and `false` (case-insensitive) are valid.
+pub(crate) fn validate_imds_v1_disabled_env(env: &Env) -> Result<Option<bool>, String> {
+    let Some(value) = env("AWS_EC2_METADATA_V1_DISABLED") else {
+        return Ok(None);
+    };
+    if value.eq_ignore_ascii_case("true") {
+        Ok(Some(true))
+    } else if value.eq_ignore_ascii_case("false") {
+        Ok(Some(false))
+    } else {
+        Err(format!(
+            "invalid boolean value {value:?} for AWS_EC2_METADATA_V1_DISABLED: expected true or false"
+        ))
+    }
+}
+
 pub(crate) fn resolve_default_chain(config: &SigV4Config, env: &Env) -> Result<Credentials, String> {
+    validate_imds_v1_disabled_env(env)?;
     let chain = Chain::load(config, env);
-    // The SDK validates this at config load, before any provider (even static keys) is chosen.
-    chain.imds_v1_disabled()?;
     if !config.profile.is_empty() {
         return chain.resolve_profile(&config.profile, &mut Vec::new(), false);
     }
@@ -231,25 +247,17 @@ impl<'a> Chain<'a> {
     }
 
     /// `AWS_EC2_METADATA_V1_DISABLED` wins over the selected profile's `ec2_metadata_v1_disabled`.
-    /// Like the AWS SDK, only `true` and `false` (any case) are valid; anything else is an error.
+    /// Matches AWS SDK Go: env var requires `true`/`false` (case-insensitive) else error; profile
+    /// key uses `updateBoolPtr` / `section.Bool` where only `true` (case-insensitive) resolves to
+    /// `true` and any other string resolves to `false`.
     fn imds_v1_disabled(&self) -> Result<bool, String> {
-        let (source, value) = match (self.env)("AWS_EC2_METADATA_V1_DISABLED") {
-            Some(value) => ("AWS_EC2_METADATA_V1_DISABLED", value),
-            None => match self
-                .selected_profile()
-                .and_then(|p| p.get("ec2_metadata_v1_disabled"))
-            {
-                Some(value) => ("profile key ec2_metadata_v1_disabled", value.clone()),
-                None => return Ok(false),
-            },
-        };
-        if value.eq_ignore_ascii_case("true") {
-            Ok(true)
-        } else if value.eq_ignore_ascii_case("false") {
-            Ok(false)
-        } else {
-            Err(format!("invalid boolean value {value:?} for {source}: expected true or false"))
+        if let Some(disabled) = validate_imds_v1_disabled_env(self.env)? {
+            return Ok(disabled);
         }
+        Ok(self
+            .selected_profile()
+            .and_then(|p| p.get("ec2_metadata_v1_disabled"))
+            .is_some_and(|v| v.eq_ignore_ascii_case("true")))
     }
 
     fn credential_source(&self, source: &str) -> Result<Credentials, String> {
@@ -1287,25 +1295,35 @@ mod tests {
             assert!(imds.requests().iter().all(|r| r.method == "PUT"), "{:?}", imds.requests());
         }
 
-        let invalid_profile = home.write("config-invalid", "[profile bad]\nec2_metadata_v1_disabled = nope\n");
-        let imds = make();
+        // AWS SDK Go config/shared_config.go updateBoolPtr resolves non-boolean profile strings
+        // to false rather than failing config load; only "true" (case-insensitive) disables IMDSv1.
+        let invalid_profile = home.write("config-invalid", "[profile nonbool]\nec2_metadata_v1_disabled = nope\n");
+        let imds = MockServer::start(|request| match request.method.as_str() {
+            "PUT" => (403, String::new()),
+            "GET" if request.path.ends_with("/security-credentials/") => (200, "test-role".to_string()),
+            _ => (
+                200,
+                r#"{"AccessKeyId":"IMDSKEY","SecretAccessKey":"imdssecret","Token":"imdstok"}"#
+                    .to_string(),
+            ),
+        });
         let env = env_of(&[
             ("HOME", &home.path("")),
             ("AWS_CONFIG_FILE", &invalid_profile),
             ("AWS_EC2_METADATA_SERVICE_ENDPOINT", &imds.url),
-            ("AWS_PROFILE", "bad"),
+            ("AWS_PROFILE", "nonbool"),
         ]);
-        let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
-        assert!(err.contains("invalid boolean value \"nope\""), "{err}");
-        assert!(imds.requests().iter().all(|r| r.method == "PUT"), "{:?}", imds.requests());
+        let creds = resolve_default_chain(&config("us-east-1"), &env).unwrap();
+        assert_eq!(creds.access_key_id, "IMDSKEY");
+        assert!(imds.requests().iter().any(|r| r.method == "GET"), "{:?}", imds.requests());
     }
 
     #[test]
-    fn invalid_imds_v1_disabled_is_an_error_even_with_static_credentials() {
+    fn invalid_imds_v1_disabled_env_is_an_error_while_nonbool_profile_allows_static_keys() {
         let home = Home::new();
-        let bad_profile = home.write(
+        let nonbool_profile = home.write(
             "config",
-            "[profile bad]\naws_access_key_id = AKIDP\naws_secret_access_key = secretp\nec2_metadata_v1_disabled = nope\n",
+            "[profile nonbool]\naws_access_key_id = AKIDP\naws_secret_access_key = secretp\nec2_metadata_v1_disabled = nope\n",
         );
         let env = env_of(&[
             ("HOME", &home.path("")),
@@ -1316,13 +1334,13 @@ mod tests {
         let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
         assert!(err.contains("invalid boolean value \"maybe\""), "{err}");
 
+        // Non-boolean profile key must not break a static-key profile (Go SDK shared_config.go).
         let env = env_of(&[
             ("HOME", &home.path("")),
-            ("AWS_CONFIG_FILE", &bad_profile),
-            ("AWS_PROFILE", "bad"),
+            ("AWS_CONFIG_FILE", &nonbool_profile),
+            ("AWS_PROFILE", "nonbool"),
         ]);
-        let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
-        assert!(err.contains("invalid boolean value \"nope\""), "{err}");
+        assert_eq!("AKIDP", resolve_default_chain(&config("us-east-1"), &env).unwrap().access_key_id);
 
         let env = env_of(&[
             ("HOME", &home.path("")),

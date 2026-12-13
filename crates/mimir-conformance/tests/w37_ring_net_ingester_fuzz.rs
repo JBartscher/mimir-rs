@@ -1056,6 +1056,8 @@ fn fuzz_04_cli_env_durations_bytes_cidr_http_tenant_trace_httpgrpc() {
         memberlist_kv: None,
         modules: ModuleStates::new(),
         cost_attribution_registry: None,
+        ingester_ring_pages: None,
+        module_index_links: Vec::new(),
     };
     let router = build_http_router(state);
     let bridge = HttpGrpcBridge::new(router.clone());

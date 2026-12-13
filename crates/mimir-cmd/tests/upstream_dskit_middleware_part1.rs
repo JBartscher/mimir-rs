@@ -914,6 +914,8 @@ async fn test_grpc_logging() {
         multitenancy_enabled: false,
         no_auth_tenant: "anonymous".to_string(),
         tap_ingester: None,
+        max_recv_msg_size: usize::MAX,
+        max_send_msg_size: usize::MAX,
     };
     let srv_handle = tokio::spawn(serve_grpc(
         acceptor,
@@ -1148,6 +1150,8 @@ async fn start_stats_grpc_server(
         multitenancy_enabled: false,
         no_auth_tenant: "anonymous".to_string(),
         tap_ingester: None,
+        max_recv_msg_size: usize::MAX,
+        max_send_msg_size: usize::MAX,
     };
     let handle = tokio::spawn(serve_grpc(
         acceptor,

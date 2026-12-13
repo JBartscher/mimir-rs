@@ -78,6 +78,8 @@ fn make_http_state(
         memberlist_kv: None,
         modules: ModuleStates::new(),
         cost_attribution_registry: None,
+        ingester_ring_pages: None,
+        module_index_links: Vec::new(),
     }
 }
 
@@ -452,4 +454,34 @@ async fn w20_sdw_11_pprof_rejects_huge_seconds_and_keeps_deadline() {
     let resp = profile_handler(req).await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     assert!(wd.current().is_some());
+}
+
+// pkg/mimir/mimir.go Config.Validate runs Alertmanager.Validate when the alertmanager is
+// targeted, so -print.config fails on an invalid alertmanager config like a normal start.
+#[test]
+fn print_config_validates_alertmanager_config() {
+    let out = parse_cli_for_run(
+        "mimir",
+        &[
+            "-target=alertmanager".to_string(),
+            "-alertmanager.web.external-url=http://localhost:8080/alertmanager/".to_string(),
+            "-print.config".to_string(),
+        ],
+    );
+    assert_eq!(out.exit_code, 1, "stderr: {}", out.stderr);
+    assert!(
+        out.stderr.contains("invalid alertmanager config"),
+        "stderr: {}",
+        out.stderr
+    );
+
+    let out = parse_cli_for_run(
+        "mimir",
+        &[
+            "-target=ingester".to_string(),
+            "-alertmanager.web.external-url=http://localhost:8080/alertmanager/".to_string(),
+            "-print.config".to_string(),
+        ],
+    );
+    assert_eq!(out.exit_code, 0, "stderr: {}", out.stderr);
 }

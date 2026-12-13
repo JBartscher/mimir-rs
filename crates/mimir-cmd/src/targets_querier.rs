@@ -1,0 +1,3284 @@
+//! Querier target: HTTP PromQL API, dual query engines, rings and worker.
+//!
+//! Ported from pkg/mimir/modules.go initQuerier/initQuerierLifecycler and
+//! pkg/api/api.go RegisterQueryAPI/RegisterQuerierRing.
+
+#![allow(
+    clippy::field_reassign_with_default,
+    clippy::result_large_err,
+    clippy::too_many_arguments
+)]
+
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{anyhow, Context, Result};
+use axum::extract::{RawQuery, Request};
+use axum::http::HeaderMap;
+use axum::routing::get;
+use axum::Router;
+use mimir_common::logging::Logger;
+use mimir_common::services::{basic_service, Service, ServiceContext};
+use mimir_common::tenant;
+use mimir_config::{MimirConfig, Overrides};
+use mimir_distributor::distributor::Distributor;
+use mimir_distributor::query::{QueryContext, QueryMetrics};
+use mimir_promql::engine as classic;
+use mimir_proto::client::compat::PromLabelMatcher;
+use mimir_proto::httpgrpcpb::{HttpRequest, HttpResponse};
+use mimir_querier::blocks_consistency_checker::BlocksConsistency;
+use mimir_querier::blocks_finder_bucket_index::{
+    BucketIndexBlocksFinder, BucketIndexBlocksFinderConfig,
+};
+use mimir_querier::blocks_store_queryable::{
+    BlocksFinder, BlocksStoreClient, BlocksStoreCompartment, BlocksStoreQueryContext,
+    BlocksStoreQueryable, BlocksStoreSet, MergedSeriesSet, QueryError, SearchStream,
+    SeriesStream,
+};
+use mimir_querier::blocks_store_replicated_set::{
+    BlocksStoreLimits, BlocksStoreReplicationSet, RANDOM_LOAD_BALANCING,
+};
+use mimir_querier::dispatcher::{Dispatcher, RequestMetrics, ServerMetrics};
+use mimir_querier::distributor_queryable::{
+    Distributor as QuerierDistributor, DistributorConfigProvider, DistributorQueryable,
+    DistributorSearch, MetricsMetadataRequest, ScrapeMetadata,
+};
+use mimir_querier::store_gateway_client::{
+    new_ring_service_discovery, new_store_gateway_client_pool,
+};
+use mimir_querier::worker::{Config as WorkerConfig, ProtobufRequestHandler, RequestHandler};
+use mimir_ring::kv::memberlist::MemberlistKv;
+use mimir_ring::kv::multi::runtime_config_provider;
+use mimir_ring::kv::{
+    build_kv_client_with_multi_config_provider, registerer_with_kv_name, Registerer,
+};
+use mimir_ring::lifecycler::{
+    AutoForgetDelegate, BasicLifecycler, BasicLifecyclerConfig, BasicLifecyclerDelegate,
+    InstanceRegisterDelegate, LeaveOnStoppingDelegate,
+};
+use mimir_ring::ring::http::{RingPageHandler, StatusPageConfig};
+use mimir_ring::ring::model::ring_desc_codec;
+use mimir_ring::ring::replication_strategy::DefaultReplicationStrategy;
+use mimir_ring::ring::util::{get_instance_addr, get_instance_port, join_host_port};
+use mimir_ring::ring::{Ring, RingSettings};
+use mimir_storage::lazyquery::{
+    Annotations, Context as LazyContext, LabelHints, MetricMetadataFetcher, Querier, Queryable,
+    SearchHints, SearchParams, SearchQuerier, SearchResultSet, SelectHints,
+};
+use mimir_storage::series::{ConcreteSeriesSet, Labels, SeriesSet, ValueType};
+use mimir_storage::BucketClient;
+use mimir_storegateway::dynamic_replication::NopDynamicReplication;
+use mimir_streamingpromql::operators::selectors::{
+    SelectHints as StorageSelectHints, Storage, StorageQuerier, StorageSample, StorageSeries,
+    StorageSeriesIterator, StorageSeriesSet,
+};
+use mimir_streamingpromql::{Engine as StreamingEngine, EngineOptions, QueryLimits};
+use mimir_tsdb::matcher::LabelMatcher;
+use prometheus::Registry;
+
+use crate::modules::ModuleStates;
+use crate::targets::{
+    extra_bool, extra_duration, extra_f64, extra_i64, extra_str, module_failure_listener,
+    start_service, stop_service,
+};
+
+#[path = "querier_config.rs"]
+mod querier_config;
+
+#[path = "querier_api/mod.rs"]
+pub(crate) mod querier_api;
+
+pub(crate) const MODULE_NAME: &str = "querier";
+const QUERIER_RING_KEY: &str = "querier";
+
+#[derive(Clone)]
+pub(crate) struct QuerierModule {
+    pub queryable: Arc<dyn Queryable>,
+    /// The queryable of the search handlers: no error translation, like NewQuerierHandler.
+    pub search_queryable: Arc<dyn Queryable>,
+    /// The ruler's own queryable (initRuler querier.New): no tenant federation or LBAC wrapper.
+    pub ruler_queryable: Arc<dyn Queryable>,
+    pub request_metrics: Arc<RequestMetrics>,
+    pub classic_engine: Arc<classic::Engine>,
+    pub streaming_engine: Arc<StreamingEngine>,
+    #[allow(dead_code)]
+    pub service: Arc<dyn Service>,
+    pub ring: Option<Arc<Ring>>,
+    pub extra_services: Vec<(String, Arc<dyn Service>)>,
+    pub engine: String,
+    pub fallback: bool,
+    pub overrides: Overrides,
+    pub distributor: Option<Arc<Distributor>>,
+    pub register_query_api: bool,
+    #[allow(dead_code)]
+    pub register_worker_module: bool,
+    pub register_querier_ring: bool,
+    pub tenant_federation_enabled: bool,
+    pub tenant_federation_max_tenants: usize,
+    pub label_access_control_enabled: bool,
+    pub exemplar_tenants_queried: Option<prometheus::Histogram>,
+    pub config: Arc<MimirConfig>,
+}
+
+async fn with_query_context<F>(future: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    mimir_proto::client::streaming::with_unlimited_memory_tracker(
+        mimir_proto::client::streaming::with_new_series_labels_deduplicator(
+            mimir_proto::client::streaming::SeriesDeduplicatorMetrics::new(None),
+            future,
+        ),
+    )
+    .await
+}
+
+fn block_on<F>(future: F) -> F::Output
+where
+    F: std::future::Future + Send,
+    F::Output: Send,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| handle.block_on(future))
+        }
+        Ok(_) => std::thread::scope(|scope| {
+            use mimir_querier::error_translate_queryable as translate;
+            let task = scope.spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map(|runtime| {
+                        let value = runtime.block_on(future);
+                        (value, translate::take_last_error_classification())
+                    })
+            });
+            match task.join() {
+                Ok(Ok((value, classification))) => {
+                    translate::restore_last_error_classification(classification);
+                    value
+                }
+                Ok(Err(err)) => panic!("querier runtime failed: {err}"),
+                Err(_) => panic!("querier runtime thread panicked"),
+            }
+        }),
+        Err(_) => match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime.block_on(future),
+            Err(err) => panic!("failed to build querier runtime: {err}"),
+        },
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+fn query_engine(cfg: &MimirConfig) -> String {
+    extra_str(cfg, &["querier", "query_engine"], "querier.query-engine", "mimir")
+}
+
+pub(crate) fn fallback_enabled(cfg: &MimirConfig) -> bool {
+    extra_bool(
+        cfg,
+        &["querier", "enable_query_engine_fallback"],
+        "querier.enable-query-engine-fallback",
+        true,
+    )
+}
+
+#[derive(Clone)]
+pub(crate) struct DistributorAdapter {
+    distributor: Arc<Distributor>,
+    tenant: String,
+}
+
+pub(crate) const READ_CONSISTENCY_CONTEXT_KEY: &str = "querier.read-consistency";
+
+/// Port of pkg/querier/api/consistency.go `ConsistencyExtractor`.
+pub(crate) struct ConsistencyExtractor;
+
+impl mimir_common::propagation::Extractor for ConsistencyExtractor {
+    fn extract_from_carrier(
+        &self,
+        ctx: &mimir_common::propagation::Context,
+        carrier: &dyn mimir_common::propagation::Carrier,
+    ) -> mimir_common::propagation::Result<mimir_common::propagation::Context> {
+        use mimir_querier::api as qapi;
+        let mut consistency = read_consistency(ctx).unwrap_or_default();
+        let level = carrier.get(qapi::READ_CONSISTENCY_HEADER);
+        if qapi::is_valid_read_consistency(&level) {
+            consistency.level = Some(level);
+        }
+        let offsets = carrier.get(qapi::READ_CONSISTENCY_OFFSETS_HEADER);
+        if !offsets.is_empty() {
+            consistency.offsets = Some(qapi::EncodedOffsets(offsets));
+        }
+        let delay = carrier.get(qapi::READ_CONSISTENCY_MAX_DELAY_HEADER);
+        if !delay.is_empty() {
+            if let Ok(delay) = qapi::parse_go_duration(&delay) {
+                consistency.max_delay = Some(delay);
+            }
+        }
+        if consistency == mimir_querier::api::ReadConsistencyContext::default() {
+            return Ok(ctx.clone());
+        }
+        Ok(ctx.with_typed_value::<mimir_querier::api::ReadConsistencyContext, _>(
+            READ_CONSISTENCY_CONTEXT_KEY,
+            consistency,
+        ))
+    }
+}
+
+pub(crate) fn read_consistency(
+    ctx: &mimir_common::propagation::Context,
+) -> Option<mimir_querier::api::ReadConsistencyContext> {
+    ctx.typed_value::<mimir_querier::api::ReadConsistencyContext, mimir_querier::api::ReadConsistencyContext>(
+        READ_CONSISTENCY_CONTEXT_KEY,
+    )
+    .cloned()
+}
+
+pub(crate) fn query_context_with_propagation(
+    tenant_id: String,
+    propagation: &mimir_common::propagation::Context,
+) -> QueryContext {
+    match read_consistency(propagation) {
+        Some(consistency) => QueryContext::with_ring(
+            tenant_id,
+            mimir_ring::ring::replication_set_tracker::RingContext::background()
+                .with_value::<mimir_querier::api::ReadConsistencyContext, _>(consistency),
+        ),
+        None => QueryContext::new(tenant_id),
+    }
+}
+
+/// Request-scoped values the querier read path propagates from HTTP headers.
+#[cfg(test)]
+pub(crate) fn query_propagation(headers: &HeaderMap) -> mimir_common::propagation::Context {
+    query_propagation_with(headers, false)
+}
+
+/// The `propagation.MultiExtractor` initQuerier builds: the consistency extractor plus, with
+/// `-auth.label-access-control-enabled`, `querier_labelaccess.NewExtractor`.
+pub(crate) fn query_extractor(label_access_control_enabled: bool) -> mimir_common::propagation::MultiExtractor {
+    let mut extractors: Vec<Box<dyn mimir_common::propagation::Extractor>> =
+        vec![Box::new(ConsistencyExtractor)];
+    if label_access_control_enabled {
+        extractors.push(Box::new(mimir_querier::labelaccess::new_extractor()));
+    }
+    mimir_common::propagation::MultiExtractor::new(extractors)
+}
+
+pub(crate) fn query_propagation_with(
+    headers: &HeaderMap,
+    label_access_control_enabled: bool,
+) -> mimir_common::propagation::Context {
+    use mimir_common::propagation::Extractor;
+    let carrier = mimir_common::propagation::HttpHeaderCarrier::from(headers.clone());
+    let background = mimir_common::propagation::Context::background();
+    query_extractor(label_access_control_enabled)
+        .extract_from_carrier(&background, &carrier)
+        .unwrap_or(background)
+}
+
+impl DistributorAdapter {
+    pub(crate) fn with_tenant(distributor: Arc<Distributor>, tenant: String) -> Self {
+        Self { distributor, tenant }
+    }
+
+    fn metrics() -> QueryMetrics {
+        QueryMetrics::new(None)
+    }
+
+    fn ctx(ctx: &LazyContext) -> QueryContext {
+        let tenant_id = ctx.tenant_id.clone().unwrap_or_default();
+        query_context_with_propagation(tenant_id, &ctx.propagation)
+    }
+}
+
+impl QuerierDistributor for DistributorAdapter {
+    fn query_stream(
+        &self,
+        ctx: &LazyContext,
+        _query_metrics: &mimir_proto::client::streaming::QueryMetrics,
+        from: i64,
+        to: i64,
+        matchers: &[PromLabelMatcher],
+    ) -> std::result::Result<
+        mimir_distributor::query::CombinedQueryStreamResponse,
+        mimir_distributor::query::QueryError,
+    > {
+        block_on(self.distributor.query_stream(
+            &Self::ctx(ctx),
+            &Self::metrics(),
+            from,
+            to,
+            matchers,
+        ))
+    }
+    fn metrics_for_label_matchers(
+        &self,
+        ctx: &LazyContext,
+        from: i64,
+        through: i64,
+        hints: Option<&SelectHints>,
+        matchers: &[PromLabelMatcher],
+    ) -> std::result::Result<Vec<mimir_proto::compat::PromLabels>, mimir_distributor::query::QueryError> {
+        let hints = hints.map(|h| mimir_proto::client::compat::SelectHints { limit: h.limit });
+        block_on(self.distributor.metrics_for_label_matchers(
+            &Self::ctx(ctx), from, through, hints.as_ref(), matchers,
+        ))
+    }
+
+    fn label_values(
+        &self,
+        ctx: &LazyContext,
+        from: i64,
+        to: i64,
+        label_name: &str,
+        hints: Option<&LabelHints>,
+        matchers: &[PromLabelMatcher],
+    ) -> std::result::Result<Vec<String>, mimir_distributor::query::QueryError> {
+        let hints = hints.map(|h| mimir_proto::client::compat::LabelHints { limit: h.limit });
+        block_on(self.distributor.label_values_for_label_name(
+            &Self::ctx(ctx), from, to, label_name, hints.as_ref(), matchers,
+        ))
+    }
+
+    fn label_names(
+        &self,
+        ctx: &LazyContext,
+        from: i64,
+        to: i64,
+        hints: Option<&LabelHints>,
+        matchers: &[PromLabelMatcher],
+    ) -> std::result::Result<Vec<String>, mimir_distributor::query::QueryError> {
+        let hints = hints.map(|h| mimir_proto::client::compat::LabelHints { limit: h.limit });
+        block_on(self.distributor.label_names(
+            &Self::ctx(ctx), from, to, hints.as_ref(), matchers,
+        ))
+    }
+
+    fn search_label_names(
+        &self,
+        ctx: &LazyContext,
+        from: i64,
+        to: i64,
+        params: Option<&SearchParams>,
+        hints: Option<&SearchHints>,
+        matchers: &[PromLabelMatcher],
+    ) -> Box<dyn SearchResultSet> {
+        let params = distributor_search_params(params);
+        let hints = distributor_search_hints(hints);
+        let query = &self.distributor.query;
+        let qctx = Self::ctx(ctx);
+        block_on(async {
+            drain_distributor_search(
+                query
+                    .search_label_names(&qctx, from, to, params.as_ref(), hints.as_ref(), matchers)
+                    .await,
+            )
+            .await
+        })
+    }
+
+    fn search_label_values(
+        &self,
+        ctx: &LazyContext,
+        from: i64,
+        to: i64,
+        name: &str,
+        params: Option<&SearchParams>,
+        hints: Option<&SearchHints>,
+        matchers: &[PromLabelMatcher],
+    ) -> Box<dyn SearchResultSet> {
+        let params = distributor_search_params(params);
+        let hints = distributor_search_hints(hints);
+        let query = &self.distributor.query;
+        let qctx = Self::ctx(ctx);
+        block_on(async {
+            drain_distributor_search(
+                query
+                    .search_label_values(
+                        &qctx,
+                        from,
+                        to,
+                        name,
+                        params.as_ref(),
+                        hints.as_ref(),
+                        matchers,
+                    )
+                    .await,
+            )
+            .await
+        })
+    }
+
+    fn metrics_metadata(
+        &self,
+        ctx: &LazyContext,
+        request: &MetricsMetadataRequest,
+    ) -> std::result::Result<Vec<ScrapeMetadata>, mimir_distributor::query::QueryError> {
+        self.fetch_metrics_metadata(&Self::ctx(ctx), request)
+    }
+}
+
+impl DistributorSearch for DistributorAdapter {
+    fn metrics_metadata(&self, request: &MetricsMetadataRequest) -> std::result::Result<Vec<ScrapeMetadata>, String> {
+        self.fetch_metrics_metadata(&QueryContext::new(self.tenant.clone()), request)
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl DistributorAdapter {
+    fn fetch_metrics_metadata(
+        &self,
+        ctx: &QueryContext,
+        request: &MetricsMetadataRequest,
+    ) -> std::result::Result<Vec<ScrapeMetadata>, mimir_distributor::query::QueryError> {
+        let req = mimir_proto::ingesterpb::MetricsMetadataRequest {
+            metric_names: request.metric_names.clone(),
+            metric: request.metric.clone(),
+            limit: request.limit,
+            limit_per_metric: request.limit_per_metric,
+        };
+        block_on(self.distributor.metrics_metadata(ctx, &req)).map(|items| {
+            items
+                .into_iter()
+                .map(|m| ScrapeMetadata {
+                    metric_family: m.metric_family,
+                    metric_type: format!("{:?}", m.metric_type).to_lowercase(),
+                    help: m.help,
+                    unit: m.unit,
+                })
+                .collect()
+        })
+    }
+}
+
+fn distributor_search_params(
+    params: Option<&SearchParams>,
+) -> Option<mimir_distributor::distributor_search::SearchParams> {
+    params.map(|p| {
+        mimir_distributor::distributor_search::SearchParams::from_fuzz_alg(
+            p.terms.clone(),
+            p.case_sensitive,
+            distributor_fuzz_alg(p.fuzz_alg),
+            p.fuzz_threshold,
+        )
+    })
+}
+
+fn distributor_fuzz_alg(
+    alg: mimir_storage::lazyquery::SearchFuzzAlg,
+) -> mimir_tsdb::search::FuzzAlg {
+    use mimir_storage::lazyquery::SearchFuzzAlg;
+    use mimir_tsdb::search::FuzzAlg;
+    match alg {
+        SearchFuzzAlg::Subsequence => FuzzAlg::Subsequence,
+        SearchFuzzAlg::JaroWinkler => FuzzAlg::JaroWinkler,
+        SearchFuzzAlg::SubstringLeft => FuzzAlg::SubstringLeft,
+        SearchFuzzAlg::Substring => FuzzAlg::Substring,
+    }
+}
+
+fn distributor_search_hints(hints: Option<&SearchHints>) -> Option<mimir_tsdb::search::SearchHints> {
+    use mimir_storage::lazyquery::SearchOrdering;
+    use mimir_tsdb::search::SearchOrdering as TsdbOrdering;
+    hints.map(|h| mimir_tsdb::search::SearchHints {
+        terms: h.terms.clone(),
+        case_sensitive: h.case_sensitive,
+        fuzz_alg: distributor_fuzz_alg(h.fuzz_alg),
+        fuzz_threshold: h.fuzz_threshold,
+        order_by: match h.order_by {
+            SearchOrdering::ValueAsc => TsdbOrdering::ValueAsc,
+            SearchOrdering::ValueDesc => TsdbOrdering::ValueDesc,
+            SearchOrdering::ScoreDesc => TsdbOrdering::ScoreDesc,
+        },
+        limit: h.limit,
+    })
+}
+
+/// Drains the distributor's async search set into a lazyquery result set, keeping its results,
+/// warnings and error.
+async fn drain_distributor_search(
+    set: std::result::Result<
+        Box<dyn mimir_distributor::distributor_search::SearchResultSet>,
+        mimir_distributor::query::QueryError,
+    >,
+) -> Box<dyn SearchResultSet> {
+    use mimir_distributor::distributor_search::SearchResultSet as _;
+    let mut set = match set {
+        Ok(set) => set,
+        Err(err) => return mimir_storage::lazyquery::new_err_search_result_set(err.to_string()),
+    };
+    let mut results = Vec::new();
+    while set.next().await {
+        let item = set.at();
+        results.push(mimir_storage::lazyquery::SearchResult {
+            value: item.value,
+            score: item.score,
+            metadata: None,
+        });
+    }
+    let warnings: Annotations = set.warnings().into_iter().collect();
+    let err = set.err().map(|e| e.to_string());
+    let _ = set.close();
+    Box::new(mimir_storage::lazyquery::VecSearchResultSet::new(results, warnings, err))
+}
+
+/// Resolves the single tenant a querier read runs for, like dskit `tenant.TenantID`
+/// (TrimMetadata + ValidTenantID, rejecting differing tenants). Multi-tenant org IDs are split
+/// by the tenant federation merge queryable before they reach this querier.
+pub(crate) fn query_tenant_id(ctx: &LazyContext) -> Result<String, String> {
+    let Some(org_id) = ctx.tenant_id.as_deref() else {
+        return Err(tenant::TenantError::NoOrgID.to_string());
+    };
+    tenant::parse_single_tenant_id(org_id).map_err(|err| err.to_string())
+}
+
+/// The querier queryable chain: initTenantFederation (`tenantfederation.NewQueryable` with
+/// bypassForSingleQuerier=true), initQuerier (`querier_labelaccess.WrapQueryable`) and
+/// NewQuerierHandler / NewDispatcher (`NewErrorTranslateSampleAndChunkQueryable`).
+#[cfg(test)]
+pub(crate) fn querier_queryable(
+    queryable: Arc<dyn Queryable>,
+    tenant_federation_enabled: bool,
+    label_access_control_enabled: bool,
+    registry: Option<&Registry>,
+) -> std::result::Result<Arc<dyn Queryable>, prometheus::Error> {
+    let queryable = querier_search_queryable(
+        queryable,
+        tenant_federation_enabled,
+        label_access_control_enabled,
+        registry,
+    )?;
+    Ok(Arc::new(mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(queryable)))
+}
+
+/// t.QuerierQueryable before NewQuerierHandler's error translation: the queryable the search
+/// handlers type-assert for mimirSearcher.
+pub(crate) fn querier_search_queryable(
+    queryable: Arc<dyn Queryable>,
+    tenant_federation_enabled: bool,
+    label_access_control_enabled: bool,
+    registry: Option<&Registry>,
+) -> std::result::Result<Arc<dyn Queryable>, prometheus::Error> {
+    let mut queryable = queryable;
+    if tenant_federation_enabled {
+        let mut federated =
+            mimir_querier::tenantfederation::merge_queryable::FederatedMergeQueryable::new(
+                queryable,
+                mimir_querier::tenantfederation::DEFAULT_TENANT_LABEL,
+                0,
+            );
+        if let Some(registry) = registry {
+            federated = federated.with_registry(registry, querier_engine_labels())?;
+        }
+        queryable = Arc::new(federated);
+    }
+    if label_access_control_enabled {
+        queryable = mimir_querier::labelaccess::wrap_queryable(queryable);
+    }
+    Ok(queryable)
+}
+
+/// modules.go `querierEngine`: prometheus.Labels{"engine": "querier"}.
+fn querier_engine_labels() -> std::collections::HashMap<String, String> {
+    std::collections::HashMap::from([("engine".to_string(), "querier".to_string())])
+}
+
+fn with_limiter_sync<R>(
+    limiter: Arc<mimir_proto::client::streaming::QueryLimiter>,
+    f: impl FnOnce() -> R,
+) -> R {
+    use futures::FutureExt;
+    mimir_proto::client::streaming::with_query_limiter(limiter, async move { f() })
+        .now_or_never()
+        .expect("synchronous future completes on first poll")
+}
+
+struct ErrSeriesSet(String);
+
+impl SeriesSet for ErrSeriesSet {
+    fn next(&mut self) -> bool {
+        false
+    }
+    fn at(&mut self) -> Option<Arc<dyn mimir_storage::series::Series>> {
+        None
+    }
+    fn err(&self) -> Option<String> {
+        Some(self.0.clone())
+    }
+    fn warnings(&self) -> Annotations {
+        Annotations::new()
+    }
+}
+
+fn empty_series_set() -> Box<dyn SeriesSet> {
+    Box::new(ConcreteSeriesSet::from_sorted_series(Vec::new()))
+}
+
+struct MultiQueryable {
+    distributor: Option<Arc<dyn Queryable>>,
+    store: Arc<dyn Queryable>,
+    query_metrics: Arc<mimir_proto::client::streaming::QueryMetrics>,
+    overrides: Overrides,
+    query_store_after: Duration,
+}
+
+impl Queryable for MultiQueryable {
+    fn querier(&self, mint: i64, maxt: i64) -> Result<Box<dyn Querier>, String> {
+        Ok(Box::new(MultiQuerier {
+            distributor: self.distributor.clone(),
+            store: Arc::clone(&self.store),
+            query_metrics: Arc::clone(&self.query_metrics),
+            overrides: self.overrides.clone(),
+            query_store_after: self.query_store_after,
+            min_t: mint,
+            max_t: maxt,
+            queriers: std::sync::Mutex::new(Vec::new()),
+        }))
+    }
+}
+
+/// Ported from pkg/querier/querier.go multiQuerier.
+struct MultiQuerier {
+    distributor: Option<Arc<dyn Queryable>>,
+    store: Arc<dyn Queryable>,
+    query_metrics: Arc<mimir_proto::client::streaming::QueryMetrics>,
+    overrides: Overrides,
+    query_store_after: Duration,
+    min_t: i64,
+    max_t: i64,
+    queriers: std::sync::Mutex<Vec<Box<dyn Querier>>>,
+}
+
+struct ResolvedQueriers {
+    ctx: LazyContext,
+    tenant: String,
+    limiter: Arc<mimir_proto::client::streaming::QueryLimiter>,
+    queriers: Vec<Box<dyn Querier>>,
+    min_t: i64,
+    max_t: i64,
+}
+
+fn duration_ms(d: mimir_config::ModelDuration) -> i64 {
+    d.as_std().map_or(0, |d| d.as_millis().min(i64::MAX as u128) as i64)
+}
+
+impl MultiQuerier {
+    /// Port of `multiQuerier.getQueriers`; `Ok(None)` is `errEmptyTimeRange`.
+    fn get_queriers(&self, ctx: &LazyContext) -> Result<Option<ResolvedQueriers>, String> {
+        let now_ms = now_ms();
+        let tenant = query_tenant_id(ctx)?;
+        let limits = self.overrides.for_tenant(&tenant);
+        let max_chunks = limits.max_fetched_chunks_per_query;
+        let limiter = Arc::new(mimir_proto::client::streaming::QueryLimiter::with_metrics(
+            limits.max_fetched_series_per_query.max(0) as usize,
+            limits.max_fetched_chunk_bytes_per_query.max(0) as usize,
+            max_chunks.max(0) as usize,
+            (limits.max_estimated_fetched_chunks_per_query_multiplier * max_chunks as f64).max(0.0)
+                as usize,
+            Some(Arc::clone(&self.query_metrics)),
+        ));
+        let Ok((min_t, max_t)) = mimir_querier::querier::validate_query_time_range(
+            self.min_t,
+            self.max_t,
+            now_ms,
+            duration_ms(limits.max_query_lookback),
+        ) else {
+            return Ok(None);
+        };
+        let mut queriers = Vec::new();
+        if let Some(distributor) = &self.distributor {
+            let within = limits.query_ingesters_within.as_std().unwrap_or(Duration::ZERO);
+            if mimir_querier::querier::should_query_ingesters(within, now_ms, max_t) {
+                queriers.push(distributor.querier(min_t, max_t)?);
+                self.query_metrics
+                    .queries_executed_total
+                    .with_label_values(&["ingester"])
+                    .inc();
+            }
+        }
+        if mimir_querier::querier::should_query_block_store(self.query_store_after, now_ms, min_t) {
+            queriers.push(self.store.querier(min_t, max_t)?);
+            self.query_metrics
+                .queries_executed_total
+                .with_label_values(&["store-gateway"])
+                .inc();
+        }
+        Ok(Some(ResolvedQueriers {
+            ctx: LazyContext {
+                tenant_id: Some(tenant.clone()),
+                propagation: ctx.propagation.clone(),
+            },
+            tenant,
+            limiter,
+            queriers,
+            min_t,
+            max_t,
+        }))
+    }
+
+    fn cleanup_later(&self, queriers: Vec<Box<dyn Querier>>) {
+        if let Ok(mut held) = self.queriers.lock() {
+            held.extend(queriers);
+        }
+    }
+
+    fn select_inner(
+        &self,
+        ctx: &LazyContext,
+        hints: Option<&SelectHints>,
+        matchers: &[LabelMatcher],
+    ) -> Box<dyn SeriesSet> {
+        let resolved = match self.get_queriers(ctx) {
+            Ok(Some(resolved)) => resolved,
+            Ok(None) => return empty_series_set(),
+            Err(err) => return Box::new(ErrSeriesSet(err)),
+        };
+        let mut sp = hints.cloned().unwrap_or_else(|| SelectHints {
+            start: resolved.min_t,
+            end: resolved.max_t,
+            ..SelectHints::default()
+        });
+        let now_ms = now_ms();
+        let limits = self.overrides.for_tenant(&resolved.tenant);
+        let limit = sp.limit;
+        let Ok((mut start_ms, end_ms)) = mimir_querier::querier::validate_query_time_range(
+            sp.start,
+            sp.end,
+            now_ms,
+            duration_ms(limits.max_query_lookback),
+        ) else {
+            self.cleanup_later(resolved.queriers);
+            return empty_series_set();
+        };
+        let mut new_limit = limit;
+        if sp.func == "series" {
+            start_ms = mimir_querier::querier::clamp_to_max_label_query_length(
+                start_ms,
+                end_ms,
+                now_ms,
+                duration_ms(limits.max_labels_query_length),
+            );
+            new_limit = mimir_querier::querier::clamp_to_max_limit(
+                limit as i64,
+                limits.max_series_query_limit,
+            ) as _;
+        }
+        sp.start = start_ms;
+        sp.end = end_ms;
+        let max_query_length = duration_ms(limits.max_partial_query_length);
+        if max_query_length > 0 && end_ms.saturating_sub(start_ms) > max_query_length {
+            self.cleanup_later(resolved.queriers);
+            return Box::new(ErrSeriesSet(mimir_querier::querier::new_max_query_length_error(
+                end_ms.saturating_sub(start_ms),
+                max_query_length,
+            )));
+        }
+        sp.limit = new_limit;
+        let ResolvedQueriers { ctx, limiter, queriers, .. } = resolved;
+        let set = with_limiter_sync(limiter, || {
+            let mut sets: Vec<Box<dyn SeriesSet>> = queriers
+                .iter()
+                .map(|querier| querier.select(&ctx, true, Some(&sp), matchers))
+                .collect();
+            match sets.len() {
+                0 => empty_series_set(),
+                1 => sets.pop().unwrap_or_else(empty_series_set),
+                _ => Box::new(MergedSeriesSet::new(sets, Annotations::new())) as Box<dyn SeriesSet>,
+            }
+        });
+        self.cleanup_later(queriers);
+        if new_limit > 0 && new_limit != limit {
+            let mut warning = Annotations::new();
+            warning.add(mimir_querier::querier::new_max_limit_error(
+                limit as i64,
+                new_limit as i64,
+                "querier.max-series-query-limit",
+            ));
+            return mimir_storage::series::new_series_set_with_warnings(set, warning);
+        }
+        set
+    }
+
+    fn label_query(
+        &self,
+        ctx: &LazyContext,
+        hints: Option<&LabelHints>,
+        max_limit: impl Fn(&mimir_config::LimitsConfig) -> i64,
+        flag: &str,
+        call: impl Fn(&dyn Querier, &LazyContext, &LabelHints) -> Result<(Vec<String>, Annotations), String>,
+    ) -> Result<(Vec<String>, Annotations), String> {
+        let Some(resolved) = self.get_queriers(ctx)? else {
+            return Ok((Vec::new(), Annotations::new()));
+        };
+        let mut hints = hints.cloned().unwrap_or_default();
+        let limits = self.overrides.for_tenant(&resolved.tenant);
+        let mut warnings = Annotations::new();
+        let limit = mimir_querier::querier::clamp_to_max_limit(hints.limit as i64, max_limit(&limits));
+        if limit > 0 && hints.limit as i64 != limit {
+            warnings.add(mimir_querier::querier::new_max_limit_error(hints.limit as i64, limit, flag));
+        }
+        hints.limit = limit as _;
+        let ResolvedQueriers { ctx, limiter, queriers, .. } = resolved;
+        let results = with_limiter_sync(limiter, || {
+            queriers
+                .iter()
+                .map(|querier| call(querier.as_ref(), &ctx, &hints))
+                .collect::<Vec<_>>()
+        });
+        self.cleanup_later(queriers);
+        let mut sets = Vec::with_capacity(results.len());
+        for result in results {
+            let (values, w) = result?;
+            warnings.merge(&w);
+            sets.push(values);
+        }
+        let values = if sets.len() == 1 {
+            sets.pop().unwrap_or_default()
+        } else {
+            let refs: Vec<&[String]> = sets.iter().map(Vec::as_slice).collect();
+            mimir_common::slice_ops::merge_slices(&refs).unwrap_or_default()
+        };
+        Ok((values, warnings))
+    }
+}
+
+impl MultiQuerier {
+    /// The shared body of multiQuerier.SearchLabelNames/SearchLabelValues.
+    fn search(
+        &self,
+        ctx: &LazyContext,
+        hints: Option<&SearchHints>,
+        max_limit: impl Fn(&mimir_config::LimitsConfig) -> i64,
+        flag: &str,
+        call: impl Fn(&dyn SearchQuerier, &LazyContext, &SearchHints) -> Box<dyn SearchResultSet>,
+    ) -> Box<dyn SearchResultSet> {
+        let resolved = match self.get_queriers(ctx) {
+            Ok(Some(resolved)) => resolved,
+            Ok(None) => return mimir_storage::lazyquery::new_empty_search_result_set(),
+            Err(err) => return mimir_storage::lazyquery::new_err_search_result_set(err),
+        };
+        let limits = self.overrides.for_tenant(&resolved.tenant);
+        let (hints, clamp_warn) =
+            mimir_querier::multi_searcher::clamp_search_hints_limit(hints, max_limit(&limits), flag);
+        let ResolvedQueriers { ctx, limiter, queriers, .. } = resolved;
+        let sets = with_limiter_sync(limiter, || {
+            mimir_querier::multi_searcher::fan_out_search(&queriers, clamp_warn, |s| {
+                call(s, &ctx, &hints)
+            })
+        });
+        self.cleanup_later(queriers);
+        mimir_storage::lazyquery::merge_search_result_sets(sets, Some(&hints))
+    }
+}
+
+impl SearchQuerier for MultiQuerier {
+    fn search_label_names(
+        &self,
+        ctx: &LazyContext,
+        params: Option<&SearchParams>,
+        hints: Option<&SearchHints>,
+        matchers: &[LabelMatcher],
+    ) -> Box<dyn SearchResultSet> {
+        self.search(
+            ctx,
+            hints,
+            |l| l.max_label_names_limit,
+            mimir_querier::querier::MAX_LABEL_NAMES_LIMIT_FLAG,
+            |s, ctx, hints| s.search_label_names(ctx, params, Some(hints), matchers),
+        )
+    }
+
+    fn search_label_values(
+        &self,
+        ctx: &LazyContext,
+        name: &str,
+        params: Option<&SearchParams>,
+        hints: Option<&SearchHints>,
+        matchers: &[LabelMatcher],
+    ) -> Box<dyn SearchResultSet> {
+        self.search(
+            ctx,
+            hints,
+            |l| l.max_label_values_limit,
+            mimir_querier::querier::MAX_LABEL_VALUES_LIMIT_FLAG,
+            |s, ctx, hints| s.search_label_values(ctx, name, params, Some(hints), matchers),
+        )
+    }
+}
+
+impl MetricMetadataFetcher for MultiQuerier {
+    /// multiQuerier.FetchMetricMetadata: metadata lives in the ingesters, so it comes from the
+    /// distributor querier directly, reusing the one the in-flight search opened.
+    fn fetch_metric_metadata(
+        &self,
+        ctx: &LazyContext,
+        names: &[String],
+        matcher_sets: &[Vec<LabelMatcher>],
+    ) -> Result<std::collections::BTreeMap<String, mimir_proto::cortexpb::MetricMetadata>, String>
+    {
+        let Some(distributor) = &self.distributor else {
+            return Ok(std::collections::BTreeMap::new());
+        };
+        {
+            let held = self.queriers.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(fetcher) = mimir_querier::multi_searcher::find_metadata_fetcher(&held) {
+                return fetcher.fetch_metric_metadata(ctx, names, matcher_sets);
+            }
+        }
+        let querier = distributor.querier(self.min_t, self.max_t)?;
+        let result = match querier.as_metadata_fetcher() {
+            Some(fetcher) => fetcher.fetch_metric_metadata(ctx, names, matcher_sets),
+            None => Ok(std::collections::BTreeMap::new()),
+        };
+        self.cleanup_later(vec![querier]);
+        result
+    }
+}
+
+impl Querier for MultiQuerier {
+    fn as_search_querier(&self) -> Option<&dyn SearchQuerier> {
+        Some(self)
+    }
+
+    fn as_metadata_fetcher(&self) -> Option<&dyn MetricMetadataFetcher> {
+        Some(self)
+    }
+
+    fn select(
+        &self,
+        ctx: &LazyContext,
+        _sort_series: bool,
+        hints: Option<&SelectHints>,
+        matchers: &[LabelMatcher],
+    ) -> Box<dyn SeriesSet> {
+        self.select_inner(ctx, hints, matchers)
+    }
+
+    fn label_values(
+        &self,
+        ctx: &LazyContext,
+        name: &str,
+        hints: Option<&LabelHints>,
+        matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
+        self.label_query(
+            ctx,
+            hints,
+            |l| l.max_label_values_limit,
+            "querier.max-label-values-limit",
+            |querier, ctx, hints| querier.label_values(ctx, name, Some(hints), matchers),
+        )
+    }
+
+    fn label_names(
+        &self,
+        ctx: &LazyContext,
+        hints: Option<&LabelHints>,
+        matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
+        self.label_query(
+            ctx,
+            hints,
+            |l| l.max_label_names_limit,
+            "querier.max-label-names-limit",
+            |querier, ctx, hints| querier.label_names(ctx, Some(hints), matchers),
+        )
+    }
+
+    fn close(&self) -> Result<(), String> {
+        let queriers = match self.queriers.lock() {
+            Ok(mut held) => std::mem::take(&mut *held),
+            Err(_) => return Ok(()),
+        };
+        let mut first_err = None;
+        for querier in queriers {
+            if let Err(err) = querier.close() {
+                first_err.get_or_insert(err);
+            }
+        }
+        first_err.map_or(Ok(()), Err)
+    }
+}
+
+struct StoreLimits {
+    overrides: Overrides,
+}
+
+impl mimir_storegateway::sharding_strategy::ShardingLimits for StoreLimits {
+    fn store_gateway_tenant_shard_size(&self, user_id: &str) -> i64 {
+        self.overrides.for_tenant(user_id).store_gateway_tenant_shard_size
+    }
+    fn store_gateway_tenant_shard_size_per_zone(&self, user_id: &str) -> i64 {
+        self.overrides
+            .for_tenant(user_id)
+            .store_gateway_tenant_shard_size_per_zone
+    }
+}
+
+impl BlocksStoreLimits for StoreLimits {
+    fn max_blocks_per_store_request(&self, user_id: &str) -> usize {
+        self.overrides
+            .for_tenant(user_id)
+            .max_blocks_per_store_request
+            .max(0) as usize
+    }
+}
+
+impl mimir_querier::blocks_store_queryable::BlocksStoreLimitsProvider for StoreLimits {
+    fn max_labels_query_length(&self, user_id: &str) -> Duration {
+        self.overrides
+            .for_tenant(user_id)
+            .max_labels_query_length
+            .as_std()
+            .unwrap_or(Duration::ZERO)
+    }
+}
+
+fn build_store_queryable(
+    cfg: &MimirConfig,
+    overrides: &Overrides,
+    memberlist: Option<Arc<MemberlistKv>>,
+    runtime_config: Option<Arc<mimir_config::RuntimeConfigManager>>,
+    registry: &Registry,
+) -> Result<(Arc<BlocksStoreQueryable>, Arc<dyn Service>)> {
+    let bucket = BucketClient::new_client(&cfg.blocks_storage.bucket, "querier", Some(registry))
+        .context("creating querier bucket client")?;
+    let loader_cfg = mimir_storage::tsdb_blocks::bucketindex::LoaderConfig {
+        check_interval: Duration::from_secs(60),
+        update_on_stale_interval: cfg
+            .blocks_storage
+            .bucket_store
+            .sync_interval
+            .as_std()
+            .unwrap_or(Duration::from_secs(15 * 60)),
+        update_on_error_interval: cfg
+            .blocks_storage
+            .bucket_store
+            .bucket_index
+            .update_on_error_interval
+            .as_std()
+            .unwrap_or(Duration::from_secs(60)),
+        idle_timeout: cfg
+            .blocks_storage
+            .bucket_store
+            .bucket_index
+            .idle_timeout
+            .as_std()
+            .unwrap_or(Duration::from_secs(3600)),
+    };
+    let finder_cfg = BucketIndexBlocksFinderConfig {
+        index_loader: loader_cfg,
+        max_stale_period: cfg
+            .blocks_storage
+            .bucket_store
+            .bucket_index
+            .max_stale_period
+            .as_std()
+            .unwrap_or(Duration::from_secs(3600)),
+        ignore_deletion_marks_delay: cfg
+            .blocks_storage
+            .bucket_store
+            .ignore_deletion_mark_while_querying_delay
+            .as_std()
+            .unwrap_or(Duration::from_secs(50 * 60)),
+    };
+    let finder = BucketIndexBlocksFinder::new_with_component(
+        finder_cfg,
+        bucket,
+        cfg.blocks_storage.bucket.bucket_name(),
+        "querier",
+        None,
+        Some(registry),
+    )
+    .map_err(|e| anyhow!("creating bucket index blocks finder: {e}"))?;
+    finder.start();
+
+    let rc = crate::targets_storegateway::config(cfg, overrides)?.sharding_ring;
+    let kv_cfg: mimir_config::ingester::KVStoreConfig = (&rc.kvstore).into();
+    let kv = build_kv_client_with_multi_config_provider(
+        &kv_cfg,
+        ring_desc_codec(),
+        memberlist,
+        registerer_with_kv_name(
+            Some(&Registerer::new(registry).wrap_with_prefix("cortex_")),
+            "querier-store-gateway",
+        )
+        .as_ref(),
+        runtime_config.as_ref().map(runtime_config_provider),
+    )
+    .context("creating querier store-gateway ring KV client")?;
+    let stores_ring = rc
+        .build_ring_with_name(
+            kv,
+            Some(registry),
+            mimir_storegateway::gateway_ring::RING_NAME_FOR_CLIENT,
+            mimir_storegateway::gateway_ring::RING_KEY,
+        )
+        .map_err(|e| anyhow!("creating querier store-gateway ring: {e}"))?;
+    let stores_ring_service: Arc<dyn Service> = Arc::clone(&stores_ring).into_service();
+    let pool = Arc::new(new_store_gateway_client_pool(
+        new_ring_service_discovery(Arc::clone(&stores_ring)),
+        querier_config::store_gateway_client_config(cfg)?,
+        None,
+        Some(registry),
+    ));
+    let sync_interval = cfg
+        .blocks_storage
+        .bucket_store
+        .sync_interval
+        .as_std()
+        .unwrap_or(Duration::from_secs(15 * 60));
+    let dynamic = querier_config::dynamic_replication_config(cfg);
+    dynamic
+        .validate()
+        .map_err(|e| anyhow!("invalid store-gateway dynamic replication config: {e}"))?;
+    let replication: Arc<dyn mimir_storegateway::dynamic_replication::DynamicReplication> =
+        if dynamic.enabled {
+            Arc::new(mimir_storegateway::dynamic_replication::MaxTimeDynamicReplication::new(
+                dynamic.max_time_threshold,
+                dynamic.multiple * rc.replication_factor,
+                sync_interval * 3,
+            ))
+        } else {
+            Arc::new(NopDynamicReplication::new(rc.replication_factor))
+        };
+    let set = BlocksStoreReplicationSet::new(
+        stores_ring,
+        pool,
+        RANDOM_LOAD_BALANCING,
+        Arc::clone(&replication),
+        querier_config::extra_csv(
+            cfg,
+            &["querier", "prefer_availability_zones"],
+            "querier.prefer-availability-zones",
+        ),
+        Arc::new(StoreLimits {
+            overrides: overrides.clone(),
+        }),
+    );
+    let compartment = BlocksStoreCompartment::from_arcs(Arc::new(FinderAdapter(finder)), Arc::new(StoreSetAdapter(set)));
+    let query_store_after = query_store_after(cfg);
+    let streaming_chunks = extra_i64(
+        cfg,
+        &["querier", "streaming_chunks_per_store_gateway_series_buffer_size"],
+        "querier.streaming-chunks-per-store-gateway-buffer-size",
+        256,
+    )
+    .max(1) as u64;
+    let consistency = Arc::new(BlocksConsistency::new(
+        cfg.blocks_storage
+            .bucket_store
+            .sync_interval
+            .as_std()
+            .unwrap_or(Duration::from_secs(15 * 60))
+            * 3,
+        Some(registry),
+    ));
+    let limits = Arc::new(StoreLimits {
+        overrides: overrides.clone(),
+    });
+    let queryable = BlocksStoreQueryable::new(
+        vec![compartment],
+        cfg.compartments.clone(),
+        replication,
+        consistency,
+        limits,
+        query_store_after,
+        streaming_chunks,
+        Some(registry),
+    )
+    .map_err(|e| anyhow!("creating blocks store queryable: {e}"))?;
+    Ok((Arc::new(queryable), stores_ring_service))
+}
+/// Go `BlocksStoreQueryable.starting/stopping`: the store-gateway ring client runs as a
+/// subservice of the store queryable.
+fn store_queryable_service(stores_ring: Arc<dyn Service>) -> Arc<dyn Service> {
+    let starting_ring = Arc::clone(&stores_ring);
+    basic_service(
+        Some(Box::new(move |ctx: ServiceContext| {
+            let ring = Arc::clone(&starting_ring);
+            Box::pin(async move {
+                mimir_common::services::start_and_await_running(ctx, ring.as_ref())
+                    .await
+                    .map_err(|e| {
+                        mimir_common::services::ServiceError::failure(format!(
+                            "failed to start blocks storage queryable subservices: {e}"
+                        ))
+                    })
+            })
+        })),
+        Some(Box::new(move |ctx: ServiceContext| {
+            Box::pin(async move {
+                ctx.canceled().await;
+                Ok(())
+            })
+        })),
+        Some(Box::new(move |_| {
+            let ring = Arc::clone(&stores_ring);
+            Box::pin(async move {
+                let _ = mimir_common::services::stop_and_await_terminated(
+                    ServiceContext::background(),
+                    ring.as_ref(),
+                )
+                .await;
+                Ok(())
+            })
+        })),
+    )
+}
+
+fn query_store_after(cfg: &MimirConfig) -> Duration {
+    cfg.querier_query_store_after()
+        .as_std()
+        .unwrap_or(Duration::from_secs(12 * 3600))
+}
+
+struct ClassicQueryable {
+    inner: Arc<dyn Queryable>,
+    tenant_id: String,
+    propagation: mimir_common::propagation::Context,
+}
+
+impl classic::storage::Queryable for ClassicQueryable {
+    fn querier(
+        &self,
+        mint: i64,
+        maxt: i64,
+    ) -> std::result::Result<Box<dyn classic::storage::Querier>, String> {
+        let inner = self.inner.querier(mint, maxt)?;
+        Ok(Box::new(ClassicQuerier {
+            inner,
+            tenant_id: self.tenant_id.clone(),
+            propagation: self.propagation.clone(),
+        }))
+    }
+}
+
+struct ClassicQuerier {
+    inner: Box<dyn Querier>,
+    tenant_id: String,
+    propagation: mimir_common::propagation::Context,
+}
+
+impl classic::storage::Querier for ClassicQuerier {
+    fn select(
+        &self,
+        sort_series: bool,
+        matchers: &[LabelMatcher],
+    ) -> Box<dyn classic::storage::SeriesSet> {
+        self.select_with_hints(
+            sort_series,
+            &classic::storage::SelectHints::default(),
+            matchers,
+        )
+    }
+
+    fn select_with_hints(
+        &self,
+        sort_series: bool,
+        hints: &classic::storage::SelectHints,
+        matchers: &[LabelMatcher],
+    ) -> Box<dyn classic::storage::SeriesSet> {
+        let lazy_hints = SelectHints {
+            start: hints.start,
+            end: hints.end,
+            step: hints.step,
+            range: hints.range,
+            func: hints.func.clone(),
+            grouping: hints.grouping.clone(),
+            by: hints.by,
+            ..SelectHints::default()
+        };
+        let ctx = LazyContext {
+            tenant_id: Some(self.tenant_id.clone()),
+            propagation: self.propagation.clone()
+        };
+        let set = self.inner.select(&ctx, sort_series, Some(&lazy_hints), matchers);
+        Box::new(ClassicSetAdapter {
+            inner: std::sync::Mutex::new(set),
+            error: std::sync::Mutex::new(None),
+        })
+    }
+
+    fn label_values(
+        &self,
+        name: &str,
+        matchers: &[LabelMatcher],
+    ) -> std::result::Result<Vec<String>, String> {
+        let ctx = LazyContext {
+            tenant_id: Some(self.tenant_id.clone()),
+            propagation: self.propagation.clone()
+        };
+        self.inner
+            .label_values(&ctx, name, None, matchers)
+            .map(|(values, _)| values)
+    }
+
+    fn label_names(
+        &self,
+        matchers: &[LabelMatcher],
+    ) -> std::result::Result<Vec<String>, String> {
+        let ctx = LazyContext {
+            tenant_id: Some(self.tenant_id.clone()),
+            propagation: self.propagation.clone()
+        };
+        self.inner
+            .label_names(&ctx, None, matchers)
+            .map(|(values, _)| values)
+    }
+}
+
+struct ClassicSetAdapter {
+    inner: std::sync::Mutex<Box<dyn SeriesSet>>,
+    error: std::sync::Mutex<Option<String>>,
+}
+
+impl classic::storage::SeriesSet for ClassicSetAdapter {
+    fn next(&mut self) -> bool {
+        if self.error.get_mut().map(|err| err.is_some()).unwrap_or(true) {
+            return false;
+        }
+        self.inner
+            .get_mut()
+            .map(|inner| inner.next())
+            .unwrap_or(false)
+    }
+
+    fn at(&self) -> &dyn classic::storage::Series {
+        panic!("ClassicSetAdapter::at called")
+    }
+
+    fn at_arc(&self) -> Option<Arc<dyn classic::storage::Series>> {
+        let mut guard = self.inner.lock().ok()?;
+        let series = guard.at()?;
+        let mut samples = Vec::new();
+        let mut iterator = series.iterator();
+        loop {
+            match iterator.next() {
+                ValueType::None => break,
+                ValueType::Float => {
+                    let (t, f) = iterator.at();
+                    samples.push(classic::storage::Sample {
+                        t,
+                        f,
+                        ..classic::storage::Sample::default()
+                    });
+                }
+                ValueType::Histogram | ValueType::FloatHistogram => {
+                    let (t, h) = iterator.at_float_histogram();
+                    let h = prom_float_histogram_to_tsdb(&h);
+                    samples.push(classic::storage::Sample {
+                        t,
+                        fh: Some(h),
+                        ..classic::storage::Sample::default()
+                    });
+                }
+            }
+        }
+        if let Some(err) = iterator.err() {
+            if let Ok(mut slot) = self.error.lock() {
+                slot.get_or_insert(err);
+            }
+            return None;
+        }
+        Some(Arc::new(ClassicSeriesAdapter {
+            labels: series.labels(),
+            samples,
+        }))
+    }
+
+    fn err(&self) -> Option<String> {
+        self.error
+            .lock()
+            .ok()
+            .and_then(|err| err.clone())
+            .or_else(|| self.inner.lock().ok().and_then(|set| set.err()))
+    }
+
+    fn warnings(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .ok()
+            .map(|set| set.warnings().as_strings())
+            .unwrap_or_default()
+    }
+}
+
+struct ClassicSeriesAdapter {
+    labels: Labels,
+    samples: Vec<classic::storage::Sample>,
+}
+
+impl classic::storage::Series for ClassicSeriesAdapter {
+    fn labels(&self) -> &Labels {
+        &self.labels
+    }
+
+    fn iterator(&self) -> Box<dyn classic::storage::ChunkIterator + '_> {
+        Box::new(ClassicSampleIterator {
+            samples: self.samples.clone(),
+            index: -1,
+            current: None,
+        })
+    }
+}
+
+struct ClassicSampleIterator {
+    samples: Vec<classic::storage::Sample>,
+    index: isize,
+    current: Option<classic::storage::Sample>,
+}
+
+impl classic::storage::ChunkIterator for ClassicSampleIterator {
+    fn next(&mut self) -> classic::storage::SampleValueKind {
+        self.index += 1;
+        let Some(sample) = self.samples.get(self.index as usize) else {
+            self.current = None;
+            return classic::storage::SampleValueKind::None;
+        };
+        let kind = sample.kind();
+        self.current = Some(sample.clone());
+        kind
+    }
+
+    fn seek(&mut self, t: i64) -> classic::storage::SampleValueKind {
+        self.index = self
+            .samples
+            .iter()
+            .position(|sample| sample.t >= t)
+            .map(|index| index as isize)
+            .unwrap_or(self.samples.len() as isize);
+        let Some(sample) = self.samples.get(self.index as usize) else {
+            self.current = None;
+            return classic::storage::SampleValueKind::None;
+        };
+        let kind = sample.kind();
+        self.current = Some(sample.clone());
+        kind
+    }
+
+    fn at(&self) -> classic::storage::Sample {
+        self.current.clone().unwrap_or_default()
+    }
+}
+
+struct StreamingStorage {
+    inner: Arc<dyn Queryable>,
+    tenant_id: String,
+    propagation: mimir_common::propagation::Context,
+}
+
+impl Storage for StreamingStorage {
+    fn querier(
+        &self,
+        mint: i64,
+        maxt: i64,
+    ) -> std::result::Result<Box<dyn StorageQuerier>, mimir_streamingpromql::types::Error> {
+        let inner = self
+            .inner
+            .querier(mint, maxt)
+            .map_err(mimir_streamingpromql::types::Error::Message)?;
+        Ok(Box::new(StreamingQuerier {
+            inner,
+            tenant_id: self.tenant_id.clone(),
+            propagation: self.propagation.clone(),
+        }))
+    }
+}
+
+struct StreamingQuerier {
+    inner: Box<dyn Querier>,
+    tenant_id: String,
+    propagation: mimir_common::propagation::Context,
+}
+
+impl StorageQuerier for StreamingQuerier {
+    fn select(
+        &mut self,
+        hints: &StorageSelectHints,
+        matchers: &[LabelMatcher],
+    ) -> std::result::Result<Box<dyn StorageSeriesSet>, mimir_streamingpromql::types::Error> {
+        let lazy_hints = SelectHints {
+            start: hints.start,
+            end: hints.end,
+            step: hints.step,
+            range: hints.range,
+            ..SelectHints::default()
+        };
+        let ctx = LazyContext {
+            tenant_id: Some(self.tenant_id.clone()),
+            propagation: self.propagation.clone()
+        };
+        let set = self
+            .inner
+            .select(&ctx, false, Some(&lazy_hints), matchers);
+        Ok(Box::new(LazyStorageSeriesSet {
+            inner: set,
+            current: None,
+        }))
+    }
+}
+
+struct LazyStorageSeries {
+    series: Arc<dyn mimir_storage::series::Series>,
+    labels: Labels,
+}
+
+impl StorageSeries for LazyStorageSeries {
+    fn labels(&self) -> &Labels {
+        &self.labels
+    }
+
+    fn samples(&self) -> &[StorageSample] {
+        &[]
+    }
+
+    fn lazy_iterator(&self) -> Option<Box<dyn StorageSeriesIterator>> {
+        Some(Box::new(LazyStorageSeriesIterator {
+            inner: self.series.iterator(),
+            current_type: mimir_streamingpromql::operators::selectors::iterator::ValueType::None,
+        }))
+    }
+}
+
+struct LazyStorageSeriesIterator {
+    inner: Box<dyn mimir_storage::series::SeriesIterator>,
+    current_type: mimir_streamingpromql::operators::selectors::iterator::ValueType,
+}
+
+impl LazyStorageSeriesIterator {
+    fn map_value_type(
+        vt: ValueType,
+    ) -> mimir_streamingpromql::operators::selectors::iterator::ValueType {
+        match vt {
+            ValueType::None => {
+                mimir_streamingpromql::operators::selectors::iterator::ValueType::None
+            }
+            ValueType::Float => {
+                mimir_streamingpromql::operators::selectors::iterator::ValueType::Float
+            }
+            ValueType::Histogram | ValueType::FloatHistogram => {
+                mimir_streamingpromql::operators::selectors::iterator::ValueType::FloatHistogram
+            }
+        }
+    }
+}
+
+impl StorageSeriesIterator for LazyStorageSeriesIterator {
+    fn next(&mut self) -> mimir_streamingpromql::operators::selectors::iterator::ValueType {
+        self.current_type = Self::map_value_type(self.inner.next());
+        self.current_type
+    }
+
+    fn seek(
+        &mut self,
+        timestamp: i64,
+    ) -> mimir_streamingpromql::operators::selectors::iterator::ValueType {
+        self.current_type = Self::map_value_type(self.inner.seek(timestamp));
+        self.current_type
+    }
+
+    fn at_t(&self) -> i64 {
+        if self.current_type
+            == mimir_streamingpromql::operators::selectors::iterator::ValueType::None
+        {
+            i64::MIN
+        } else {
+            self.inner.at_t()
+        }
+    }
+
+    fn at_st(&self) -> i64 {
+        let st = self.inner.at_st();
+        if st == 0 {
+            self.at_t()
+        } else {
+            st
+        }
+    }
+
+    fn at(&self) -> (i64, f64) {
+        self.inner.at()
+    }
+
+    fn at_float_histogram(&mut self) -> (i64, Option<Arc<mimir_tsdb::chunkenc::FloatHistogram>>) {
+        if self.current_type
+            != mimir_streamingpromql::operators::selectors::iterator::ValueType::FloatHistogram
+        {
+            return (self.at_t(), None);
+        }
+        let (t, h) = self.inner.at_tsdb_float_histogram();
+        (t, Some(Arc::new(h)))
+    }
+
+    fn current_type(&self) -> mimir_streamingpromql::operators::selectors::iterator::ValueType {
+        self.current_type
+    }
+
+    fn err(&self) -> Option<mimir_streamingpromql::types::Error> {
+        self.inner
+            .err()
+            .map(mimir_streamingpromql::types::Error::Message)
+    }
+}
+
+struct LazyStorageSeriesSet {
+    inner: Box<dyn SeriesSet>,
+    current: Option<Arc<dyn StorageSeries>>,
+}
+
+impl StorageSeriesSet for LazyStorageSeriesSet {
+    fn next(&mut self) -> bool {
+        if self.inner.next() {
+            self.current = self.inner.at().map(|series| {
+                let labels = series.labels();
+                Arc::new(LazyStorageSeries { series, labels }) as Arc<dyn StorageSeries>
+            });
+            true
+        } else {
+            self.current = None;
+            false
+        }
+    }
+
+    fn at(&self) -> Option<Arc<dyn StorageSeries>> {
+        self.current.clone()
+    }
+
+    fn err(&self) -> Option<mimir_streamingpromql::types::Error> {
+        self.inner
+            .err()
+            .map(mimir_streamingpromql::types::Error::Message)
+    }
+}
+struct WorkerHttpHandler {
+    module: Arc<QuerierModule>,
+    no_auth_tenant: Option<String>,
+}
+
+/// Go serves httpgrpc requests through the HTTP server handler, so the request gets what the
+/// HTTP middleware applies: with multitenancy disabled, noauth.SetupAuthMiddleware's tenant
+/// replaces any client value. Go's unbounded URLs that do not fit in `http::Uri` move into a
+/// form body, which the query API reads alike.
+fn worker_http_request(request: &HttpRequest, no_auth_tenant: Option<&str>) -> HttpRequest {
+    let mut request = request.clone();
+    if let Some(tenant) = no_auth_tenant {
+        request
+            .headers
+            .retain(|header| !header.key.eq_ignore_ascii_case(tenant::ORG_ID_HEADER_NAME));
+        request.headers.push(mimir_proto::httpgrpcpb::Header {
+            key: tenant::ORG_ID_HEADER_NAME.to_string(),
+            values: vec![tenant.to_string()],
+        });
+    }
+    let is_get = request.method.is_empty() || request.method.eq_ignore_ascii_case("GET");
+    if is_get
+        && request.body.is_empty()
+        && request.url.len() > mimir_frontend::querymiddleware::codec::MAX_URI_LEN
+    {
+        if let Some((path, query)) = request.url.split_once('?') {
+            request.body = query.as_bytes().to_vec().into();
+            request.url = path.to_string();
+            request.method = "POST".to_string();
+            request
+                .headers
+                .retain(|header| !header.key.eq_ignore_ascii_case("Content-Type"));
+            request.headers.push(mimir_proto::httpgrpcpb::Header {
+                key: "Content-Type".to_string(),
+                values: vec!["application/x-www-form-urlencoded".to_string()],
+            });
+        }
+    }
+    request
+}
+
+#[async_trait::async_trait]
+impl RequestHandler for WorkerHttpHandler {
+    async fn handle(
+        &self,
+        _ctx: &mimir_querier::worker::context::WorkerContext,
+        request: &HttpRequest,
+    ) -> std::result::Result<HttpResponse, Box<dyn std::error::Error + Send + Sync>> {
+        let request = worker_http_request(request, self.no_auth_tenant.as_deref());
+        let response = querier_api::serve_query_http(self.module.clone(), &request).await;
+        Ok(response)
+    }
+}
+
+struct WorkerProtobufHandler {
+    dispatcher: Arc<Dispatcher>,
+}
+
+#[async_trait::async_trait]
+impl ProtobufRequestHandler for WorkerProtobufHandler {
+    async fn handle_protobuf(
+        &self,
+        ctx: &mimir_querier::worker::context::WorkerContext,
+        payload: Option<&mimir_proto::prost_types::Any>,
+        metadata: mimir_common::propagation::MapCarrier,
+        stream: Arc<dyn mimir_querier::worker::stream_writer::QueryResultWriter>,
+    ) {
+        // Go scheduler_processor.go: the stream to the query-frontend carries the request's
+        // org ID. The dispatcher evaluates synchronously, so it runs on a blocking thread.
+        let dispatcher = Arc::clone(&self.dispatcher);
+        let ctx = ctx.clone();
+        let payload = payload.cloned();
+        let writer = Arc::new(WriterStream(stream, ctx.clone()));
+        let evaluation = tokio::task::spawn_blocking(move || {
+            dispatcher.handle_protobuf(&ctx, payload.as_ref(), Some(&metadata), writer);
+        });
+        let _ = evaluation.await;
+    }
+}
+
+fn querier_ring_config(cfg: &MimirConfig, grpc_port: u16) -> mimir_config::ingester::RingConfig {
+    let mut rc = mimir_config::ingester::RingConfig::default();
+    if let Some(value) = cfg
+        .extra_sections
+        .get("querier")
+        .and_then(|q| q.get("ring"))
+        .and_then(|r| r.get("kvstore"))
+    {
+        if let Ok(parsed) = serde_yaml::from_value::<mimir_config::ingester::KVStoreConfig>(value.clone()) {
+            rc.kvstore = parsed;
+        }
+    }
+    rc.kvstore.store = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "store"],
+        "querier.ring.store",
+        &rc.kvstore.store,
+    );
+    rc.kvstore.prefix = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "prefix"],
+        "querier.ring.prefix",
+        &rc.kvstore.prefix,
+    );
+    rc.kvstore.consul.host = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "consul", "host"],
+        "querier.ring.consul.hostname",
+        &rc.kvstore.consul.host,
+    );
+    rc.kvstore.consul.acl_token = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "consul", "acl_token"],
+        "querier.ring.consul.acl-token",
+        &rc.kvstore.consul.acl_token,
+    );
+    rc.kvstore.consul.http_client_timeout = mimir_config::GoDuration::from_nanos(
+        extra_duration(
+            cfg,
+            &["querier", "ring", "kvstore", "consul", "http_client_timeout"],
+            "querier.ring.consul.client-timeout",
+            Duration::from_nanos(rc.kvstore.consul.http_client_timeout.as_nanos().max(0) as u64),
+        )
+        .as_nanos() as i64,
+    );
+    rc.kvstore.consul.consistent_reads = extra_bool(
+        cfg,
+        &["querier", "ring", "kvstore", "consul", "consistent_reads"],
+        "querier.ring.consul.consistent-reads",
+        rc.kvstore.consul.consistent_reads,
+    );
+    rc.kvstore.consul.watch_rate_limit = extra_f64(
+        cfg,
+        &["querier", "ring", "kvstore", "consul", "watch_rate_limit"],
+        "querier.ring.consul.watch-rate-limit",
+        rc.kvstore.consul.watch_rate_limit,
+    );
+    rc.kvstore.consul.watch_burst_size = extra_i64(
+        cfg,
+        &["querier", "ring", "kvstore", "consul", "watch_burst_size"],
+        "querier.ring.consul.watch-burst-size",
+        rc.kvstore.consul.watch_burst_size,
+    );
+    rc.kvstore.consul.cas_retry_delay = mimir_config::GoDuration::from_nanos(
+        extra_duration(
+            cfg,
+            &["querier", "ring", "kvstore", "consul", "cas_retry_delay"],
+            "querier.ring.consul.cas-retry-delay",
+            Duration::from_nanos(rc.kvstore.consul.cas_retry_delay.as_nanos().max(0) as u64),
+        )
+        .as_nanos() as i64,
+    );
+    if let Some(raw) = cfg.extra_cli_flag_value("querier.ring.etcd.endpoints") {
+        rc.kvstore.etcd.endpoints = raw
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+    } else if rc.kvstore.etcd.endpoints.iter().any(|s| s.contains(',')) {
+        rc.kvstore.etcd.endpoints = rc
+            .kvstore
+            .etcd
+            .endpoints
+            .into_iter()
+            .flat_map(|s| s.split(',').map(str::to_string).collect::<Vec<_>>())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    rc.kvstore.etcd.dial_timeout = mimir_config::GoDuration::from_nanos(
+        extra_duration(
+            cfg,
+            &["querier", "ring", "kvstore", "etcd", "dial_timeout"],
+            "querier.ring.etcd.dial-timeout",
+            Duration::from_nanos(rc.kvstore.etcd.dial_timeout.as_nanos().max(0) as u64),
+        )
+        .as_nanos() as i64,
+    );
+    rc.kvstore.etcd.max_retries = extra_i64(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "max_retries"],
+        "querier.ring.etcd.max-retries",
+        rc.kvstore.etcd.max_retries,
+    );
+    rc.kvstore.etcd.tls_enabled = extra_bool(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_enabled"],
+        "querier.ring.etcd.tls-enabled",
+        rc.kvstore.etcd.tls_enabled,
+    );
+    rc.kvstore.etcd.tls_cert_path = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_cert_path"],
+        "querier.ring.etcd.tls-cert-path",
+        &rc.kvstore.etcd.tls_cert_path,
+    );
+    rc.kvstore.etcd.tls_key_path = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_key_path"],
+        "querier.ring.etcd.tls-key-path",
+        &rc.kvstore.etcd.tls_key_path,
+    );
+    rc.kvstore.etcd.tls_ca_path = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_ca_path"],
+        "querier.ring.etcd.tls-ca-path",
+        &rc.kvstore.etcd.tls_ca_path,
+    );
+    rc.kvstore.etcd.tls_server_name = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_server_name"],
+        "querier.ring.etcd.tls-server-name",
+        &rc.kvstore.etcd.tls_server_name,
+    );
+    rc.kvstore.etcd.tls_insecure_skip_verify = extra_bool(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_insecure_skip_verify"],
+        "querier.ring.etcd.tls-insecure-skip-verify",
+        rc.kvstore.etcd.tls_insecure_skip_verify,
+    );
+    rc.kvstore.etcd.tls_cipher_suites = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_cipher_suites"],
+        "querier.ring.etcd.tls-cipher-suites",
+        &rc.kvstore.etcd.tls_cipher_suites,
+    );
+    rc.kvstore.etcd.tls_min_version = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "tls_min_version"],
+        "querier.ring.etcd.tls-min-version",
+        &rc.kvstore.etcd.tls_min_version,
+    );
+    rc.kvstore.etcd.username = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "username"],
+        "querier.ring.etcd.username",
+        &rc.kvstore.etcd.username,
+    );
+    rc.kvstore.etcd.password = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "etcd", "password"],
+        "querier.ring.etcd.password",
+        &rc.kvstore.etcd.password,
+    );
+    rc.kvstore.multi.primary = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "multi", "primary"],
+        "querier.ring.multi.primary",
+        &rc.kvstore.multi.primary,
+    );
+    rc.kvstore.multi.secondary = extra_str(
+        cfg,
+        &["querier", "ring", "kvstore", "multi", "secondary"],
+        "querier.ring.multi.secondary",
+        &rc.kvstore.multi.secondary,
+    );
+    rc.kvstore.multi.mirror_enabled = extra_bool(
+        cfg,
+        &["querier", "ring", "kvstore", "multi", "mirror_enabled"],
+        "querier.ring.multi.mirror-enabled",
+        rc.kvstore.multi.mirror_enabled,
+    );
+    rc.kvstore.multi.mirror_timeout = mimir_config::GoDuration::from_nanos(
+        extra_duration(
+            cfg,
+            &["querier", "ring", "kvstore", "multi", "mirror_timeout"],
+            "querier.ring.multi.mirror-timeout",
+            Duration::from_nanos(rc.kvstore.multi.mirror_timeout.as_nanos().max(0) as u64),
+        )
+        .as_nanos() as i64,
+    );
+    rc.heartbeat_period = mimir_config::GoDuration::from_nanos(
+        extra_duration(
+            cfg,
+            &["querier", "ring", "heartbeat_period"],
+            "querier.ring.heartbeat-period",
+            Duration::from_secs(15),
+        )
+        .as_nanos() as i64,
+    );
+    rc.heartbeat_timeout = mimir_config::GoDuration::from_nanos(
+        extra_duration(
+            cfg,
+            &["querier", "ring", "heartbeat_timeout"],
+            "querier.ring.heartbeat-timeout",
+            Duration::from_secs(60),
+        )
+        .as_nanos() as i64,
+    );
+    rc.instance_id = extra_str(
+        cfg,
+        &["querier", "ring", "instance_id"],
+        "querier.ring.instance-id",
+        &mimir_config::ingester::default_hostname(),
+    );
+    rc.instance_addr = extra_str(
+        cfg,
+        &["querier", "ring", "instance_addr"],
+        "querier.ring.instance-addr",
+        "",
+    );
+    rc.instance_enable_ipv6 = extra_bool(
+        cfg,
+        &["querier", "ring", "instance_enable_ipv6"],
+        "querier.ring.instance-enable-ipv6",
+        false,
+    );
+    rc.instance_port = extra_i64(
+        cfg,
+        &["querier", "ring", "instance_port"],
+        "querier.ring.instance-port",
+        i64::from(grpc_port),
+    );
+    rc
+}
+
+fn build_querier_lifecycler(
+    cfg: &MimirConfig,
+    memberlist: Option<Arc<MemberlistKv>>,
+    runtime_config: Option<Arc<mimir_config::RuntimeConfigManager>>,
+    registry: &Registry,
+    grpc_port: u16,
+) -> Result<Arc<BasicLifecycler>> {
+    let version = prometheus::Gauge::with_opts(prometheus::Opts::new(
+        "cortex_querier_maximum_supported_query_plan_version",
+        "The maximum supported query plan version this process was compiled to support.",
+    ))
+    .map_err(|e| anyhow!("creating query plan version metric: {e}"))?;
+    version.set(crate::targets_frontend_rings::MAX_SUPPORTED_QUERY_PLAN_VERSION as f64);
+    let _ = registry.register(Box::new(version));
+    let rc = querier_ring_config(cfg, grpc_port);
+    let kv = build_kv_client_with_multi_config_provider(
+        &rc.kvstore,
+        ring_desc_codec(),
+        memberlist,
+        registerer_with_kv_name(
+            Some(&Registerer::new(registry).wrap_with_prefix("cortex_")),
+            "querier-lifecycler",
+        )
+        .as_ref(),
+        runtime_config.as_ref().map(runtime_config_provider),
+    )
+    .context("creating querier lifecycler KV client")?;
+    let addr = if rc.instance_addr.is_empty() {
+        let host = get_instance_addr("", &[], false)
+            .map_err(|e| anyhow!("failed to get querier instance address: {e}"))?;
+        join_host_port(
+            &host,
+            &get_instance_port(rc.instance_port, i64::from(grpc_port)).to_string(),
+        )
+    } else {
+        join_host_port(
+            &rc.instance_addr,
+            &get_instance_port(rc.instance_port, i64::from(grpc_port)).to_string(),
+        )
+    };
+    let lifecycler_cfg = BasicLifecyclerConfig {
+        id: rc.instance_id.clone(),
+        addr,
+        zone: String::new(),
+        heartbeat_period: rc.heartbeat_period.as_std().unwrap_or(Duration::from_secs(15)),
+        heartbeat_timeout: rc
+            .heartbeat_timeout
+            .as_std()
+            .unwrap_or(Duration::from_secs(60)),
+        tokens_observe_period: Duration::ZERO,
+        num_tokens: 1,
+        keep_instance_in_the_ring_on_shutdown: false,
+        token_generator: None,
+        // Go querier_ring.go: {MaximumSupportedQueryPlanVersion: planning.MaximumSupportedQueryPlanVersion}.
+        versions: std::collections::HashMap::from([(
+            mimir_querier::querier_ring::MAXIMUM_SUPPORTED_QUERY_PLAN_VERSION,
+            mimir_streamingpromql::planning::MAXIMUM_SUPPORTED_QUERY_PLAN_VERSION.0,
+        )]),
+    };
+    let mut delegate: Arc<dyn BasicLifecyclerDelegate> =
+        Arc::new(InstanceRegisterDelegate::new(
+            mimir_proto::ringpb::InstanceState::Active,
+            lifecycler_cfg.num_tokens,
+        ));
+    delegate = Arc::new(LeaveOnStoppingDelegate::new(delegate));
+    let auto_forget = extra_i64(
+        cfg,
+        &["querier", "ring", "auto_forget_unhealthy_periods"],
+        "querier.ring.auto-forget-unhealthy-periods",
+        10,
+    );
+    if auto_forget > 0 {
+        delegate = Arc::new(AutoForgetDelegate::new(
+            Duration::from_secs(
+                auto_forget.max(0) as u64
+                    * lifecycler_cfg.heartbeat_timeout.as_secs(),
+            ),
+            delegate,
+        ));
+    }
+    Ok(BasicLifecycler::new(
+        lifecycler_cfg,
+        "querier",
+        QUERIER_RING_KEY,
+        kv,
+        delegate,
+        None,
+    ))
+}
+
+fn build_querier_ring(
+    cfg: &MimirConfig,
+    memberlist: Option<Arc<MemberlistKv>>,
+    runtime_config: Option<Arc<mimir_config::RuntimeConfigManager>>,
+    registry: &Registry,
+) -> Result<Arc<Ring>> {
+    let rc = querier_ring_config(cfg, 0);
+    let kv = build_kv_client_with_multi_config_provider(
+        &rc.kvstore,
+        ring_desc_codec(),
+        memberlist,
+        registerer_with_kv_name(
+            Some(&Registerer::new(registry).wrap_with_prefix("cortex_")),
+            "querier-ring",
+        )
+        .as_ref(),
+        runtime_config.as_ref().map(runtime_config_provider),
+    )
+    .context("creating querier ring KV client")?;
+    let settings = RingSettings {
+        heartbeat_timeout: rc
+            .heartbeat_timeout
+            .as_std()
+            .unwrap_or(Duration::from_secs(60)),
+        replication_factor: 1,
+        zone_awareness_enabled: false,
+        excluded_zones: Vec::new(),
+        subring_cache_disabled: false,
+    };
+    Ring::with_store_and_strategy(
+        settings,
+        "querier",
+        QUERIER_RING_KEY,
+        kv,
+        Arc::new(DefaultReplicationStrategy),
+        Some(&Registerer::new(registry).wrap_with_prefix("cortex_")),
+    )
+    .map_err(|e| anyhow!("creating querier ring: {e}"))
+}
+
+fn query_limits(overrides: &Overrides) -> (QueryLimits, Duration, i64, i64) {
+    let l = overrides.defaults();
+    let limits = QueryLimits {
+        enable_delayed_name_removal: l.enable_delayed_name_removal,
+        max_estimated_memory_consumption_per_query: l
+            .max_estimated_memory_consumption_per_query,
+        max_fetched_series_per_query: l.max_fetched_series_per_query.max(0) as u64,
+    };
+    (
+        limits,
+        l.max_query_lookback.as_std().unwrap_or(Duration::ZERO),
+        l.max_series_query_limit,
+        l.max_partial_query_length.as_nanos(),
+    )
+}
+
+/// Port of the worker half of `initQuerier`: the worker runs whenever
+/// `Worker.IsSchedulerConfigured()`; only a co-located query-frontend or query-scheduler gets
+/// the automatic localhost scheduler address.
+pub(crate) fn effective_worker_config(cfg: &MimirConfig, grpc_port: u16) -> Result<WorkerConfig> {
+    let mut worker_cfg = querier_config::worker_config(cfg)?;
+    if (cfg.is_query_scheduler_enabled() || cfg.is_query_frontend_enabled())
+        && !worker_cfg.is_scheduler_configured()
+    {
+        worker_cfg.scheduler_address = format!("127.0.0.1:{grpc_port}");
+    }
+    Ok(worker_cfg)
+}
+
+pub(crate) fn init(
+    cfg: &MimirConfig,
+    overrides: Overrides,
+    memberlist: Option<Arc<MemberlistKv>>,
+    runtime_config: Option<Arc<mimir_config::RuntimeConfigManager>>,
+    distributor: Option<Arc<Distributor>>,
+    store_gateway_ring: Option<Arc<Ring>>,
+    logger: Arc<dyn Logger>,
+    registry: &Registry,
+    grpc_port: u16,
+    owns_ring: bool,
+    existing_ring: Option<Arc<Ring>>,
+    engine_registries: &EngineRegistries,
+) -> Result<(QuerierModule, SharedQueryDeps)> {
+    let (tenant_federation_enabled, tenant_federation_max_tenants) = {
+        let (enabled, max) = cfg.tenant_federation_config();
+        (enabled, max.max(0) as usize)
+    };
+    let config = Arc::new(cfg.clone());
+    let (store_queryable, stores_ring_service) =
+        build_store_queryable(cfg, &overrides, memberlist.clone(), runtime_config.clone(), registry)?;
+    let store: Arc<dyn Queryable> = store_queryable;
+    let _ = store_gateway_ring;
+    let planner = querier_query_planner(cfg, &engine_registries.querier)?;
+    let intermediate_cache = querier_intermediate_cache_client(cfg, registry)?;
+    let engine_registry = if owns_ring {
+        &engine_registries.querier
+    } else {
+        &engine_registries.ruler
+    };
+    let plane = new_query_plane(
+        cfg,
+        &overrides,
+        distributor.as_ref(),
+        Arc::clone(&store),
+        planner.clone(),
+        intermediate_cache.clone(),
+        engine_registry,
+    )?;
+    let queryable = Arc::clone(&plane.queryable);
+    let ruler_queryable = wrap_ruler_queryable(Arc::clone(&queryable));
+    let label_access_control_enabled = cfg.label_access_control_enabled;
+    // Only the querier module depends on TenantFederation; the ruler-only query path
+    // (owns_ring=false) builds no federation metrics, like initRuler's querier.New.
+    let federation_registry = owns_ring.then_some(registry);
+    let search_queryable = querier_search_queryable(
+        queryable,
+        tenant_federation_enabled,
+        label_access_control_enabled,
+        federation_registry,
+    )
+    .map_err(|e| anyhow!("failed to register tenant federation metrics: {e}"))?;
+    let queryable: Arc<dyn Queryable> = Arc::new(
+        mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(Arc::clone(
+            &search_queryable,
+        )),
+    );
+    let exemplar_tenants_queried = match federation_registry {
+        Some(registry) if tenant_federation_enabled => Some(
+            mimir_querier::tenantfederation::new_exemplar_tenants_queried_histogram(
+                registry,
+                querier_engine_labels(),
+            )
+            .map_err(|e| anyhow!("failed to register tenant federation metrics: {e}"))?,
+        ),
+        _ => None,
+    };
+    let classic_engine = Arc::clone(&plane.classic_engine);
+    let streaming_engine = Arc::clone(&plane.streaming_engine);
+    let shared = SharedQueryDeps {
+        store,
+        planner,
+        intermediate_cache,
+    };
+
+    let mut services: Vec<(String, Arc<dyn Service>)> = vec![(
+        "store-queryable".to_string(),
+        store_queryable_service(stores_ring_service),
+    )];
+    let memberlist_kv = memberlist.clone();
+    let mut lifecycler = None;
+    if owns_ring {
+        let lc = build_querier_lifecycler(
+            cfg,
+            memberlist.clone(),
+            runtime_config.clone(),
+            registry,
+            grpc_port,
+        )?;
+        let lifecycler_service = lc.clone().into_service();
+        services.push(("querier-lifecycler".to_string(), lifecycler_service));
+        lifecycler = Some(lc);
+    }
+    // In Go the querier ring client is owned by the query-frontend's tripperware
+    // (QueryFrontendTripperware depends on QuerierRing). A standalone querier only
+    // exposes its lifecycler's ring on /querier/ring and never registers a
+    // "querier-ring" module/service.
+    let ring = match existing_ring {
+        Some(ring) => Some(ring),
+        None if owns_ring && !cfg.is_query_frontend_enabled() => {
+            Some(build_querier_ring(cfg, memberlist, runtime_config, registry)?)
+        }
+        None => None,
+    };
+    let register_worker_module =
+        cfg.is_query_frontend_enabled() || cfg.is_query_scheduler_enabled();
+    let register_query_api =
+        !cfg.is_query_frontend_enabled() && !cfg.is_query_scheduler_enabled();
+    let register_querier_ring = ring.is_some() && !cfg.is_query_frontend_enabled();
+
+    let engine = query_engine(cfg);
+    let fallback = fallback_enabled(cfg);
+    let request_metrics = Arc::new(RequestMetrics::new(Some(registry)));
+    // Go hands the dispatcher the dskit server's own metrics (t.ServerMetrics).
+    let server_metrics = Arc::new(match crate::server::metrics::process_server_metrics() {
+        Some(server) => ServerMetrics {
+            request_duration: Some(server.request_duration),
+            per_tenant_request_duration: Some(server.per_tenant_request_duration),
+            per_tenant_request_total: Some(server.per_tenant_request_total),
+            received_message_size: Some(server.received_message_size),
+            sent_message_size: Some(server.sent_message_size),
+            inflight_requests: Some(server.inflight_requests),
+        },
+        None => ServerMetrics::new(Some(registry), "cortex"),
+    });
+    let dispatcher = Arc::new(Dispatcher::new(
+        Some(Arc::clone(&streaming_engine)),
+        Some(Arc::clone(&queryable)),
+        Arc::clone(&request_metrics),
+        server_metrics,
+        Arc::new(query_extractor(label_access_control_enabled)),
+        Arc::clone(&logger),
+    ));
+
+    let worker_cfg = effective_worker_config(cfg, grpc_port)?;
+    let worker = if owns_ring && worker_cfg.is_scheduler_configured() {
+        let http_handler: Arc<dyn RequestHandler> = Arc::new(WorkerHttpHandler {
+            module: Arc::new(QuerierModule {
+                queryable: Arc::clone(&queryable),
+                search_queryable: Arc::clone(&search_queryable),
+                ruler_queryable: Arc::clone(&ruler_queryable),
+                request_metrics: Arc::clone(&request_metrics),
+                classic_engine: Arc::clone(&classic_engine),
+                streaming_engine: Arc::clone(&streaming_engine),
+                service: lifecycler
+                    .as_ref()
+                    .map(|lc| lc.clone().into_service())
+                    .unwrap_or_else(|| basic_service(None, None, None)),
+                ring: ring.clone(),
+                extra_services: Vec::new(),
+                engine: engine.clone(),
+                fallback,
+                overrides: overrides.clone(),
+                distributor: distributor.clone(),
+                register_query_api: false,
+                register_worker_module: false,
+                register_querier_ring: false,
+                tenant_federation_enabled,
+                tenant_federation_max_tenants,
+                label_access_control_enabled,
+                exemplar_tenants_queried: exemplar_tenants_queried.clone(),
+                config: Arc::clone(&config),
+            }),
+            no_auth_tenant: (!cfg.multitenancy_enabled).then(|| cfg.no_auth_tenant.clone()),
+        });
+        let protobuf_handler: Arc<dyn ProtobufRequestHandler> = Arc::new(WorkerProtobufHandler {
+            dispatcher: Arc::clone(&dispatcher),
+        });
+        Some(
+            mimir_querier::worker::worker::new_querier_worker(
+                worker_cfg,
+                http_handler,
+                protobuf_handler,
+                Arc::clone(&logger),
+                Some(registry),
+                memberlist_kv,
+            )
+            .map_err(|e| anyhow!("failed to create querier worker: {e}"))?,
+        )
+    } else {
+        None
+    };
+    if let Some(worker) = worker {
+        services.push((MODULE_NAME.to_string(), worker));
+    }
+    let service = services
+        .first()
+        .map(|(_, svc)| Arc::clone(svc))
+        .or_else(|| {
+            lifecycler
+                .as_ref()
+                .map(|lc| lc.clone().into_service() as Arc<dyn Service>)
+        })
+        .unwrap_or_else(|| basic_service(None, None, None));
+    Ok((QuerierModule {
+        queryable,
+        search_queryable,
+        ruler_queryable,
+        request_metrics: Arc::clone(&request_metrics),
+        classic_engine,
+        streaming_engine,
+        service,
+        ring,
+        extra_services: services,
+        engine,
+        fallback,
+        overrides: overrides.clone(),
+        distributor: distributor.clone(),
+        register_query_api,
+        register_worker_module,
+        register_querier_ring,
+        tenant_federation_enabled,
+        tenant_federation_max_tenants,
+        label_access_control_enabled,
+        exemplar_tenants_queried,
+        config,
+    }, shared))
+}
+
+pub(crate) const QUERIER_ENGINE: &str = "querier";
+pub(crate) const RULER_ENGINE: &str = "ruler";
+pub(crate) const QUERY_FRONTEND_ENGINE: &str = "query-frontend";
+
+/// The registerers Go wraps with `prometheus.WrapRegistererWith(prometheus.Labels{"engine": ...},
+/// t.Registerer)` (pkg/mimir/modules.go `querierEngine`, `rulerEngine`,
+/// `createQueryFrontendPromQLEngineOptions`). Components register into these children; [`Self::register`]
+/// exposes them through the process registry with the engine label once every target is built.
+pub(crate) struct EngineRegistries {
+    pub querier: Registry,
+    pub ruler: Registry,
+    pub query_frontend: Registry,
+}
+
+impl EngineRegistries {
+    pub(crate) fn new() -> Self {
+        Self {
+            querier: Registry::new(),
+            ruler: Registry::new(),
+            query_frontend: Registry::new(),
+        }
+    }
+
+    pub(crate) fn register(self, parent: &Registry) -> Result<()> {
+        for (engine, child) in [
+            (QUERIER_ENGINE, self.querier),
+            (RULER_ENGINE, self.ruler),
+            (QUERY_FRONTEND_ENGINE, self.query_frontend),
+        ] {
+            if child.gather().is_empty() {
+                continue;
+            }
+            mimir_storage::ingest::labeled_registry::register_labeled_child(
+                parent,
+                child,
+                &[("engine", engine)],
+            )
+            .map_err(|e| anyhow!("registering {engine} engine metrics: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// What the ruler's own `querier.New` shares with the querier's: the store queryable
+/// (`t.StoreQueryable`) and the query planner (`t.QuerierQueryPlanner`).
+pub(crate) struct SharedQueryDeps {
+    pub store: Arc<dyn Queryable>,
+    pub planner: mimir_streamingpromql::engine::QueryPlanner,
+    pub intermediate_cache: Option<Arc<dyn mimir_frontend::mimir_cache::Cache>>,
+}
+
+/// The outputs of Go `querier.New`.
+pub(crate) struct QueryPlane {
+    pub queryable: Arc<dyn Queryable>,
+    pub classic_engine: Arc<classic::Engine>,
+    pub streaming_engine: Arc<StreamingEngine>,
+}
+
+/// Go `initQuerierQueryPlanner`: the planner registers its metrics with engine="querier".
+pub(crate) fn querier_query_planner(
+    cfg: &MimirConfig,
+    querier_registry: &Registry,
+) -> Result<mimir_streamingpromql::engine::QueryPlanner> {
+    let mut opts = streaming_engine_options(cfg)?;
+    opts.metrics_registry = Some(querier_registry.clone());
+    mimir_streamingpromql::engine::QueryPlanner::try_new(opts).map_err(|e| anyhow!(e))
+}
+
+/// Go `engine.NewPromQLEngineOptions(t.Cfg.Querier.EngineConfig, ...)` for the querier's and
+/// ruler's MQE engines and planner.
+fn streaming_engine_options(cfg: &MimirConfig) -> Result<EngineOptions> {
+    let mut opts = EngineOptions::default();
+    crate::targets::apply_mimir_query_engine_config(
+        &mut opts,
+        &crate::targets::mimir_query_engine_config(cfg),
+    )?;
+    opts.lookback_delta_ms = extra_duration(
+        cfg,
+        &["querier", "lookback_delta"],
+        "querier.lookback-delta",
+        Duration::from_secs(5 * 60),
+    )
+    .as_millis() as i64;
+    Ok(opts)
+}
+
+/// Go `initQuerierIntermediateCacheClient` and `intermediatecache.NewCacheClient(cfg, "querier",
+/// logger, reg)`: the client shared by the querier's and the ruler's engines.
+pub(crate) fn querier_intermediate_cache_client(
+    cfg: &MimirConfig,
+    registry: &Registry,
+) -> Result<Option<Arc<dyn mimir_frontend::mimir_cache::Cache>>> {
+    if !crate::targets::mimir_query_engine_config(cfg).range_vector_splitting.enabled {
+        return Ok(None);
+    }
+    let section = cfg
+        .effective_section_value_unmasked("querier")
+        .map_err(|e| anyhow!("querier init: {e}"))?;
+    let splitting = section
+        .get("mimir_query_engine")
+        .and_then(|v| v.get("range_vector_splitting"))
+        .cloned()
+        .unwrap_or_default();
+    let (backend, compression) =
+        crate::targets_frontend::cache_backend_config(&splitting, "intermediate_results_cache")?;
+    let thanos = crate::targets_frontend::new_thanos_cache_registry("querier")?;
+    let client = mimir_frontend::mimir_cache::cache::create_client(
+        "intermediate-result-cache",
+        &backend,
+        mimir_frontend::mimir_cache::CreateClientOptions {
+            logger: None,
+            registry: Some(thanos.clone()),
+        },
+    )
+    .map_err(|err| anyhow!("intermediate results cache: {err}"))?
+    .ok_or_else(|| {
+        anyhow!(
+            "unsupported cache backend: {:?}, supported values: [memcached]",
+            backend.backend
+        )
+    })?;
+    crate::targets_frontend::register_thanos_cache_registry(registry, thanos)?;
+    let client: Arc<dyn mimir_frontend::mimir_cache::Cache> =
+        Arc::new(mimir_frontend::mimir_cache::SpanlessTracingCache::new(
+            client,
+            None,
+            Arc::new(mimir_frontend::mimir_cache::tracing::NoopTenantResolver),
+        ));
+    Ok(Some(mimir_frontend::mimir_cache::compression::new_compression(
+        &mimir_frontend::mimir_cache::CompressionConfig { compression },
+        client,
+        None,
+    )))
+}
+
+/// Go `TenantQueryLimitsProvider`'s `GetMaxOutOfOrderTimeWindow` and `GetMinResultsCacheTTL`.
+struct RangeVectorSplittingLimits {
+    overrides: Overrides,
+}
+
+fn query_context_tenant_ids(
+    ctx: Option<&mimir_streamingpromql::planning::QueryContext>,
+) -> Result<Vec<String>, String> {
+    let org_id = ctx
+        .and_then(|ctx| ctx.org_id())
+        .ok_or_else(|| "no org id".to_string())?;
+    tenant::parse_tenant_ids_bytes(org_id.as_bytes()).map_err(|err| err.to_string())
+}
+
+impl mimir_streamingpromql::optimize::plan::rangevectorsplitting::planning::LimitsProvider
+    for RangeVectorSplittingLimits
+{
+    fn get_max_out_of_order_time_window(
+        &self,
+        ctx: Option<&mimir_streamingpromql::planning::QueryContext>,
+    ) -> Result<Duration, String> {
+        Ok(query_context_tenant_ids(ctx)?
+            .iter()
+            .map(|t| {
+                self.overrides
+                    .for_tenant(t)
+                    .out_of_order_time_window
+                    .as_std()
+                    .unwrap_or(Duration::ZERO)
+            })
+            .max()
+            .unwrap_or(Duration::ZERO))
+    }
+
+    fn get_min_results_cache_ttl(
+        &self,
+        ctx: Option<&mimir_streamingpromql::planning::QueryContext>,
+    ) -> Result<Duration, String> {
+        // Go `validation.SmallestPositiveNonZeroDurationPerTenant`.
+        Ok(query_context_tenant_ids(ctx)?
+            .iter()
+            .filter_map(|t| {
+                self.overrides
+                    .for_tenant(t)
+                    .results_cache_ttl
+                    .as_std()
+                    .filter(|ttl| !ttl.is_zero())
+            })
+            .min()
+            .unwrap_or(Duration::ZERO))
+    }
+}
+
+/// Go `caching.TenantPrefixGenerator`, wrapped by `labelaccess.CachePrefixGenerator` when label
+/// access control is enabled.
+fn querier_cache_prefix_generator(
+    label_access_control_enabled: bool,
+) -> mimir_streamingpromql::optimize::plan::splitandcache::planning::CachePrefixGenerator {
+    use mimir_streamingpromql::caching::PrefixGenerator;
+    Arc::new(move |ctx| {
+        let org_id = ctx
+            .and_then(|ctx| ctx.org_id())
+            .ok_or_else(|| "no org id".to_string())?;
+        let inner = mimir_streamingpromql::caching::TenantPrefixGenerator.generate(Some(org_id))?;
+        if !label_access_control_enabled {
+            return Ok(inner);
+        }
+        let hash = mimir_querier::query_context::TenantQueryContext::from_query_context(ctx)
+            .map(|ctx| ctx.label_policy_hash().to_string())
+            .unwrap_or_default();
+        if hash.is_empty() {
+            return Ok(inner);
+        }
+        Ok(format!(
+            "{hash}{}{inner}",
+            mimir_frontend::labelaccess::LABEL_POLICY_SEPARATOR
+        ))
+    })
+}
+
+/// Go `NewEngine` with range vector splitting enabled: the engine's own cache factory (its metrics
+/// carry the engine label) over the shared intermediate results cache client.
+fn configure_range_vector_splitting(
+    cfg: &MimirConfig,
+    engine: &StreamingEngine,
+    overrides: &Overrides,
+    intermediate_cache: Option<Arc<dyn mimir_frontend::mimir_cache::Cache>>,
+    registry: Option<&Registry>,
+) -> Result<()> {
+    if !engine.options().range_vector_splitting.enabled {
+        return Ok(());
+    }
+    let backend = intermediate_cache.map(|cache| {
+        Arc::new(mimir_frontend::querymiddleware::mqe_splitandcache::ResultsCacheBackend::new(cache))
+            as Arc<dyn mimir_streamingpromql::optimize::plan::rangevectorsplitting::cache::CacheBackend>
+    });
+    let factory = mimir_streamingpromql::optimize::plan::rangevectorsplitting::planning::CacheFactory::new(
+        backend,
+        Arc::new(RangeVectorSplittingLimits {
+            overrides: overrides.clone(),
+        }),
+        querier_cache_prefix_generator(cfg.label_access_control_enabled),
+        registry,
+        &engine.options().metrics_const_labels,
+    )
+    .map_err(|e| anyhow!("failed to init range vector splitting cache, err: {e}"))?;
+    tracing::info!(
+        backend = %range_vector_splitting_backend(cfg),
+        "intermediate results cache enabled"
+    );
+    engine
+        .set_range_vector_splitting_cache(factory, None)
+        .map_err(|e| anyhow!("failed to init range vector splitting cache, err: {e}"))
+}
+
+fn range_vector_splitting_backend(cfg: &MimirConfig) -> String {
+    extra_str(
+        cfg,
+        &[
+            "querier",
+            "mimir_query_engine",
+            "range_vector_splitting",
+            "intermediate_results_cache",
+            "backend",
+        ],
+        "querier.mimir-query-engine.range-vector-splitting.backend",
+        "",
+    )
+}
+
+/// Go `querier.New(cfg.Querier, limits, distributor, storeQueryable, reg, ...)`.
+pub(crate) fn new_query_plane(
+    cfg: &MimirConfig,
+    overrides: &Overrides,
+    distributor: Option<&Arc<Distributor>>,
+    store: Arc<dyn Queryable>,
+    planner: mimir_streamingpromql::engine::QueryPlanner,
+    intermediate_cache: Option<Arc<dyn mimir_frontend::mimir_cache::Cache>>,
+    registry: &Registry,
+) -> Result<QueryPlane> {
+    let query_metrics = Arc::new(mimir_proto::client::streaming::QueryMetrics::new(Some(
+        registry,
+    )));
+    let distributor_queryable = distributor.map(|distributor| {
+        let adapter = DistributorAdapter::with_tenant(Arc::clone(distributor), String::new());
+        let config_provider = {
+            let overrides = overrides.clone();
+            Arc::new(move |user: &str| {
+                overrides
+                    .for_tenant(user)
+                    .query_ingesters_within
+                    .as_std()
+                    .unwrap_or(Duration::ZERO)
+            }) as Arc<dyn DistributorConfigProvider>
+        };
+        let query_stats = Arc::new(mimir_querier::stats::SafeStats::default());
+        Arc::new(DistributorQueryable::new(
+            adapter,
+            config_provider,
+            Arc::clone(&query_metrics),
+            query_stats,
+        )) as Arc<dyn Queryable>
+    });
+    let queryable: Arc<dyn Queryable> = Arc::new(MultiQueryable {
+        distributor: distributor_queryable,
+        store,
+        query_metrics: Arc::clone(&query_metrics),
+        overrides: overrides.clone(),
+        query_store_after: query_store_after(cfg),
+    });
+
+    let mimir_engine = query_engine(cfg) != "prometheus";
+    let fallback = fallback_enabled(cfg);
+    let mut engine_opts = classic::engine::EngineOpts::default();
+    engine_opts.lookback_delta = extra_duration(
+        cfg,
+        &["querier", "lookback_delta"],
+        "querier.lookback-delta",
+        Duration::from_secs(5 * 60),
+    );
+    engine_opts.max_samples = extra_i64(
+        cfg,
+        &["querier", "max_samples"],
+        "querier.max-samples",
+        50_000_000,
+    )
+    .max(1) as usize;
+    engine_opts.timeout = extra_duration(
+        cfg,
+        &["querier", "timeout"],
+        "querier.timeout",
+        Duration::from_secs(120),
+    );
+    engine_opts.enable_delayed_name_removal = extra_bool(
+        cfg,
+        &["querier", "enable_delayed_name_removal_prometheus_engine"],
+        "querier.enable-delayed-name-removal-prometheus-engine",
+        false,
+    );
+    if !mimir_engine || fallback {
+        engine_opts.registry = Some(registry.clone());
+    }
+    let classic_engine = Arc::new(classic::Engine::new(engine_opts));
+
+    let (limits, _, _, _) = query_limits(overrides);
+    let mut streaming_opts = streaming_engine_options(cfg)?;
+    if mimir_engine {
+        streaming_opts.metrics_registry = Some(registry.clone());
+    }
+    let inflight_memory_tracker =
+        mimir_proto::client::streaming::InflightMemoryConsumptionTracker::new(
+            mimir_engine.then_some(registry),
+            Some(
+                query_metrics
+                    .queries_rejected_total
+                    .with_label_values(&[
+                        mimir_proto::client::streaming::REJECT_REASON_MAX_ESTIMATED_QUERY_MEMORY_CONSUMPTION,
+                    ])
+                    .clone(),
+            ),
+        );
+    let mut streaming_engine = StreamingEngine::new_with_planner(streaming_opts, limits, planner)
+        .map_err(|e| anyhow!("failed to create streaming query engine: {e}"))?
+        .with_timeout(extra_duration(
+            cfg,
+            &["querier", "timeout"],
+            "querier.timeout",
+            Duration::from_secs(120),
+        ))
+        .with_query_metrics(Arc::clone(&query_metrics))
+        .with_memory_tracker_factory(inflight_memory_tracker);
+    if mimir_engine && fallback {
+        streaming_engine = streaming_engine
+            .with_fallback_metrics(registry)
+            .map_err(|e| anyhow!("failed to register query engine fallback metrics: {e}"))?;
+    }
+    configure_range_vector_splitting(
+        cfg,
+        &streaming_engine,
+        overrides,
+        intermediate_cache,
+        mimir_engine.then_some(registry),
+    )?;
+
+    let queryable: Arc<dyn Queryable> = Arc::new(
+        mimir_querier::memory_tracking_queryable::MemoryTrackingQueryable::new(
+            queryable,
+            Some(registry),
+        ),
+    );
+    Ok(QueryPlane {
+        queryable,
+        classic_engine,
+        streaming_engine: Arc::new(streaming_engine),
+    })
+}
+
+/// Go `initRuler`'s own `querier.New` with `rulerRegisterer` when the querier also runs in this
+/// process: it shares the store queryable and the querier's planner.
+pub(crate) fn ruler_query_plane(
+    cfg: &MimirConfig,
+    overrides: &Overrides,
+    distributor: Option<&Arc<Distributor>>,
+    shared: &SharedQueryDeps,
+    engine_registries: &EngineRegistries,
+) -> Result<QueryPlane> {
+    let plane = new_query_plane(
+        cfg,
+        overrides,
+        distributor,
+        Arc::clone(&shared.store),
+        shared.planner.clone(),
+        shared.intermediate_cache.clone(),
+        &engine_registries.ruler,
+    )?;
+    Ok(QueryPlane {
+        queryable: wrap_ruler_queryable(plane.queryable),
+        classic_engine: plane.classic_engine,
+        streaming_engine: plane.streaming_engine,
+    })
+}
+
+fn wrap_ruler_queryable(queryable: Arc<dyn Queryable>) -> Arc<dyn Queryable> {
+    let federated: Arc<dyn Queryable> = Arc::new(
+        mimir_querier::tenantfederation::merge_queryable::FederatedMergeQueryable::new(
+            queryable,
+            mimir_querier::tenantfederation::DEFAULT_TENANT_LABEL,
+            0,
+        ),
+    );
+    Arc::new(mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(federated))
+}
+
+pub(crate) fn register_modules(module: &QuerierModule, modules: &Arc<ModuleStates>) {
+    for (name, service) in &module.extra_services {
+        if name == "querier-ring" {
+            continue;
+        }
+        let service = Arc::clone(service);
+        modules.add(name, Arc::new(move || service.state()));
+    }
+}
+
+pub(crate) async fn start(
+    module: &QuerierModule,
+    logger: &dyn Logger,
+    modules: &Arc<ModuleStates>,
+    module_failed_tx: tokio::sync::mpsc::UnboundedSender<(String, String)>,
+) -> Result<()> {
+    for (name, service) in &module.extra_services {
+        if name != "querier-ring" {
+            modules.add(name, {
+                let service = Arc::clone(service);
+                Arc::new(move || service.state())
+            });
+        }
+        start_service(logger, name, service).await?;
+        module_failure_listener(service, name.clone(), module_failed_tx.clone());
+    }
+    Ok(())
+}
+
+pub(crate) async fn stop(module: &QuerierModule, logger: &dyn Logger) {
+    for (name, service) in module.extra_services.iter().rev() {
+        stop_service(logger, name, service).await;
+    }
+}
+
+pub(crate) fn router(module: &QuerierModule) -> Router {
+    let mut router = Router::new();
+    if let Some(ring) = module.ring.as_ref().filter(|_| module.register_querier_ring) {
+        let ring_get = Arc::clone(ring);
+        let ring_post = Arc::clone(ring);
+        let heartbeat = Duration::from_secs(60);
+        router = router.route(
+            "/querier/ring",
+            get(move |headers: HeaderMap, RawQuery(query): RawQuery| {
+                let ring = Arc::clone(&ring_get);
+                async move {
+                    let access: Arc<dyn mimir_ring::ring::http::RingAccess> = ring;
+                    RingPageHandler::new(
+                        access,
+                        heartbeat,
+                        StatusPageConfig {
+                            hide_tokens_ui_elements: true,
+                            show_versions: true,
+                            component_names: std::collections::HashMap::from([(
+                                1,
+                                "maximum supported query plan version".to_string(),
+                            )]),
+                            instance_link: None,
+                        },
+                    )
+                    .handle_get(&headers, query.as_deref())
+                    .await
+                }
+            })
+            .post(move |req: Request| {
+                let ring = Arc::clone(&ring_post);
+                async move {
+                    let access: Arc<dyn mimir_ring::ring::http::RingAccess> = ring;
+                    RingPageHandler::new(
+                        access,
+                        heartbeat,
+                        StatusPageConfig {
+                            hide_tokens_ui_elements: true,
+                            show_versions: true,
+                            component_names: std::collections::HashMap::from([(
+                                1,
+                                "maximum supported query plan version".to_string(),
+                            )]),
+                            instance_link: None,
+                        },
+                    )
+                    .handle_post(req)
+                    .await
+                }
+            }),
+        );
+    }
+    querier_api::register_routes(router, Arc::new(module.clone()))
+}
+
+struct FinderAdapter(BucketIndexBlocksFinder);
+
+impl BlocksFinder for FinderAdapter {
+    fn get_blocks(
+        &self,
+        _ctx: &BlocksStoreQueryContext,
+        user_id: &str,
+        min_t: i64,
+        max_t: i64,
+    ) -> Result<(mimir_storage::tsdb_blocks::bucketindex::Blocks, Option<mimir_storage::tsdb_blocks::bucketindex::Metadata>), QueryError> {
+        match block_on(self.0.get_blocks(user_id, min_t, max_t)) {
+            Ok(result) => Ok(result),
+            Err(err) => Err(QueryError::new(err.to_string())),
+        }
+    }
+}
+
+struct StoreSetAdapter(BlocksStoreReplicationSet);
+
+impl BlocksStoreSet for StoreSetAdapter {
+    fn get_clients_for(
+        &self,
+        user_id: &str,
+        blocks: &mimir_storage::tsdb_blocks::bucketindex::Blocks,
+        exclude: &std::collections::HashMap<ulid::Ulid, Vec<String>>,
+    ) -> Result<Vec<(Arc<dyn BlocksStoreClient>, Vec<Vec<ulid::Ulid>>)>, QueryError> {
+        let clients = self
+            .0
+            .get_clients_for(user_id, blocks, Some(exclude))
+            .map_err(QueryError::new)?;
+        Ok(clients
+            .into_iter()
+            .map(|(client, partitions)| {
+                let remote_address = client.remote_address();
+                let remote_zone = client.remote_zone();
+                (
+                    Arc::new(RemoteStoreClient {
+                        inner: client,
+                        remote_address,
+                        remote_zone,
+                    }) as Arc<dyn BlocksStoreClient>,
+                    partitions,
+                )
+            })
+            .collect())
+    }
+}
+
+struct RemoteStoreClient {
+    inner: Arc<dyn mimir_querier::store_gateway_client::BlocksStoreClient>,
+    remote_address: String,
+    remote_zone: String,
+}
+
+struct RemoteSeriesStream {
+    stream: tonic::codec::Streaming<mimir_proto::storepb::SeriesResponse>,
+}
+
+impl SeriesStream for RemoteSeriesStream {
+    fn recv(&mut self) -> Result<Option<mimir_proto::storepb::SeriesResponse>, QueryError> {
+        block_on(self.stream.message()).map_err(|err| QueryError::new(err.to_string()))
+    }
+}
+
+struct RemoteSearchStream {
+    stream: tonic::codec::Streaming<mimir_proto::storepb::SearchResultBatch>,
+}
+
+impl SearchStream for RemoteSearchStream {
+    fn recv(&mut self) -> Result<Option<mimir_proto::storepb::SearchResultBatch>, QueryError> {
+        block_on(self.stream.message()).map_err(|err| QueryError::new(err.to_string()))
+    }
+}
+
+fn wrap_search_stream(
+    response: std::result::Result<
+        tonic::Response<tonic::codec::Streaming<mimir_proto::storepb::SearchResultBatch>>,
+        tonic::Status,
+    >,
+) -> Result<Box<dyn SearchStream>, QueryError> {
+    let stream = response
+        .map_err(|e| QueryError::new(e.to_string()))?
+        .into_inner();
+    Ok(Box::new(RemoteSearchStream { stream }))
+}
+
+impl BlocksStoreClient for RemoteStoreClient {
+    fn series(
+        &self,
+        request: mimir_proto::storepb::SeriesRequest,
+        context: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
+    ) -> Result<Box<dyn SeriesStream>, QueryError> {
+        let stream = block_on(self.inner.series(request, context))
+            .map_err(|e| QueryError::new(e.to_string()))?
+            .into_inner();
+        Ok(Box::new(RemoteSeriesStream { stream }))
+    }
+
+    fn label_names(
+        &self,
+        request: mimir_proto::storepb::LabelNamesRequest,
+        context: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
+    ) -> Result<mimir_proto::storepb::LabelNamesResponse, QueryError> {
+        block_on(self.inner.label_names(request, context))
+            .map_err(|e| QueryError::new(e.to_string()))
+    }
+
+    fn label_values(
+        &self,
+        request: mimir_proto::storepb::LabelValuesRequest,
+        context: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
+    ) -> Result<mimir_proto::storepb::LabelValuesResponse, QueryError> {
+        block_on(self.inner.label_values(request, context))
+            .map_err(|e| QueryError::new(e.to_string()))
+    }
+
+    fn search_label_names(
+        &self,
+        request: mimir_proto::storepb::SearchLabelNamesRequest,
+        context: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
+    ) -> Result<Box<dyn SearchStream>, QueryError> {
+        wrap_search_stream(block_on(self.inner.search_label_names(request, context)))
+    }
+
+    fn search_label_values(
+        &self,
+        request: mimir_proto::storepb::SearchLabelValuesRequest,
+        context: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
+    ) -> Result<Box<dyn SearchStream>, QueryError> {
+        wrap_search_stream(block_on(self.inner.search_label_values(request, context)))
+    }
+
+    fn remote_address(&self) -> String {
+        self.remote_address.clone()
+    }
+
+    fn remote_zone(&self) -> String {
+        self.remote_zone.clone()
+    }
+}
+
+struct WriterStream(
+    Arc<dyn mimir_querier::worker::stream_writer::QueryResultWriter>,
+    mimir_querier::worker::context::WorkerContext,
+);
+
+impl mimir_frontend::v2::frontendv2pb::QueryResultStream for WriterStream {
+    fn write(
+        &self,
+        ctx: &mimir_common::propagation::Context,
+        request: &mimir_proto::frontendv2pb::QueryResultStreamRequest,
+    ) -> std::result::Result<(), mimir_frontend::v2::frontendv2pb::QueryResultStreamError> {
+        let worker_ctx = self.1.clone();
+        let _ = ctx;
+        let writer = Arc::clone(&self.0);
+        block_on(async move { writer.write(&worker_ctx, request.clone()).await })
+            .map_err(|err| {
+                mimir_frontend::v2::frontendv2pb::QueryResultStreamError::transport(
+                    err.to_string(),
+                )
+            })
+    }
+
+    fn context(&self) -> mimir_common::propagation::Context {
+        mimir_common::propagation::Context::background()
+    }
+
+    fn send_and_close(&self) -> std::result::Result<(), mimir_frontend::v2::frontendv2pb::QueryResultStreamError> {
+        let worker_ctx = self.1.clone();
+        let writer = Arc::clone(&self.0);
+        block_on(async move { writer.close(&worker_ctx).await });
+        Ok(())
+    }
+}
+
+fn prom_float_histogram_to_tsdb(
+    h: &mimir_proto::compat::PromFloatHistogram,
+) -> mimir_tsdb::chunkenc::FloatHistogram {
+    use mimir_tsdb::chunkenc::{CounterResetHint, FloatHistogram, HistogramSpan};
+    FloatHistogram {
+        counter_reset_hint: match h.counter_reset_hint {
+            1 => CounterResetHint::CounterReset,
+            2 => CounterResetHint::NotCounterReset,
+            3 => CounterResetHint::GaugeType,
+            _ => CounterResetHint::UnknownCounterReset,
+        },
+        schema: h.schema,
+        zero_threshold: h.zero_threshold,
+        zero_count: h.zero_count,
+        count: h.count,
+        sum: h.sum,
+        positive_spans: h
+            .positive_spans
+            .iter()
+            .map(|s| HistogramSpan {
+                offset: s.offset,
+                length: s.length,
+            })
+            .collect(),
+        negative_spans: h
+            .negative_spans
+            .iter()
+            .map(|s| HistogramSpan {
+                offset: s.offset,
+                length: s.length,
+            })
+            .collect(),
+        positive_buckets: h.positive_buckets.clone(),
+        negative_buckets: h.negative_buckets.clone(),
+        custom_values: h.custom_values.clone(),
+    }
+}
+
+tokio::task_local! {
+    static RULE_TENANT: String;
+}
+
+pub(crate) async fn in_rule_tenant<F>(tenant: String, future: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    RULE_TENANT.scope(tenant, future).await
+}
+
+pub(crate) fn current_rule_tenant() -> String {
+    RULE_TENANT
+        .try_with(|tenant| tenant.clone())
+        .unwrap_or_default()
+}
+
+pub(crate) fn rule_queryable(
+    engine_name: &str,
+    classic_engine: Arc<classic::Engine>,
+    streaming_engine: Arc<StreamingEngine>,
+    queryable: Arc<dyn Queryable>,
+    fallback: bool,
+) -> Arc<dyn mimir_ruler::query::RuleQueryable> {
+    // bypassForSingleQuerier=false (pkg/mimir/modules.go): a rule with a single source tenant must
+    // still get the `__tenant_id__` label and synthetic `__tenant_id__` matcher handling.
+    let federated_queryable: Arc<dyn Queryable> = Arc::new(
+        mimir_querier::tenantfederation::merge_queryable::FederatedMergeQueryable::new(
+            Arc::clone(&queryable),
+            mimir_querier::tenantfederation::DEFAULT_TENANT_LABEL,
+            0,
+        )
+        .with_bypass_single_tenant(false),
+    );
+    Arc::new(TenantRuleQueryable {
+        engine_name: engine_name.to_string(),
+        classic_engine,
+        streaming_engine,
+        queryable,
+        federated_queryable,
+        fallback,
+    })
+}
+
+pub(crate) fn normalize_rule_query_tenant(tenant: &str, source_tenants: &[String]) -> String {
+    if source_tenants.is_empty() {
+        tenant.to_string()
+    } else {
+        tenant::join_tenant_ids(&tenant::normalize_tenant_ids(source_tenants.to_vec()))
+    }
+}
+
+struct TenantRuleQueryable {
+    engine_name: String,
+    classic_engine: Arc<classic::Engine>,
+    streaming_engine: Arc<StreamingEngine>,
+    queryable: Arc<dyn Queryable>,
+    federated_queryable: Arc<dyn Queryable>,
+    fallback: bool,
+}
+
+impl TenantRuleQueryable {
+    async fn eval_instant(
+        &self,
+        queryable: Arc<dyn Queryable>,
+        tenant_id: String,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<mimir_ruler::query::QueryResult, String> {
+        use mimir_ruler::query::RuleQueryable as _;
+        let classic_instant = |queryable: Arc<dyn Queryable>, tenant_id: String| {
+            let storage: Arc<dyn classic::storage::Queryable> = Arc::new(ClassicQueryable {
+                inner: queryable,
+                tenant_id,
+                propagation: mimir_common::propagation::Context::background(),
+            });
+            mimir_ruler::query::ClassicRuleQueryable::new(Arc::clone(&self.classic_engine), storage)
+        };
+        if self.engine_name == "prometheus" {
+            return classic_instant(queryable, tenant_id)
+                .instant_query(query, timestamp_ms)
+                .await;
+        }
+        let storage: Arc<dyn Storage> = Arc::new(StreamingStorage {
+            inner: Arc::clone(&queryable),
+            tenant_id: tenant_id.clone(),
+            propagation: mimir_common::propagation::Context::background(),
+        });
+        let streaming =
+            mimir_ruler::query::StreamingRuleQueryable::new(Arc::clone(&self.streaming_engine), storage);
+        match streaming.instant_query(query, timestamp_ms).await {
+            Err(err) if self.fallback => match querier_api::query::not_supported_reason(&err) {
+                Some(reason) => {
+                    querier_api::query::record_unsupported_query(&self.streaming_engine, &reason);
+                    classic_instant(queryable, tenant_id)
+                        .instant_query(query, timestamp_ms)
+                        .await
+                }
+                None => Err(err),
+            },
+            res => res,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl mimir_ruler::query::RuleQueryable for TenantRuleQueryable {
+    async fn instant_query(
+        &self,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<mimir_ruler::query::QueryResult, String> {
+        let tenant_id = current_rule_tenant();
+        let queryable = if tenant_id.contains(tenant::TENANT_IDS_SEPARATOR) {
+            Arc::clone(&self.federated_queryable)
+        } else {
+            Arc::clone(&self.queryable)
+        };
+        self.eval_instant(queryable, tenant_id, query, timestamp_ms)
+            .await
+    }
+
+    async fn instant_query_for_tenant(
+        &self,
+        tenant: &str,
+        source_tenants: &[String],
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<mimir_ruler::query::QueryResult, String> {
+        let query_tenant = normalize_rule_query_tenant(tenant, source_tenants);
+        let queryable = if !source_tenants.is_empty()
+            || query_tenant.contains(tenant::TENANT_IDS_SEPARATOR)
+        {
+            Arc::clone(&self.federated_queryable)
+        } else {
+            Arc::clone(&self.queryable)
+        };
+        self.eval_instant(queryable, query_tenant, query, timestamp_ms)
+            .await
+    }
+
+    fn failed_query_reason(&self, err: &str) -> Option<&'static str> {
+        matches!(
+            mimir_querier::error_translate_queryable::classify_error_string(err),
+            mimir_querier::error_translate_queryable::PromqlApiError::Storage(_)
+        )
+        .then_some(mimir_ruler::query::FAILURE_REASON_SERVER_ERROR)
+    }
+
+    async fn select_series(
+        &self,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<mimir_ruler::query::RuleSeries>, String> {
+        self.select_series_for_tenant(&current_rule_tenant(), query, timestamp_ms)
+            .await
+    }
+
+    async fn select_series_for_tenant(
+        &self,
+        tenant: &str,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<mimir_ruler::query::RuleSeries>, String> {
+        let tenant_id = tenant.to_string();
+        if self.engine_name == "prometheus" {
+            let storage: Arc<dyn classic::storage::Queryable> = Arc::new(ClassicQueryable {
+                inner: Arc::clone(&self.queryable),
+                tenant_id,
+                propagation: mimir_common::propagation::Context::background(),
+            });
+            return mimir_ruler::query::ClassicRuleQueryable::new(
+                Arc::clone(&self.classic_engine),
+                storage,
+            )
+            .select_series(query, timestamp_ms)
+            .await;
+        }
+        let storage: Arc<dyn Storage> = Arc::new(StreamingStorage {
+            inner: Arc::clone(&self.queryable),
+            tenant_id,
+            propagation: mimir_common::propagation::Context::background(),
+        });
+        mimir_ruler::query::StreamingRuleQueryable::new(Arc::clone(&self.streaming_engine), storage)
+            .select_series(query, timestamp_ms)
+            .await
+    }
+}
+
+pub(crate) fn query_engine_name(cfg: &MimirConfig) -> String {
+    query_engine(cfg)
+}
+
+#[cfg(test)]
+#[path = "targets_querier_tests.rs"]
+mod tests;

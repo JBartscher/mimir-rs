@@ -672,7 +672,7 @@
       },
       {
        "default": [
-        "8"
+        "{{NUM_CPU}}"
        ],
        "help": "Concurrency (Default: runtime.NumCPU())",
        "name": "concurrency",

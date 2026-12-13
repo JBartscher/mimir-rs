@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use axum::extract::{Path as AxumPath, RawQuery, State as AxumState};
+use axum::extract::{RawQuery, State as AxumState};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{any, on, MethodFilter, MethodRouter};
@@ -41,6 +41,89 @@ pub struct AppHttpState {
     /// `(cost_attribution_registry_path, registry)` when cost attribution is enabled
     /// (Go: `API.RegisterCostAttribution`).
     pub cost_attribution_registry: Option<(String, Registry)>,
+    /// Ingester ring pages of a process that runs the ingester rings without the ingester
+    /// (Go `initIngesterPartitionRing` + `mimir.go` `RegisterIngesterRing(t.IngesterRing)`).
+    pub ingester_ring_pages: Option<IngesterRingPages>,
+    /// Index page link groups registered by the other running modules.
+    pub module_index_links: Vec<(u8, &'static str, Vec<IndexPageLink>)>,
+}
+
+#[derive(Clone)]
+pub struct IngesterRingPages {
+    pub ring: Arc<mimir_ring::ring::Ring>,
+    pub partition_ring_watcher: Option<Arc<mimir_ring::partition_ring::PartitionRingWatcher>>,
+    pub partition_ring_watchers: Option<Arc<mimir_ring::partition_ring::PartitionRingWatchers>>,
+}
+
+/// Exposes another registry's families through a registry (descriptor-less, so it never
+/// conflicts at registration; `Registry::gather` merges families by name).
+pub struct GatherCollector {
+    registry: Registry,
+}
+
+impl GatherCollector {
+    pub fn new(registry: Registry) -> Self {
+        Self { registry }
+    }
+}
+
+impl prometheus::core::Collector for GatherCollector {
+    fn desc(&self) -> Vec<&prometheus::core::Desc> {
+        Vec::new()
+    }
+
+    fn collect(&self) -> Vec<prometheus::proto::MetricFamily> {
+        self.registry.gather()
+    }
+}
+
+/// `RegisterIngesterRing` + `RegisterIngesterPartitionRings` for the rings owned by a
+/// non-ingester process.
+fn ingester_ring_pages_router(cfg: &MimirConfig, pages: &IngesterRingPages) -> Router {
+    use mimir_ring::partition_ring::http::{partition_ring_router, partition_ring_router_at};
+    use mimir_ring::partition_ring::{PartitionRingEditor, PartitionRingReader};
+
+    let mut status_cfg = mimir_ring::ring::to_status_page_config(&cfg.ingester.ring);
+    status_cfg.hide_tokens_ui_elements = cfg.ingest_storage.enabled;
+    let mut router = mimir_ring::ring::http::ring_router(Arc::clone(&pages.ring), status_cfg);
+    let compartment_watchers = pages
+        .partition_ring_watchers
+        .as_ref()
+        .filter(|_| cfg.compartments.enabled);
+    if let Some(watchers) = compartment_watchers {
+        let index = mimir_common::compartments::index_page_html(
+            "Partitions Ring Status",
+            "partition-ring/compartment-<read-compartment-id>",
+            watchers.count(),
+        );
+        router = router.route(
+            "/ingester/partition-ring",
+            get_only(move || {
+                let body = index.clone();
+                async move { ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body) }
+            }),
+        );
+        for (compartment_id, watcher) in watchers.all().iter().enumerate() {
+            let editor = Arc::new(PartitionRingEditor::new(
+                watcher.key(),
+                Arc::clone(watcher.kv_client()),
+            ));
+            let reader: Arc<dyn PartitionRingReader> = Arc::clone(watcher) as Arc<dyn PartitionRingReader>;
+            router = router.merge(partition_ring_router_at(
+                &format!("/ingester/partition-ring/compartment-{compartment_id}"),
+                reader,
+                editor,
+            ));
+        }
+    } else if let Some(watcher) = &pages.partition_ring_watcher {
+        let editor = Arc::new(PartitionRingEditor::new(
+            watcher.key(),
+            Arc::clone(watcher.kv_client()),
+        ));
+        let reader: Arc<dyn PartitionRingReader> = Arc::clone(watcher) as Arc<dyn PartitionRingReader>;
+        router = router.merge(partition_ring_router(reader, editor));
+    }
+    router
 }
 
 pub type ConfigHandlerFn = Arc<dyn Fn(&Value, &Value, Option<&str>) -> Response + Send + Sync>;
@@ -129,8 +212,8 @@ pub fn build_http_router_with_custom_config(
         .route("/api/v1/status/config", get_only(status_config_handler))
         .route("/api/v1/status/flags", get_only(status_flags_handler))
         .route("/debug/fgprof", get_only(crate::pprof::fgprof_handler))
-        .route("/static/", get_only(static_dir_handler))
-        .route("/static/*path", get_only(static_file_handler));
+        .route("/static/", get_only(static_file_server))
+        .route("/static/*path", get_only(static_file_server));
 
     // Go `initRuntimeConfig` only registers /runtime_config and /api/v1/user_limits when
     // -runtime-config.file is configured (`pkg/mimir/modules.go:460-475`).
@@ -205,6 +288,8 @@ pub fn build_http_router_with_custom_config(
 
     if let Some(ing) = ingester_opt {
         app = app.merge(ingester_router(ing));
+    } else if let Some(pages) = &state_for_root.ingester_ring_pages {
+        app = app.merge(ingester_ring_pages_router(&state_for_root.config, pages));
     }
 
     // pkg/api/api.go newRoute: `gziphandler.GzipHandler` on every gzip-enabled route.
@@ -295,6 +380,15 @@ async fn ready_handler(AxumState(st): AxumState<AppHttpState>) -> Response {
                 &format!("Ingester not ready: {err}"),
             );
         }
+    }
+
+    // pkg/mimir/mimir.go readyHandler: UsageTracker.CheckReady after the module states are
+    // Running ("Usage Tracker not ready: ...").
+    if let Some(err) = st.modules.ready_check_error() {
+        return go_http_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &format!("Usage Tracker not ready: {err}"),
+        );
     }
 
     (
@@ -525,7 +619,7 @@ fn percent_decode_form(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn parse_name_filter(raw_query: Option<&str>) -> Option<std::collections::HashSet<String>> {
+pub(crate) fn parse_name_filter(raw_query: Option<&str>) -> Option<std::collections::HashSet<String>> {
     let q = raw_query?;
     let mut names = std::collections::HashSet::new();
     for part in q.split('&') {
@@ -576,7 +670,7 @@ async fn metrics_handler(
     .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-fn encode_families(
+pub(crate) fn encode_families(
     families: &[prometheus::proto::MetricFamily],
     headers: &HeaderMap,
     enable_open_metrics: bool,
@@ -718,19 +812,28 @@ async fn services_handler(AxumState(st): AxumState<AppHttpState>, headers: Heade
         return Json(StatusPageContents { now, services: svcs }).into_response();
     }
 
-    let now_html = html_escape(&format_go_time_string(&now_local));
+    let now_html = html_escape(&format_go_time_string_with_monotonic(&now_local));
     let mut html = format!(
-        "<!DOCTYPE html>\n<html>\n<head>\n    <meta charset=\"UTF-8\">\n    <title>Services' status</title>\n</head>\n<body>\n<h1>Services' status</h1>\n<p>Current time: {now_html}</p>\n<table border=\"1\">\n    <thead>\n    <tr>\n        <th>Service</th>\n        <th>Status</th>\n    </tr>\n    </thead>\n    <tbody>\n"
+        "<!DOCTYPE html>\n<html>\n<head>\n    <meta charset=\"UTF-8\">\n    <title>Services' status</title>\n</head>\n<body>\n<h1>Services' status</h1>\n<p>Current time: {now_html}</p>\n<table border=\"1\">\n    <thead>\n    <tr>\n        <th>Service</th>\n        <th>Status</th>\n    </tr>\n    </thead>\n    <tbody>\n    "
     );
     for s in svcs {
         html.push_str(&format!(
-            "    \n        <tr>\n            <td>{}</td>\n            <td>{}</td>\n        </tr>\n    \n",
+            "\n        <tr>\n            <td>{}</td>\n            <td>{}</td>\n        </tr>\n    ",
             html_escape(&s.name),
             html_escape(&s.status)
         ));
     }
-    html.push_str("    </tbody>\n</table>\n</body>\n</html>");
+    html.push_str("\n    </tbody>\n</table>\n</body>\n</html>");
     Html(html).into_response()
+}
+
+fn format_go_time_string_with_monotonic(t: &chrono::DateTime<chrono::FixedOffset>) -> String {
+    // Go time.Time.String() appends the monotonic clock reading captured by time.Now().
+    use std::sync::OnceLock;
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    let start = *START.get_or_init(std::time::Instant::now);
+    let elapsed = start.elapsed().as_secs_f64();
+    format!("{} m=+{elapsed:.9}", format_go_time_string(t))
 }
 
 /// First `mode` query parameter (`r.URL.Query().Get("mode")`), matching Go 1.17+
@@ -1096,8 +1199,7 @@ fn extra_section_bool(cfg: &MimirConfig, path: &[&str], flag: &str, default: boo
 }
 
 /// pkg/mimir/modules.go `initAPI` (`version.BuildInfoHandler("Grafana Mimir", ...)`).
-async fn buildinfo_handler(AxumState(st): AxumState<AppHttpState>) -> Response {
-    let cfg = &st.config;
+pub(crate) fn buildinfo_response(cfg: &MimirConfig) -> Response {
     let features = BuildInfoFeatures {
         ruler_config_api: extra_section_bool(cfg, &["ruler", "enable_api"], "ruler.enable-api", true).to_string(),
         alertmanager_config_api: extra_section_bool(cfg, &["alertmanager", "enable_api"], "alertmanager.enable-api", true)
@@ -1130,6 +1232,10 @@ async fn buildinfo_handler(AxumState(st): AxumState<AppHttpState>) -> Response {
         },
     })
     .into_response()
+}
+
+async fn buildinfo_handler(AxumState(st): AxumState<AppHttpState>) -> Response {
+    buildinfo_response(&st.config)
 }
 
 #[derive(Serialize)]
@@ -1311,6 +1417,21 @@ pub fn build_index_page_content(st: &AppHttpState) -> IndexPageContent {
             });
         }
         pc.add_links(DEFAULT_WEIGHT, "Ingester", links);
+    } else if let Some(pages) = &st.ingester_ring_pages {
+        let mut links = Vec::new();
+        if pages.partition_ring_watcher.is_some() || pages.partition_ring_watchers.is_some() {
+            links.push(IndexPageLink {
+                desc: "Partition ring status".to_string(),
+                path: "ingester/partition-ring".to_string(),
+                dangerous: false,
+            });
+        }
+        links.push(IndexPageLink {
+            desc: "Ring status".to_string(),
+            path: "ingester/ring".to_string(),
+            dangerous: false,
+        });
+        pc.add_links(DEFAULT_WEIGHT, "Ingester", links);
     }
 
     if st.memberlist_kv.is_some() || st.ingester.is_some() {
@@ -1325,7 +1446,11 @@ pub fn build_index_page_content(st: &AppHttpState) -> IndexPageContent {
         );
     }
 
-    if st.ingester.is_some() {
+    if st.ingester.is_some()
+        && (st.modules.has("ingester-service")
+            || !st.modules.has("distributor-service")
+            || st.modules.has("ingester"))
+    {
         pc.add_links(
             DANGEROUS_WEIGHT,
             "Dangerous",
@@ -1342,6 +1467,10 @@ pub fn build_index_page_content(st: &AppHttpState) -> IndexPageContent {
                 },
             ],
         );
+    }
+
+    for (weight, group, links) in &st.module_index_links {
+        pc.add_links(*weight, group, links.clone());
     }
 
     pc
@@ -1413,54 +1542,101 @@ const STATIC_BOOTSTRAP_ICONS_WOFF2: &[u8] = include_bytes!("../static/fonts/boot
 const STATIC_MIMIR_ICON: &[u8] = include_bytes!("../static/mimir-icon.png");
 const STATIC_MIMIR_STYLES: &[u8] = include_bytes!("../static/mimir-styles.css");
 
-async fn static_dir_handler() -> Response {
-    let body = "<pre>\n\
-        <a href=\"bootstrap-5.1.3.bundle.min.js\">bootstrap-5.1.3.bundle.min.js</a>\n\
-        <a href=\"bootstrap-5.1.3.min.css\">bootstrap-5.1.3.min.css</a>\n\
-        <a href=\"bootstrap-icons-1.8.1.css\">bootstrap-icons-1.8.1.css</a>\n\
-        <a href=\"fonts/\">fonts/</a>\n\
-        <a href=\"mimir-icon.png\">mimir-icon.png</a>\n\
-        <a href=\"mimir-styles.css\">mimir-styles.css</a>\n\
-        </pre>\n";
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        body,
-    )
-        .into_response()
+fn static_fs() -> crate::file_server::Node {
+    use crate::file_server::Node;
+    Node::Dir(vec![(
+        "static",
+        Node::Dir(vec![
+            (
+                "bootstrap-5.1.3.bundle.min.js",
+                Node::File {
+                    content: STATIC_BOOTSTRAP_JS,
+                    content_type: "text/javascript; charset=utf-8",
+                },
+            ),
+            (
+                "bootstrap-5.1.3.min.css",
+                Node::File {
+                    content: STATIC_BOOTSTRAP_CSS,
+                    content_type: "text/css; charset=utf-8",
+                },
+            ),
+            (
+                "bootstrap-icons-1.8.1.css",
+                Node::File {
+                    content: STATIC_BOOTSTRAP_ICONS_CSS,
+                    content_type: "text/css; charset=utf-8",
+                },
+            ),
+            (
+                "fonts",
+                Node::Dir(vec![
+                    (
+                        "bootstrap-icons.woff",
+                        Node::File {
+                            content: STATIC_BOOTSTRAP_ICONS_WOFF,
+                            content_type: "font/woff",
+                        },
+                    ),
+                    (
+                        "bootstrap-icons.woff2",
+                        Node::File {
+                            content: STATIC_BOOTSTRAP_ICONS_WOFF2,
+                            content_type: "font/woff2",
+                        },
+                    ),
+                ]),
+            ),
+            (
+                "mimir-icon.png",
+                Node::File {
+                    content: STATIC_MIMIR_ICON,
+                    content_type: "image/png",
+                },
+            ),
+            (
+                "mimir-styles.css",
+                Node::File {
+                    content: STATIC_MIMIR_STYLES,
+                    content_type: "text/css; charset=utf-8",
+                },
+            ),
+        ]),
+    )])
 }
 
-async fn static_file_handler(AxumPath(path): AxumPath<String>) -> Response {
-    let rel = path.trim_start_matches('/');
-    let (bytes, ct): (&'static [u8], &'static str) = match rel {
-        "bootstrap-5.1.3.bundle.min.js" => (STATIC_BOOTSTRAP_JS, "text/javascript; charset=utf-8"),
-        "bootstrap-5.1.3.min.css" => (STATIC_BOOTSTRAP_CSS, "text/css; charset=utf-8"),
-        "bootstrap-icons-1.8.1.css" => (STATIC_BOOTSTRAP_ICONS_CSS, "text/css; charset=utf-8"),
-        "fonts/bootstrap-icons.woff" => (STATIC_BOOTSTRAP_ICONS_WOFF, "font/woff"),
-        "fonts/bootstrap-icons.woff2" => (STATIC_BOOTSTRAP_ICONS_WOFF2, "font/woff2"),
-        "mimir-icon.png" => (STATIC_MIMIR_ICON, "image/png"),
-        "mimir-styles.css" => (STATIC_MIMIR_STYLES, "text/css; charset=utf-8"),
-        "fonts/" | "fonts" => {
-            let body = "<pre>\n\
-                <a href=\"bootstrap-icons.woff\">bootstrap-icons.woff</a>\n\
-                <a href=\"bootstrap-icons.woff2\">bootstrap-icons.woff2</a>\n\
-                </pre>\n";
-            return (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-                body,
-            )
-                .into_response();
+fn percent_decode_path(raw: &str) -> String {
+    let b = raw.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (
+                (b[i + 1] as char).to_digit(16),
+                (b[i + 2] as char).to_digit(16),
+            ) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
         }
-        _ => return not_found_handler().await,
-    };
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 
-    let mut resp = Response::new(axum::body::Body::from(bytes));
-    *resp.status_mut() = StatusCode::OK;
-    resp.headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
-    resp.extensions_mut().insert(ExplicitContentLength);
-    resp
+async fn static_file_server(req: axum::extract::Request) -> Response {
+    let path = percent_decode_path(req.uri().path());
+    crate::file_server::serve(
+        &static_fs(),
+        &crate::file_server::FileRequest {
+            method: req.method(),
+            headers: req.headers(),
+            path: &path,
+            raw_query: req.uri().query(),
+        },
+    )
 }
 
 fn encode_openmetrics_with_created(
@@ -1693,6 +1869,8 @@ mod tests {
             memberlist_kv: None,
             modules,
             cost_attribution_registry: None,
+            ingester_ring_pages: None,
+            module_index_links: Vec::new(),
         }
     }
 

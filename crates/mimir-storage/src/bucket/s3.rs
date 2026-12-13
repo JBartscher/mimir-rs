@@ -473,10 +473,11 @@ fn render_tagging(body: &[u8]) -> Result<String, S3Error> {
     let mut reader = quick_xml::Reader::from_reader(body);
     reader.config_mut().check_end_names = true;
     let mut buf = Vec::new();
-    let mut field: Option<String> = None;
+    let mut stack: Vec<String> = Vec::new();
     let (mut key, mut value) = (String::new(), String::new());
+    let (mut seen_key, mut seen_value) = (false, false);
     let mut pairs = Vec::new();
-    let (mut depth, mut tagging, mut tag_set) = (0usize, false, false);
+    let (mut tagging, mut tag_set) = (false, false);
     let encode = |s: &str| {
         let mut out = String::new();
         for b in s.bytes() {
@@ -492,47 +493,96 @@ fn render_tagging(body: &[u8]) -> Result<String, S3Error> {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
                 let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
-                match (depth, name.as_str()) {
-                    (0, "Tagging") => tagging = true,
-                    (0, _) => return Err(bad(&format!("unexpected root element {name}"))),
-                    (1, "TagSet") => tag_set = true,
+                let parents: Vec<&str> = stack.iter().map(String::as_str).collect();
+                match (parents.as_slice(), name.as_str()) {
+                    ([], "Tagging") => {
+                        if tagging {
+                            return Err(bad(&"unexpected second Tagging root element"));
+                        }
+                        tagging = true;
+                    }
+                    ([], _) => return Err(bad(&format!("unexpected root element {name}"))),
+                    (["Tagging"], "TagSet") => tag_set = true,
+                    (["Tagging", "TagSet"], "Tag") => {
+                        key.clear();
+                        value.clear();
+                        seen_key = false;
+                        seen_value = false;
+                    }
+                    (_, "Tag") => return Err(bad(&"Tag element outside TagSet")),
+                    (["Tagging", "TagSet", "Tag"], "Key") => {
+                        if seen_key {
+                            return Err(bad(&"duplicate Key element in Tag"));
+                        }
+                        seen_key = true;
+                    }
+                    (["Tagging", "TagSet", "Tag"], "Value") => {
+                        if seen_value {
+                            return Err(bad(&"duplicate Value element in Tag"));
+                        }
+                        seen_value = true;
+                    }
                     _ => {}
                 }
-                if name == "Tag" {
-                    key.clear();
-                    value.clear();
-                }
-                depth += 1;
-                field = Some(name);
+                stack.push(name);
             }
-            Ok(Event::Empty(e)) => match (depth, e.local_name().as_ref()) {
-                (0, b"Tagging") => tagging = true,
-                (0, _) => return Err(bad(&"unexpected root element")),
-                (1, b"TagSet") => tag_set = true,
-                _ => {}
-            },
+            Ok(Event::Empty(e)) => {
+                let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                let parents: Vec<&str> = stack.iter().map(String::as_str).collect();
+                match (parents.as_slice(), name.as_str()) {
+                    ([], "Tagging") => {
+                        if tagging {
+                            return Err(bad(&"unexpected second Tagging root element"));
+                        }
+                        tagging = true;
+                    }
+                    ([], _) => return Err(bad(&format!("unexpected root element {name}"))),
+                    (["Tagging"], "TagSet") => tag_set = true,
+                    (["Tagging", "TagSet"], "Tag") => {
+                        return Err(bad(&"Tag missing Key and Value"));
+                    }
+                    (_, "Tag") => return Err(bad(&"Tag element outside TagSet")),
+                    (["Tagging", "TagSet", "Tag"], "Key") => {
+                        if seen_key {
+                            return Err(bad(&"duplicate Key element in Tag"));
+                        }
+                        seen_key = true;
+                    }
+                    (["Tagging", "TagSet", "Tag"], "Value") => {
+                        if seen_value {
+                            return Err(bad(&"duplicate Value element in Tag"));
+                        }
+                        seen_value = true;
+                    }
+                    _ => {}
+                }
+            }
             Ok(Event::Text(t)) => {
                 let text = t.unescape().map_err(|e| bad(&e))?;
-                match field.as_deref() {
-                    Some("Key") => key.push_str(&text),
-                    Some("Value") => value.push_str(&text),
+                match stack.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                    ["Tagging", "TagSet", "Tag", "Key"] => key.push_str(&text),
+                    ["Tagging", "TagSet", "Tag", "Value"] => value.push_str(&text),
                     _ => {}
                 }
             }
             Ok(Event::CData(c)) => {
                 let text = std::str::from_utf8(&c).map_err(|e| bad(&e))?;
-                match field.as_deref() {
-                    Some("Key") => key.push_str(text),
-                    Some("Value") => value.push_str(text),
+                match stack.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                    ["Tagging", "TagSet", "Tag", "Key"] => key.push_str(text),
+                    ["Tagging", "TagSet", "Tag", "Value"] => value.push_str(text),
                     _ => {}
                 }
             }
             Ok(Event::End(e)) => {
-                if e.local_name().as_ref() == b"Tag" {
+                let is_tag = stack.iter().map(String::as_str).collect::<Vec<_>>().as_slice()
+                    == ["Tagging", "TagSet", "Tag"];
+                if is_tag && e.local_name().as_ref() == b"Tag" {
+                    if !seen_key || !seen_value {
+                        return Err(bad(&"Tag missing Key or Value"));
+                    }
                     pairs.push(format!("{}={}", encode(&key), encode(&value)));
                 }
-                depth = depth.saturating_sub(1);
-                field = None;
+                stack.pop();
             }
             Ok(Event::Eof) => break,
             Err(e) => return Err(bad(&e)),
@@ -540,7 +590,7 @@ fn render_tagging(body: &[u8]) -> Result<String, S3Error> {
         }
         buf.clear();
     }
-    if depth != 0 || !tagging || !tag_set {
+    if !stack.is_empty() || !tagging || !tag_set {
         return Err(bad(&"incomplete Tagging document"));
     }
     Ok(pairs.join("&"))

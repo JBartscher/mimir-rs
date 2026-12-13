@@ -941,6 +941,19 @@ impl IngestKafkaClient {
             .await
     }
 
+    pub async fn produce_with_write_ack(
+        &self,
+        topic: &str,
+        partition: i32,
+        compression: KafkaCompression,
+        records: Vec<ProduceRecord>,
+        on_written: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Result<i64, KafkaClientError> {
+        self.inner
+            .produce_with_write_ack(topic, partition, compression, records, on_written)
+            .await
+    }
+
     pub async fn fetch(
         &self,
         topic: &str,

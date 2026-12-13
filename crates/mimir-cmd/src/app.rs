@@ -28,7 +28,7 @@ use mimir_common::tracing::{
     SpanExporterFn,
 };
 use mimir_common::services::{FnListener, ManagedBasicService, Service, ServiceContext, State};
-use mimir_config::ingester::KVStoreConfig;
+
 use mimir_config::{
     MimirConfig, Overrides, RuntimeConfigHttpObserver, RuntimeConfigManager,
     RuntimeConfigManagerOptions, RuntimeConfigObserver,
@@ -67,17 +67,12 @@ use crate::http::{build_http_router, AppHttpState};
 use crate::metrics::{register_global_metrics_with_deprecated, version_info};
 use crate::modules::{ModuleStates, StateCell, StateFn};
 use crate::sanity_check;
+use crate::targets_runtime::{self, WaveConfig, WaveTargets};
 
 const INGEST_RING_NAME: &str = "ingester";
 const INGEST_RING_KEY: &str = "ring";
 const PARTITION_RING_NAME: &str = "ingester-partitions";
 const PARTITION_RING_KEY: &str = "ingester-partitions";
-
-fn kv_uses_memberlist(kv: &KVStoreConfig) -> bool {
-    kv.store == "memberlist"
-        || (kv.store == "multi"
-            && (kv.multi.primary == "memberlist" || kv.multi.secondary == "memberlist"))
-}
 
 fn convert_log_level(lvl: mimir_config::LogLevel) -> LogLevel {
     match lvl {
@@ -115,23 +110,6 @@ pub fn init_logging(outcome: &CliOutcome) -> Arc<LogSink> {
     init_global_logger(build_log_sink(outcome))
 }
 
-fn validate_supported_targets(cfg: &MimirConfig) -> Result<()> {
-    for target in &cfg.target.0 {
-        match target.as_str() {
-            "ingester" | "memberlist-kv" => {}
-            // `all` (Mimir's default target) includes the distributor, querier, store-gateway,
-            // compactor, ruler, ... which mimir-rs does not implement: refuse to start rather
-            // than serving a "Ready" process that only runs the ingester.
-            other => {
-                bail!(
-                    "target module {other:?} is not yet implemented in mimir-rs; supported targets: ingester, memberlist-kv"
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Runs the configured Mimir application until SIGTERM/SIGINT or `/ingester/shutdown`.
 pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
     let cfg = outcome
@@ -140,7 +118,6 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         .context("missing parsed MimirConfig")?;
 
     cfg.validate_targets()?;
-    validate_supported_targets(&cfg)?;
 
     let _ballast = if outcome.ballast_bytes > 0 {
         vec![0u8; outcome.ballast_bytes as usize]
@@ -211,6 +188,14 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
     );
 
     let ingester_enabled = cfg.is_ingester_enabled();
+    // DistributorService and QueryFrontendTopicOffsetsReaders depend on IngesterRing +
+    // IngesterPartitionRing, so a distributor, query-frontend, querier or ruler target runs the
+    // ingester rings (never the ingester service or its lifecyclers) as internal dependencies.
+    let needs_ingester = ingester_enabled
+        || cfg.is_distributor_enabled()
+        || cfg.is_query_frontend_enabled()
+        || cfg.is_querier_enabled()
+        || cfg.is_ruler_enabled();
     let service_ctx = ServiceContext::background();
     let modules = ModuleStates::new();
     let server_state = StateCell::new(State::New);
@@ -281,7 +266,9 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         }
 
         // 2. RuntimeConfigManager & Overrides.
-        let overrides = if ingester_enabled && !cfg.runtime_config.file.0.is_empty() {
+        let overrides = if (needs_ingester || targets_runtime::enabled(&cfg))
+            && !cfg.runtime_config.file.0.is_empty()
+        {
             let sources = mimir_config::runtime_config_source_ids(&cfg.runtime_config)
                 .context("initializing runtime config manager")?;
             let observer = Arc::new(
@@ -344,7 +331,7 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         // Active groups cleanup service (pkg/mimir/modules.go initActiveGroupsCleanupService): a
         // dependency-free timer module of the `ingester` target, started at once with the other
         // leaf modules and stopped first.
-        let active_groups = if ingester_enabled {
+        let active_groups = if ingester_enabled || cfg.is_distributor_enabled() {
             let ag = mimir_ingester::active_groups::ActiveGroupsCleanupService::new(
                 Duration::from_secs(3 * 60),
                 go_duration_std(cfg.ingester.active_series.active_series_metrics_idle_timeout),
@@ -369,13 +356,18 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         // storage. `Server` depends on `UsageStats` in Go.
         mimir_common::usagestats::set_target(&cfg.target.0.join(","));
         mimir_common::usagestats::set_mode(
-            if cfg.ingest_storage.enabled && ingester_enabled {
+            if cfg.ingest_storage.enabled && needs_ingester {
                 mimir_common::usagestats::MODE_INGEST_STORAGE
             } else {
                 mimir_common::usagestats::MODE_CLASSIC
             },
         );
-        if cfg.usage_stats.enabled && ingester_enabled {
+        if cfg.usage_stats.enabled
+            && (ingester_enabled
+                || cfg.is_querier_enabled()
+                || cfg.is_store_gateway_enabled()
+                || cfg.is_compactor_enabled())
+        {
             // bucket.NewClient(ctx, cfg.BlocksStorage.Bucket, UsageStats, logger, t.Registerer)
             let bucket =
                 BucketClient::new_client(&cfg.blocks_storage.bucket, "usage-stats", Some(&registry))
@@ -494,12 +486,28 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
     // creates the memberlist client lazily on `GetMemberlistKV`, while eagerly creating its
     // `dns.Provider` with `cortex_` prefix and `component="memberlist"`).
     let needs_memberlist = cfg.is_module_explicitly_targeted("memberlist-kv")
+        || targets_runtime::needs_memberlist(&cfg)
         || (ingester_enabled
-            && (kv_uses_memberlist(&cfg.ingester.ring.kvstore)
+            && (targets_runtime::kv_uses_memberlist(&cfg.ingester.ring.kvstore)
                 || (cfg.ingest_storage.enabled
-                    && kv_uses_memberlist(&cfg.ingester.partition_ring.kvstore))));
+                    && targets_runtime::kv_uses_memberlist(&cfg.ingester.partition_ring.kvstore))));
 
-    let memberlist_module = ingester_enabled || needs_memberlist;
+    // Upstream pkg/mimir/modules.go registers memberlist.NewKVInitService (lazy: reports Running
+    // in /services without binding a socket until a ring actually uses memberlist) for every
+    // module that declares MemberlistKV as a dependency.
+    let memberlist_module = ingester_enabled
+        || needs_memberlist
+        || cfg.is_distributor_enabled()
+        || cfg.is_querier_enabled()
+        || cfg.is_query_frontend_enabled()
+        || cfg.is_query_scheduler_enabled()
+        || cfg.is_store_gateway_enabled()
+        || cfg.is_compactor_enabled()
+        || cfg.is_ruler_enabled()
+        || cfg.is_module_explicitly_targeted("alertmanager")
+        || cfg.is_module_explicitly_targeted("overrides-exporter")
+        || cfg.is_module_explicitly_targeted("usage-tracker")
+        || cfg.is_module_explicitly_targeted("memberlist-kv");
     let memberlist_dns_provider: Option<Arc<dyn mimir_ring::dns::DnsProvider>> =
         if memberlist_module {
             let labels = std::collections::HashMap::from([(
@@ -574,7 +582,10 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
     let mut cost_attribution_registry: Option<(String, Registry)> = None;
     let mut cost_attribution_mgr: Option<Arc<mimir_ingester::costattribution::Manager>> = None;
     let cost_attribution_state = StateCell::new(State::New);
-    let ingester_opt: Option<Arc<Ingester>> = if ingester_enabled {
+    let mut target_ingester_ring: Option<Arc<Ring>> = None;
+    let mut target_partition_ring_watcher: Option<Arc<PartitionRingWatcher>> = None;
+    let mut target_partition_ring_watchers: Option<Arc<PartitionRingWatchers>> = None;
+    let ingester_opt: Option<Arc<Ingester>> = if needs_ingester {
         // modules.go initRuntimeConfig: `multi` KV clients of the ingester ring and partition
         // ring follow `multi_kv_config` from the runtime config (multiClientRuntimeConfigChannel).
         // KV metrics get dskit's kv_name label and the registerer prefix of each client.
@@ -606,6 +617,7 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         // In tokenless mode (num_tokens = 0) the ingester registers through a BasicLifecycler
         // without tokens, otherwise through the classic Lifecycler (`ingester.New`). Both use
         // the `<ring>-lifecycler` KV client on the cortex_-prefixed registerer.
+        let lifecycler: Option<Arc<dyn IngesterLifecycler>> = if ingester_enabled {
         let lifecycler_kv = build_kv_client_with_multi_config_provider(
             &cfg.ingester.ring.kvstore,
             ring_desc_codec(),
@@ -654,6 +666,10 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
                 cfg.blocks_storage.tsdb.flush_blocks_on_shutdown,
                 Some(&cortex_registerer),
             )
+        };
+        Some(lifecycler)
+        } else {
+            None
         };
 
         let mut partition_ring_watchers: Option<Arc<PartitionRingWatchers>> = None;
@@ -728,6 +744,7 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
             modules.add("ingester-partitions-ring", service_state_fn(&wsvc));
             watcher_svc = Some(wsvc);
 
+            let partition_lifecycler = if ingester_enabled {
             let partition_id =
                 ingester_partition_id_from_instance_id(&cfg.ingester.ring.instance_id)
                     .map_err(|e| anyhow::anyhow!("calculating ingester partition ID: {e}"))?;
@@ -773,22 +790,32 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
             plc.apply_min_partition_owners_duration(
                 cfg.ingester.partition_ring.min_partition_owners_duration,
             );
+            Some(plc)
+            } else {
+                None
+            };
 
             // The partition instance lifecycler is a subservice of the ingester: it is started
             // only once the ingester is ACTIVE in the ring (after WAL replay, partition catch-up
             // and the shutdown marker check), and stopped before the ring lifecycler.
-            (Some(watcher), Some(plc))
+            (Some(watcher), partition_lifecycler)
         } else {
             (None, None)
         };
 
+        target_ingester_ring = Some(Arc::clone(&instance_ring));
+        target_partition_ring_watcher = partition_ring_watcher.clone();
+        target_partition_ring_watchers = partition_ring_watchers.clone();
+        if !ingester_enabled {
+            None
+        } else {
         let ingester = Ingester::new_with_ingester_lifecycler(
             cfg.ingester.clone(),
             cfg.blocks_storage.clone(),
             cfg.ingest_storage.clone(),
             overrides.clone(),
             Some(instance_ring),
-            Some(lifecycler),
+            lifecycler,
             partition_ring_watcher.clone(),
             partition_lifecycler,
             runtime_config_mgr.clone(),
@@ -832,12 +859,11 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
             watcher.with_delegate(IngesterPartitionRingDelegate::new(Arc::clone(&ingester)));
         }
 
-        {
-            let ing = Arc::clone(&ingester);
-            modules.add("ingester-service", Arc::new(move || ing.state()));
-        }
+        let ing = Arc::clone(&ingester);
+        modules.add("ingester-service", Arc::new(move || ing.state()));
 
         Some(ingester)
+        }
     } else {
         None
     };
@@ -846,26 +872,121 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         modules.add("runtime-config", runtime_config_state.state_fn());
     }
 
+    let mut wave_targets = WaveTargets {
+        vault: None,
+        overrides_exporter: None,
+        continuous_test: None,
+        distributor: None,
+        usage_tracker: None,
+        block_builder: None,
+        block_builder_scheduler: None,
+        alertmanager: None,
+        store_gateway: None,
+        compactor: None,
+        compactor_scheduler: None,
+        query_scheduler: None,
+        query_frontend: None,
+        querier: None,
+        ruler: None,
+        usage_tracker_partition_editor: None,
+        continuous_test_done: None,
+    };
+    if targets_runtime::enabled(&cfg) {
+        wave_targets = targets_runtime::build(WaveConfig {
+            cfg: &cfg,
+            overrides: overrides.clone(),
+            runtime_config: runtime_config_mgr.clone(),
+            memberlist: memberlist_kv.clone(),
+            ingester_ring: target_ingester_ring.clone(),
+            ingester_partition_ring: target_partition_ring_watcher.clone(),
+            ingester_partition_ring_watchers: target_partition_ring_watchers.clone(),
+            registry: &registry,
+            logger: Arc::clone(&logger) as Arc<dyn Logger>,
+            grpc_port: bound_grpc_addr.port(),
+            ingester_cost_attribution: cost_attribution_registry.is_some(),
+        })
+        .await?;
+        targets_runtime::register_modules(&wave_targets, &modules);
+    }
+
     let config_arc = Arc::new(cfg.clone());
     let default_config_arc = Arc::new(MimirConfig::default());
 
+    // One cost-attribution registry route per process (Go: a single CostAttributionManager).
+    // With the ingester in-process its registry also exposes the distributor's trackers.
+    if let Some(dist_reg) = wave_targets
+        .distributor
+        .as_ref()
+        .and_then(|m| m.cost_attribution_registry.clone())
+    {
+        match &cost_attribution_registry {
+            Some((_, ingester_reg)) => ingester_reg
+                .register(Box::new(crate::http::GatherCollector::new(dist_reg)))
+                .context("registering distributor cost attribution metrics")?,
+            None => {
+                cost_attribution_registry =
+                    Some((cfg.cost_attribution_registry_path.clone(), dist_reg))
+            }
+        }
+    }
     if let Some((ref ca_path, _)) = cost_attribution_registry {
         server.set_cost_attribution_path(ca_path);
     }
+    let ingester_ring_pages = if ingester_enabled {
+        None
+    } else {
+        target_ingester_ring
+            .clone()
+            .map(|ring| crate::http::IngesterRingPages {
+                ring,
+                partition_ring_watcher: target_partition_ring_watcher.clone(),
+                partition_ring_watchers: target_partition_ring_watchers.clone(),
+            })
+    };
 
-    let http_router = build_http_router(AppHttpState {
+    let mut http_router = build_http_router(AppHttpState {
         config: Arc::clone(&config_arc),
         default_config: default_config_arc,
         registry: registry.clone(),
         shutdown_requested: Arc::clone(&shutdown_requested),
-        ingester: ingester_opt.clone(),
+        ingester: if ingester_enabled {
+            ingester_opt.clone()
+        } else {
+            None
+        },
         runtime_config: runtime_config_mgr.clone(),
         overrides,
         memberlist_kv: memberlist_kv.clone(),
         modules: Arc::clone(&modules),
         cost_attribution_registry,
+        ingester_ring_pages,
+        module_index_links: targets_runtime::index_links(&wave_targets),
     });
-
+    http_router = http_router.merge(targets_runtime::router(
+        &wave_targets,
+        target_ingester_ring.is_some(),
+    ));
+    // Go's noauth.SetupAuthMiddleware: when multitenancy is disabled, every HTTP request
+    // gets the configured no-auth tenant injected into its context. Route handlers read the
+    // tenant from X-Scope-OrgID, so inject it as a header (and ignore any client-provided
+    // value, matching Go, which overrides the context org ID unconditionally).
+    if !cfg.multitenancy_enabled {
+        let no_auth_tenant = cfg.no_auth_tenant.clone();
+        http_router = http_router.layer(axum::middleware::from_fn(
+            move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+                let tenant = no_auth_tenant.clone();
+                async move {
+                    if let Ok(value) = tenant.parse() {
+                        req.headers_mut().insert(
+                            mimir_common::tenant::ORG_ID_HEADER_NAME,
+                            value,
+                        );
+                    }
+                    next.run(req).await
+                }
+            },
+        ));
+    }
     // 7. Start HTTP & gRPC servers BEFORE awaiting ingester.start() so /metrics and /ready (503 -> 200)
     // are live during WAL replay and Kafka catch-up.
     let max_recv = cfg.server.grpc_server_max_recv_msg_size.max(0) as usize;
@@ -894,18 +1015,21 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
     );
 
     let mut grpc_routes = tonic::service::Routes::new(health_svc).add_service(http_grpc_svc);
+    grpc_routes = targets_runtime::add_grpc_services(&wave_targets, grpc_routes)?;
 
-    if let Some(ref ing) = ingester_opt {
-        server.set_grpc_tap_ingester(Arc::clone(ing));
-        let ing_inner = IngesterService::new(Arc::clone(ing))
-            .into_server()
-            .max_decoding_message_size(max_recv)
-            .max_encoding_message_size(usize::MAX)
-            .accept_compressed(CompressionEncoding::Gzip)
-            .accept_compressed(CompressionEncoding::Zstd);
-        let ing_svc =
-            GrpcCompressionEchoService::new_with_limits(ing_inner, max_recv, max_send);
-        grpc_routes = grpc_routes.add_service(ing_svc);
+    if ingester_enabled {
+        if let Some(ref ing) = ingester_opt {
+            server.set_grpc_tap_ingester(Arc::clone(ing));
+            let ing_inner = IngesterService::new(Arc::clone(ing))
+                .into_server()
+                .max_decoding_message_size(usize::MAX)
+                .max_encoding_message_size(usize::MAX)
+                .accept_compressed(CompressionEncoding::Gzip)
+                .accept_compressed(CompressionEncoding::Zstd);
+            let ing_svc =
+                GrpcCompressionEchoService::new_with_limits(ing_inner, max_recv, max_send);
+            grpc_routes = grpc_routes.add_service(ing_svc);
+        }
     }
 
     log_module_starting(&*logger, "server");
@@ -924,6 +1048,7 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         cost_attribution_state,
         ingester_opt,
         servers,
+        wave_targets,
     ))
     }
     .await;
@@ -939,6 +1064,7 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         cost_attribution_state,
         ingester_opt,
         servers,
+        mut wave_targets,
     ) = match post_sanity {
         Ok(v) => v,
         Err(e) => {
@@ -956,6 +1082,12 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
             .await;
             return Err(e);
         }
+    };
+
+    let serving_ingester = if ingester_enabled {
+        ingester_opt.clone()
+    } else {
+        None
     };
 
     if let Some(ref rt) = runtime_config_mgr {
@@ -1091,7 +1223,7 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
                 })?;
                 reached_running_set.lock().insert("ingester-partitions-ring");
             }
-            if let Some(ref ing) = ingester_opt {
+            if let Some(ref ing) = serving_ingester {
                 *current_startup_module.lock() = Some("ingester-service");
                 log_module_starting(&*logger, "ingester-service");
                 ing.start().await.map_err(|e| {
@@ -1117,14 +1249,44 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         .await
     };
 
+    // Wave 0/1 target modules depend on memberlist/ring/server, so start them only after the
+    // module dependency chain above has reached Running (Go: ModuleManager starts them via
+    // InitModuleServices after memberlist-kv).
+    if !signaled && startup_err.is_none() && runtime_failure.is_none() {
+        if let Err(e) = targets_runtime::start(
+            &mut wave_targets,
+            logger.as_ref(),
+            &modules,
+            module_failed_tx.clone(),
+        )
+        .await
+        {
+            logger.log(
+                LogLevel::Error,
+                &[
+                    ("msg", "module failed"),
+                    ("module", "wave0-1"),
+                    ("err", &format!("{e:#}")),
+                ],
+            );
+            runtime_failure = Some(("wave0-1".to_string(), format!("{e:#}")));
+        }
+    }
+
     if !signaled && startup_err.is_none() && runtime_failure.is_none() {
         logger.log(LogLevel::Info, &[("msg", "Application started")]);
         sd_notify("READY=1");
         // 9. Wait for SIGTERM / SIGINT, or for any module to fail (POST /ingester/shutdown stops
         // only the Ingester service, keeping HTTP/gRPC alive until SIGTERM, matching Go Mimir).
         let ingester_failure = async {
-            match ingester_opt {
+            match serving_ingester {
                 Some(ref ing) => ing.wait_subservice_failure().await,
+                None => std::future::pending().await,
+            }
+        };
+        let continuous_test_done = async {
+            match wave_targets.continuous_test_done.as_mut() {
+                Some(rx) => rx.recv().await,
                 None => std::future::pending().await,
             }
         };
@@ -1135,6 +1297,20 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
             }
             err = ingester_failure => {
                 runtime_failure = Some(("ingester-service".to_string(), err));
+            }
+            clean = continuous_test_done => {
+                // pkg/continuoustest/manager.go: a successful smoke test returns
+                // modules.ErrStopProcess, which Mimir treats as a clean shutdown request.
+                match clean {
+                    Some(true) => log_module_stopped(&*logger, "continuous-test"),
+                    Some(false) => {
+                        runtime_failure = Some((
+                            "continuous-test".to_string(),
+                            "continuous test smoke test failed".to_string(),
+                        ));
+                    }
+                    None => {}
+                }
             }
             Some(failure) = module_failed_rx.recv() => {
                 runtime_failure = Some(failure);
@@ -1152,7 +1328,7 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         (memberlist_module, "memberlist-kv"),
         (ring_svc.is_some(), "ingester-ring"),
         (watcher_svc.is_some(), "ingester-partitions-ring"),
-        (ingester_opt.is_some(), "ingester-service"),
+        (serving_ingester.is_some(), "ingester-service"),
     ]
     .into_iter()
     .filter_map(|(present, name)| present.then_some(name))
@@ -1202,11 +1378,13 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
     // transitions to LEAVING, flushes blocks and unregisters while HTTP/gRPC and memberlist are
     // still running), THEN the ring services, memberlist, the HTTP/gRPC servers, sanity-check
     // and usage-stats. Nothing depends on active-groups-cleanup-service: it stops first.
+    // Wave 0/1 targets stop before the modules they depend on (rings/server).
+    targets_runtime::stop(&wave_targets, logger.as_ref()).await;
     if let Some(timer) = active_groups_timer {
         stop_timer_module(&*logger, "active-groups-cleanup-service", &active_groups_state, timer);
     }
     let mut ingester_failed = false;
-    if let Some(ref ing) = ingester_opt {
+    if let Some(ref ing) = serving_ingester {
         match ing.stop().await {
             Ok(()) if reached_running("ingester-service") => {
                 log_module_stopped(&*logger, "ingester-service")
@@ -2157,18 +2335,35 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_targets_are_rejected() {
-        assert!(validate_supported_targets(&with_targets(&["ingester"])).is_ok());
-        assert!(validate_supported_targets(&with_targets(&["ingester", "memberlist-kv"])).is_ok());
-        let err = validate_supported_targets(&with_targets(&["all"])).unwrap_err().to_string();
-        assert_eq!(
-            err,
-            "target module \"all\" is not yet implemented in mimir-rs; supported targets: ingester, memberlist-kv"
-        );
-        let err = validate_supported_targets(&with_targets(&["ingester", "distributor"]))
+    fn all_mimir_targets_are_supported() {
+        for target in [
+            "all",
+            "ingester",
+            "memberlist-kv",
+            "overrides-exporter",
+            "continuous-test",
+            "distributor",
+            "usage-tracker",
+            "block-builder",
+            "block-builder-scheduler",
+            "alertmanager",
+            "store-gateway",
+            "compactor",
+            "compactor-scheduler",
+            "query-scheduler",
+            "query-frontend",
+            "querier",
+            "ruler",
+        ] {
+            let cfg = with_targets(&[target]);
+            assert!(cfg.validate_targets().is_ok(), "{target} should be targetable");
+            assert!(cfg.is_module_explicitly_targeted(target));
+        }
+        let err = with_targets(&["definitely-not-a-module"])
+            .validate_targets()
             .unwrap_err()
             .to_string();
-        assert!(err.starts_with("target module \"distributor\" is not yet implemented"), "{err}");
+        assert!(err.contains("internal module"), "{err}");
     }
 
     #[tokio::test]

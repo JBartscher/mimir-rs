@@ -131,6 +131,15 @@ pub fn build_sharded_requests(
             .finish();
         let (builder, body) = super::codec::query_request_builder(req.uri().path(), &query);
         let mut builder = builder.header("X-Scope-OrgID", tenant_id);
+        for header in [
+            super::codec::READ_CONSISTENCY_HEADER,
+            super::codec::READ_CONSISTENCY_OFFSETS_HEADER,
+            super::codec::READ_CONSISTENCY_MAX_DELAY_HEADER,
+        ] {
+            for value in req.headers().get_all(header) {
+                builder = builder.header(header, value);
+            }
+        }
         if request_framed_responses {
             builder = builder.header("Accept", CONTENT_TYPE_ACTIVE_SERIES_FRAMED);
         }
@@ -165,6 +174,59 @@ impl ShardStats {
             parent.merge(&self.partial);
         }
     }
+}
+
+/// Go processShardedRequests: an errgroup limited to `max_concurrency` (0 = unlimited) runs
+/// `handle` for every shard request, and each result is handed to the consumer as soon as it is
+/// ready. Workers stop taking requests once `stop` is set or the receiver is dropped.
+pub(super) fn dispatch_sharded_requests<T, F>(
+    upstream: Arc<dyn RoundTripper>,
+    reqs: Vec<http::Request<Vec<u8>>>,
+    max_concurrency: usize,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    handle: F,
+) -> std::sync::mpsc::Receiver<T>
+where
+    T: Send + 'static,
+    F: Fn(&dyn RoundTripper, &mut http::Request<Vec<u8>>) -> T + Send + Sync + 'static,
+{
+    use std::sync::atomic::Ordering;
+    let workers = if max_concurrency > 0 {
+        max_concurrency.min(reqs.len())
+    } else {
+        reqs.len()
+    };
+    let queue = Arc::new(std::sync::Mutex::new(reqs.into_iter()));
+    let (tx, rx) = std::sync::mpsc::sync_channel::<T>(0);
+    let runtime = tokio::runtime::Handle::try_current().ok();
+    let handle = Arc::new(handle);
+    for _ in 0..workers {
+        let (upstream, queue, stop, tx, runtime, handle) = (
+            upstream.clone(),
+            queue.clone(),
+            stop.clone(),
+            tx.clone(),
+            runtime.clone(),
+            handle.clone(),
+        );
+        std::thread::spawn(move || {
+            let _runtime = runtime.as_ref().map(tokio::runtime::Handle::enter);
+            loop {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                let next = queue.lock().ok().and_then(|mut reqs| reqs.next());
+                let Some(mut req) = next else {
+                    return;
+                };
+                let result = handle(upstream.as_ref(), &mut req);
+                if tx.send(result).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+    rx
 }
 
 pub struct ShardBySeriesBase {

@@ -72,13 +72,7 @@ fn compress_payload(enc: &str, payload: &[u8]) -> Vec<u8> {
         }
         "zstd" => zstd::stream::encode_all(payload, 3).unwrap(),
         "snappy" => mimir_proto::snappy::compress_framed(payload).unwrap(),
-        "s2" => {
-            let mut out = mimir_proto::snappy::compress_framed(payload).unwrap();
-            if out.len() >= 10 {
-                out[4..10].copy_from_slice(b"S2sTwO");
-            }
-            out
-        }
+        "s2" => mimir_proto::s2::compress_framed(payload).unwrap(),
         other => panic!("unsupported test encoding: {other}"),
     }
 }
@@ -195,7 +189,7 @@ fn make_ingester_svc(
 }
 
 #[tokio::test]
-async fn rkw01_gzip_and_zstd_zip_bomb_returns_resource_exhausted_across_all_services() {
+async fn rkw01_gzip_and_s2_zip_bomb_returns_resource_exhausted_across_all_services() {
     let max_recv = 4096usize;
     let max_send = 4 << 20;
 
@@ -209,7 +203,7 @@ async fn rkw01_gzip_and_zstd_zip_bomb_returns_resource_exhausted_across_all_serv
     let health_svc = make_health_svc(max_recv, max_send);
     let http_svc = make_httpgrpc_svc(Router::new().route("/ok", get(|| async { "ok" })), max_recv, max_send);
 
-    for enc in ["gzip", "zstd"] {
+    for enc in ["gzip", "s2"] {
         let comp = compress_payload(enc, &huge);
         assert!(comp.len() < max_recv, "{enc} compressed size {} must be < max_recv", comp.len());
         let framed = frame_grpc(1, &comp);
@@ -379,9 +373,9 @@ async fn rkw02_post_compression_max_send_s2_ratio_over_5x_and_unconditional_echo
     let st_id = extract_grpc_status(http_svc.clone().oneshot(req_id).await.unwrap()).await;
     assert_eq!(st_id.code(), tonic::Code::ResourceExhausted);
 
-    // Compressed under s2, snappy, gzip, zstd shrinks far below max_send=1024 and succeeds,
+    // Compressed under s2, snappy, gzip shrinks far below max_send=1024 and succeeds,
     // even when grpc-accept-encoding omits the request encoding (unconditional echo per grpc-go).
-    for enc in ["s2", "snappy", "gzip", "zstd"] {
+    for enc in ["s2", "snappy", "gzip"] {
         let comp_req = compress_payload(enc, &rpc_req);
         let req = http::Request::builder()
             .method(Method::POST)
@@ -389,7 +383,7 @@ async fn rkw02_post_compression_max_send_s2_ratio_over_5x_and_unconditional_echo
             .header(http::header::CONTENT_TYPE, "application/grpc")
             .header("grpc-encoding", enc)
             // Deliberately advertise a different encoding to test unconditional echo!
-            .header("grpc-accept-encoding", if enc == "gzip" { "zstd" } else { "gzip" })
+            .header("grpc-accept-encoding", if enc == "gzip" { "snappy" } else { "gzip" })
             .body(tonic::body::BoxBody::new(SingleChunkBody(Some(frame_grpc(
                 1, &comp_req,
             )))))

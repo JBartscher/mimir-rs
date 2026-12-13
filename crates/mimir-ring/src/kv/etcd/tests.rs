@@ -1006,5 +1006,212 @@ async fn range_and_compacted_watch_recovery_accept_responses_over_64mib() {
     peer.check();
 }
 
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn watch_does_not_exit_when_concurrent_unary_refresh_occurs_between_peer_rejections() {
+    // Peer 0 starts with token "one", rejects watch -> watch refreshes to "two".
+    // Peer 1 rejects "two" (stale_peers = {1}), Peer 0 is transiently unavailable -> watch backs off.
+    // While watch is in backoff, a concurrent unary Range hits stale token "two" and refreshes to "three".
+    // On the next sweep with "three", Peer 1 is unavailable and Peer 0 rejects "three".
+    // Without clearing stale_peers on token change, {1} U {0} would reach peer_count (2) and exit.
+    let first = Peer::tcp(vec![
+        Exchange::unary(AUTH, CREDS, TOKEN),
+        stale_watch("one"),
+        Exchange::unary(AUTH, CREDS, b"\x12\x03two"),
+        Exchange::error(WATCH, WATCH_K, Status::unavailable("etcdserver: no leader")).token("two"),
+        // Concurrent unary get("k") refreshes "two" -> "three".
+        Exchange::error(RANGE, KEY, Status::invalid_argument(OLD_REVISION)).token("two"),
+        Exchange::unary(AUTH, CREDS, b"\x12\x05three"),
+        Exchange::unary(RANGE, KEY, EMPTY).token("three"),
+        // Watch sweeps with "three": peer 0 rejects "three".
+        stale_watch("three"),
+    ])
+    .await;
+    let second = Peer::tcp(vec![
+        stale_watch("two"),
+        Exchange::error(WATCH, WATCH_K, Status::unavailable("etcdserver: no leader")).token("three"),
+        Exchange::watch(
+            WATCH_K.to_vec(),
+            vec![watch_response(5, false, vec![event("k", Some(b"ok"), 5)])],
+        )
+        .token("three"),
+    ])
+    .await;
+
+    let kv = Arc::new(
+        EtcdKv::connect(two_peer_auth_cfg(&first, &second), Arc::new(StringCodec))
+            .await
+            .unwrap(),
+    );
+    let watch_kv = Arc::clone(&kv);
+    let watch_task = tokio::spawn(async move { read_watch(&watch_kv, "k", 1).await });
+
+    // Wait until Peer 1 rejected "two" and Peer 0 returned Unavailable for "two" (4 steps left on first).
+    timeout(LIMIT, async {
+        while first.script.lock().steps.len() > 4 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for first sweep on token two");
+
+    // Trigger concurrent unary refresh from "two" -> "three" before the next watch attempt.
+    assert!(timeout(LIMIT, kv.get("k")).await.unwrap().unwrap().is_none());
+
+    let delivered = timeout(LIMIT, watch_task)
+        .await
+        .expect("watch hung")
+        .unwrap();
+    assert_eq!(delivered, ["ok"]);
+    first.check();
+    second.check();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn watch_rechecks_current_token_before_exiting_after_all_peers_reject_old_token() {
+    // Both peers reject "two", but while peer 0 is handling its "two" watch request, a concurrent
+    // unary get("k") refreshes the shared token to "three". Re-checking rpc.token() == token before
+    // exiting lets the watch retry immediately with "three" instead of abandoning the watch.
+    let reject_reached = Arc::new(tokio::sync::Notify::new());
+    let unary_done = Arc::new(tokio::sync::Notify::new());
+    let watch_hits = Arc::new(AtomicUsize::new(0));
+    let auth_hits = Arc::new(AtomicUsize::new(0));
+    let range_hits = Arc::new(AtomicUsize::new(0));
+
+    let rr = Arc::clone(&reject_reached);
+    let ud = Arc::clone(&unary_done);
+    let wh = Arc::clone(&watch_hits);
+    let ah = Arc::clone(&auth_hits);
+    let rh = Arc::clone(&range_hits);
+
+    let first = Peer::with_router(vec![], move |router| {
+        let rr_w = Arc::clone(&rr);
+        let ud_w = Arc::clone(&ud);
+        let wh_w = Arc::clone(&wh);
+        let ah_a = Arc::clone(&ah);
+        let rh_r = Arc::clone(&rh);
+        router
+            .route(
+                AUTH,
+                post(move |req: Request| {
+                    let ah = Arc::clone(&ah_a);
+                    async move {
+                        let n = ah.fetch_add(1, Ordering::SeqCst);
+                        let tok: &'static [u8] = match n {
+                            0 => TOKEN,
+                            1 => b"\x12\x03two",
+                            _ => b"\x12\x05three",
+                        };
+                        Grpc::new(Payload)
+                            .unary(
+                                tower::service_fn(move |_r: tonic::Request<Bytes>| async move {
+                                    Ok::<_, Status>(tonic::Response::new(Bytes::from_static(tok)))
+                                }),
+                                req,
+                            )
+                            .await
+                            .into_response()
+                    }
+                }),
+            )
+            .route(
+                RANGE,
+                post(move |req: Request| {
+                    let rh = Arc::clone(&rh_r);
+                    async move {
+                        let n = rh.fetch_add(1, Ordering::SeqCst);
+                        Grpc::new(Payload)
+                            .unary(
+                                tower::service_fn(move |_r: tonic::Request<Bytes>| async move {
+                                    if n == 0 {
+                                        Err(Status::invalid_argument(OLD_REVISION))
+                                    } else {
+                                        Ok(tonic::Response::new(Bytes::from_static(EMPTY)))
+                                    }
+                                }),
+                                req,
+                            )
+                            .await
+                            .into_response()
+                    }
+                }),
+            )
+            .route(
+                WATCH,
+                post(move |req: Request| {
+                    let rr = Arc::clone(&rr_w);
+                    let ud = Arc::clone(&ud_w);
+                    let wh = Arc::clone(&wh_w);
+                    async move {
+                        let n = wh.fetch_add(1, Ordering::SeqCst);
+                        Grpc::new(Payload)
+                            .streaming(
+                                tower::service_fn(
+                                    move |_r: tonic::Request<Streaming<Bytes>>| {
+                                        let rr = Arc::clone(&rr);
+                                        let ud = Arc::clone(&ud);
+                                        async move {
+                                            if n == 1 {
+                                                // Second watch hit on peer 0 is with token "two"
+                                                // after peer 1 already rejected "two". Pause until
+                                                // the concurrent unary RPC refreshes to "three".
+                                                rr.notify_one();
+                                                ud.notified().await;
+                                            }
+                                            Err::<
+                                                tonic::Response<
+                                                    stream::Iter<std::vec::IntoIter<Result<Bytes, Status>>>,
+                                                >,
+                                                Status,
+                                            >(Status::unauthenticated(
+                                                "etcdserver: invalid auth token",
+                                            ))
+                                        }
+                                    },
+                                ),
+                                req,
+                            )
+                            .await
+                            .into_response()
+                    }
+                }),
+            )
+    })
+    .await;
+
+    let second = Peer::tcp(vec![
+        stale_watch("two"),
+        Exchange::watch(
+            WATCH_K.to_vec(),
+            vec![watch_response(5, false, vec![event("k", Some(b"ok"), 5)])],
+        )
+        .token("three"),
+    ])
+    .await;
+
+    let kv = Arc::new(
+        EtcdKv::connect(two_peer_auth_cfg(&first, &second), Arc::new(StringCodec))
+            .await
+            .unwrap(),
+    );
+    let watch_kv = Arc::clone(&kv);
+    let watch_task = tokio::spawn(async move { read_watch(&watch_kv, "k", 1).await });
+
+    timeout(LIMIT, reject_reached.notified())
+        .await
+        .expect("peer 0 never saw second watch attempt");
+
+    // Concurrent unary RPC refreshes token from "two" to "three" while peer 0 is mid-rejection.
+    assert!(timeout(LIMIT, kv.get("k")).await.unwrap().unwrap().is_none());
+    unary_done.notify_one();
+
+    let delivered = timeout(LIMIT, watch_task)
+        .await
+        .expect("watch hung")
+        .unwrap();
+    assert_eq!(delivered, ["ok"]);
+    second.check();
+}
+
 #[path = "retry_tests.rs"]
 mod retry_tests;

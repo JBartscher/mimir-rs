@@ -970,18 +970,19 @@ async fn test_scheduler_executor_backoff_behavior() {
         let times = scheduler.lease_times();
         let delay1 = times[1] - times[0];
         let delay2 = times[2] - times[1];
+        // Tokio's 1ms timer wheel rounds sleeps in [min, 2*min) up to 2*min on boundary ticks.
         assert!(
-            delay1 >= min && delay1 < 2 * min,
+            delay1 >= min && delay1 <= 2 * min,
             "{name}: first delay {delay1:?}"
         );
         if expect_growing_delay {
             assert!(
-                delay2 >= 2 * min && delay2 < 4 * min,
+                delay2 >= 2 * min && delay2 <= 4 * min,
                 "{name}: second delay {delay2:?} should grow"
             );
         } else {
             assert!(
-                delay2 < 2 * min,
+                delay2 >= min && delay2 <= 2 * min,
                 "{name}: second delay {delay2:?} should not grow"
             );
         }

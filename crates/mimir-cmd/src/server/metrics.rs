@@ -18,7 +18,7 @@ use std::time::Duration;
 use mimir_common::native_histogram::{exponential_buckets, HistogramOpts, HistogramVec};
 use parking_lot::RwLock;
 use prometheus::core::{Collector, Desc};
-use prometheus::{proto, GaugeVec, IntCounterVec, Opts, Registry};
+use prometheus::{proto, CounterVec, GaugeVec, IntCounterVec, Opts, Registry};
 
 /// dskit `instrument.DefBuckets`.
 pub const INSTRUMENT_DEF_BUCKETS: &[f64] = &[
@@ -34,6 +34,8 @@ pub struct ServerMetrics {
     pub tcp_connections_limit: GaugeVec,
     pub grpc_concurrent_streams_limit: GaugeVec,
     pub request_duration: HistogramVec,
+    pub per_tenant_request_duration: HistogramVec,
+    pub per_tenant_request_total: CounterVec,
     pub received_message_size: HistogramVec,
     pub sent_message_size: HistogramVec,
     pub inflight_requests: GaugeVec,
@@ -100,6 +102,20 @@ impl ServerMetrics {
             .native(METRICS_NATIVE_HISTOGRAM_FACTOR, 100, Duration::from_secs(3600)),
             &["method", "route", "status_code", "ws"],
         )?;
+        let per_tenant_request_duration = HistogramVec::new(
+            HistogramOpts::new(
+                "cortex_per_tenant_request_duration_seconds",
+                "Time (in seconds) spent serving HTTP requests for a particular tenant.",
+            )
+            .buckets(INSTRUMENT_DEF_BUCKETS.to_vec())
+            .native(METRICS_NATIVE_HISTOGRAM_FACTOR, 100, Duration::from_secs(3600)),
+            &["method", "route", "status_code", "ws", "tenant"],
+        )?;
+        let per_tenant_request_total = CounterVec::new(
+            Opts::new("per_tenant_request_total", "Total count of requests for a particular tenant.")
+                .namespace(ns),
+            &["method", "route", "status_code", "ws", "tenant"],
+        )?;
         let body_buckets = exponential_buckets(4.0, 4.0, 15);
         let received_message_size = HistogramVec::new(
             HistogramOpts::new(
@@ -144,6 +160,8 @@ impl ServerMetrics {
         reg.register(Box::new(tcp_connections_limit.clone()))?;
         reg.register(Box::new(grpc_concurrent_streams_limit.clone()))?;
         reg.register(Box::new(request_duration.clone()))?;
+        reg.register(Box::new(per_tenant_request_duration.clone()))?;
+        reg.register(Box::new(per_tenant_request_total.clone()))?;
         reg.register(Box::new(received_message_size.clone()))?;
         reg.register(Box::new(sent_message_size.clone()))?;
         reg.register(Box::new(inflight_requests.clone()))?;
@@ -163,6 +181,8 @@ impl ServerMetrics {
             tcp_connections_limit,
             grpc_concurrent_streams_limit,
             request_duration,
+            per_tenant_request_duration,
+            per_tenant_request_total,
             received_message_size,
             sent_message_size,
             inflight_requests,
@@ -173,6 +193,23 @@ impl ServerMetrics {
             stream_tracker,
         })
     }
+}
+
+static PROCESS_SERVER_METRICS: std::sync::Mutex<Option<ServerMetrics>> = std::sync::Mutex::new(None);
+
+/// The metrics of this process's dskit server (Go `t.ServerMetrics`), for components that
+/// instrument requests themselves, like the querier dispatcher's EvaluateQueryRequests.
+pub fn process_server_metrics() -> Option<ServerMetrics> {
+    PROCESS_SERVER_METRICS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+pub(crate) fn set_process_server_metrics(metrics: ServerMetrics) {
+    *PROCESS_SERVER_METRICS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(metrics);
 }
 
 /// dskit `StreamTracker`: concurrent streams per connection; exposes the maximum.

@@ -71,7 +71,12 @@ pub struct GrpcServerConfig {
     pub multitenancy_enabled: bool,
     pub no_auth_tenant: String,
     pub tap_ingester: Option<Arc<mimir_ingester::Ingester>>,
+    /// `-server.grpc-max-recv-msg-size-bytes` / `-server.grpc-max-send-msg-size-bytes`.
+    pub max_recv_msg_size: usize,
+    pub max_send_msg_size: usize,
 }
+
+pub use mimir_common::grpc_compression::CLIENT_STREAMING_METHODS;
 
 #[derive(Clone)]
 pub struct GrpcClusterValidation {
@@ -1007,15 +1012,32 @@ where
     // For IngesterPush, `RawPushSvc` runs `dec(in)` before `ServerUserHeaderInterceptor` so
     // malformed protobuf errors beat `no org id`. Still check `check_org_id_known` before
     // `check_cluster` so missing `x-scope-orgid` does not spuriously trip `check_cluster`.
-    let auth_rejection = (cfg.multitenancy_enabled
+    // grpc-go processStreamingRPC rejects an unregistered request compressor before the
+    // interceptors (auth, cluster validation, instrumentation, logging) run.
+    let compressor_rejection =
+        mimir_common::grpc_compression::unregistered_compressor_response(req.headers());
+    // pkg/util/noauth/no_auth.go:45-62: when multi-tenancy is disabled, unconditionally inject
+    // no_auth_tenant on unary and streaming gRPC requests so callers omitting x-scope-orgid work
+    // and spoofed client headers are ignored across every gRPC service.
+    if compressor_rejection.is_none() && !cfg.multitenancy_enabled {
+        req.headers_mut()
+            .remove(mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME);
+        if let Ok(val) = http::HeaderValue::from_str(&cfg.no_auth_tenant) {
+            req.headers_mut()
+                .insert(mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME, val);
+        }
+    }
+    let auth_rejection = (compressor_rejection.is_none()
+        && cfg.multitenancy_enabled
         && known_method != Some(KnownGrpcMethod::IngesterPush))
         .then(|| check_org_id_known(req.headers(), known_method, &method))
         .flatten();
-    let push_auth_would_reject = cfg.multitenancy_enabled
+    let push_auth_would_reject = compressor_rejection.is_none()
+        && cfg.multitenancy_enabled
         && known_method == Some(KnownGrpcMethod::IngesterPush)
         && check_org_id_known(req.headers(), known_method, &method).is_some();
     let rejection = auth_rejection.clone().or_else(|| {
-        if push_auth_would_reject {
+        if push_auth_would_reject || compressor_rejection.is_some() {
             return None;
         }
         cfg.cluster_validation.as_ref().and_then(|cv| {
@@ -1101,6 +1123,8 @@ where
     );
     req.extensions_mut().insert(Arc::clone(&deadline_ctx));
 
+    let compressor_rejected = compressor_rejection.is_some();
+    let rejection: Option<GrpcResponse> = compressor_rejection.or_else(|| rejection.map(tonic::Status::into_http));
     if rejection.is_none() {
         if let Some(tap) = pre_tap.as_ref() {
             req.extensions_mut().insert(tap.clone());
@@ -1122,7 +1146,7 @@ where
     };
 
     let resp: GrpcResponse = match rejection {
-        Some(status) => {
+        Some(rejected) => {
             if let Some(tap) = pre_tap {
                 match tap {
                     mimir_ingester::grpc::PreAcquiredTap::Push(slot) => {
@@ -1135,10 +1159,19 @@ where
                     }
                 }
             }
-            status.into_http()
+            rejected
         }
         None => {
-            let call = with_trace_context(span_ctx.clone(), routes.oneshot(req));
+            // grpc-go decodes and limits every RPC with the compressor named in grpc-encoding
+            // and replies with the same one (server.go processUnaryRPC/processStreamingRPC).
+            let svc = mimir_common::grpc_compression::GrpcCompressionEchoService::new_with_limits(
+                routes,
+                cfg.max_recv_msg_size,
+                cfg.max_send_msg_size,
+            )
+            .with_client_streaming_methods(CLIENT_STREAMING_METHODS)
+            .with_unary_services(mimir_common::grpc_compression::MIMIR_SERVICES);
+            let call = with_trace_context(span_ctx.clone(), svc.oneshot(req));
             let res = match deadline {
                 // grpc-go: when the transport deadline timer closes the stream before the handler
                 // returns `DeadlineExceeded`, `closeStream` sends RST_STREAM(CANCEL) and cancels
@@ -1176,10 +1209,11 @@ where
     // extension and must bypass `cortex_request_duration_seconds` / `GRPCServerLog` / OTel
     // (matching `dskit/server/limits.go:60-63`). Post-TapHandle `Unavailable` errors
     // (InstanceLimit, reactive limiter timeouts/rejections, etc.) MUST be recorded.
-    if resp
-        .extensions()
-        .get::<mimir_ingester::grpc::TapRejected>()
-        .is_some()
+    if compressor_rejected
+        || resp
+            .extensions()
+            .get::<mimir_ingester::grpc::TapRejected>()
+            .is_some()
     {
         guard.suppress();
     }
@@ -1447,6 +1481,8 @@ mod tests {
             multitenancy_enabled,
             no_auth_tenant: "anonymous".to_string(),
             tap_ingester: None,
+            max_recv_msg_size: usize::MAX,
+            max_send_msg_size: usize::MAX,
         };
         let cache = Arc::new(GrpcMetricsCache::new(
             &ctx,
@@ -1671,6 +1707,27 @@ mod tests {
         assert_eq!(drain(resp).await.as_deref(), Some("0"));
     }
 
+    #[tokio::test]
+    async fn unregistered_request_compressor_is_rejected_before_interceptors_like_grpc_go() {
+        let fx = fixture(true);
+        let route = "/test.Hanging/Fast";
+        for enc in ["zstd", "GZIP", "deflate"] {
+            let resp = fx.call(route, &[("grpc-encoding", enc)]).await.unwrap();
+            assert_eq!(resp.status(), http::StatusCode::OK);
+            assert_eq!(resp.headers().get("grpc-status").unwrap(), "12", "{enc}");
+            assert_eq!(
+                resp.headers().get("grpc-message").unwrap().as_bytes(),
+                format!("grpc: Decompressor is not installed for grpc-encoding \"{enc}\"").as_bytes(),
+                "{enc}"
+            );
+            assert!(resp.headers().get("grpc-accept-encoding").is_none(), "{enc}");
+            assert_eq!(drain(resp).await.as_deref(), Some("12"));
+        }
+        assert_eq!(fx.duration_count(route, "Unimplemented"), 0.0);
+        assert_eq!(fx.duration_count(route, "Unknown"), 0.0);
+        assert_eq!(fx.gauge("cortex_inflight_requests", route), 0.0);
+    }
+
     #[test]
     fn classify_grpc_method_avoids_alloc_for_all_known_routes() {
         let known = [
@@ -1758,6 +1815,8 @@ mod tests {
             multitenancy_enabled: false,
             no_auth_tenant: "anonymous".to_string(),
             tap_ingester: None,
+            max_recv_msg_size: usize::MAX,
+            max_send_msg_size: usize::MAX,
         };
         let cache = Arc::new(GrpcMetricsCache::new(
             &ctx,
@@ -1953,6 +2012,8 @@ mod tests {
             multitenancy_enabled: false,
             no_auth_tenant: "anonymous".to_string(),
             tap_ingester: None,
+            max_recv_msg_size: usize::MAX,
+            max_send_msg_size: usize::MAX,
         };
         let ctx = GrpcContext {
             metrics,
@@ -2136,5 +2197,97 @@ mod tests {
             .unwrap();
         assert!(start.elapsed() >= Duration::from_millis(90), "elapsed {:?}", start.elapsed());
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn no_auth_grpc_injects_no_auth_tenant_on_omitted_and_spoofed_headers() {
+        #[derive(Clone, Default)]
+        struct CaptureOrgSvc {
+            seen: Arc<Mutex<Vec<Vec<String>>>>,
+        }
+
+        impl tonic::server::NamedService for CaptureOrgSvc {
+            const NAME: &'static str = "distributor.Distributor";
+        }
+
+        impl tower::Service<http::Request<tonic::body::BoxBody>> for CaptureOrgSvc {
+            type Response = GrpcResponse;
+            type Error = std::convert::Infallible;
+            type Future = std::pin::Pin<
+                Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>,
+            >;
+
+            fn poll_ready(
+                &mut self,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+
+            fn call(&mut self, req: http::Request<tonic::body::BoxBody>) -> Self::Future {
+                let vals: Vec<String> = req
+                    .headers()
+                    .get_all(mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok().map(str::to_string))
+                    .collect();
+                self.seen.lock().push(vals);
+                Box::pin(async move { Ok(tonic::Status::ok("").into_http()) })
+            }
+        }
+
+        let svc = CaptureOrgSvc::default();
+        let seen = Arc::clone(&svc.seen);
+        let mut fx = fixture(false);
+        fx.cfg.no_auth_tenant = "no-auth-tenant".to_string();
+        fx.routes = tonic::service::Routes::new(svc).prepare();
+
+        // 1. Omitted x-scope-orgid -> injected as no_auth_tenant.
+        let resp = fx.call("/distributor.Distributor/Push", &[]).await.unwrap();
+        assert_eq!(resp.headers().get("grpc-status").unwrap(), "0");
+
+        // 2. Spoofed x-scope-orgid -> overwritten with no_auth_tenant.
+        let resp = fx
+            .call(
+                "/distributor.Distributor/Push",
+                &[("x-scope-orgid", "spoofed-tenant")],
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.headers().get("grpc-status").unwrap(), "0");
+
+        // 3. Multiple spoofed x-scope-orgid headers -> collapsed to single no_auth_tenant.
+        let resp = fx
+            .call(
+                "/distributor.Distributor/Push",
+                &[("x-scope-orgid", "evil-1"), ("x-scope-orgid", "evil-2")],
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.headers().get("grpc-status").unwrap(), "0");
+
+        assert_eq!(
+            *seen.lock(),
+            vec![
+                vec!["no-auth-tenant".to_string()],
+                vec!["no-auth-tenant".to_string()],
+                vec!["no-auth-tenant".to_string()],
+            ]
+        );
+
+        // 4. With multitenancy enabled, omitted is rejected and real tenant passes through.
+        seen.lock().clear();
+        fx.cfg.multitenancy_enabled = true;
+        let rejected = fx.call("/distributor.Distributor/Push", &[]).await.unwrap();
+        assert_eq!(rejected.headers().get("grpc-status").unwrap(), "2");
+        let ok = fx
+            .call(
+                "/distributor.Distributor/Push",
+                &[("x-scope-orgid", "real-tenant")],
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.headers().get("grpc-status").unwrap(), "0");
+        assert_eq!(*seen.lock(), vec![vec!["real-tenant".to_string()]]);
     }
 }

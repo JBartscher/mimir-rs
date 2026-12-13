@@ -15,7 +15,6 @@ use mimir_common::native_histogram::{
 use mimir_common::propagation::{Carrier, Context, Extractor};
 use mimir_frontend::querymiddleware::{APIError, APIErrorType};
 use mimir_frontend::v2::frontendv2pb::{QueryResultStream, QueryResultStreamError};
-use mimir_proto::compat::PromFloatHistogram;
 use mimir_proto::cortexpb::{FloatHistogramPair, FloatSample, QueryErrorType};
 use mimir_proto::frontendv2pb::query_result_stream_request::Data;
 use mimir_proto::frontendv2pb::QueryResultStreamRequest;
@@ -42,7 +41,7 @@ use mimir_streamingpromql::{
     Engine, EvaluationObserver, EvaluationSummary, Evaluator, NodeCompletionInfo,
     NodeEvaluationRequest,
 };
-use mimir_tsdb::chunkenc::{CounterResetHint, FloatHistogram, HistogramSpan, ValueType};
+use mimir_tsdb::chunkenc::{FloatHistogram, ValueType};
 use mimir_tsdb::labels::Labels;
 use prometheus::{
     CounterVec, Gauge, GaugeVec, Histogram as PromHistogram, HistogramOpts, HistogramVec, Opts,
@@ -328,99 +327,145 @@ impl mimir_streamingpromql::operators::selectors::StorageQuerier for QueryableSt
             tenant_id: self.tenant_id.clone(),
             propagation: self.propagated.clone(),
         };
-        let mut set = self
+        let set = self
             .inner
             .select(&context, false, Some(&hints), matchers);
         if let Some(err) = set.err() {
             return Err(storage_error(&err));
         }
-        let mut series = Vec::new();
-        while set.next() {
-            if let Some(item) = set.at() {
-                let labels = item.labels();
-                let mut samples = Vec::new();
-                let mut iterator = item.iterator();
-                loop {
-                    match iterator.next() {
-                        ValueType::None => break,
-                        ValueType::Float => {
-                            let (t, f) = iterator.at();
-                            samples.push(
-                                mimir_streamingpromql::operators::selectors::StorageSample::Float(
-                                    mimir_streamingpromql::types::FPoint::new(t, f),
-                                ),
-                            );
-                        }
-                        ValueType::Histogram | ValueType::FloatHistogram => {
-                            let (t, h) = iterator.at_float_histogram();
-                            samples.push(
-                                mimir_streamingpromql::operators::selectors::StorageSample::Histogram(
-                                    mimir_streamingpromql::types::HPoint::new(
-                                        t,
-                                        Some(Arc::new(float_histogram_from_prom_model(&h))),
-                                    ),
-                                ),
-                            );
-                        }
-                    }
-                }
-                if let Some(err) = iterator.err() {
-                    return Err(storage_error(&err));
-                }
-                series.push(Arc::new(StorageSeriesAdapter { labels, samples })
-                    as Arc<
-                        dyn mimir_streamingpromql::operators::selectors::StorageSeries,
-                    >);
-            }
-        }
-        if let Some(err) = set.err() {
-            return Err(storage_error(&err));
-        }
-        Ok(Box::new(StorageSeriesSetAdapter {
-            series,
-            next_index: None,
+        Ok(Box::new(LazyStorageSeriesSet {
+            inner: set,
+            current: None,
         }))
     }
 }
 
-struct StorageSeriesAdapter {
+struct LazyStorageSeries {
     labels: Labels,
-    samples: Vec<mimir_streamingpromql::operators::selectors::StorageSample>,
+    series: Arc<dyn mimir_storage::series::Series>,
 }
 
-impl mimir_streamingpromql::operators::selectors::StorageSeries for StorageSeriesAdapter {
+impl mimir_streamingpromql::operators::selectors::StorageSeries for LazyStorageSeries {
     fn labels(&self) -> &Labels {
         &self.labels
     }
 
     fn samples(&self) -> &[mimir_streamingpromql::operators::selectors::StorageSample] {
-        &self.samples
+        &[]
+    }
+
+    fn lazy_iterator(
+        &self,
+    ) -> Option<Box<dyn mimir_streamingpromql::operators::selectors::StorageSeriesIterator>> {
+        Some(Box::new(LazyStorageSeriesIterator {
+            inner: self.series.iterator(),
+            current_type: mimir_streamingpromql::operators::selectors::ValueType::None,
+        }))
     }
 }
 
-struct StorageSeriesSetAdapter {
-    series: Vec<Arc<dyn mimir_streamingpromql::operators::selectors::StorageSeries>>,
-    next_index: Option<usize>,
+struct LazyStorageSeriesIterator {
+    inner: Box<dyn mimir_storage::series::SeriesIterator>,
+    current_type: mimir_streamingpromql::operators::selectors::ValueType,
 }
 
-impl mimir_streamingpromql::operators::selectors::StorageSeriesSet for StorageSeriesSetAdapter {
-    fn next(&mut self) -> bool {
-        let next = self.next_index.map_or(0, |index| index + 1);
-        if next >= self.series.len() {
-            self.next_index = Some(next);
-            return false;
+impl LazyStorageSeriesIterator {
+    #[inline]
+    fn map_value_type(vt: ValueType) -> mimir_streamingpromql::operators::selectors::ValueType {
+        match vt {
+            ValueType::None => mimir_streamingpromql::operators::selectors::ValueType::None,
+            ValueType::Float => mimir_streamingpromql::operators::selectors::ValueType::Float,
+            ValueType::Histogram | ValueType::FloatHistogram => {
+                mimir_streamingpromql::operators::selectors::ValueType::FloatHistogram
+            }
         }
-        self.next_index = Some(next);
-        true
+    }
+}
+
+impl mimir_streamingpromql::operators::selectors::StorageSeriesIterator
+    for LazyStorageSeriesIterator
+{
+    fn next(&mut self) -> mimir_streamingpromql::operators::selectors::ValueType {
+        self.current_type = Self::map_value_type(self.inner.next());
+        self.current_type
     }
 
-    fn at(&self) -> Option<Arc<dyn mimir_streamingpromql::operators::selectors::StorageSeries>> {
-        self.next_index
-            .and_then(|index| self.series.get(index).cloned())
+    fn seek(&mut self, timestamp: i64) -> mimir_streamingpromql::operators::selectors::ValueType {
+        self.current_type = Self::map_value_type(self.inner.seek(timestamp));
+        self.current_type
+    }
+
+    fn at_t(&self) -> i64 {
+        if self.current_type == mimir_streamingpromql::operators::selectors::ValueType::None {
+            i64::MIN
+        } else {
+            self.inner.at_t()
+        }
+    }
+
+    fn at_st(&self) -> i64 {
+        if self.current_type == mimir_streamingpromql::operators::selectors::ValueType::None {
+            i64::MIN
+        } else {
+            let st = self.inner.at_st();
+            if st != 0 { st } else { self.inner.at_t() }
+        }
+    }
+
+    fn at(&self) -> (i64, f64) {
+        match self.current_type {
+            mimir_streamingpromql::operators::selectors::ValueType::Float => self.inner.at(),
+            mimir_streamingpromql::operators::selectors::ValueType::FloatHistogram => {
+                (self.inner.at_t(), 0.0)
+            }
+            mimir_streamingpromql::operators::selectors::ValueType::None => (i64::MIN, 0.0),
+        }
+    }
+
+    fn at_float_histogram(&mut self) -> (i64, Option<Arc<FloatHistogram>>) {
+        if self.current_type
+            != mimir_streamingpromql::operators::selectors::ValueType::FloatHistogram
+        {
+            return (self.at_t(), None);
+        }
+        let (t, h) = self.inner.at_tsdb_float_histogram();
+        (t, Some(Arc::new(h)))
+    }
+
+    fn current_type(&self) -> mimir_streamingpromql::operators::selectors::ValueType {
+        self.current_type
     }
 
     fn err(&self) -> Option<Error> {
-        None
+        self.inner.err().map(|err| storage_error(&err))
+    }
+}
+
+struct LazyStorageSeriesSet {
+    inner: Box<dyn mimir_storage::series::SeriesSet>,
+    current: Option<Arc<dyn mimir_streamingpromql::operators::selectors::StorageSeries>>,
+}
+
+impl mimir_streamingpromql::operators::selectors::StorageSeriesSet for LazyStorageSeriesSet {
+    fn next(&mut self) -> bool {
+        if !self.inner.next() {
+            self.current = None;
+            return false;
+        }
+        self.current = self.inner.at().map(|series| {
+            let labels = series.labels();
+            Arc::new(LazyStorageSeries { labels, series })
+                as Arc<dyn mimir_streamingpromql::operators::selectors::StorageSeries>
+        });
+        self.current.is_some()
+    }
+
+    fn at(&self) -> Option<Arc<dyn mimir_streamingpromql::operators::selectors::StorageSeries>> {
+        self.current.clone()
+    }
+
+    fn err(&self) -> Option<Error> {
+        self.inner.err().map(|err| storage_error(&err))
     }
 }
 
@@ -474,41 +519,6 @@ impl std::fmt::Display for MessageError {
 }
 
 impl StdError for MessageError {}
-
-fn float_histogram_from_prom_model(h: &PromFloatHistogram) -> FloatHistogram {
-    FloatHistogram {
-        counter_reset_hint: match h.counter_reset_hint {
-            1 => CounterResetHint::CounterReset,
-            2 => CounterResetHint::NotCounterReset,
-            3 => CounterResetHint::GaugeType,
-            _ => CounterResetHint::UnknownCounterReset,
-        },
-        schema: h.schema,
-        zero_threshold: h.zero_threshold,
-        zero_count: h.zero_count,
-        count: h.count,
-        sum: h.sum,
-        positive_spans: h
-            .positive_spans
-            .iter()
-            .map(|span| HistogramSpan {
-                offset: span.offset,
-                length: span.length,
-            })
-            .collect(),
-        negative_spans: h
-            .negative_spans
-            .iter()
-            .map(|span| HistogramSpan {
-                offset: span.offset,
-                length: span.length,
-            })
-            .collect(),
-        positive_buckets: h.positive_buckets.clone(),
-        negative_buckets: h.negative_buckets.clone(),
-        custom_values: h.custom_values.clone(),
-    }
-}
 
 fn error_type_for_error(err: &(dyn StdError + 'static), fallback: APIErrorType) -> QueryErrorType {
     let api_type = api_error_type(err, fallback);

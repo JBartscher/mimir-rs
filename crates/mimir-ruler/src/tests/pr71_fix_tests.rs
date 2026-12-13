@@ -3218,3 +3218,610 @@ async fn single_tenant_queryables_refuse_cross_tenant_and_unbound_tenant_reads()
         .await
         .is_err());
 }
+#[derive(Clone)]
+struct MockOAuth2TokenHttpsService {
+    hits: Arc<AtomicUsize>,
+    token: String,
+}
+
+impl tonic::server::NamedService for MockOAuth2TokenHttpsService {
+    const NAME: &'static str = "token";
+}
+
+impl tower::Service<http::Request<tonic::body::BoxBody>> for MockOAuth2TokenHttpsService {
+    type Response = http::Response<tonic::body::BoxBody>;
+    type Error = std::convert::Infallible;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, _req: http::Request<tonic::body::BoxBody>) -> Self::Future {
+        let hits = Arc::clone(&self.hits);
+        let token = self.token.clone();
+        Box::pin(async move {
+            hits.fetch_add(1, Ordering::Relaxed);
+            let body = format!(
+                r#"{{"access_token":"{token}","token_type":"Bearer","expires_in":300}}"#
+            );
+            Ok(http::Response::builder()
+                .status(http::StatusCode::OK)
+                .header("content-type", "application/json")
+                .body(tonic::body::boxed(axum::body::Body::from(body)))
+                .unwrap())
+        })
+    }
+}
+
+#[derive(Clone)]
+struct MockBearerAlertmanagerHttpsService {
+    hits: Arc<AtomicUsize>,
+    auth_headers: Arc<Mutex<Vec<String>>>,
+}
+
+impl tonic::server::NamedService for MockBearerAlertmanagerHttpsService {
+    const NAME: &'static str = "api";
+}
+
+impl tower::Service<http::Request<tonic::body::BoxBody>> for MockBearerAlertmanagerHttpsService {
+    type Response = http::Response<tonic::body::BoxBody>;
+    type Error = std::convert::Infallible;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, req: http::Request<tonic::body::BoxBody>) -> Self::Future {
+        let hits = Arc::clone(&self.hits);
+        let auth_headers = Arc::clone(&self.auth_headers);
+        Box::pin(async move {
+            hits.fetch_add(1, Ordering::Relaxed);
+            let auth = req
+                .headers()
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            auth_headers.lock().push(auth);
+            Ok(http::Response::builder()
+                .status(http::StatusCode::OK)
+                .body(tonic::body::empty_body())
+                .unwrap())
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oauth2_token_client_does_not_inherit_alertmanager_tls_server_name_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let ca_bundle_path = dir.path().join("ca-bundle.crt");
+    std::fs::write(&ca_bundle_path, format!("{TEST_SNI_CA_CRT}\n{TEST_CA_CRT}")).unwrap();
+    let ca_bundle = ca_bundle_path.to_string_lossy().into_owned();
+
+    // Alertmanager presents cert valid ONLY for DNS:alertmanager.mimir.test.
+    let am_hits = Arc::new(AtomicUsize::new(0));
+    let am_auths = Arc::new(Mutex::new(Vec::new()));
+    let am_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let am_addr = am_listener.local_addr().unwrap();
+    let am_srv = tokio::spawn({
+        let svc = MockBearerAlertmanagerHttpsService {
+            hits: Arc::clone(&am_hits),
+            auth_headers: Arc::clone(&am_auths),
+        };
+        let tls = tonic::transport::ServerTlsConfig::new().identity(
+            tonic::transport::Identity::from_pem(TEST_SNI_SERVER_CRT, TEST_SNI_SERVER_KEY),
+        );
+        async move {
+            tonic::transport::Server::builder()
+                .tls_config(tls)
+                .unwrap()
+                .accept_http1(true)
+                .add_service(svc)
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(am_listener))
+                .await
+                .unwrap();
+        }
+    });
+
+    // OAuth2 IdP #1 presents cert valid for localhost / 127.0.0.1 (NOT alertmanager.mimir.test).
+    let idp_ok_hits = Arc::new(AtomicUsize::new(0));
+    let idp_ok_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let idp_ok_addr = idp_ok_listener.local_addr().unwrap();
+    let idp_ok_srv = tokio::spawn({
+        let svc = MockOAuth2TokenHttpsService {
+            hits: Arc::clone(&idp_ok_hits),
+            token: "idp-access-token".into(),
+        };
+        let tls = tonic::transport::ServerTlsConfig::new().identity(
+            tonic::transport::Identity::from_pem(TEST_SERVER_CRT, TEST_SERVER_KEY),
+        );
+        async move {
+            tonic::transport::Server::builder()
+                .tls_config(tls)
+                .unwrap()
+                .accept_http1(true)
+                .add_service(svc)
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(
+                    idp_ok_listener,
+                ))
+                .await
+                .unwrap();
+        }
+    });
+
+    // OAuth2 IdP #2 mistakenly presents the Alertmanager cert (DNS:alertmanager.mimir.test).
+    // Standard TLS verification for https://localhost:<port>/token MUST reject it.
+    let idp_bad_hits = Arc::new(AtomicUsize::new(0));
+    let idp_bad_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let idp_bad_addr = idp_bad_listener.local_addr().unwrap();
+    let idp_bad_srv = tokio::spawn({
+        let svc = MockOAuth2TokenHttpsService {
+            hits: Arc::clone(&idp_bad_hits),
+            token: "should-never-be-used".into(),
+        };
+        let tls = tonic::transport::ServerTlsConfig::new().identity(
+            tonic::transport::Identity::from_pem(TEST_SNI_SERVER_CRT, TEST_SNI_SERVER_KEY),
+        );
+        async move {
+            tonic::transport::Server::builder()
+                .tls_config(tls)
+                .unwrap()
+                .accept_http1(true)
+                .add_service(svc)
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(
+                    idp_bad_listener,
+                ))
+                .await
+                .unwrap();
+        }
+    });
+
+    let am_url = format!("https://127.0.0.1:{}", am_addr.port());
+    let idp_ok_url = format!("https://localhost:{}/token/issue", idp_ok_addr.port());
+    let idp_bad_url = format!("https://localhost:{}/token/issue", idp_bad_addr.port());
+
+    let notifier = Arc::new(
+        AlertmanagerNotifier::new(
+            NotifierOptions::default(),
+            "http://ruler.example".into(),
+            Arc::new({
+                let am_url = am_url.clone();
+                let ca_bundle = ca_bundle.clone();
+                let idp_ok_url = idp_ok_url.clone();
+                let idp_bad_url = idp_bad_url.clone();
+                move |user: &str| {
+                    let token_url = if user == "ok-idp" {
+                        idp_ok_url.clone()
+                    } else {
+                        idp_bad_url.clone()
+                    };
+                    AlertmanagerClientConfig {
+                        alertmanager_url: am_url.clone(),
+                        notifier: NotifierConfig {
+                            tls_enabled: true,
+                            tls: TlsClientConfig {
+                                ca_path: ca_bundle.clone(),
+                                server_name: "alertmanager.mimir.test".into(),
+                                ..Default::default()
+                            },
+                            oauth2: OAuth2Config {
+                                client_id: "ruler-client".into(),
+                                client_secret: "ruler-secret".into(),
+                                token_url,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        },
+                    }
+                }
+            }),
+            None,
+        )
+        .unwrap(),
+    );
+
+    let alert = NotifierAlert {
+        labels: BTreeMap::from([("alertname".into(), "OAuth2TlsCheck".into())]),
+        annotations: BTreeMap::new(),
+        starts_at_ms: 1_000,
+        ends_at_ms: 2_000,
+        generator_url: "http://r".into(),
+    };
+
+    notifier
+        .send_notifier_alerts("ok-idp", vec![alert.clone()])
+        .await;
+    notifier
+        .send_notifier_alerts("wrong-idp-cert", vec![alert])
+        .await;
+    notifier.shutdown(Duration::from_secs(5)).await;
+
+    let expected_url = format!("{am_url}/api/v2/alerts");
+    assert_eq!(idp_ok_hits.load(Ordering::Relaxed), 1);
+    assert_eq!(idp_bad_hits.load(Ordering::Relaxed), 0);
+    assert_eq!(am_hits.load(Ordering::Relaxed), 1);
+    assert_eq!(*am_auths.lock(), vec!["Bearer idp-access-token".to_string()]);
+    assert_eq!(
+        notifier
+            .metrics()
+            .sent
+            .with_label_values(&["ok-idp", &expected_url])
+            .get(),
+        1.0
+    );
+    assert_eq!(
+        notifier
+            .metrics()
+            .errors
+            .with_label_values(&["wrong-idp-cert", &expected_url])
+            .get(),
+        1.0
+    );
+
+    am_srv.abort();
+    idp_ok_srv.abort();
+    idp_bad_srv.abort();
+}
+
+#[tokio::test]
+async fn ruler_live_sync_skips_failing_ring_lookup_while_initial_sync_fails_and_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        rule_path: dir.path().to_string_lossy().into_owned(),
+        ..Config::default()
+    };
+
+    // RF=1 ring with 1 healthy ACTIVE ruler (self) and 1 ACTIVE peer with an expired heartbeat:
+    // groups whose token maps to the unhealthy peer fail ring.get() with TooFewReplicas, while
+    // groups mapping to self succeed.
+    let mut unhealthy_peer = crate::ring::instance_desc(
+        "ruler-2",
+        "10.0.0.2:9095",
+        vec![u32::MAX],
+        mimir_proto::ringpb::InstanceState::Active,
+    );
+    unhealthy_peer.timestamp = 1;
+    let ring = Arc::new(
+        crate::ring::RulerRing::from_desc(
+            crate::ring::desc_from_instances(vec![
+                crate::ring::instance_desc(
+                    "ruler-1",
+                    "10.0.0.1:9095",
+                    vec![u32::MAX / 2],
+                    mimir_proto::ringpb::InstanceState::Active,
+                ),
+                unhealthy_peer,
+            ]),
+            1,
+        )
+        .unwrap(),
+    );
+
+    let bad_tenant = "bad-tenant".to_string();
+    let good_tenant = "good-tenant".to_string();
+    let good_group_v1 = (0..100)
+        .map(|i| {
+            rule_group(
+                &good_tenant,
+                "ns",
+                &format!("g-{i}"),
+                vec![record_rule("r1", "vector(1)")],
+            )
+        })
+        .find(|g| {
+            ring.owns_group(g, "10.0.0.1:9095", crate::ruler::RuleSyncReason::Periodic) == Ok(true)
+        })
+        .expect("must find rule group owned by ruler-1");
+    let bad_group = (0..100)
+        .map(|i| {
+            rule_group(
+                &bad_tenant,
+                "ns",
+                &format!("bad-g-{i}"),
+                vec![record_rule("r_bad", "vector(1)")],
+            )
+        })
+        .find(|g| {
+            ring.owns_group(g, "10.0.0.1:9095", crate::ruler::RuleSyncReason::Initial).is_err()
+        })
+        .expect("must find rule group mapping to unhealthy peer");
+
+    let limits = Arc::new(TestLimits::new());
+
+    let store = Arc::new(MemoryRuleStore::with_groups(by_user(vec![
+        bad_group,
+        good_group_v1.clone(),
+    ])));
+    let manager = Arc::new(DefaultMultiTenantManager::new(
+        cfg.clone(),
+        Arc::clone(&limits) as Arc<dyn crate::manager::RulesLimits>,
+        Arc::new(StaticQueryable::default()),
+        None,
+        Arc::new(NoopRuleQueryStats),
+        None,
+    ));
+    let mut ruler = Ruler::new(
+        cfg,
+        manager,
+        Arc::clone(&store) as Arc<dyn crate::RuleStore>,
+        limits,
+    );
+    ruler.sync_backoff = mimir_common::backoff::BackoffConfig {
+        min_backoff: Duration::from_millis(5),
+        max_backoff: Duration::from_millis(10),
+        max_retries: 2,
+    };
+    ruler.set_ring(crate::ruler::RulerRingMembership {
+        ring: Arc::clone(&ring),
+        instance_id: "ruler-1".into(),
+        instance_addr: "10.0.0.1:9095".into(),
+    });
+
+    // 1. initial_sync must fail and retry when any group's ring ownership lookup errors.
+    let err = ruler
+        .initial_sync()
+        .await
+        .expect_err("initial_sync must fail on ring ownership error");
+    assert!(err.contains("ring"), "unexpected error: {err}");
+    let errors_after_initial = *ruler.metrics.ring_check_errors.lock();
+    assert!(errors_after_initial >= 2);
+    assert!(ruler.group_states(&good_tenant).is_empty());
+
+    // 2. Periodic live sync logs & skips the failing group while still applying healthy tenants.
+    ruler
+        .sync_rules(&[], crate::ruler::RuleSyncReason::Periodic, true)
+        .await
+        .expect("periodic sync must remain resilient to single-group ring error");
+    assert!(*ruler.metrics.ring_check_errors.lock() > errors_after_initial);
+    assert!(ruler.group_states(&bad_tenant).is_empty());
+    let states = ruler.group_states(&good_tenant);
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0].rules.len(), 1);
+
+    // 3. API-triggered live sync also skips the failing group and reloads the healthy tenant.
+    let mut good_group_v2 = good_group_v1.clone();
+    good_group_v2.rules.push(record_rule("r2", "vector(2)"));
+    store
+        .set_rule_group(&good_tenant, "ns", &good_group_v2)
+        .await
+        .unwrap();
+    let errors_before_api = *ruler.metrics.ring_check_errors.lock();
+    ruler
+        .sync_rules(
+            &[bad_tenant.clone(), good_tenant.clone()],
+            crate::ruler::RuleSyncReason::ApiChange,
+            false,
+        )
+        .await
+        .expect("API-triggered sync must remain resilient to single-group ring error");
+    assert!(*ruler.metrics.ring_check_errors.lock() > errors_before_api);
+    assert!(ruler.group_states(&bad_tenant).is_empty());
+    let states = ruler.group_states(&good_tenant);
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0].rules.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn alertmanager_notifier_guards_inflight_tenant_build_against_remove_shutdown_and_rotation() {
+    let spawn_am = || async {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h = Arc::clone(&hits);
+        let app = axum::Router::new().fallback(move || {
+            let h = Arc::clone(&h);
+            async move {
+                h.fetch_add(1, Ordering::Relaxed);
+                StatusCode::OK
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}"), hits, srv)
+    };
+
+    let alert = NotifierAlert {
+        labels: BTreeMap::from([("alertname".into(), "RaceCheck".into())]),
+        annotations: BTreeMap::new(),
+        starts_at_ms: 1_000,
+        ends_at_ms: 2_000,
+        generator_url: "http://r".into(),
+    };
+
+    // Case A: remove_tenant() during in-flight TenantNotifier construction prevents zombie insert.
+    {
+        let (am_url, am_hits, srv) = spawn_am().await;
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let entered_tx = Mutex::new(Some(entered_tx));
+        let release_rx = Mutex::new(Some(release_rx));
+
+        let notifier = Arc::new(
+            AlertmanagerNotifier::new(
+                NotifierOptions::default(),
+                "http://ruler.example".into(),
+                Arc::new({
+                    let am_url = am_url.clone();
+                    move |_user: &str| {
+                        if let Some(tx) = entered_tx.lock().take() {
+                            let _ = tx.send(());
+                        }
+                        if let Some(rx) = release_rx.lock().take() {
+                            let _ = rx.recv();
+                        }
+                        AlertmanagerClientConfig {
+                            alertmanager_url: am_url.clone(),
+                            notifier: NotifierConfig::default(),
+                        }
+                    }
+                }),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let n = Arc::clone(&notifier);
+        let a = alert.clone();
+        let build_task = tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current()
+                .block_on(n.send_notifier_alerts("tenant-rm", vec![a]));
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("config callback never entered");
+        notifier.remove_tenant("tenant-rm");
+        release_tx.send(()).unwrap();
+        build_task.await.unwrap();
+
+        assert!(!notifier.has_tenant("tenant-rm"));
+        assert_eq!(notifier.active_send_loops(), 0);
+        assert_eq!(notifier.cached_client_count(), 0);
+        assert_eq!(am_hits.load(Ordering::Relaxed), 0);
+        srv.abort();
+    }
+
+    // Case B: shutdown() during in-flight TenantNotifier construction prevents zombie insert.
+    {
+        let (am_url, am_hits, srv) = spawn_am().await;
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let entered_tx = Mutex::new(Some(entered_tx));
+        let release_rx = Mutex::new(Some(release_rx));
+
+        let notifier = Arc::new(
+            AlertmanagerNotifier::new(
+                NotifierOptions::default(),
+                "http://ruler.example".into(),
+                Arc::new({
+                    let am_url = am_url.clone();
+                    move |_user: &str| {
+                        if let Some(tx) = entered_tx.lock().take() {
+                            let _ = tx.send(());
+                        }
+                        if let Some(rx) = release_rx.lock().take() {
+                            let _ = rx.recv();
+                        }
+                        AlertmanagerClientConfig {
+                            alertmanager_url: am_url.clone(),
+                            notifier: NotifierConfig::default(),
+                        }
+                    }
+                }),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let n = Arc::clone(&notifier);
+        let a = alert.clone();
+        let build_task = tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current()
+                .block_on(n.send_notifier_alerts("tenant-shut", vec![a]));
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("config callback never entered");
+        notifier.shutdown(Duration::from_secs(1)).await;
+        release_tx.send(()).unwrap();
+        build_task.await.unwrap();
+
+        assert!(!notifier.has_tenant("tenant-shut"));
+        assert_eq!(notifier.active_send_loops(), 0);
+        assert_eq!(notifier.cached_client_count(), 0);
+        assert_eq!(am_hits.load(Ordering::Relaxed), 0);
+        srv.abort();
+    }
+
+    // Case C: concurrent config rotation prevents stale v1 build from overwriting newer v2.
+    {
+        let (am1_url, am1_hits, srv1) = spawn_am().await;
+        let (am2_url, am2_hits, srv2) = spawn_am().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let entered_tx = Mutex::new(Some(entered_tx));
+        let release_rx = Mutex::new(Some(release_rx));
+
+        let notifier = Arc::new(
+            AlertmanagerNotifier::new(
+                NotifierOptions {
+                    max_batch_size: 1,
+                    ..NotifierOptions::default()
+                },
+                "http://ruler.example".into(),
+                Arc::new({
+                    let am1_url = am1_url.clone();
+                    let am2_url = am2_url.clone();
+                    let calls = Arc::clone(&calls);
+                    move |_user: &str| {
+                        let call = calls.fetch_add(1, Ordering::SeqCst);
+                        if call == 0 {
+                            if let Some(tx) = entered_tx.lock().take() {
+                                let _ = tx.send(());
+                            }
+                            if let Some(rx) = release_rx.lock().take() {
+                                let _ = rx.recv();
+                            }
+                            AlertmanagerClientConfig {
+                                alertmanager_url: am1_url.clone(),
+                                notifier: NotifierConfig::default(),
+                            }
+                        } else {
+                            AlertmanagerClientConfig {
+                                alertmanager_url: am2_url.clone(),
+                                notifier: NotifierConfig::default(),
+                            }
+                        }
+                    }
+                }),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let n = Arc::clone(&notifier);
+        let a = alert.clone();
+        let stale_task = tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current()
+                .block_on(n.send_notifier_alerts("tenant-rot", vec![a]));
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("stale v1 config callback never entered");
+
+        // Concurrent v2 send completes first and installs am2.
+        notifier
+            .send_notifier_alerts("tenant-rot", vec![alert.clone()])
+            .await;
+
+        // Now release stale v1 build; it must see generation changed and NOT overwrite am2.
+        release_tx.send(()).unwrap();
+        stale_task.await.unwrap();
+
+        // Subsequent send must still route to am2, never am1.
+        notifier
+            .send_notifier_alerts("tenant-rot", vec![alert])
+            .await;
+        notifier.shutdown(Duration::from_secs(5)).await;
+
+        assert_eq!(am1_hits.load(Ordering::Relaxed), 0);
+        assert_eq!(am2_hits.load(Ordering::Relaxed), 3);
+        srv1.abort();
+        srv2.abort();
+    }
+}
+

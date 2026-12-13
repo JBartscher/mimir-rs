@@ -102,6 +102,14 @@ fn somaxconn() -> i32 {
 }
 
 fn bind_socket(addr: SocketAddr, dual_stack: bool, v6_only: bool) -> io::Result<std::net::TcpListener> {
+    mimir_common::netutil::retry_addr_in_use(|| bind_socket_once(addr, dual_stack, v6_only))
+}
+
+fn bind_socket_once(
+    addr: SocketAddr,
+    dual_stack: bool,
+    v6_only: bool,
+) -> io::Result<std::net::TcpListener> {
     let domain = if addr.is_ipv6() { Domain::IPV6 } else { Domain::IPV4 };
     let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
     if addr.is_ipv6() {
@@ -445,6 +453,43 @@ mod tests {
         let l = listen("tcp", "0.0.0.0", 0).unwrap();
         let port = l.local_addr().unwrap().port();
         std::net::TcpStream::connect(("::1", port)).unwrap();
+    }
+
+    #[test]
+    fn listener_sets_so_reuseaddr_and_rebinds_over_time_wait() {
+        let l = listen("tcp", "127.0.0.1", 0).unwrap();
+        assert!(socket2::SockRef::from(&l).reuse_address().unwrap());
+        let port = l.local_addr().unwrap().port();
+        // Server side closes first, leaving the accepted socket in TIME_WAIT on `port`.
+        let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (accepted, _) = loop {
+            match l.accept() {
+                Ok(c) => break c,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(1))
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        drop(accepted);
+        std::thread::sleep(Duration::from_millis(50));
+        drop(client);
+        drop(l);
+        let again = listen("tcp", "127.0.0.1", i64::from(port)).unwrap();
+        assert_eq!(again.local_addr().unwrap().port(), port);
+    }
+
+    #[test]
+    fn listener_waits_for_a_dying_listener_on_the_same_port() {
+        let old = listen("tcp", "", 0).unwrap();
+        let port = old.local_addr().unwrap().port();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(old);
+        });
+        let l = listen("tcp", "", i64::from(port)).unwrap();
+        assert_eq!(l.local_addr().unwrap().port(), port);
+        releaser.join().unwrap();
     }
 
     #[test]

@@ -18,6 +18,8 @@ use mimir_common::services::{
 
 pub type StateFn = Arc<dyn Fn() -> State + Send + Sync>;
 
+pub type ReadyCheck = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
 /// A module whose state is driven explicitly by the application (e.g. `server`,
 /// `sanity-check`), mirroring the dskit service wrapping it in Go.
 #[derive(Default)]
@@ -68,6 +70,7 @@ impl StateCell {
 #[derive(Default)]
 pub struct ModuleStates {
     modules: RwLock<Vec<(String, StateFn)>>,
+    ready_checks: RwLock<Vec<ReadyCheck>>,
 }
 
 impl ModuleStates {
@@ -83,6 +86,38 @@ impl ModuleStates {
         } else {
             m.push((name.to_string(), state));
         }
+    }
+
+    /// Adds an extra readiness check (e.g. usage-tracker's CheckReady). The first error is
+    /// reported by /ready after the module service states are Running.
+    pub fn add_ready_check(&self, check: ReadyCheck) {
+        self.ready_checks
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(check);
+    }
+
+    /// First failing extra readiness check.
+    pub fn ready_check_error(&self) -> Option<String> {
+        for check in self
+            .ready_checks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+        {
+            if let Err(err) = check() {
+                return Some(err);
+            }
+        }
+        None
+    }
+
+    pub fn has(&self, module: &str) -> bool {
+        self.modules
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|(n, _)| n == module)
     }
 
     /// Current `(module, state)` pairs sorted by module name.

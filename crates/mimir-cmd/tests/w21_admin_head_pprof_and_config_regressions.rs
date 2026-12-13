@@ -1,7 +1,7 @@
 //! Wave 21 regression tests for `mimir-cmd`, `mimir-config`, and `mimir-ring`:
 //! - W21-DF-01 (cmd): non-client-streaming gRPC cardinality (0 frames & 2+ frames) across all
 //!   services (`httpgrpc.HTTP`, `grpc.health.v1.Health`, `cortex.Ingester`) and encodings
-//!   (`identity`, `gzip`, `zstd`, `snappy`, `s2`) before handler execution
+//!   (`identity`, `gzip`, `snappy`, `s2`) before handler execution
 //! - W21-DF-08 (cmd): pre-body `TapHandle` admission runs before `RpcGuard`, `auth_rejection`,
 //!   and `check_cluster`, returning `Code::Unavailable` with zero `cortex_request_duration_seconds` samples
 //! - W21-APS-01: Gorilla `mux` `GET` routes reject `HEAD` with 405 (`route="other"`, no `Allow`)
@@ -215,7 +215,7 @@ async fn w21_df_01_non_client_streaming_grpc_cardinality_all_services_and_encodi
     let empty_msg_err = "cardinality violation: received no request message from non-client-streaming RPC";
     let multi_msg_err = "cardinality violation: received multiple request messages for non-client-streaming RPC";
 
-    for enc in [None, Some("identity"), Some("gzip"), Some("zstd"), Some("snappy"), Some("s2")] {
+    for enc in [None, Some("identity"), Some("gzip"), Some("snappy"), Some("s2")] {
         // 1. 0 frames across all services & encodings.
         for (svc, uri, extra_hdr) in [
             (health_svc.clone().boxed_clone(), "/grpc.health.v1.Health/Check", None),
@@ -806,6 +806,8 @@ async fn w21_aps_01_head_rejected_405_on_gorilla_mux_routes_and_allowed_on_ready
         memberlist_kv: None,
         modules,
         cost_attribution_registry: None,
+        ingester_ring_pages: None,
+        module_index_links: Vec::new(),
     });
 
     let server = Server::new(&cfg.server, &reg, Arc::new(NoopLogger)).unwrap();
@@ -1181,6 +1183,8 @@ async fn w21_aps_07_user_limits_honours_raw_scope_org_id_over_httpgrpc() {
         memberlist_kv: None,
         modules: ModuleStates::new(),
         cost_attribution_registry: None,
+        ingester_ring_pages: None,
+        module_index_links: Vec::new(),
     });
 
     let bridge = HttpGrpcBridge::new(router);

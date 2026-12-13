@@ -37,12 +37,12 @@ enum Sample {
     Histogram {
         timestamp: i64,
         start_timestamp: i64,
-        histogram: mimir_tsdb::chunkenc::Histogram,
+        histogram: Box<mimir_tsdb::chunkenc::Histogram>,
     },
     FloatHistogram {
         timestamp: i64,
         start_timestamp: i64,
-        histogram: mimir_tsdb::chunkenc::FloatHistogram,
+        histogram: Box<mimir_tsdb::chunkenc::FloatHistogram>,
     },
 }
 
@@ -157,7 +157,7 @@ fn decode_chunk(chunk: &ChunkSlice) -> Result<Vec<Sample>, String> {
                 out.push(Sample::Histogram {
                     timestamp,
                     start_timestamp: iter.at_st(),
-                    histogram,
+                    histogram: Box::new(histogram),
                 });
             }
             ValueType::FloatHistogram => {
@@ -165,7 +165,7 @@ fn decode_chunk(chunk: &ChunkSlice) -> Result<Vec<Sample>, String> {
                 out.push(Sample::FloatHistogram {
                     timestamp,
                     start_timestamp: iter.at_st(),
-                    histogram,
+                    histogram: Box::new(histogram),
                 });
             }
         }
@@ -206,20 +206,20 @@ pub fn partition_chunks(chunks: &mut [ChunkSlice]) -> Vec<Vec<ChunkSlice>> {
 #[derive(Clone, Debug)]
 struct MergeIterator {
     samples: Vec<Sample>,
-    positions: Vec<usize>,
-    current: Option<Sample>,
+    next_idx: usize,
+    current_idx: Option<usize>,
     err: Option<String>,
 }
 
 impl MergeIterator {
-    fn new(chunks: &[ChunkSlice]) -> Self {
+    fn new(mut chunks: Vec<ChunkSlice>) -> Self {
         let mut merged = Self {
             samples: Vec::new(),
-            positions: vec![0],
-            current: None,
+            next_idx: 0,
+            current_idx: None,
             err: None,
         };
-        let groups = partition_chunks(&mut chunks.to_vec());
+        let groups = partition_chunks(&mut chunks);
         let mut decoded_groups: Vec<Vec<Sample>> = Vec::with_capacity(groups.len());
         for group in &groups {
             let mut values = Vec::new();
@@ -239,39 +239,268 @@ impl MergeIterator {
         merged
     }
 
+    #[inline]
+    fn current_sample(&self) -> Option<&Sample> {
+        self.current_idx.and_then(|idx| self.samples.get(idx))
+    }
+
     fn advance(&mut self) -> ValueType {
-        if self.err.is_some() {
-            self.current = None;
+        if self.err.is_some() || self.next_idx >= self.samples.len() {
+            self.current_idx = None;
             return ValueType::None;
         }
-        let Some(sample) = self.samples.get(self.positions[0]).cloned() else {
-            self.current = None;
-            return ValueType::None;
-        };
-        self.positions[0] += 1;
-        self.current = Some(sample);
-        self.current
-            .as_ref()
-            .map_or(ValueType::None, Sample::value_type)
+        let idx = self.next_idx;
+        self.next_idx += 1;
+        self.current_idx = Some(idx);
+        self.samples[idx].value_type()
     }
 
     fn seek_to(&mut self, timestamp: i64) -> ValueType {
         if self.err.is_some() {
-            self.current = None;
+            self.current_idx = None;
             return ValueType::None;
         }
-        if let Some(current) = &self.current {
+        if let Some(current) = self.current_sample() {
             if current.timestamp() >= timestamp {
                 return current.value_type();
             }
         }
-        let start = self.positions[0].min(self.samples.len());
+        let start = self.next_idx.min(self.samples.len());
         let offset = self.samples[start..]
             .partition_point(|sample| sample.timestamp() < timestamp);
-        self.positions[0] = start + offset;
-        self.current = None;
+        self.next_idx = start + offset;
+        self.current_idx = None;
         self.advance()
     }
+}
+
+struct NonOverlappingIterator {
+    chunks: Vec<ChunkSlice>,
+    next_chunk_idx: usize,
+    cur_iter: Option<Box<dyn ChunkIterator>>,
+    cur_chunk_through: i64,
+    cur_type: ValueType,
+    fallback_hist: Option<(i64, Box<mimir_tsdb::chunkenc::Histogram>)>,
+    fallback_fhist: Option<(i64, Box<mimir_tsdb::chunkenc::FloatHistogram>)>,
+    err: Option<String>,
+}
+
+impl NonOverlappingIterator {
+    fn new(chunks: Vec<ChunkSlice>) -> Self {
+        Self {
+            chunks,
+            next_chunk_idx: 0,
+            cur_iter: None,
+            cur_chunk_through: i64::MIN,
+            cur_type: ValueType::None,
+            fallback_hist: None,
+            fallback_fhist: None,
+            err: None,
+        }
+    }
+
+    fn cache_fallback_if_needed(&mut self) {
+        self.fallback_hist = None;
+        self.fallback_fhist = None;
+        let Some(iter) = self.cur_iter.as_mut() else {
+            return;
+        };
+        match self.cur_type {
+            ValueType::Histogram if iter.at_histogram_ref().is_none() => {
+                let (t, h) = iter.at_histogram();
+                self.fallback_hist = Some((t, Box::new(h)));
+            }
+            ValueType::FloatHistogram if iter.at_float_histogram_ref().is_none() => {
+                let (t, h) = iter.at_float_histogram();
+                self.fallback_fhist = Some((t, Box::new(h)));
+            }
+            _ => {}
+        }
+    }
+
+    fn open_next_chunk(&mut self, min_through: Option<i64>) -> bool {
+        while self.next_chunk_idx < self.chunks.len() {
+            let idx = self.next_chunk_idx;
+            self.next_chunk_idx += 1;
+            let chunk = &self.chunks[idx];
+            if let Some(ts) = min_through {
+                if chunk.through < ts {
+                    continue;
+                }
+            }
+            let iter = chunk.data.new_iterator(None);
+            if let Some(err) = iter.err() {
+                self.err = Some(err.to_string());
+                self.cur_iter = None;
+                self.cur_type = ValueType::None;
+                return false;
+            }
+            self.cur_chunk_through = chunk.through;
+            self.cur_iter = Some(iter);
+            return true;
+        }
+        self.cur_iter = None;
+        self.cur_type = ValueType::None;
+        false
+    }
+
+    fn advance(&mut self) -> ValueType {
+        if self.err.is_some() {
+            self.cur_type = ValueType::None;
+            return ValueType::None;
+        }
+        loop {
+            if let Some(iter) = self.cur_iter.as_mut() {
+                let vt = iter.scan();
+                if vt != ValueType::None {
+                    self.cur_type = vt;
+                    self.cache_fallback_if_needed();
+                    return vt;
+                }
+                if let Some(err) = iter.err() {
+                    self.err = Some(err.to_string());
+                    self.cur_iter = None;
+                    self.cur_type = ValueType::None;
+                    return ValueType::None;
+                }
+                self.cur_iter = None;
+            }
+            if !self.open_next_chunk(None) {
+                return ValueType::None;
+            }
+        }
+    }
+
+    fn seek_to(&mut self, timestamp: i64) -> ValueType {
+        if self.err.is_some() {
+            self.cur_type = ValueType::None;
+            return ValueType::None;
+        }
+        if self.cur_type != ValueType::None {
+            if let Some(iter) = self.cur_iter.as_ref() {
+                if iter.timestamp() >= timestamp {
+                    return self.cur_type;
+                }
+            }
+        }
+        loop {
+            if let Some(iter) = self.cur_iter.as_mut() {
+                if self.cur_chunk_through >= timestamp {
+                    let vt = iter.find_at_or_after(timestamp);
+                    if vt != ValueType::None {
+                        self.cur_type = vt;
+                        self.cache_fallback_if_needed();
+                        return vt;
+                    }
+                    if let Some(err) = iter.err() {
+                        self.err = Some(err.to_string());
+                        self.cur_iter = None;
+                        self.cur_type = ValueType::None;
+                        return ValueType::None;
+                    }
+                }
+                self.cur_iter = None;
+            }
+            if !self.open_next_chunk(Some(timestamp)) {
+                return ValueType::None;
+            }
+        }
+    }
+
+    fn at(&self) -> (i64, f64) {
+        if self.cur_type != ValueType::Float {
+            return (0, 0.0);
+        }
+        let Some(iter) = self.cur_iter.as_ref() else {
+            return (0, 0.0);
+        };
+        let sp = iter.value();
+        (sp.timestamp, sp.value)
+    }
+
+    fn at_histogram(&self) -> (i64, mimir_proto::compat::PromHistogram) {
+        if self.cur_type != ValueType::Histogram {
+            return (0, Default::default());
+        }
+        if let Some((t, h)) = self.cur_iter.as_ref().and_then(|it| it.at_histogram_ref()) {
+            return (t, super::block::integer_histogram_to_prom_for_batch(h));
+        }
+        if let Some((t, h)) = &self.fallback_hist {
+            return (*t, super::block::integer_histogram_to_prom_for_batch(h));
+        }
+        (0, Default::default())
+    }
+
+    fn at_float_histogram(&self) -> (i64, mimir_proto::compat::PromFloatHistogram) {
+        match self.cur_type {
+            ValueType::FloatHistogram => {
+                if let Some((t, h)) = self.cur_iter.as_ref().and_then(|it| it.at_float_histogram_ref()) {
+                    return (t, super::block::float_histogram_to_prom_for_batch(h));
+                }
+                if let Some((t, h)) = &self.fallback_fhist {
+                    return (*t, super::block::float_histogram_to_prom_for_batch(h));
+                }
+                (0, Default::default())
+            }
+            ValueType::Histogram => {
+                if let Some((t, h)) = self.cur_iter.as_ref().and_then(|it| it.at_histogram_ref()) {
+                    return (t, super::block::float_histogram_to_prom_for_batch(&h.to_float()));
+                }
+                if let Some((t, h)) = &self.fallback_hist {
+                    return (*t, super::block::float_histogram_to_prom_for_batch(&h.to_float()));
+                }
+                (0, Default::default())
+            }
+            _ => (0, Default::default()),
+        }
+    }
+
+    fn at_tsdb_float_histogram(&self) -> (i64, mimir_tsdb::chunkenc::FloatHistogram) {
+        match self.cur_type {
+            ValueType::FloatHistogram => {
+                if let Some((t, h)) = self.cur_iter.as_ref().and_then(|it| it.at_float_histogram_ref()) {
+                    return (t, h.clone());
+                }
+                if let Some((t, h)) = &self.fallback_fhist {
+                    return (*t, (**h).clone());
+                }
+                (0, Default::default())
+            }
+            ValueType::Histogram => {
+                if let Some((t, h)) = self.cur_iter.as_ref().and_then(|it| it.at_histogram_ref()) {
+                    return (t, h.to_float());
+                }
+                if let Some((t, h)) = &self.fallback_hist {
+                    return (*t, h.to_float());
+                }
+                (0, Default::default())
+            }
+            _ => (0, Default::default()),
+        }
+    }
+
+    fn at_t(&self) -> i64 {
+        if self.cur_type == ValueType::None {
+            return 0;
+        }
+        self.cur_iter.as_ref().map_or(0, |it| it.timestamp())
+    }
+
+    fn at_st(&self) -> i64 {
+        if self.cur_type == ValueType::None {
+            return 0;
+        }
+        self.cur_iter.as_ref().map_or(0, |it| it.at_st())
+    }
+
+    fn err(&self) -> Option<String> {
+        self.err.clone()
+    }
+}
+
+enum BatchInner {
+    NonOverlapping(NonOverlappingIterator),
+    Merged(MergeIterator),
 }
 
 fn merge_sample_vectors(groups: &[Vec<Sample>]) -> Vec<Sample> {
@@ -324,82 +553,140 @@ fn merge_sample_vectors(groups: &[Vec<Sample>]) -> Vec<Sample> {
 }
 
 pub struct BatchIterator {
-    inner: MergeIterator,
+    inner: BatchInner,
 }
 
 impl BatchIterator {
-    pub fn new(_labels: Labels, chunks: &[ChunkSlice]) -> Self {
-        Self {
-            inner: MergeIterator::new(chunks),
+    pub fn new(labels: Labels, chunks: &[ChunkSlice]) -> Self {
+        Self::from_chunks(labels, chunks.to_vec())
+    }
+
+    pub fn from_chunks(_labels: Labels, mut chunks: Vec<ChunkSlice>) -> Self {
+        if chunks.len() > 1 {
+            chunks.sort_by_key(|chunk| chunk.from);
         }
+        let non_overlapping = chunks.iter().all(|c| c.from <= c.through)
+            && chunks.windows(2).all(|w| w[0].through < w[1].from);
+        let inner = if non_overlapping {
+            BatchInner::NonOverlapping(NonOverlappingIterator::new(chunks))
+        } else {
+            BatchInner::Merged(MergeIterator::new(chunks))
+        };
+        Self { inner }
     }
 }
 
 impl SeriesIterator for BatchIterator {
     fn next(&mut self) -> ValueType {
-        self.inner.advance()
+        match &mut self.inner {
+            BatchInner::NonOverlapping(it) => it.advance(),
+            BatchInner::Merged(it) => it.advance(),
+        }
     }
     fn seek(&mut self, timestamp: i64) -> ValueType {
-        self.inner.seek_to(timestamp)
+        match &mut self.inner {
+            BatchInner::NonOverlapping(it) => it.seek_to(timestamp),
+            BatchInner::Merged(it) => it.seek_to(timestamp),
+        }
     }
     fn at(&self) -> (i64, f64) {
-        match &self.inner.current {
-            Some(Sample::Float {
-                timestamp, value, ..
-            }) => (*timestamp, *value),
-            _ => (0, 0.0),
+        match &self.inner {
+            BatchInner::NonOverlapping(it) => it.at(),
+            BatchInner::Merged(it) => match it.current_sample() {
+                Some(Sample::Float {
+                    timestamp, value, ..
+                }) => (*timestamp, *value),
+                _ => (0, 0.0),
+            },
         }
     }
     fn at_histogram(&self) -> (i64, mimir_proto::compat::PromHistogram) {
-        match &self.inner.current {
-            Some(Sample::Histogram {
-                timestamp,
-                histogram,
-                ..
-            }) => (
-                *timestamp,
-                super::block::integer_histogram_to_prom_for_batch(histogram),
-            ),
-            _ => (0, Default::default()),
+        match &self.inner {
+            BatchInner::NonOverlapping(it) => it.at_histogram(),
+            BatchInner::Merged(it) => match it.current_sample() {
+                Some(Sample::Histogram {
+                    timestamp,
+                    histogram,
+                    ..
+                }) => (
+                    *timestamp,
+                    super::block::integer_histogram_to_prom_for_batch(histogram),
+                ),
+                _ => (0, Default::default()),
+            },
         }
     }
     fn at_float_histogram(&self) -> (i64, mimir_proto::compat::PromFloatHistogram) {
-        match &self.inner.current {
-            Some(Sample::FloatHistogram {
-                timestamp,
-                histogram,
-                ..
-            }) => (
-                *timestamp,
-                super::block::float_histogram_to_prom_for_batch(histogram),
-            ),
-            Some(Sample::Histogram {
-                timestamp,
-                histogram,
-                ..
-            }) => (
-                *timestamp,
-                super::block::float_histogram_to_prom_for_batch(&histogram.to_float()),
-            ),
-            _ => (0, Default::default()),
+        match &self.inner {
+            BatchInner::NonOverlapping(it) => it.at_float_histogram(),
+            BatchInner::Merged(it) => match it.current_sample() {
+                Some(Sample::FloatHistogram {
+                    timestamp,
+                    histogram,
+                    ..
+                }) => (
+                    *timestamp,
+                    super::block::float_histogram_to_prom_for_batch(histogram),
+                ),
+                Some(Sample::Histogram {
+                    timestamp,
+                    histogram,
+                    ..
+                }) => (
+                    *timestamp,
+                    super::block::float_histogram_to_prom_for_batch(&histogram.to_float()),
+                ),
+                _ => (0, Default::default()),
+            },
+        }
+    }
+    fn at_tsdb_float_histogram(&self) -> (i64, mimir_tsdb::chunkenc::FloatHistogram) {
+        match &self.inner {
+            BatchInner::NonOverlapping(it) => it.at_tsdb_float_histogram(),
+            BatchInner::Merged(it) => match it.current_sample() {
+                Some(Sample::FloatHistogram {
+                    timestamp,
+                    histogram,
+                    ..
+                }) => (*timestamp, (**histogram).clone()),
+                Some(Sample::Histogram {
+                    timestamp,
+                    histogram,
+                    ..
+                }) => (*timestamp, histogram.to_float()),
+                _ => (0, Default::default()),
+            },
         }
     }
     fn at_t(&self) -> i64 {
-        self.inner.current.as_ref().map_or(0, Sample::timestamp)
+        match &self.inner {
+            BatchInner::NonOverlapping(it) => it.at_t(),
+            BatchInner::Merged(it) => it.current_sample().map_or(0, Sample::timestamp),
+        }
     }
     fn at_st(&self) -> i64 {
-        self.inner
-            .current
-            .as_ref()
-            .map_or(0, Sample::start_timestamp)
+        match &self.inner {
+            BatchInner::NonOverlapping(it) => it.at_st(),
+            BatchInner::Merged(it) => it.current_sample().map_or(0, Sample::start_timestamp),
+        }
     }
     fn err(&self) -> Option<String> {
-        self.inner.err.clone()
+        match &self.inner {
+            BatchInner::NonOverlapping(it) => it.err(),
+            BatchInner::Merged(it) => it.err.clone(),
+        }
     }
 }
 
 pub fn new_chunk_merge_iterator(labels: Labels, chunks: &[ChunkSlice]) -> Box<dyn SeriesIterator> {
     Box::new(BatchIterator::new(labels, chunks))
+}
+
+pub fn new_chunk_merge_iterator_owned(
+    labels: Labels,
+    chunks: Vec<ChunkSlice>,
+) -> Box<dyn SeriesIterator> {
+    Box::new(BatchIterator::from_chunks(labels, chunks))
 }
 
 pub fn decide_timestamp_conflict(left: &Batch, right: &Batch) -> bool {

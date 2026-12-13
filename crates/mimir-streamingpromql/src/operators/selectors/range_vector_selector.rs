@@ -88,7 +88,12 @@ impl RangeVectorSelector {
         };
         loop {
             match iterator.next() {
-                ValueType::None => return Ok(()),
+                ValueType::None => {
+                    if let Some(err) = iterator.err() {
+                        return Err(err);
+                    }
+                    return Ok(());
+                }
                 ValueType::Float => {
                     let (t, f) = iterator.at();
                     if f.to_bits() == mimir_tsdb::chunkenc::STALE_NAN_BITS || t <= range_start {
@@ -238,7 +243,7 @@ impl RangeVectorOperator for RangeVectorSelector {
 
         let fill_buffer_required = !((self.floats.count() > 0
             && self.floats.last().t >= range_end)
-            || (self.histograms.count() > 0 && self.histograms.last().t >= range_end));
+            || (self.histograms.count() > 0 && self.histograms.last_t() >= range_end));
         if fill_buffer_required {
             self.fill_buffer(range_start, range_end)?;
         }

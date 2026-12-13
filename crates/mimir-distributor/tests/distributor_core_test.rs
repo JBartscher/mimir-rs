@@ -1235,6 +1235,53 @@ async fn test_distributor_label_names_and_values() {
     assert!(!response.items.is_empty());
 }
 
+// Regression: quorum returns while the slow ingester's stream still holds the merger.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_distributor_label_names_and_values_concurrent_with_straggler() {
+    let prepared = prepare(PrepConfig {
+        num_ingesters: 3,
+        happy_ingesters: 3,
+        replication_factor: 3,
+        ..Default::default()
+    });
+    let req = make_write_request(1000, 5, 0, false, false, "foo");
+    assert!(prepared[0]
+        .distributor
+        .push_request("user", req)
+        .await
+        .is_ok());
+    *prepared[0].ingesters[2]
+        .label_names_stream_response_delay
+        .lock()
+        .unwrap() = Duration::from_millis(200);
+    let distributor = Arc::new(prepared.into_iter().next().unwrap().distributor);
+    let mut handles = Vec::new();
+    for _ in 0..50 {
+        let distributor = Arc::clone(&distributor);
+        handles.push(tokio::spawn(async move {
+            let ctx = mimir_distributor::query::QueryContext::new("user");
+            distributor
+                .label_names_and_values(
+                    &ctx,
+                    &[],
+                    mimir_distributor::query::CardinalityCountMethod::InMemory,
+                )
+                .await
+        }));
+    }
+    let mut failures = Vec::new();
+    for h in handles {
+        match h.await.expect("join") {
+            Ok(resp) => assert!(resp
+                .items
+                .iter()
+                .any(|item| item.label_name == "__name__" && item.values.contains(&"foo".to_string()))),
+            Err(e) => failures.push(e.to_string()),
+        }
+    }
+    assert!(failures.is_empty(), "{} failures: {:?}", failures.len(), failures.first());
+}
+
 // Upstream: pkg/distributor/distributor_test.go::TestDistributor_LabelValuesCardinality_ExpectedAllIngestersResponsesToBeCompleted
 #[tokio::test]
 async fn test_distributor_label_values_cardinality_expected_all_ingesters_responses_to_be_completed(

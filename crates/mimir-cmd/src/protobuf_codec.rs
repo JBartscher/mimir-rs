@@ -1,4 +1,4 @@
-//! Protobuf codec for Prometheus v1 query API responses (`application/vnd.grafana.mimir.query+protobuf`).
+//! Protobuf codec for Prometheus v1 query API responses (`application/vnd.mimir.queryresponse+protobuf`).
 //!
 //! Ported from github.com/grafana/mimir/pkg/api/protobuf_codec.go
 
@@ -10,7 +10,7 @@ use mimir_proto::cortexpb::{
 use prost::Message as _;
 
 pub const QUERY_RESPONSE_MIME_TYPE_TYPE: &str = "application";
-pub const QUERY_RESPONSE_MIME_TYPE_SUBTYPE: &str = "vnd.grafana.mimir.query+protobuf";
+pub const QUERY_RESPONSE_MIME_TYPE_SUBTYPE: &str = "vnd.mimir.queryresponse+protobuf";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Label {
@@ -44,6 +44,7 @@ pub struct FloatHistogram {
     pub negative_spans: Vec<HistSpan>,
     pub positive_buckets: Vec<f64>,
     pub negative_buckets: Vec<f64>,
+    pub custom_values: Vec<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -234,7 +235,7 @@ fn float_histogram_to_pb(h: &FloatHistogram) -> PbFloatHistogram {
             .collect(),
         positive_buckets: h.positive_buckets.clone(),
         negative_buckets: h.negative_buckets.clone(),
-        custom_values: Vec::new(),
+        custom_values: h.custom_values.clone(),
     }
 }
 

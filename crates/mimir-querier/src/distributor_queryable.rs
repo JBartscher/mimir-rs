@@ -23,7 +23,7 @@ use mimir_tsdb::matcher::{LabelMatcher, MatchType};
 use prost::Message;
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::batch::{new_chunk_merge_iterator, ChunkSlice};
+use crate::batch::{new_chunk_merge_iterator_owned, ChunkSlice};
 use crate::querier::{clamp_min_time_signed, should_query_ingesters};
 use crate::stats::SafeStats;
 
@@ -663,7 +663,7 @@ impl Series for StreamingChunkSeries {
             Ok(chunks) => chunks,
             Err(err) => return mimir_storage::series::new_err_iterator(err),
         };
-        new_chunk_merge_iterator(self.labels.clone(), &chunks)
+        new_chunk_merge_iterator_owned(self.labels.clone(), chunks)
     }
 }
 

@@ -114,6 +114,8 @@ fn make_test_http_state(
         memberlist_kv: None,
         modules: ModuleStates::new(),
         cost_attribution_registry: cost_reg,
+        ingester_ring_pages: None,
+        module_index_links: Vec::new(),
     }
 }
 

@@ -201,10 +201,13 @@ impl QueryTimeRange {
     }
 
     pub fn new_range(start_ms: i64, end_ms: i64, interval_ms: i64) -> Self {
-        let mut step_count = ((end_ms - start_ms) / interval_ms).saturating_add(1).max(0) as usize;
-        if start_ms > end_ms {
-            step_count = 0;
-        }
+        let step_count = if start_ms > end_ms || interval_ms <= 0 {
+            0
+        } else {
+            (end_ms.saturating_sub(start_ms) / interval_ms)
+                .saturating_add(1)
+                .max(0) as usize
+        };
         Self {
             start_t: start_ms,
             end_t: end_ms,
@@ -215,7 +218,7 @@ impl QueryTimeRange {
     }
 
     pub fn point_index(&self, t: i64) -> i64 {
-        if self.interval_milliseconds == 0 {
+        if self.interval_milliseconds <= 0 {
             return 0;
         }
         (t - self.start_t) / self.interval_milliseconds
@@ -226,6 +229,9 @@ impl QueryTimeRange {
     }
 
     pub fn first_point_index_after(&self, t: i64) -> usize {
+        if self.interval_milliseconds <= 0 {
+            return self.step_count;
+        }
         let offset = t - self.start_t;
         if offset < 0 {
             return 0;
@@ -235,7 +241,7 @@ impl QueryTimeRange {
     }
 
     pub fn last_point_index_at_or_before(&self, t: i64) -> isize {
-        if t < self.start_t {
+        if t < self.start_t || self.interval_milliseconds <= 0 {
             return -1;
         }
         let offset = t - self.start_t;
@@ -333,4 +339,20 @@ pub fn position_range_from_proto(
 #[allow(dead_code)]
 pub(crate) fn point_time(p: &HPoint) -> i64 {
     p.t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::QueryTimeRange;
+
+    #[test]
+    fn query_time_range_non_positive_interval_does_not_panic() {
+        for interval in [0, -1, -1000] {
+            let r = QueryTimeRange::new_range(1_000, 2_000, interval);
+            assert_eq!(r.step_count, 0);
+            assert_eq!(r.point_index(1_500), 0);
+            assert_eq!(r.first_point_index_after(1_500), 0);
+            assert_eq!(r.last_point_index_at_or_before(1_500), -1);
+        }
+    }
 }

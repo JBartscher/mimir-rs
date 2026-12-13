@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_common::errors::{ErrorDetails, ErrorWithStatus};
 use mimir_config::{LimitsConfig, ModelDuration, Overrides, ReactiveLimiterConfig};
+use mimir_ring::partition_ring::ring::PartitionKeys;
 use mimir_proto::cortexpb::{
     Exemplar, Histogram, LabelPair, MetricMetadata, Sample, TimeSeries, WriteRequest, WriteResponse,
 };
@@ -364,6 +365,77 @@ pub trait PartitionWriter: Send + Sync {
 pub struct PartitionWriteRequestOwned {
     pub partition_id: i32,
     pub write_request: WriteRequest,
+}
+
+/// One `WriteRequest::for_indexes` per partition. An unshared request has its series and metadata
+/// moved into the partition requests instead of deep-cloned (Go's `ForIndexes` copies pointers);
+/// the resulting requests are identical either way.
+fn partition_write_requests(
+    req: Arc<WriteRequest>,
+    partition_keys: Vec<PartitionKeys>,
+    initial_metadata_index: usize,
+) -> Vec<PartitionWriteRequestOwned> {
+    fn cloned(
+        req: &WriteRequest,
+        partition_keys: Vec<PartitionKeys>,
+        initial_metadata_index: usize,
+    ) -> Vec<PartitionWriteRequestOwned> {
+        partition_keys
+            .into_iter()
+            .map(|pk| PartitionWriteRequestOwned {
+                partition_id: pk.partition_id,
+                write_request: req.for_indexes(&pk.indexes, initial_metadata_index),
+            })
+            .collect()
+    }
+    let mut req = match Arc::try_unwrap(req) {
+        Ok(req) => req,
+        Err(req) => return cloned(&req, partition_keys, initial_metadata_index),
+    };
+    let series_len = req.timeseries.len().min(initial_metadata_index);
+    let total = initial_metadata_index + req.metadata.len();
+    let mut seen = vec![false; total];
+    let movable = partition_keys.iter().flat_map(|pk| pk.indexes.iter()).all(|&i| {
+        i < total
+            && (i >= initial_metadata_index || i < series_len)
+            && !std::mem::replace(&mut seen[i], true)
+    });
+    if !movable {
+        return cloned(&req, partition_keys, initial_metadata_index);
+    }
+    let mut timeseries: Vec<Option<TimeSeries>> =
+        std::mem::take(&mut req.timeseries).into_iter().map(Some).collect();
+    let mut metadata: Vec<Option<MetricMetadata>> =
+        std::mem::take(&mut req.metadata).into_iter().map(Some).collect();
+    partition_keys
+        .into_iter()
+        .map(|pk| {
+            let metadata_count = pk
+                .indexes
+                .iter()
+                .filter(|&&i| i >= initial_metadata_index)
+                .count();
+            let mut ts = Vec::with_capacity(pk.indexes.len() - metadata_count);
+            let mut md = Vec::with_capacity(metadata_count);
+            for &i in &pk.indexes {
+                if i >= initial_metadata_index {
+                    md.extend(metadata[i - initial_metadata_index].take());
+                } else {
+                    ts.extend(timeseries[i].take());
+                }
+            }
+            PartitionWriteRequestOwned {
+                partition_id: pk.partition_id,
+                write_request: WriteRequest {
+                    timeseries: ts,
+                    metadata: md,
+                    source: req.source,
+                    skip_label_validation: req.skip_label_validation,
+                    ..Default::default()
+                },
+            }
+        })
+        .collect()
 }
 
 /// Go errors.Join: newline-separated messages; the chain exposes the first error
@@ -1954,8 +2026,12 @@ impl Distributor {
                 &keys,
                 initial_metadata_index,
             );
-            let partitions =
-                self.send_write_request_to_partitions(user_id, &req, &keys, initial_metadata_index);
+            let partitions = self.send_write_request_to_partitions(
+                user_id,
+                Arc::clone(&req),
+                &keys,
+                initial_metadata_index,
+            );
             let (ingesters_res, partitions_res) = tokio::join!(ingesters, partitions);
             if let Err(err) = partitions_res {
                 if !(self.cfg.ingest_storage_ignore_errors && ingesters_res.is_ok()) {
@@ -1967,7 +2043,7 @@ impl Distributor {
                 ingesters_res.map_err(|err| self.handle_push_error(err.as_ref()))
             }
         } else {
-            self.send_write_request_to_partitions(user_id, &req, &keys, initial_metadata_index)
+            self.send_write_request_to_partitions(user_id, req, &keys, initial_metadata_index)
                 .await
         };
 
@@ -2145,7 +2221,7 @@ impl Distributor {
     async fn send_write_request_to_partitions(
         &self,
         user_id: &str,
-        req: &WriteRequest,
+        req: Arc<WriteRequest>,
         keys: &[u32],
         initial_metadata_index: usize,
     ) -> Result<(), ErrorWithStatus> {
@@ -2170,7 +2246,7 @@ impl Distributor {
             .max(0) as usize;
         if self.cfg.compartments_enabled {
             return self
-                .send_write_request_to_compartments(user_id, &rings, writer, req, shard_size)
+                .send_write_request_to_compartments(user_id, &rings, writer, &req, shard_size)
                 .await;
         }
         let batch_ring = ring
@@ -2183,13 +2259,7 @@ impl Distributor {
             );
             self.handle_push_error(wrapped.as_ref())
         })?;
-        let requests = partition_keys
-            .into_iter()
-            .map(|pk| PartitionWriteRequestOwned {
-                partition_id: pk.partition_id,
-                write_request: req.for_indexes(&pk.indexes, initial_metadata_index),
-            })
-            .collect();
+        let requests = partition_write_requests(req, partition_keys, initial_metadata_index);
         let topic = ring.topic();
         writer
             .write_partitions(&topic, user_id, requests)
@@ -2431,12 +2501,15 @@ impl Distributor {
         let mut outcome = ValidationOutcome::default();
         let mut series_res = ValidationResult::default();
         let mut value_summaries = LabelValueTooLongSummaries::default();
+        let labels_histogram = self
+            .metrics
+            .labels_histogram
+            .as_ref()
+            .map(|h| h.with_label_values(&[]));
         for idx in 0..req.timeseries.len() {
-            let mut ts = req.timeseries[idx].clone();
-            if let Some(histogram) = &self.metrics.labels_histogram {
-                histogram
-                    .with_label_values(&[])
-                    .observe(ts.labels.len() as f64);
+            let mut ts = std::mem::take(&mut req.timeseries[idx]);
+            if let Some(histogram) = &labels_histogram {
+                histogram.observe(ts.labels.len() as f64);
             }
             series_res.reset_counters();
             let first_err;
@@ -2487,11 +2560,11 @@ impl Distributor {
                 ts.histograms.clear();
             }
         }
-        req.timeseries = remove_indices(&req.timeseries, &remove_series);
+        req.timeseries = remove_indices(std::mem::take(&mut req.timeseries), &remove_series);
 
         let mut metadata_remove = Vec::new();
         for idx in 0..req.metadata.len() {
-            let mut metadata = req.metadata[idx].clone();
+            let mut metadata = std::mem::take(&mut req.metadata[idx]);
             if let Some(metrics) = &self.metrics.metadata_validation {
                 if let Some(err) =
                     clean_and_validate_metadata(metrics, &cfg.metadata, user_id, &mut metadata)
@@ -2506,7 +2579,7 @@ impl Distributor {
             req.metadata[idx] = metadata;
             outcome.validated_metadata += 1;
         }
-        req.metadata = remove_indices(&req.metadata, &metadata_remove);
+        req.metadata = remove_indices(std::mem::take(&mut req.metadata), &metadata_remove);
 
         if outcome.validated_samples == 0 && outcome.validated_metadata == 0 {
             outcome.no_data_error = outcome
@@ -2539,6 +2612,7 @@ impl Distributor {
             .sample_delay
             .as_ref()
             .map(|h| h.with_label_values(&[user_id]));
+        let labels = label_adapters(&ts.labels);
         for idx in 0..ts.samples.len() {
             let sample = ts.samples[idx];
             if !ascending && !seen.insert(sample.timestamp_ms) {
@@ -2548,7 +2622,6 @@ impl Distributor {
             if let Some(observer) = &mut observer {
                 observer.observe((now_ms - sample.timestamp_ms) as f64 / 1000.0);
             }
-            let labels = label_adapters(&ts.labels);
             if !validate_sample(res, now_ms, &cfg.samples, &labels, &sample) {
                 continue;
             }
@@ -2581,6 +2654,7 @@ impl Distributor {
             .sample_delay
             .as_ref()
             .map(|h| h.with_label_values(&[user_id]));
+        let labels = label_adapters(&ts.labels);
         for idx in 0..ts.histograms.len() {
             if !ascending && !seen.insert(ts.histograms[idx].timestamp) {
                 res.increment(REASON_DUPLICATE_TIMESTAMP);
@@ -2590,7 +2664,6 @@ impl Distributor {
             if let Some(observer) = &mut observer {
                 observer.observe((now_ms - ts.histograms[idx].timestamp) as f64 / 1000.0);
             }
-            let labels = label_adapters(&ts.labels);
             let (changed, valid) = validate_sample_histogram(
                 res,
                 now_ms,
@@ -2636,9 +2709,12 @@ impl Distributor {
         let mut idx = 0usize;
         let mut previous = i64::MIN;
         let mut in_order = true;
+        if ts.exemplars.is_empty() {
+            return;
+        }
+        let labels = label_adapters(&ts.labels);
         while idx < ts.exemplars.len() {
             let exemplar = ts.exemplars[idx].clone();
-            let labels = label_adapters(&ts.labels);
             if validate_exemplar(metrics, user_id, &labels, &exemplar).is_some()
                 || !validate_exemplar_timestamp(metrics, user_id, min_ts, max_ts, &exemplar)
             {
@@ -2825,18 +2901,18 @@ fn label_adapters(labels: &[LabelPair]) -> Vec<mimir_proto::compat::LabelAdapter
         .collect()
 }
 
-fn remove_indices<T: Clone>(items: &[T], remove: &[usize]) -> Vec<T> {
+fn remove_indices<T>(items: Vec<T>, remove: &[usize]) -> Vec<T> {
     if remove.is_empty() {
-        return items.to_vec();
+        return items;
     }
     let mut remove = remove.to_vec();
     remove.sort_unstable();
     remove.dedup();
     items
-        .iter()
+        .into_iter()
         .enumerate()
         .filter(|(idx, _)| remove.binary_search(idx).is_err())
-        .map(|(_, item)| item.clone())
+        .map(|(_, item)| item)
         .collect()
 }
 

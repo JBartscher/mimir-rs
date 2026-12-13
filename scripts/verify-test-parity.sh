@@ -137,64 +137,7 @@ FILTER="${1:-}"
 
 mapfile -t GO_TEST_FILES < <(
   cd "$REF"
-  {
-    find cmd/mimir pkg/mimir pkg/api pkg/ingester pkg/storage/ingest pkg/storage/bucket pkg/querier pkg/ruler \
-      pkg/mimirpb pkg/compartments pkg/usagestats \
-      pkg/util/activitytracker pkg/util/atomicfs pkg/util/globalerror pkg/util/grpcencoding \
-      pkg/util/limiter pkg/util/log pkg/util/shutdownmarker \
-      -name "*_test.go" -not -path "pkg/querier/multi_searcher_test.go"
-    find pkg/util/validation -maxdepth 1 -name "*_test.go"
-    find \
-       cmd/metaconvert cmd/query-tee pkg/alertmanager pkg/alertmanager/alertstore \
-       pkg/alertmanager/alertstore/local pkg/alertmanager/merger pkg/blockbuilder \
-       pkg/blockbuilder/scheduler pkg/blockbuilder/schedulerpb pkg/compactor pkg/compactor/scheduler \
-       pkg/continuoustest pkg/costattribution pkg/costattribution/costattributionmodel \
-       pkg/distributor pkg/distributor/influxpush pkg/distributor/otlpappender pkg/frontend \
-       pkg/frontend/inflight pkg/frontend/querymiddleware pkg/frontend/querymiddleware/astmapper \
-       pkg/frontend/querymiddleware/subqueryspinoff pkg/frontend/transport pkg/frontend/v2 \
-       pkg/mimirtool/analyze pkg/mimirtool/backfill/verify pkg/mimirtool/client \
-       pkg/mimirtool/commands pkg/mimirtool/commands/blocks/mark pkg/mimirtool/commands/blocks/split \
-       pkg/mimirtool/commands/blocks/undelete pkg/mimirtool/config pkg/mimirtool/minisdk \
-       pkg/mimirtool/printer pkg/mimirtool/rules pkg/querier/querierpb pkg/querier/stats pkg/queue \
-       pkg/queue/tree pkg/ruler/rulespb pkg/scheduler pkg/scheduler/schedulerdiscovery pkg/storage \
-       pkg/storage/chunk pkg/storage/indexheader pkg/storage/indexheader/encoding \
-       pkg/storage/indexheader/index pkg/storage/lazyquery pkg/storage/series pkg/storage/sharding \
-       pkg/storage/tsdb pkg/storage/tsdb/block pkg/storage/tsdb/block/blockvalidation \
-       pkg/storage/tsdb/bucketcache pkg/storage/tsdb/bucketindex pkg/storage/tsdb/indexcache \
-       pkg/storegateway pkg/storegateway/storepb pkg/streamingpromql pkg/streamingpromql/benchmarks \
-       pkg/streamingpromql/caching pkg/streamingpromql/comparisons pkg/streamingpromql/compat \
-       pkg/streamingpromql/floats pkg/streamingpromql/operators \
-       pkg/streamingpromql/operators/aggregations \
-       pkg/streamingpromql/operators/aggregations/topkbottomk pkg/streamingpromql/operators/binops \
-       pkg/streamingpromql/operators/functions pkg/streamingpromql/operators/selectors \
-       pkg/streamingpromql/optimize pkg/streamingpromql/optimize/ast \
-       pkg/streamingpromql/optimize/ast/sharding pkg/streamingpromql/optimize/ast/subqueryspinoff \
-       pkg/streamingpromql/optimize/plan \
-       pkg/streamingpromql/optimize/plan/commonsubexpressionelimination \
-       pkg/streamingpromql/optimize/plan/multiaggregation \
-       pkg/streamingpromql/optimize/plan/rangevectorsplitting \
-       pkg/streamingpromql/optimize/plan/rangevectorsplitting/cache \
-       pkg/streamingpromql/optimize/plan/remoteexec pkg/streamingpromql/optimize/plan/splitandcache \
-       pkg/streamingpromql/planning pkg/streamingpromql/planning/analysis \
-       pkg/streamingpromql/planning/core pkg/streamingpromql/planning/metrics \
-       pkg/streamingpromql/requestoptions pkg/streamingpromql/sliceutil \
-       pkg/streamingpromql/testutils pkg/streamingpromql/types pkg/streamingpromql/upstreamtestdata \
-       pkg/usagetracker pkg/usagetracker/clock pkg/usagetracker/tenantshard \
-       pkg/usagetracker/tenantshard/v2 pkg/usagetracker/usagetrackerclient pkg/util pkg/util/bench \
-       pkg/util/chunkinfologger pkg/util/grpcstats pkg/util/gziphandler pkg/util/httpgrpcutil \
-       pkg/util/math pkg/util/net pkg/util/pool pkg/util/process pkg/util/propagation \
-       pkg/util/rootqueryid pkg/util/rw2util pkg/util/sync pkg/util/test \
-       pkg/util/validation/exporter pkg/util/version pkg/util/workerpool pkg/vault \
-      -maxdepth 1 -name "*_test.go"
-    printf "%s\n" \
-      pkg/storage/tsdb/config_test.go \
-      pkg/storage/tsdb/tenant_deletion_mark_test.go \
-      pkg/storage/tsdb/tsdb_metrics_test.go \
-      pkg/storage/tsdb/users_scanner_test.go \
-      pkg/storage/tsdb/util_test.go \
-      pkg/storage/tsdb/block/meta_test.go \
-      pkg/storage/tsdb/block/block_test.go
-  } | sort -u
+  find pkg cmd -name "*_test.go" | sort -u
 )
 
 # Collect all "// Upstream: <path>::<TestName>" markers present in Rust crates
@@ -236,7 +179,7 @@ for rel in "${GO_TEST_FILES[@]}"; do
   done < <(sed -n 's/^func \(Test[A-Za-z0-9_]*\)(.*/\1/p' "$full")
 done
 
-echo "Upstream test parity (${FILTER:-all ported scope}): $PORTED / $TOTAL ported ($MISSING missing)"
+echo "Upstream test parity (${FILTER:-all ingester scope}): $PORTED / $TOTAL ported ($MISSING missing)"
 if [[ "$MISSING" -gt 0 ]]; then
   printf "  MISSING: %s\n" "${MISSING_LIST[@]}" | head -n 60
   if [[ "$MISSING" -gt 60 ]]; then

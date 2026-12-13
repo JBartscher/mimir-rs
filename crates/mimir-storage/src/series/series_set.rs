@@ -47,6 +47,44 @@ pub trait SeriesIterator: Send {
     fn at(&self) -> (i64, f64);
     fn at_histogram(&self) -> (i64, PromHistogram);
     fn at_float_histogram(&self) -> (i64, PromFloatHistogram);
+    fn at_tsdb_float_histogram(&self) -> (i64, mimir_tsdb::chunkenc::FloatHistogram) {
+        let (t, h) = self.at_float_histogram();
+        (
+            t,
+            mimir_tsdb::chunkenc::FloatHistogram {
+                counter_reset_hint: match h.counter_reset_hint {
+                    1 => mimir_tsdb::chunkenc::CounterResetHint::CounterReset,
+                    2 => mimir_tsdb::chunkenc::CounterResetHint::NotCounterReset,
+                    3 => mimir_tsdb::chunkenc::CounterResetHint::GaugeType,
+                    _ => mimir_tsdb::chunkenc::CounterResetHint::UnknownCounterReset,
+                },
+                schema: h.schema,
+                zero_threshold: h.zero_threshold,
+                zero_count: h.zero_count,
+                count: h.count,
+                sum: h.sum,
+                positive_spans: h
+                    .positive_spans
+                    .iter()
+                    .map(|s| mimir_tsdb::chunkenc::HistogramSpan {
+                        offset: s.offset,
+                        length: s.length,
+                    })
+                    .collect(),
+                negative_spans: h
+                    .negative_spans
+                    .iter()
+                    .map(|s| mimir_tsdb::chunkenc::HistogramSpan {
+                        offset: s.offset,
+                        length: s.length,
+                    })
+                    .collect(),
+                positive_buckets: h.positive_buckets,
+                negative_buckets: h.negative_buckets,
+                custom_values: h.custom_values,
+            },
+        )
+    }
     fn at_t(&self) -> i64;
     fn at_st(&self) -> i64 {
         0

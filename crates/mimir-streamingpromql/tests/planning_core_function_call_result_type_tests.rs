@@ -50,7 +50,7 @@ fn registered_functions_keep_their_promql_return_type() {
 #[test]
 fn unregistered_functions_are_not_supported() {
     assert_eq!(
-        "'unknown' function is not supported",
+        "not supported by streaming engine: 'unknown' function",
         call(9999).result_type().unwrap_err()
     );
 }

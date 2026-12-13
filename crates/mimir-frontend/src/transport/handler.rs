@@ -496,6 +496,12 @@ impl Handler {
             &[("msg", "done waiting on in-flight requests")],
         );
     }
+
+    /// [`Handler::stop`] off the async runtime: the wait lasts as long as the slowest in-flight
+    /// request, and blocking a runtime worker that long starves the tasks those requests need.
+    pub async fn stop_async(self: Arc<Self>) {
+        let _ = tokio::task::spawn_blocking(move || self.stop()).await;
+    }
 }
 
 impl Handler {

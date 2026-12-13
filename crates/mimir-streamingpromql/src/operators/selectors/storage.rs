@@ -4,6 +4,9 @@
 //! TSDB has no equivalent trait, so selectors consume this small abstraction
 //! instead. Implementations may be backed by a TSDB or by in-memory test data.
 
+use std::sync::Arc;
+
+use mimir_tsdb::chunkenc::FloatHistogram;
 use mimir_tsdb::labels::Labels;
 use mimir_tsdb::matcher::LabelMatcher;
 
@@ -24,9 +27,27 @@ impl StorageSample {
     }
 }
 
+pub trait StorageSeriesIterator: Send {
+    fn next(&mut self) -> super::iterator::ValueType;
+    fn seek(&mut self, timestamp: i64) -> super::iterator::ValueType;
+    fn at_t(&self) -> i64;
+    fn at_st(&self) -> i64 {
+        self.at_t()
+    }
+    fn at(&self) -> (i64, f64);
+    fn at_float_histogram(&mut self) -> (i64, Option<Arc<FloatHistogram>>);
+    fn current_type(&self) -> super::iterator::ValueType;
+    fn err(&self) -> Option<Error> {
+        None
+    }
+}
+
 pub trait StorageSeries: Send + Sync {
     fn labels(&self) -> &Labels;
     fn samples(&self) -> &[StorageSample];
+    fn lazy_iterator(&self) -> Option<Box<dyn StorageSeriesIterator>> {
+        None
+    }
 }
 
 pub trait StorageSeriesSet: Send {

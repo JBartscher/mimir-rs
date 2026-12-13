@@ -1082,6 +1082,7 @@ pub struct SeriesChunksStreamReader {
     error_rx: Option<oneshot::Receiver<Option<StreamError>>>,
     err: Option<StreamError>,
     last_message: Option<ingesterpb::QueryStreamResponse>,
+    last_message_size: u64,
     series_batch: Vec<ingesterpb::QueryStreamSeriesChunks>,
     series_batch_offset: usize,
 }
@@ -1108,6 +1109,7 @@ impl SeriesChunksStreamReader {
             error_rx: None,
             err: None,
             last_message: None,
+            last_message_size: 0,
             series_batch: Vec::new(),
             series_batch_offset: 0,
         }
@@ -1127,9 +1129,9 @@ impl SeriesChunksStreamReader {
     }
 
     pub fn free_buffer(&mut self) {
-        if let Some(msg) = self.last_message.take() {
-            self.memory_tracker
-                .decrease_memory_consumption(msg.encoded_len() as u64);
+        if self.last_message.take().is_some() {
+            let size = std::mem::take(&mut self.last_message_size);
+            self.memory_tracker.decrease_memory_consumption(size);
         }
     }
 
@@ -1140,10 +1142,12 @@ impl SeriesChunksStreamReader {
                     .to_string(),
             ));
         }
+        let size = msg.encoded_len() as u64;
         self.memory_tracker
-            .increase_memory_consumption(msg.encoded_len() as u64)
+            .increase_memory_consumption(size)
             .map_err(StreamError::Limit)?;
         self.last_message = Some(msg);
+        self.last_message_size = size;
         Ok(())
     }
 

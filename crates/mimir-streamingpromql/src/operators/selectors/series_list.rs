@@ -85,12 +85,14 @@ impl SeriesList {
 
     pub fn pop(&mut self) -> Option<Arc<dyn StorageSeries>> {
         while self.batch_index < self.batches.len() {
-            let batch = &self.batches[self.batch_index];
+            let batch = &mut self.batches[self.batch_index];
             if self.series_index_in_current_batch < batch.series.len() {
                 let series = batch.series[self.series_index_in_current_batch].clone();
                 self.series_index_in_current_batch += 1;
                 return Some(series);
             }
+            batch.series.clear();
+            batch.series.shrink_to_fit();
             self.batch_index += 1;
             self.series_index_in_current_batch = 0;
         }

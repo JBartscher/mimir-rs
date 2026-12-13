@@ -119,6 +119,8 @@ fn test_http_state(cfg: MimirConfig) -> AppHttpState {
         memberlist_kv: None,
         modules,
         cost_attribution_registry: None,
+        ingester_ring_pages: None,
+        module_index_links: Vec::new(),
     }
 }
 
@@ -1462,6 +1464,7 @@ fn test_protobuf_codec_encode() {
             ],
             positive_buckets: vec![100.0, 200.0, 300.0],
             negative_buckets: vec![400.0, 500.0, 600.0, 700.0],
+            custom_values: vec![],
         }
     }
 
@@ -1505,6 +1508,7 @@ fn test_protobuf_codec_encode() {
             ],
             positive_buckets: vec![1000.0, 2000.0, 3000.0],
             negative_buckets: vec![4000.0, 5000.0, 6000.0, 7000.0],
+            custom_values: vec![],
         }
     }
 
