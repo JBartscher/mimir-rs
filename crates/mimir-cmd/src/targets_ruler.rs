@@ -816,6 +816,7 @@ pub(crate) async fn init(
                     Arc::clone(classic),
                     Arc::clone(streaming),
                     queryable,
+                    crate::targets_querier::fallback_enabled(cfg),
                 )
             }
             _ => {

@@ -1443,6 +1443,147 @@ async fn remote_store_client_series_streams_incrementally_and_stops_early_on_lim
     server.abort();
 }
 
+struct FixedTenantQueryable {
+    tenant: &'static str,
+    value: f64,
+}
+
+struct FixedTenantQuerier {
+    tenant: &'static str,
+    value: f64,
+}
+
+impl Queryable for FixedTenantQueryable {
+    fn querier(&self, _mint: i64, _maxt: i64) -> Result<Box<dyn Querier>, String> {
+        Ok(Box::new(FixedTenantQuerier {
+            tenant: self.tenant,
+            value: self.value,
+        }))
+    }
+}
+
+impl Querier for FixedTenantQuerier {
+    fn select(
+        &self,
+        ctx: &LazyContext,
+        _sort: bool,
+        _hints: Option<&SelectHints>,
+        matchers: &[LabelMatcher],
+    ) -> Box<dyn SeriesSet> {
+        let labels = Labels::from_pairs([("__name__", "up")]);
+        let matches = ctx.tenant_id.as_deref() == Some(self.tenant)
+            && matchers.iter().all(|m| m.matches(labels.get(&m.name)));
+        let out: Vec<Arc<dyn Series>> = if matches {
+            vec![Arc::new(mimir_storage::series::new_concrete_series(
+                labels,
+                vec![mimir_storage::series::SamplePair {
+                    timestamp: 100_000,
+                    value: self.value,
+                }],
+                Vec::new(),
+            ))]
+        } else {
+            Vec::new()
+        };
+        Box::new(ConcreteSeriesSet::from_sorted_series(out))
+    }
+    fn label_values(
+        &self,
+        _ctx: &LazyContext,
+        _name: &str,
+        _hints: Option<&LabelHints>,
+        _matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
+        Ok((Vec::new(), Annotations::new()))
+    }
+    fn label_names(
+        &self,
+        _ctx: &LazyContext,
+        _hints: Option<&LabelHints>,
+        _matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
+        Ok((Vec::new(), Annotations::new()))
+    }
+    fn close(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn fixed_tenant_rule_queryable(
+    engine: &str,
+    fallback: bool,
+    registry: &prometheus::Registry,
+) -> Arc<dyn mimir_ruler::query::RuleQueryable> {
+    let mut classic_opts = classic::engine::EngineOpts::default();
+    classic_opts.enable_binop_fill_modifiers = true;
+    let classic_engine = Arc::new(classic::Engine::new(classic_opts));
+    let streaming_engine = Arc::new(
+        StreamingEngine::new(EngineOptions::default(), QueryLimits::default())
+            .unwrap()
+            .with_fallback_metrics(registry)
+            .unwrap(),
+    );
+    let queryable: Arc<dyn Queryable> = Arc::new(FixedTenantQueryable {
+        tenant: "tenant-src",
+        value: 2.0,
+    });
+    rule_queryable(engine, classic_engine, streaming_engine, queryable, fallback)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn federated_rule_with_one_source_tenant_matches_and_adds_the_tenant_id_label() {
+    for engine in ["mimir", "prometheus"] {
+        let rq = fixed_tenant_rule_queryable(engine, true, &prometheus::Registry::new());
+        let source = vec!["tenant-src".to_string()];
+
+        let res = rq
+            .instant_query_for_tenant("owner", &source, r#"up{__tenant_id__="tenant-src"}"#, 100_000)
+            .await
+            .unwrap();
+        assert_eq!(res.samples.len(), 1, "engine={engine}");
+        assert_eq!(res.samples[0].labels.get("__tenant_id__"), "tenant-src", "engine={engine}");
+        assert_eq!(res.samples[0].value, 2.0);
+
+        let other = rq
+            .instant_query_for_tenant("owner", &source, r#"up{__tenant_id__="someone-else"}"#, 100_000)
+            .await
+            .unwrap();
+        assert!(other.samples.is_empty(), "engine={engine}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn embedded_ruler_falls_back_to_the_classic_engine_on_not_supported() {
+    // 'fill' modifier with __name__ in on() is rejected by the streaming engine with NotSupportedError.
+    let query = "up + on(__name__) fill(0) up";
+
+    let registry = prometheus::Registry::new();
+    let rq = fixed_tenant_rule_queryable("mimir", false, &registry);
+    let err = rq
+        .instant_query_for_tenant("tenant-src", &[], query, 100_000)
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("not supported by streaming engine"), "{err}");
+
+    let registry = prometheus::Registry::new();
+    let rq = fixed_tenant_rule_queryable("mimir", true, &registry);
+    let res = rq
+        .instant_query_for_tenant("tenant-src", &[], query, 100_000)
+        .await
+        .unwrap();
+    assert_eq!(res.samples.len(), 1);
+    assert_eq!(res.samples[0].value, 4.0);
+
+    let reasons: Vec<String> = registry
+        .gather()
+        .iter()
+        .filter(|f| f.get_name() == "cortex_mimir_query_engine_unsupported_queries_total")
+        .flat_map(|f| f.get_metric().iter())
+        .flat_map(|m| m.get_label().iter().map(|l| l.get_value().to_string()))
+        .collect();
+    assert_eq!(reasons, vec!["'fill' modifier with __name__ in the 'on' clause".to_string()]);
+}
+
 // Regression test for Finding #2: local ruler supports federated source_tenants (writing to owner) AND restores ALERTS_FOR_STATE.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_ruler_federated_source_tenants_and_alerts_for_state_restore() {
@@ -1545,6 +1686,7 @@ async fn local_ruler_federated_source_tenants_and_alerts_for_state_restore() {
             Arc::clone(&classic_engine),
             Arc::clone(&streaming_engine),
             Arc::clone(&wrapped),
+            true,
         );
 
         // 1. Federated evaluation queries normalized source_tenants ("tenant-a|tenant-b"), not owner.

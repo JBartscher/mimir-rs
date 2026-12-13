@@ -1998,7 +1998,13 @@ fn function_result_type(function: i32) -> Result<ValueType, String> {
     crate::operators::functions::registry::Function::from_i32(function)
         .and_then(|function| crate::operators::functions::registered_functions().get(&function))
         .map(|metadata| metadata.return_type)
-        .ok_or_else(|| format!("'{}' function is not supported", function_name(function)))
+        .ok_or_else(|| {
+            format!(
+                "{}: '{}' function",
+                crate::compat::NOT_SUPPORTED_BY_STREAMING_ENGINE,
+                function_name(function)
+            )
+        })
 }
 
 pub fn subquery_children_time_range(

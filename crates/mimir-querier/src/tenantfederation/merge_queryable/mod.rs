@@ -81,6 +81,7 @@ pub struct FederatedMergeQueryable {
     max_tenants: usize,
     resolver: super::MultiTenantResolver,
     tenants_queried: Option<prometheus::Histogram>,
+    bypass_single_tenant: bool,
 }
 
 /// `tenantsQueried` histogram of NewMergeQueryable / NewMergeExemplarQueryable, registered with
@@ -112,7 +113,16 @@ impl FederatedMergeQueryable {
             max_tenants,
             resolver: super::MultiTenantResolver::new(),
             tenants_queried: None,
+            bypass_single_tenant: true,
         }
+    }
+
+    /// `bypassWithSingleID` of NewMergeQueryable. With `false`, a single-tenant request still goes
+    /// through the merge path, so the id label is added and synthetic id matchers are honoured
+    /// (the ruler's federated queryable).
+    pub fn with_bypass_single_tenant(mut self, bypass: bool) -> Self {
+        self.bypass_single_tenant = bypass;
+        self
     }
 
     /// Registers `cortex_querier_federation_tenants_queried` like NewMergeQueryable.
@@ -143,6 +153,7 @@ impl mimir_storage::lazyquery::Queryable for FederatedMergeQueryable {
             max_tenants: self.max_tenants,
             resolver: self.resolver.clone(),
             tenants_queried: self.tenants_queried.clone(),
+            bypass_single_tenant: self.bypass_single_tenant,
         }))
     }
 }
@@ -153,9 +164,14 @@ pub struct FederatedMergeQuerier {
     max_tenants: usize,
     resolver: super::MultiTenantResolver,
     tenants_queried: Option<prometheus::Histogram>,
+    bypass_single_tenant: bool,
 }
 
 impl FederatedMergeQuerier {
+    fn bypasses(&self, tenants: &[String]) -> bool {
+        tenants.is_empty() || (self.bypass_single_tenant && tenants.len() == 1)
+    }
+
     fn resolve_tenants(
         &self,
         ctx: &mimir_storage::lazyquery::Context,
@@ -288,7 +304,7 @@ impl mimir_storage::lazyquery::SearchQuerier for FederatedMergeQuerier {
             Ok(ids) => ids,
             Err(err) => return mimir_storage::lazyquery::new_err_search_result_set(err),
         };
-        if ids.len() == 1 {
+        if self.bypass_single_tenant && ids.len() == 1 {
             return self.upstream_search_label_names(ctx, &ids[0], params, hints, matchers);
         }
         let (jobs, filtered) =
@@ -315,7 +331,7 @@ impl mimir_storage::lazyquery::SearchQuerier for FederatedMergeQuerier {
             Ok(ids) => ids,
             Err(err) => return mimir_storage::lazyquery::new_err_search_result_set(err),
         };
-        if ids.len() == 1 {
+        if self.bypass_single_tenant && ids.len() == 1 {
             return self.upstream_search_label_values(ctx, &ids[0], name, params, hints, matchers);
         }
         if name == self.id_label_name {
@@ -393,7 +409,7 @@ impl mimir_storage::lazyquery::Querier for FederatedMergeQuerier {
             Ok(tenants) => tenants,
             Err(err) => return Box::new(FederatedErrSeriesSet(err)),
         };
-        if tenants.len() <= 1 {
+        if self.bypasses(&tenants) {
             return self.upstream.select(ctx, sort_series, hints, matchers);
         }
         let (matched, rewritten) =
@@ -451,7 +467,7 @@ impl mimir_storage::lazyquery::Querier for FederatedMergeQuerier {
         matchers: &[LabelMatcher],
     ) -> Result<(Vec<String>, mimir_storage::series::Annotations), String> {
         let tenants = self.resolve_tenants(ctx)?;
-        if tenants.len() <= 1 {
+        if self.bypasses(&tenants) {
             return self.upstream.label_values(ctx, name, hints, matchers);
         }
         let (matched, rewritten) =
@@ -493,7 +509,7 @@ impl mimir_storage::lazyquery::Querier for FederatedMergeQuerier {
         matchers: &[LabelMatcher],
     ) -> Result<(Vec<String>, mimir_storage::series::Annotations), String> {
         let tenants = self.resolve_tenants(ctx)?;
-        if tenants.len() <= 1 {
+        if self.bypasses(&tenants) {
             return self.upstream.label_names(ctx, hints, matchers);
         }
         let (matched, rewritten) =

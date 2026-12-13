@@ -478,19 +478,64 @@ impl Drop for ActiveLoopGuard {
     }
 }
 
+/// A send loop's pending alerts plus its closed flag. Both live under one mutex so that an
+/// enqueue either lands before the loop is closed (and is seen by the loop) or observes `closed`
+/// and hands the alerts back to the caller; nothing is ever pushed into a queue nobody drains.
+#[derive(Default)]
+struct SendLoopQueue {
+    alerts: VecDeque<NotifierAlert>,
+    closed: bool,
+}
+
+#[derive(Debug)]
+struct EnqueueStats {
+    dropped: usize,
+    queue_len: usize,
+}
+
 struct SendLoop {
     user: String,
     url: String,
-    queue: Mutex<VecDeque<NotifierAlert>>,
+    queue: Mutex<SendLoopQueue>,
     has_work: Notify,
     stop_tx: watch::Sender<LoopStop>,
     handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl SendLoop {
-    fn cancel(&self) {
-        let _ = self.stop_tx.send(LoopStop::Cancel);
+    /// Appends `batch` (already clamped to `cap`), dropping the oldest queued alerts on overflow.
+    /// Returns the batch back when the loop has been closed.
+    fn enqueue(&self, batch: Vec<NotifierAlert>, cap: usize) -> Result<EnqueueStats, Vec<NotifierAlert>> {
+        let mut q = self.queue.lock();
+        if q.closed {
+            return Err(batch);
+        }
+        let mut dropped = 0usize;
+        let mut batch = batch;
+        if batch.len() > cap {
+            dropped += batch.len() - cap;
+            batch.drain(..batch.len() - cap);
+        }
+        let over = (q.alerts.len() + batch.len()).saturating_sub(cap);
+        if over > 0 {
+            dropped += over;
+            q.alerts.drain(..over);
+        }
+        q.alerts.extend(batch);
+        let queue_len = q.alerts.len();
+        drop(q);
         self.has_work.notify_one();
+        Ok(EnqueueStats { dropped, queue_len })
+    }
+
+    fn close(&self, stop: LoopStop) {
+        self.queue.lock().closed = true;
+        let _ = self.stop_tx.send(stop);
+        self.has_work.notify_one();
+    }
+
+    fn cancel(&self) {
+        self.close(LoopStop::Cancel);
     }
 }
 
@@ -700,13 +745,13 @@ async fn run_send_loop(
             }
             let batch: Vec<NotifierAlert> = {
                 let mut q = l.queue.lock();
-                let n = q.len().min(worker.opts.max_batch_size.max(1));
-                let batch = q.drain(..n).collect();
+                let n = q.alerts.len().min(worker.opts.max_batch_size.max(1));
+                let batch = q.alerts.drain(..n).collect();
                 worker
                     .metrics
                     .queue_length
                     .with_label_values(&[&l.user, &l.url])
-                    .set(q.len() as f64);
+                    .set(q.alerts.len() as f64);
                 batch
             };
             if batch.is_empty() {
@@ -796,6 +841,19 @@ pub struct AlertmanagerNotifier {
     dns: Arc<mimir_ring::dns::Provider>,
     dns_override: Option<DnsResolveFn>,
     active_loops: Arc<AtomicUsize>,
+    #[cfg(test)]
+    test_hooks: TestHooks,
+}
+
+#[cfg(test)]
+type TestHook = Mutex<Option<Arc<dyn Fn() + Send + Sync>>>;
+
+/// One-shot callbacks that let tests land a concurrent change at an exact point of the race.
+#[cfg(test)]
+#[derive(Default)]
+struct TestHooks {
+    between_retries: TestHook,
+    after_send_loop: TestHook,
 }
 
 impl Drop for AlertmanagerNotifier {
@@ -837,7 +895,17 @@ impl AlertmanagerNotifier {
             dns: Arc::new(dns),
             dns_override: None,
             active_loops: Arc::new(AtomicUsize::new(0)),
+            #[cfg(test)]
+            test_hooks: TestHooks::default(),
         })
+    }
+
+    #[cfg(test)]
+    fn run_test_hook(&self, hook: &TestHook) {
+        let hook = hook.lock().take();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     pub fn with_dns_resolver(mut self, resolver: DnsResolveFn) -> Self {
@@ -887,7 +955,20 @@ impl AlertmanagerNotifier {
 
     fn tenant(&self, user: &str) -> Result<Option<(Arc<TenantNotifier>, u64)>, String> {
         const MAX_CONFIG_UPDATE_RETRIES: usize = 16;
+        // Pinned once for every attempt: a `remove_tenant` landing between two attempts must still
+        // be seen as a removal rather than becoming the next attempt's baseline.
+        let initial_removals = {
+            let state = self.tenants.lock();
+            if state.shutdown {
+                return Ok(None);
+            }
+            state.generations.get(user).copied().unwrap_or_default().removals
+        };
         for attempt in 0..MAX_CONFIG_UPDATE_RETRIES {
+            #[cfg(test)]
+            if attempt > 0 {
+                self.run_test_hook(&self.test_hooks.between_retries);
+            }
             let start_gen = {
                 let state = self.tenants.lock();
                 if state.shutdown {
@@ -902,7 +983,7 @@ impl AlertmanagerNotifier {
                     return Ok(None);
                 }
                 let current_gen = state.generations.get(user).copied().unwrap_or_default();
-                if current_gen.removals != start_gen.removals {
+                if current_gen.removals != initial_removals {
                     return Ok(None);
                 }
                 if let Some(existing) = state.entries.get(user) {
@@ -968,7 +1049,7 @@ impl AlertmanagerNotifier {
             let commit_outcome = {
                 let mut state = self.tenants.lock();
                 let current_gen = state.generations.get(user).copied().unwrap_or_default();
-                if state.shutdown || current_gen.removals != start_gen.removals {
+                if state.shutdown || current_gen.removals != initial_removals {
                     Err(None)
                 } else if current_gen.version != start_gen.version {
                     let reusable = state
@@ -1113,7 +1194,7 @@ impl AlertmanagerNotifier {
                 let send_loop = Arc::new(SendLoop {
                     user: user.to_string(),
                     url: url.to_string(),
-                    queue: Mutex::new(VecDeque::new()),
+                    queue: Mutex::new(SendLoopQueue::default()),
                     has_work: Notify::new(),
                     stop_tx,
                     handle: Mutex::new(None),
@@ -1199,48 +1280,41 @@ impl AlertmanagerNotifier {
                 .alertmanagers_discovered
                 .with_label_values(&[user])
                 .set(urls.len() as f64);
-            let mut enqueued_any = false;
             let mut superseded = false;
             for (idx, url) in urls {
                 let Some(l) = self.send_loop(user, &tenant, idx, &url) else {
                     superseded = true;
                     break;
                 };
-                enqueued_any = true;
-                let mut dropped = 0usize;
-                {
-                    let mut q = l.queue.lock();
-                    let cap = self.opts.queue_capacity;
-                    let mut batch: Vec<NotifierAlert> = alerts.clone();
-                    if batch.len() > cap {
-                        dropped += batch.len() - cap;
-                        batch.drain(..batch.len() - cap);
+                #[cfg(test)]
+                self.run_test_hook(&self.test_hooks.after_send_loop);
+                match l.enqueue(alerts.clone(), self.opts.queue_capacity) {
+                    Ok(stats) => {
+                        self.metrics
+                            .queue_length
+                            .with_label_values(&[user, &url])
+                            .set(stats.queue_len as f64);
+                        if stats.dropped > 0 {
+                            tracing::warn!(
+                                user,
+                                count = stats.dropped,
+                                "Alert notification queue full, dropping alerts"
+                            );
+                            self.metrics
+                                .dropped
+                                .with_label_values(&[user, &url])
+                                .inc_by(stats.dropped as f64);
+                        }
                     }
-                    let over = (q.len() + batch.len()).saturating_sub(cap);
-                    if over > 0 {
-                        dropped += over;
-                        q.drain(..over);
+                    Err(_) => {
+                        // The loop was cancelled or replaced between lookup and enqueue; look the
+                        // tenant up again so the alerts reach the loop of the current config.
+                        superseded = true;
+                        break;
                     }
-                    q.extend(batch);
-                    self.metrics
-                        .queue_length
-                        .with_label_values(&[user, &url])
-                        .set(q.len() as f64);
                 }
-                if dropped > 0 {
-                    tracing::warn!(
-                        user,
-                        count = dropped,
-                        "Alert notification queue full, dropping alerts"
-                    );
-                    self.metrics
-                        .dropped
-                        .with_label_values(&[user, &url])
-                        .inc_by(dropped as f64);
-                }
-                l.has_work.notify_one();
             }
-            if !superseded || enqueued_any {
+            if !superseded {
                 return;
             }
             let should_retry = {
@@ -1294,8 +1368,7 @@ impl AlertmanagerNotifier {
                 state.loops.drain().map(|(_, l)| l).collect()
             };
             for l in loops {
-                let _ = l.stop_tx.send(LoopStop::Drain);
-                l.has_work.notify_one();
+                l.close(LoopStop::Drain);
                 stop_txs.push(l.stop_tx.clone());
                 if let Some(handle) = l.handle.lock().take() {
                     abort_handles.push(handle.abort_handle());
@@ -1474,5 +1547,128 @@ mod tests {
         notifier.shutdown(Duration::from_secs(2)).await;
         srv_old.abort();
         srv_new.abort();
+    }
+
+    fn test_notifier(
+        configs: ClientConfigProvider,
+    ) -> Arc<AlertmanagerNotifier> {
+        Arc::new(
+            AlertmanagerNotifier::new(
+                NotifierOptions {
+                    queue_capacity: 100,
+                    max_batch_size: 10,
+                    timeout: Duration::from_secs(5),
+                    refresh_interval: Duration::from_secs(60),
+                    user_agent: "mimir-test".to_string(),
+                },
+                "http://example".to_string(),
+                configs,
+                None,
+            )
+            .unwrap(),
+        )
+    }
+
+    fn config_for(url: &str) -> AlertmanagerClientConfig {
+        AlertmanagerClientConfig {
+            alertmanager_url: url.to_string(),
+            notifier: NotifierConfig::default(),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn config_replaced_between_loop_lookup_and_enqueue_delivers_under_the_new_config() {
+        let (url_old, recv_old, srv_old) = spawn_alert_sink().await;
+        let (url_new, recv_new, srv_new) = spawn_alert_sink().await;
+        let active_url = Arc::new(Mutex::new(url_old.clone()));
+        let active_c = Arc::clone(&active_url);
+        let notifier = test_notifier(Arc::new(move |_user: &str| config_for(&active_c.lock())));
+
+        // The loop for the old config has been looked up when the config gets replaced, which
+        // cancels that loop before the alerts are enqueued into it.
+        let weak = Arc::downgrade(&notifier);
+        let active_h = Arc::clone(&active_url);
+        let url_new_h = url_new.clone();
+        *notifier.test_hooks.after_send_loop.lock() = Some(Arc::new(move || {
+            *active_h.lock() = url_new_h.clone();
+            let n = weak.upgrade().unwrap();
+            assert!(n.tenant("tenant-a").unwrap().is_some());
+        }));
+
+        notifier
+            .send_notifier_alerts("tenant-a", vec![test_alert("raced-alert")])
+            .await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !recv_new.lock().join("\n").contains("raced-alert") {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "alert was lost in the replaced config's dead queue (old sink got {:?})",
+                *recv_old.lock()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(recv_old.lock().is_empty());
+        for url in [&url_old, &url_new] {
+            assert_eq!(
+                notifier
+                    .metrics()
+                    .dropped
+                    .with_label_values(&["tenant-a", url.as_str()])
+                    .get(),
+                0.0
+            );
+        }
+
+        notifier.shutdown(Duration::from_secs(2)).await;
+        srv_old.abort();
+        srv_new.abort();
+    }
+
+    #[test]
+    fn closed_send_loop_hands_alerts_back_instead_of_queueing_them() {
+        let (stop_tx, _stop_rx) = watch::channel(LoopStop::Running);
+        let l = SendLoop {
+            user: "tenant-a".to_string(),
+            url: "http://am".to_string(),
+            queue: Mutex::new(SendLoopQueue::default()),
+            has_work: Notify::new(),
+            stop_tx,
+            handle: Mutex::new(None),
+        };
+        assert!(l.enqueue(vec![test_alert("a")], 10).is_ok());
+        l.cancel();
+        let back = l.enqueue(vec![test_alert("b")], 10).unwrap_err();
+        assert_eq!(back, vec![test_alert("b")]);
+        assert_eq!(l.queue.lock().alerts.len(), 1);
+    }
+
+    #[test]
+    fn remove_tenant_between_config_update_retries_does_not_recreate_the_tenant() {
+        let slot: Arc<std::sync::OnceLock<Weak<AlertmanagerNotifier>>> = Arc::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let active_url = Arc::new(Mutex::new("http://127.0.0.1:1".to_string()));
+        let (slot_c, calls_c, active_c) = (Arc::clone(&slot), Arc::clone(&calls), Arc::clone(&active_url));
+        let notifier = test_notifier(Arc::new(move |user: &str| {
+            let n = calls_c.fetch_add(1, Ordering::SeqCst);
+            let seen = active_c.lock().clone();
+            if n == 0 {
+                // A concurrent update installs a different config while this call is in flight,
+                // which forces the caller to retry.
+                *active_c.lock() = "http://127.0.0.2:1".to_string();
+                slot_c.get().unwrap().upgrade().unwrap().tenant(user).unwrap();
+            }
+            config_for(&seen)
+        }));
+        slot.set(Arc::downgrade(&notifier)).unwrap();
+
+        let weak = Arc::downgrade(&notifier);
+        *notifier.test_hooks.between_retries.lock() = Some(Arc::new(move || {
+            weak.upgrade().unwrap().remove_tenant("tenant-a");
+        }));
+
+        assert!(notifier.tenant("tenant-a").unwrap().is_none());
+        assert!(!notifier.has_tenant("tenant-a"));
+        assert_eq!(notifier.active_send_loops(), 0);
     }
 }

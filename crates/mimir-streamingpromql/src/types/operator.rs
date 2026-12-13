@@ -70,7 +70,13 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Eos => f.write_str("operator stream exhausted"),
-            Error::Message(s) | Error::NotSupported(s) | Error::Limit(s) => f.write_str(s),
+            Error::NotSupported(s) if s.starts_with(crate::compat::NOT_SUPPORTED_BY_STREAMING_ENGINE) => {
+                f.write_str(s)
+            }
+            Error::NotSupported(s) => {
+                write!(f, "{}: {s}", crate::compat::NOT_SUPPORTED_BY_STREAMING_ENGINE)
+            }
+            Error::Message(s) | Error::Limit(s) => f.write_str(s),
         }
     }
 }

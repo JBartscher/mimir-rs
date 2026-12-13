@@ -323,6 +323,32 @@ async fn tenant_federation_merges_series_with_tenant_label() {
     assert!(sum >= 5.0, "{sum}");
 }
 
+#[tokio::test]
+async fn httpgrpc_stream_error_after_headers_is_a_500_not_an_empty_200() {
+    let chunks: Vec<Result<bytes::Bytes, std::io::Error>> = vec![
+        Ok(bytes::Bytes::from_static(b"{\"status\":\"succ")),
+        Err(std::io::Error::other("series set failed mid-stream")),
+    ];
+    let response = response(200, Some("application/json"), Body::from_stream(futures::stream::iter(chunks)));
+    assert_eq!(response.status(), 200);
+
+    let out = into_httpgrpc_response(response, MAX_HTTPGRPC_RESPONSE_BYTES).await;
+    let body = String::from_utf8_lossy(&out.body).into_owned();
+    assert_eq!(out.code, 500, "{body}");
+    assert!(body.contains("series set failed mid-stream"), "{body}");
+    assert!(out.headers.iter().all(|h| h.key != "content-type" || h.values != ["application/json"]));
+}
+
+#[tokio::test]
+async fn httpgrpc_response_over_the_size_limit_is_a_500() {
+    let ok = into_httpgrpc_response(response(200, Some("text/plain"), "0123456789"), 10).await;
+    assert_eq!((ok.code, ok.body.len()), (200, 10));
+
+    let over = into_httpgrpc_response(response(200, Some("text/plain"), "0123456789!"), 10).await;
+    assert_eq!(over.code, 500);
+    assert!(!over.body.is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn worker_requests_longer_than_http_uri_allows_are_served_like_go() {
     let h = harness();
@@ -1326,6 +1352,89 @@ async fn query_engine_fallback_runs_classic_on_unsupported_and_forced_header() {
         unsupported_total >= 3.0,
         "expected >=3 fallback observations, got {unsupported_total}"
     );
+}
+
+fn unsupported_query_reasons(registry: &prometheus::Registry) -> Vec<String> {
+    registry
+        .gather()
+        .iter()
+        .filter(|f| f.get_name() == "cortex_mimir_query_engine_unsupported_queries_total")
+        .flat_map(|f| f.get_metric().iter())
+        .flat_map(|m| m.get_label().iter().map(|l| l.get_value().to_string()))
+        .collect()
+}
+
+#[test]
+fn only_the_typed_not_supported_error_triggers_fallback_with_a_bounded_reason() {
+    use query::not_supported_reason;
+    let prefix = mimir_streamingpromql::compat::NOT_SUPPORTED_BY_STREAMING_ENGINE;
+
+    assert_eq!(
+        not_supported_reason(&format!("{prefix}: aggregation operation with 'topk'")).as_deref(),
+        Some("aggregation operation with 'topk'")
+    );
+    assert_eq!(
+        not_supported_reason(&format!("{prefix}: 'fill' modifier with __name__ in the 'on' clause")).as_deref(),
+        Some("'fill' modifier with __name__ in the 'on' clause")
+    );
+    assert_eq!(
+        not_supported_reason(&format!("{prefix}: attacker-controlled free text {{tenant=\"x\"}}")).as_deref(),
+        Some("unsupported")
+    );
+
+    for err in [
+        "metric name \"my_metric is not supported\"",
+        "label value \"is not supported\" rejected",
+        "1:5: parse error: function is not supported",
+        &format!("expanding series: {prefix}: aggregation operation with 'topk'"),
+        &format!("{prefix}x: aggregation operation with 'topk'"),
+    ] {
+        assert_eq!(not_supported_reason(err), None, "{err}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ordinary_errors_mentioning_is_not_supported_do_not_fall_back_or_pollute_the_metric() {
+    let base = harness_with(
+        MimirConfig::default(),
+        LimitsConfig::default(),
+        "mimir",
+        Some("series \"caller_text\" is not supported"),
+        false,
+    );
+    let streaming = mimir_streamingpromql::Engine::new(
+        {
+            let mut opts = mimir_streamingpromql::EngineOptions::default();
+            opts.lookback_delta_ms = 300_000;
+            opts
+        },
+        mimir_streamingpromql::QueryLimits::default(),
+    )
+    .unwrap()
+    .with_fallback_metrics(&base.registry)
+    .unwrap();
+    let mut module = (*base.module).clone();
+    module.streaming_engine = Arc::new(streaming);
+    module.fallback = true;
+    let h = Harness {
+        module: Arc::new(module),
+        seen: base.seen,
+        registry: base.registry,
+    };
+
+    let resp = worker(&h, "GET", "/prometheus/api/v1/query?query=audit_counter&time=1", Some("test")).await;
+    assert_ne!(resp.status, 200, "{}", resp.text());
+    assert!(
+        resp.text().contains("caller_text"),
+        "the original error must reach the caller: {}",
+        resp.text()
+    );
+    let reasons = unsupported_query_reasons(&h.registry);
+    assert!(
+        reasons.iter().all(|r| !r.contains("caller_text")),
+        "caller text leaked into the metric: {reasons:?}"
+    );
+    assert!(reasons.is_empty(), "no fallback may be recorded: {reasons:?}");
 }
 
 // Regression test for Finding #5: streamed remote read streams frames incrementally without buffering all frames upfront.

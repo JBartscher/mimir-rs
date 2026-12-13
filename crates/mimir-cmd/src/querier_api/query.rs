@@ -382,21 +382,70 @@ type EvalOutcome = (
     Vec<String>,
 );
 
-fn not_supported_reason(err: &str) -> Option<&str> {
+/// Label value used for `cortex_mimir_query_engine_unsupported_queries_total` when a
+/// `NotSupportedError` carries a reason outside the engine's known static reasons.
+const UNKNOWN_UNSUPPORTED_REASON: &str = "unsupported";
+
+/// Go `errors.As(err, &NotSupportedError{})`: the error must be the streaming engine's
+/// `NotSupportedError`, which renders as `not supported by streaming engine: <reason>`. Anything
+/// else (parse errors, evaluation errors, errors that merely quote that text) is not a fallback
+/// trigger. Returns the bounded metric reason.
+pub(crate) fn not_supported_reason(err: &str) -> Option<String> {
     let prefix = mimir_streamingpromql::compat::NOT_SUPPORTED_BY_STREAMING_ENGINE;
-    if let Some(rest) = err.strip_prefix(prefix) {
-        let reason = rest.strip_prefix(": ").unwrap_or(rest).trim();
-        return Some(if reason.is_empty() { prefix } else { reason });
+    let rest = err.strip_prefix(prefix)?;
+    let reason = match rest.strip_prefix(": ") {
+        Some(reason) => reason.trim(),
+        None if rest.is_empty() => "",
+        None => return None,
+    };
+    Some(bounded_unsupported_reason(reason))
+}
+
+fn is_reason_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 32
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_:!=<>+-*/%^~&|. ".contains(c))
+}
+
+/// Keeps a reason only when it has one of the engine's static shapes (an operator or function
+/// name from the PromQL grammar slotted into a fixed template), so the metric label can never
+/// carry arbitrary caller text.
+fn bounded_unsupported_reason(reason: &str) -> String {
+    const STATIC: &[&str] = &[
+        mimir_streamingpromql::compat::FALLBACK_FORCED_BY_HTTP_HEADER,
+        "'fill' modifier with many-to-one/one-to-many matching (group_left/group_right)",
+        "'fill' modifier with __name__ in the 'on' clause",
+    ];
+    const HEADS: &[&str] = &[
+        "aggregation operation with '",
+        "binary expression with '",
+        "unary expression with '",
+        "binary expression with many-to-many matching for '",
+        "unknown aggregation operation: ",
+        "unknown binary operation: ",
+        "unknown unary operation: ",
+    ];
+    if STATIC.contains(&reason) {
+        return reason.to_string();
     }
-    if let Some(idx) = err.find(prefix) {
-        let rest = &err[idx + prefix.len()..];
-        let reason = rest.strip_prefix(": ").unwrap_or(rest).trim();
-        return Some(if reason.is_empty() { prefix } else { reason });
+    for head in HEADS {
+        if let Some(token) = reason.strip_prefix(head) {
+            let token = token.strip_suffix('\'').unwrap_or(token);
+            if is_reason_token(token) {
+                return reason.to_string();
+            }
+        }
     }
-    if err.contains("is not supported") {
-        return Some(err.trim());
+    for tail in ["' function", "' binary expression"] {
+        if let Some(token) = reason.strip_prefix('\'').and_then(|r| r.strip_suffix(tail)) {
+            if is_reason_token(token) {
+                return reason.to_string();
+            }
+        }
     }
-    None
+    UNKNOWN_UNSUPPORTED_REASON.to_string()
 }
 
 fn force_fallback_from_headers(headers: &axum::http::HeaderMap) -> Result<bool, ApiError> {
@@ -414,10 +463,16 @@ fn force_fallback_from_headers(headers: &axum::http::HeaderMap) -> Result<bool, 
     }
 }
 
-fn record_fallback(module: &QuerierModule, reason: &str) {
-    if let Some(counter) = &module.streaming_engine.metrics().unsupported_queries {
-        counter.with_label_values(&[reason]).inc();
+pub(crate) fn record_unsupported_query(engine: &mimir_streamingpromql::Engine, reason: &str) {
+    if let Some(counter) = &engine.metrics().unsupported_queries {
+        counter
+            .with_label_values(&[bounded_unsupported_reason(reason).as_str()])
+            .inc();
     }
+}
+
+fn record_fallback(module: &QuerierModule, reason: &str) {
+    record_unsupported_query(&module.streaming_engine, reason);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -541,7 +596,7 @@ fn evaluate_streaming_with_fallback(
         Err(err) => {
             if module.fallback {
                 if let Some(reason) = not_supported_reason(&err) {
-                    record_fallback(module, reason);
+                    record_fallback(module, &reason);
                     clear_error_classification();
                     return evaluate_classic(
                         module, tenant, request, range, start, end, step_ms, opts, query, protobuf,
@@ -558,7 +613,7 @@ fn evaluate_streaming_with_fallback(
     if let Some(err) = res.error {
         if module.fallback {
             if let Some(reason) = not_supported_reason(&err) {
-                record_fallback(module, reason);
+                record_fallback(module, &reason);
                 clear_error_classification();
                 return evaluate_classic(
                     module, tenant, request, range, start, end, step_ms, opts, query, protobuf,

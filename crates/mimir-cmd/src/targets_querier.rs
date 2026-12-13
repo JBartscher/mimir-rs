@@ -183,7 +183,7 @@ fn query_engine(cfg: &MimirConfig) -> String {
     extra_str(cfg, &["querier", "query_engine"], "querier.query-engine", "mimir")
 }
 
-fn fallback_enabled(cfg: &MimirConfig) -> bool {
+pub(crate) fn fallback_enabled(cfg: &MimirConfig) -> bool {
     extra_bool(
         cfg,
         &["querier", "enable_query_engine_fallback"],
@@ -3108,13 +3108,17 @@ pub(crate) fn rule_queryable(
     classic_engine: Arc<classic::Engine>,
     streaming_engine: Arc<StreamingEngine>,
     queryable: Arc<dyn Queryable>,
+    fallback: bool,
 ) -> Arc<dyn mimir_ruler::query::RuleQueryable> {
+    // bypassForSingleQuerier=false (pkg/mimir/modules.go): a rule with a single source tenant must
+    // still get the `__tenant_id__` label and synthetic `__tenant_id__` matcher handling.
     let federated_queryable: Arc<dyn Queryable> = Arc::new(
         mimir_querier::tenantfederation::merge_queryable::FederatedMergeQueryable::new(
             Arc::clone(&queryable),
             mimir_querier::tenantfederation::DEFAULT_TENANT_LABEL,
             0,
-        ),
+        )
+        .with_bypass_single_tenant(false),
     );
     Arc::new(TenantRuleQueryable {
         engine_name: engine_name.to_string(),
@@ -3122,6 +3126,7 @@ pub(crate) fn rule_queryable(
         streaming_engine,
         queryable,
         federated_queryable,
+        fallback,
     })
 }
 
@@ -3139,6 +3144,7 @@ struct TenantRuleQueryable {
     streaming_engine: Arc<StreamingEngine>,
     queryable: Arc<dyn Queryable>,
     federated_queryable: Arc<dyn Queryable>,
+    fallback: bool,
 }
 
 impl TenantRuleQueryable {
@@ -3150,26 +3156,38 @@ impl TenantRuleQueryable {
         timestamp_ms: i64,
     ) -> Result<mimir_ruler::query::QueryResult, String> {
         use mimir_ruler::query::RuleQueryable as _;
-        if self.engine_name == "prometheus" {
+        let classic_instant = |queryable: Arc<dyn Queryable>, tenant_id: String| {
             let storage: Arc<dyn classic::storage::Queryable> = Arc::new(ClassicQueryable {
                 inner: queryable,
                 tenant_id,
                 propagation: mimir_common::propagation::Context::background(),
             });
-            let classic = mimir_ruler::query::ClassicRuleQueryable::new(
-                Arc::clone(&self.classic_engine),
-                storage,
-            );
-            return classic.instant_query(query, timestamp_ms).await;
+            mimir_ruler::query::ClassicRuleQueryable::new(Arc::clone(&self.classic_engine), storage)
+        };
+        if self.engine_name == "prometheus" {
+            return classic_instant(queryable, tenant_id)
+                .instant_query(query, timestamp_ms)
+                .await;
         }
         let storage: Arc<dyn Storage> = Arc::new(StreamingStorage {
-            inner: queryable,
-            tenant_id,
+            inner: Arc::clone(&queryable),
+            tenant_id: tenant_id.clone(),
             propagation: mimir_common::propagation::Context::background(),
         });
         let streaming =
             mimir_ruler::query::StreamingRuleQueryable::new(Arc::clone(&self.streaming_engine), storage);
-        streaming.instant_query(query, timestamp_ms).await
+        match streaming.instant_query(query, timestamp_ms).await {
+            Err(err) if self.fallback => match querier_api::query::not_supported_reason(&err) {
+                Some(reason) => {
+                    querier_api::query::record_unsupported_query(&self.streaming_engine, &reason);
+                    classic_instant(queryable, tenant_id)
+                        .instant_query(query, timestamp_ms)
+                        .await
+                }
+                None => Err(err),
+            },
+            res => res,
+        }
     }
 }
 

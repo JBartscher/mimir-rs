@@ -81,10 +81,24 @@ struct FrameTiming {
     write_times: parking_lot::Mutex<Option<(Instant, Instant)>>,
 }
 
+/// One-shot notification fired by the connection writer task once a specific frame has been
+/// written and flushed to the broker socket. Shared so a retried send on a fresh connection can
+/// still signal it when the first attempt never reached the wire.
+pub type WriteAck = Arc<parking_lot::Mutex<Option<oneshot::Sender<()>>>>;
+
+fn fire_write_ack(ack: &Option<WriteAck>) {
+    if let Some(slot) = ack {
+        if let Some(tx) = slot.lock().take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
 struct OutboundFrame {
     body: Bytes,
     timing: Option<Arc<FrameTiming>>,
     track_metrics: bool,
+    on_written: Option<WriteAck>,
 }
 
 /// Reads a single size-prefixed Kafka response frame directly into an exact-sized `BytesMut`
@@ -424,6 +438,7 @@ impl BrokerConn {
                     break;
                 }
                 let write_end = Instant::now();
+                fire_write_ack(&frame.on_written);
                 if let Some(ref t) = frame.timing {
                     *t.write_times.lock() = Some((write_start, write_end));
                 }
@@ -561,6 +576,22 @@ impl BrokerConn {
         Req: Request + Encodable,
         Resp: Decodable + HeaderVersion,
     {
+        self.send_raw_timeout_outcome_acked(api_key, api_version, req, timeout, None)
+            .await
+    }
+
+    async fn send_raw_timeout_outcome_acked<Req, Resp>(
+        &self,
+        api_key: ApiKey,
+        api_version: i16,
+        req: &Req,
+        timeout: Duration,
+        on_written: Option<WriteAck>,
+    ) -> SendOutcome<Resp>
+    where
+        Req: Request + Encodable,
+        Resp: Decodable + HeaderVersion,
+    {
         let start = Instant::now();
         let reauth_guard = match tokio::time::timeout(timeout, self.reauth_lock.lock()).await {
             Ok(g) => g,
@@ -618,7 +649,7 @@ impl BrokerConn {
 
         let send_budget = timeout.saturating_sub(start.elapsed());
         let (rx, guard, written, e2e_start, read_start) =
-            match self.enqueue_frame(api_key, api_version, req, send_budget).await {
+            match self.enqueue_frame(api_key, api_version, req, send_budget, on_written).await {
                 Ok(v) => v,
                 Err(e) => return SendOutcome::Err(e),
             };
@@ -770,8 +801,15 @@ impl BrokerConn {
             return Err(KafkaClientError::ConnectionClosed);
         }
         let (rx, mut guard, written, timing, read_fallback) =
-            self.enqueue_frame_with_tracking(api_key, api_version, req, track_success, send_timeout)
-                .await?;
+            self.enqueue_frame_with_tracking(
+                api_key,
+                api_version,
+                req,
+                track_success,
+                send_timeout,
+                None,
+            )
+            .await?;
         let read_frame = match rx.await {
             Ok(rf) => rf,
             Err(_) => {
@@ -839,6 +877,7 @@ impl BrokerConn {
         api_version: i16,
         req: &Req,
         send_timeout: Duration,
+        on_written: Option<WriteAck>,
     ) -> Result<
         (
             oneshot::Receiver<ReadFrame>,
@@ -849,7 +888,7 @@ impl BrokerConn {
         ),
         KafkaClientError,
     > {
-        self.enqueue_frame_with_tracking(api_key, api_version, req, true, send_timeout)
+        self.enqueue_frame_with_tracking(api_key, api_version, req, true, send_timeout, on_written)
             .await
     }
 
@@ -860,6 +899,7 @@ impl BrokerConn {
         req: &Req,
         track_metrics: bool,
         send_timeout: Duration,
+        on_written: Option<WriteAck>,
     ) -> Result<
         (
             oneshot::Receiver<ReadFrame>,
@@ -934,6 +974,7 @@ impl BrokerConn {
             body: body.freeze(),
             timing: timing.clone(),
             track_metrics,
+            on_written,
         };
         permit.send(outbound);
         Ok((rx, guard, written, timing, enqueued_at))
@@ -1621,7 +1662,26 @@ impl KafkaClient {
         Req: Request + Encodable,
         Resp: Decodable + HeaderVersion,
     {
-        match conn.send_raw_timeout_outcome(api_key, ver, req, timeout).await {
+        self.send_on_acked(conn, api_key, ver, req, timeout, None).await
+    }
+
+    async fn send_on_acked<Req, Resp>(
+        &self,
+        conn: &Arc<BrokerConn>,
+        api_key: ApiKey,
+        ver: i16,
+        req: &Req,
+        timeout: Duration,
+        on_written: Option<WriteAck>,
+    ) -> Result<Resp, KafkaClientError>
+    where
+        Req: Request + Encodable,
+        Resp: Decodable + HeaderVersion,
+    {
+        match conn
+            .send_raw_timeout_outcome_acked(api_key, ver, req, timeout, on_written.clone())
+            .await
+        {
             SendOutcome::Ok(resp) => Ok(resp),
             SendOutcome::Err(e) => {
                 let e = self.classify_send_err(conn, api_key, e);
@@ -1635,7 +1695,10 @@ impl KafkaClient {
                 // then retry once on a freshly authenticated connection.
                 self.retire_conn(conn).await;
                 let fresh = self.get_conn_for_addr(&conn.addr, conn.kind).await?;
-                match fresh.send_raw_timeout_outcome(api_key, ver, req, timeout).await {
+                match fresh
+                    .send_raw_timeout_outcome_acked(api_key, ver, req, timeout, on_written)
+                    .await
+                {
                     SendOutcome::Ok(resp) => Ok(resp),
                     SendOutcome::Err(e) | SendOutcome::ReauthFailed(e) => {
                         let e = self.classify_send_err(&fresh, api_key, e);
@@ -2468,9 +2531,25 @@ impl KafkaClient {
         compression: KafkaCompression,
         records: Vec<ProduceRecord>,
     ) -> Result<i64, KafkaClientError> {
+        self.produce_with_write_ack(topic, partition, compression, records, None)
+            .await
+    }
+
+    /// Like [`Self::produce`], but fires `on_written` as soon as the ProduceRequest frame has been
+    /// written and flushed to the broker connection, before the ProduceResponse is awaited. The
+    /// sender is dropped without firing when the request completes (or fails) without a write.
+    pub async fn produce_with_write_ack(
+        &self,
+        topic: &str,
+        partition: i32,
+        compression: KafkaCompression,
+        records: Vec<ProduceRecord>,
+        on_written: Option<oneshot::Sender<()>>,
+    ) -> Result<i64, KafkaClientError> {
         if records.is_empty() {
             return Ok(0);
         }
+        let ack: Option<WriteAck> = on_written.map(|tx| Arc::new(parking_lot::Mutex::new(Some(tx))));
 
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -2541,7 +2620,7 @@ impl KafkaClient {
             let read_timeout = self.produce_timeout + self.request_timeout;
             let res: Result<i64, KafkaClientError> = async {
                 let resp: ProduceResponse = self
-                    .send_on(&conn, ApiKey::Produce, ver, &req, read_timeout)
+                    .send_on_acked(&conn, ApiKey::Produce, ver, &req, read_timeout, ack.clone())
                     .await?;
 
                 if let Some(ref m) = self.extended_metrics {

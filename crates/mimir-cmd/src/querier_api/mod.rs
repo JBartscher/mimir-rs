@@ -9,7 +9,7 @@ mod form;
 mod json;
 mod labels;
 mod metadata;
-mod query;
+pub(crate) mod query;
 mod remote_read;
 mod search;
 pub(crate) mod tenant;
@@ -510,6 +510,16 @@ pub(crate) async fn serve_query_http(module: Arc<QuerierModule>, request: &HttpR
         }
     };
     let response = route_query_request(module, req).await;
+    into_httpgrpc_response(response, MAX_HTTPGRPC_RESPONSE_BYTES).await
+}
+
+/// Upper bound for a unary httpgrpc response body, matching the default gRPC max message size
+/// used for the querier-to-frontend response path.
+const MAX_HTTPGRPC_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
+
+/// Buffers `response` into a unary httpgrpc response. A body that fails mid-stream or exceeds
+/// `max_body_bytes` becomes an HTTP 500 carrying the error, never a 200 with a truncated body.
+async fn into_httpgrpc_response(response: Response, max_body_bytes: usize) -> HttpResponse {
     let mut out_headers: Vec<HttpGrpcHeader> = Vec::new();
     for (name, value) in response.headers() {
         if let Ok(value) = value.to_str() {
@@ -523,13 +533,20 @@ pub(crate) async fn serve_query_http(module: Arc<QuerierModule>, request: &HttpR
         }
     }
     let status = response.status().as_u16() as i32;
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap_or_default();
-    HttpResponse {
-        code: status,
-        headers: out_headers,
-        body: body.to_vec().into(),
+    match axum::body::to_bytes(response.into_body(), max_body_bytes).await {
+        Ok(body) => HttpResponse {
+            code: status,
+            headers: out_headers,
+            body: body.to_vec().into(),
+        },
+        Err(err) => HttpResponse {
+            code: StatusCode::INTERNAL_SERVER_ERROR.as_u16() as i32,
+            headers: vec![HttpGrpcHeader {
+                key: "Content-Type".to_string(),
+                values: vec!["text/plain; charset=utf-8".to_string()],
+            }],
+            body: format!("failed to read response body: {err}\n").into_bytes().into(),
+        },
     }
 }
 
