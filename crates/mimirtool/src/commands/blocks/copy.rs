@@ -506,7 +506,7 @@ async fn make_copier(
     let server_side = use_server_side_copy(cfg, &source, &dest);
     if !cfg.client_side_copy && cfg.same_backend && !server_side {
         logger.warn(
-            "server-side copy is only implemented for the s3 backend, copying objects client-side",
+            "server-side copy is only possible within one s3 endpoint, copying objects client-side",
             &[("backend", cfg.destination_backend.clone())],
         );
     }
@@ -859,9 +859,10 @@ impl Copier {
 }
 
 /// objtools `CopyFunc`: server-side copy unless `-client-side-copy` is set or the buckets are of
-/// different backends. Only S3 has a server-side implementation.
+/// different backends. Only S3 has a server-side implementation, and it can only read a source
+/// that lives on the destination's own S3 endpoint; distinct endpoints are copied client-side.
 fn use_server_side_copy(cfg: &CopyConfig, source: &BucketClient, dest: &BucketClient) -> bool {
-    !cfg.client_side_copy && cfg.same_backend && source.is_s3() && dest.is_s3()
+    !cfg.client_side_copy && cfg.same_backend && source.same_s3_endpoint(dest)
 }
 
 async fn copy_single_block(
@@ -1457,6 +1458,40 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("copySingleBlock: failed to copy src/markers/"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn distinct_s3_endpoints_are_copied_client_side_never_server_side() {
+        let source_mock = super::super::s3_versions::mock::MockS3::start("bkt", 0);
+        let dest_mock = super::super::s3_versions::mock::MockS3::start("bkt", 0);
+        let block_id = Ulid::from_string("01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        for (mock, bytes) in [(&source_mock, "from-source"), (&dest_mock, "from-destination")] {
+            mock.put(&format!("src/{block_id}/meta.json"), b"{}", 10);
+            mock.put(&format!("src/{block_id}/index"), bytes.as_bytes(), 10);
+        }
+        let source = s3_client(&source_mock);
+        let dest = s3_client(&dest_mock);
+        assert!(source.same_s3_endpoint(&source));
+        assert!(!source.same_s3_endpoint(&dest));
+        let cfg = CopyConfig {
+            same_backend: true,
+            ..Default::default()
+        };
+        let server_side = use_server_side_copy(&cfg, &source, &dest);
+        assert!(!server_side);
+        copy_single_block(&source, &dest, "src", "dst", block_id, &BlockMarkers::default(), server_side)
+            .await
+            .unwrap();
+        assert_eq!(
+            Some(b"from-source".to_vec()),
+            dest_mock.current(&format!("dst/{block_id}/index")),
+            "the destination must receive the source endpoint's bytes"
+        );
+        assert!(
+            dest_mock.mutations().iter().all(|line| line.starts_with("PUT dst/")),
+            "{:?}",
+            dest_mock.mutations()
+        );
     }
 
     #[test]

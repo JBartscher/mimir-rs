@@ -1012,6 +1012,15 @@ impl BucketClient {
         matches!(self.backend, Backend::S3(_))
     }
 
+    /// Whether both clients are S3 buckets of the same endpoint and region, the only case in
+    /// which one can name the other's objects as a server-side copy source.
+    pub fn same_s3_endpoint(&self, other: &BucketClient) -> bool {
+        match (&self.backend, &other.backend) {
+            (Backend::S3(a), Backend::S3(b)) => a.same_endpoint(b),
+            _ => false,
+        }
+    }
+
     /// objtools `ServerSideCopy`: copies `name` (a specific version when `source_version_id` is
     /// not empty) to `dst_name` in `dst` without moving the data through this process. Both
     /// clients must be S3; objects above 5 GiB are copied with a multipart `UploadPartCopy`.

@@ -811,6 +811,15 @@ impl S3Bucket {
         &self.name
     }
 
+    /// Whether both buckets resolve to the same S3 endpoint and region, i.e. share one bucket
+    /// namespace that a server-side copy can read from.
+    pub fn same_endpoint(&self, other: &S3Bucket) -> bool {
+        let (a, b) = (&self.client, &other.client);
+        a.endpoint.scheme == b.endpoint.scheme
+            && a.endpoint.host.eq_ignore_ascii_case(&b.endpoint.host)
+            && a.region.eq_ignore_ascii_case(&b.region)
+    }
+
     pub fn storage_class(&self) -> &str {
         &self.storage_class
     }

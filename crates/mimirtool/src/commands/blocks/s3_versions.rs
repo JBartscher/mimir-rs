@@ -471,6 +471,23 @@ pub(crate) mod mock {
         let _ = stream.flush();
     }
 
+    fn decode_aws_chunked(body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < body.len() {
+            let line_end = body[i..].windows(2).position(|w| w == b"\r\n").unwrap() + i;
+            let header = std::str::from_utf8(&body[i..line_end]).unwrap();
+            let size = usize::from_str_radix(header.split(';').next().unwrap(), 16).unwrap();
+            let start = line_end + 2;
+            out.extend_from_slice(&body[start..start + size]);
+            i = start + size + 2;
+            if size == 0 {
+                break;
+            }
+        }
+        out
+    }
+
     fn serve(mut stream: std::net::TcpStream, bucket: &str, state: &Mutex<State>) {
         let mut buffer = Vec::new();
         let mut chunk = [0u8; 4096];
@@ -702,7 +719,20 @@ pub(crate) mod mock {
             }
             "PUT" => {
                 let Some(source) = header("x-amz-copy-source") else {
-                    respond(&mut stream, "400 Bad Request", "text/plain", b"only copies are supported");
+                    let mut body = buffer[end + 4..end + 4 + content_length].to_vec();
+                    if header("x-amz-content-sha256").as_deref() == Some("STREAMING-AWS4-HMAC-SHA256-PAYLOAD") {
+                        body = decode_aws_chunked(&body);
+                    }
+                    state.counter += 1;
+                    let version_id = format!("v{}", state.counter);
+                    let modified = 1_000_000 + state.counter as i64;
+                    state.objects.entry(key.to_string()).or_default().push(Entry {
+                        version_id,
+                        delete_marker: false,
+                        body,
+                        modified,
+                    });
+                    respond(&mut stream, "200 OK", "text/plain", b"");
                     return;
                 };
                 let source = percent_decode(&source);
