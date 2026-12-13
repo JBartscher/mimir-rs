@@ -650,7 +650,7 @@ impl KafkaWriterClient {
                 this.fail_items_with_err(items, ProducerError::Closed);
                 continue;
             }
-            let _permit = match initial_permit.take() {
+            let permit = match initial_permit.take() {
                 Some(p) => p,
                 None => {
                     let earliest_enqueue = items
@@ -677,7 +677,14 @@ impl KafkaWriterClient {
             if this.closed.load(Ordering::SeqCst) {
                 this.fail_items_with_err(items, ProducerError::Closed);
             } else {
-                this.send_partition_batch(topic.clone(), partition, items).await;
+                // franz-go with idempotency disabled keeps up to MaxProduceRequestsInflightPerBroker
+                // produce requests in flight, several of them for the same partition; the permit
+                // bounds that, so the next batch must not wait for this one's response.
+                let topic = topic.clone();
+                tokio::spawn(async move {
+                    this.send_partition_batch(topic, partition, items).await;
+                    drop(permit);
+                });
             }
         }
     }
@@ -1906,6 +1913,65 @@ mod tests {
         assert_eq!(client.buffered_produce_records(), 0);
 
         client.close();
+        srv.abort();
+    }
+
+    // franz-go (idempotency disabled) keeps several Produce requests in flight for one partition:
+    // a batch must not wait for the previous batch's response before it is sent.
+    #[tokio::test]
+    async fn partition_batches_are_produced_without_waiting_for_the_previous_response() {
+        let stall_p0 = Arc::new(AtomicBool::new(true));
+        let produced = Arc::new(SyncMutex::new(Vec::new()));
+        let (addr, srv) =
+            spawn_multi_partition_mock_kafka(1, Arc::clone(&stall_p0), Arc::clone(&produced)).await;
+        let mut cfg = KafkaConfig {
+            address: StringSliceCSV(vec![addr.to_string()]),
+            topic: "ingest".to_string(),
+            write_timeout: GoDuration::from_secs(5),
+            ..Default::default()
+        };
+        cfg.dial_timeout = GoDuration::from_secs(2);
+        let client = KafkaWriterClient::new(
+            &cfg,
+            20,
+            None,
+            KafkaWriterClientOptions {
+                disable_default_topic: false,
+                disable_linger: false,
+            },
+        )
+        .unwrap();
+        let produce = |i: usize| {
+            let c = Arc::clone(&client);
+            tokio::spawn(async move {
+                c.produce_sync(WriterRecord {
+                    topic: "ingest".to_string(),
+                    partition: 0,
+                    key: Bytes::from(format!("k-{i}")),
+                    value: Bytes::from(format!("v-{i}")),
+                    ..Default::default()
+                })
+                .await
+            })
+        };
+        let first = produce(0);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while produced.lock().is_empty() {
+            assert!(tokio::time::Instant::now() < deadline, "first batch never sent");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let second = produce(1);
+        while produced.lock().len() < 2 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "second batch waited for the unanswered first one"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(*produced.lock(), vec![0, 0]);
+        client.close();
+        let _ = first.await;
+        let _ = second.await;
         srv.abort();
     }
 
