@@ -1,8 +1,9 @@
 //! Ported from github.com/grafana/mimir/pkg/mimirpb/symbols.go
 //! and github.com/grafana/mimir/pkg/storage/ingest/version.go
 
-use std::collections::HashMap;
 use std::sync::OnceLock;
+
+use hashbrown::HashMap;
 
 pub const RECORD_VERSION_HEADER_KEY: &str = "Version";
 pub const LATEST_RECORD_VERSION: u32 = 2;
@@ -153,16 +154,18 @@ impl<'a> FastSymbolsTable<'a> {
                 return r;
             }
         }
-        if let Some(&r) = self.symbols_map.get(s) {
-            return r;
-        }
         let sym_map_len = self.symbols_map.len();
-        let r = (sym_map_len as u32) + self.offset + 1;
-        self.symbols_map.insert(s.to_owned(), r);
-        if sym_map_len + 1 > self.symbols_map_capacity_lower_bound {
-            self.symbols_map_capacity_lower_bound = sym_map_len + 1;
+        match self.symbols_map.entry_ref(s) {
+            hashbrown::hash_map::EntryRef::Occupied(e) => *e.get(),
+            hashbrown::hash_map::EntryRef::Vacant(e) => {
+                let r = (sym_map_len as u32) + self.offset + 1;
+                e.insert(r);
+                if sym_map_len + 1 > self.symbols_map_capacity_lower_bound {
+                    self.symbols_map_capacity_lower_bound = sym_map_len + 1;
+                }
+                r
+            }
         }
-        r
     }
 
     #[inline]

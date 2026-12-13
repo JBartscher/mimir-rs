@@ -2389,6 +2389,7 @@ dependencies = [
  "crc32c",
  "criterion",
  "futures",
+ "hashbrown 0.15.5",
  "http-body-util",
  "libc",
  "parking_lot",
