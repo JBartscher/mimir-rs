@@ -1109,7 +1109,7 @@ fn test_query_stats_log_fields_documented_in_runbook() {
         .unwrap_or_else(|| panic!("expected a query stats log message"));
     let runbook_path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../.ref/mimir/docs/sources/mimir/manage/mimir-runbooks/_index.md"
+        "/tests/testdata/upstream/runbooks_query_stats.md"
     );
     let runbook = std::fs::read_to_string(runbook_path)
         .unwrap_or_else(|err| panic!("read {}: {err}", runbook_path));

@@ -194,12 +194,10 @@ fn test_clone_expr() {
 // Upstream: pkg/frontend/querymiddleware/astmapper/astmapper_test.go::TestCloneExpr_EngineTestCases
 #[test]
 fn test_clone_expr_engine_test_cases() {
-    let test_dir =
-        std::path::Path::new("/workspace/mimir-rs/.ref/mimir/pkg/streamingpromql/testdata");
-    if !test_dir.is_dir() {
-        // The vendored streaming PromQL test data is the source of expressions.
-        return;
-    }
+    let test_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../mimir-streamingpromql/tests/testdata");
+    let test_dir = test_dir.as_path();
+    assert!(test_dir.is_dir(), "missing streaming PromQL test data {}", test_dir.display());
     let pattern = regex::Regex::new(
         r"(?m)^eval.*(instant at [^ ]+|range from [^ ]+ to [^ ]+ step [^ ]+) (?P<expression>.*)$",
     )
@@ -209,11 +207,13 @@ fn test_clone_expr_engine_test_cases() {
         if entry.is_dir() || entry.extension().is_none_or(|e| e != "test") {
             continue;
         }
-        if entry
-            .parent()
-            .and_then(|p| p.file_name())
-            .is_some_and(|n| n == "fuzz")
-        {
+        let suite = entry
+            .strip_prefix(test_dir)
+            .ok()
+            .and_then(|p| p.components().next())
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if !["upstream", "ours", "ours-only"].contains(&suite.as_str()) {
             continue;
         }
         let contents = std::fs::read_to_string(&entry).unwrap();
@@ -228,6 +228,7 @@ fn test_clone_expr_engine_test_cases() {
             expressions.insert(expr);
         }
     }
+    assert!(expressions.len() > 100, "expected a real corpus, found {} expressions", expressions.len());
     for tc in expressions {
         let original = parse_with_options(&tc, true, true);
         let cloned = clone_expr(&original).unwrap_or_else(|e| panic!("clone failed for {tc}: {e}"));

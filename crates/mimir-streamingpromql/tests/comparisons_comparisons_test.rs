@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn testdata_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.ref/mimir/pkg/streamingpromql/testdata")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testdata")
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
