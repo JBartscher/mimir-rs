@@ -492,7 +492,22 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
                 || (cfg.ingest_storage.enabled
                     && targets_runtime::kv_uses_memberlist(&cfg.ingester.partition_ring.kvstore))));
 
-    let memberlist_module = ingester_enabled || needs_memberlist;
+    // Upstream pkg/mimir/modules.go registers memberlist.NewKVInitService (lazy: reports Running
+    // in /services without binding a socket until a ring actually uses memberlist) for every
+    // module that declares MemberlistKV as a dependency.
+    let memberlist_module = ingester_enabled
+        || needs_memberlist
+        || cfg.is_distributor_enabled()
+        || cfg.is_querier_enabled()
+        || cfg.is_query_frontend_enabled()
+        || cfg.is_query_scheduler_enabled()
+        || cfg.is_store_gateway_enabled()
+        || cfg.is_compactor_enabled()
+        || cfg.is_ruler_enabled()
+        || cfg.is_module_explicitly_targeted("alertmanager")
+        || cfg.is_module_explicitly_targeted("overrides-exporter")
+        || cfg.is_module_explicitly_targeted("usage-tracker")
+        || cfg.is_module_explicitly_targeted("memberlist-kv");
     let memberlist_dns_provider: Option<Arc<dyn mimir_ring::dns::DnsProvider>> =
         if memberlist_module {
             let labels = std::collections::HashMap::from([(
