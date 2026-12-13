@@ -71,12 +71,6 @@ fn ensure_binaries() -> (PathBuf, PathBuf) {
     (go_mimir_bin(), rust_bin_override().unwrap_or_else(rust_mimir_release_bin))
 }
 
-/// Whether the candidate is a Go Mimir (Go-vs-Go harness validation).
-fn candidate_is_go(bin: &Path) -> bool {
-    let out = Command::new(bin).arg("-version").output().expect("run -version");
-    String::from_utf8_lossy(&out.stdout).contains("go version:       go")
-}
-
 /// Kills and reaps the child on drop; keeps its stderr for diagnostics.
 struct Proc {
     child: Option<Child>,
