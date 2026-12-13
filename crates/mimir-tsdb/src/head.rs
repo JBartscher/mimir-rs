@@ -4319,6 +4319,15 @@ pub struct Head {
 struct HeadActiveReadsState {
     reads: Vec<(u64, i64, i64)>,
     next_id: u64,
+    paused: Vec<PausedRead>,
+    waiters: Vec<(i64, i64)>,
+}
+
+#[derive(Debug)]
+struct PausedRead {
+    id: u64,
+    ranges: Vec<(i64, i64)>,
+    invalidated: bool,
 }
 
 #[derive(Debug, Default)]
@@ -4347,7 +4356,55 @@ impl HeadActiveReads {
         if let Some(pos) = state.reads.iter().position(|(rid, _, _)| *rid == id) {
             state.reads.swap_remove(pos);
             self.cv.notify_all();
+        } else if let Some(pos) = state.paused.iter().position(|p| p.id == id) {
+            state.paused[pos].ranges.pop();
+            if state.paused[pos].ranges.is_empty() {
+                state.paused.swap_remove(pos);
+            }
         }
+    }
+
+    /// Stops the read `id` from blocking waiters while its owner is stuck outside the TSDB.
+    /// A waiter that runs (or is already waiting) over the read's range while it is paused
+    /// invalidates it, so [`Self::resume`] tells the owner that the data may be gone.
+    fn pause(&self, id: u64) {
+        let mut state = self.state.lock();
+        let mut ranges = Vec::new();
+        state.reads.retain(|&(rid, mint, maxt)| {
+            if rid == id {
+                ranges.push((mint, maxt));
+                false
+            } else {
+                true
+            }
+        });
+        if ranges.is_empty() {
+            return;
+        }
+        let invalidated = ranges.iter().any(|&(mint, maxt)| {
+            state
+                .waiters
+                .iter()
+                .any(|&(w_mint, w_maxt)| mint <= w_maxt && w_mint <= maxt)
+        });
+        state.paused.push(PausedRead { id, ranges, invalidated });
+        self.cv.notify_all();
+    }
+
+    /// Re-registers a paused read. Returns false when it was invalidated while paused.
+    fn resume(&self, id: u64) -> bool {
+        let mut state = self.state.lock();
+        let Some(pos) = state.paused.iter().position(|p| p.id == id) else {
+            return true;
+        };
+        let paused = state.paused.swap_remove(pos);
+        if paused.invalidated {
+            return false;
+        }
+        for (mint, maxt) in paused.ranges {
+            state.reads.push((id, mint, maxt));
+        }
+        true
     }
 
     /// Waits for the readers overlapping `[mint, maxt_exclusive)` that were registered before
@@ -4361,12 +4418,32 @@ impl HeadActiveReads {
         let maxt_inclusive = maxt_exclusive - 1;
         let mut state = self.state.lock();
         let cutoff = state.next_id;
-        while state
+        for p in state.paused.iter_mut() {
+            if p.ranges
+                .iter()
+                .any(|&(r_mint, r_maxt)| r_mint <= maxt_inclusive && mint <= r_maxt)
+            {
+                p.invalidated = true;
+            }
+        }
+        if state
             .reads
             .iter()
             .any(|&(id, r_mint, r_maxt)| id < cutoff && r_mint <= maxt_inclusive && mint <= r_maxt)
         {
-            self.cv.wait(&mut state);
+            state.waiters.push((mint, maxt_inclusive));
+            while state.reads.iter().any(|&(id, r_mint, r_maxt)| {
+                id < cutoff && r_mint <= maxt_inclusive && mint <= r_maxt
+            }) {
+                self.cv.wait(&mut state);
+            }
+            if let Some(pos) = state
+                .waiters
+                .iter()
+                .position(|&w| w == (mint, maxt_inclusive))
+            {
+                state.waiters.swap_remove(pos);
+            }
         }
     }
 }
@@ -4380,6 +4457,37 @@ pub struct HeadReadGuard {
     mint: i64,
     maxt: i64,
     reads: Arc<HeadActiveReads>,
+}
+
+/// Lets the owner of a [`HeadReadGuard`] stop it from holding back truncation, eviction and OOO
+/// clearing while the owner is blocked on something outside the TSDB (for example a stalled
+/// gRPC client), then find out on resume whether any of them ran over the read's range.
+#[derive(Clone, Debug)]
+pub struct HeadReadPauseHandle {
+    id: u64,
+    reads: Arc<HeadActiveReads>,
+}
+
+impl HeadReadPauseHandle {
+    pub fn pause(&self) {
+        self.reads.pause(self.id);
+    }
+
+    /// False when truncation, eviction or OOO clearing overlapped the read while it was paused:
+    /// chunks it still has to read may be gone.
+    #[must_use]
+    pub fn resume(&self) -> bool {
+        self.reads.resume(self.id)
+    }
+}
+
+impl HeadReadGuard {
+    pub fn pause_handle(&self) -> HeadReadPauseHandle {
+        HeadReadPauseHandle {
+            id: self.id,
+            reads: Arc::clone(&self.reads),
+        }
+    }
 }
 
 impl Clone for HeadReadGuard {
@@ -21200,6 +21308,46 @@ mod tests {
         drop(guard_in_order);
         t2.join().unwrap();
         assert!(evicted.load(Ordering::SeqCst));
+
+        head.close().unwrap();
+    }
+
+    #[test]
+    fn paused_head_read_does_not_block_waiters_and_reports_invalidation_on_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = HeadOptions {
+            ooo_time_window_ms: 2 * 3_600_000,
+            ..HeadOptions::default()
+        };
+        let head = Head::open(dir.path(), opts, i64::MIN).unwrap();
+        {
+            let mut app = head.appender();
+            let r = app.append_float(None, &[("__name__", "pause_m")], 10_000, 1.0).unwrap();
+            app.append_float(Some(r), &[("__name__", "pause_m")], 5_000, 0.5).unwrap();
+            app.commit().unwrap();
+        }
+
+        let untouched = head.start_read(9_000, 11_000);
+        let handle = untouched.pause_handle();
+        handle.pause();
+        assert!(handle.resume(), "no waiter ran over the paused read");
+        drop(untouched);
+
+        let overlapped = head.start_read(4_000, 6_000);
+        let clone = overlapped.clone();
+        let handle = overlapped.pause_handle();
+        handle.pause();
+        head.clear_ooo_data_before(6_000).unwrap();
+        drop(clone);
+        assert!(!handle.resume(), "clear_ooo_data_before ran over the paused read");
+        drop(overlapped);
+
+        let disjoint = head.start_read(100_000, 200_000);
+        let handle = disjoint.pause_handle();
+        handle.pause();
+        head.clear_ooo_data_before(6_000).unwrap();
+        assert!(handle.resume(), "waiter range does not overlap the paused read");
+        drop(disjoint);
 
         head.close().unwrap();
     }

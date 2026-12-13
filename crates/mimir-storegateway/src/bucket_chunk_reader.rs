@@ -45,6 +45,17 @@ pub struct BucketChunkReader {
     pub partitioners: Option<Arc<crate::partitioner::BlockPartitioners>>,
     pub to_load: Vec<Vec<LoadIdx>>,
     pub chunk_counter: AtomicI64,
+    /// Set by `BucketBlock::chunk_reader`: the reader holds one pending-reader count on the
+    /// block, released when the reader is dropped.
+    pub block: Option<Arc<crate::bucket::BucketBlock>>,
+}
+
+impl Drop for BucketChunkReader {
+    fn drop(&mut self) {
+        if let Some(block) = self.block.take() {
+            block.release_reader();
+        }
+    }
 }
 
 impl BucketChunkReader {
@@ -57,6 +68,7 @@ impl BucketChunkReader {
             partitioners: None,
             to_load: Vec::new(),
             chunk_counter: AtomicI64::new(-1),
+            block: None,
         }
     }
 

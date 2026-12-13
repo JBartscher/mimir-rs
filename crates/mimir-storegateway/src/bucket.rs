@@ -62,6 +62,60 @@ fn reserve_batch(
 }
 
 /// Go `chunksSize`: encoded protobuf size of the chunks.
+/// Loads the chunks of every series in `set` with one `BucketChunkReader` per block, so the
+/// chunk partitioner coalesces range reads across all series of the batch.
+fn load_chunks_batched(
+    set: &[MergedSeries],
+    request_stats: &Arc<crate::stats::SafeQueryStats>,
+) -> Result<Vec<Vec<AggrChunk>>, String> {
+    struct BlockLoad {
+        out: Vec<crate::bucket_chunk_reader::SeriesChunks>,
+        slots: Vec<(usize, usize)>,
+        reader: crate::bucket_chunk_reader::BucketChunkReader,
+    }
+
+    let mut loads: BTreeMap<Ulid, BlockLoad> = BTreeMap::new();
+    for (series_idx, series) in set.iter().enumerate() {
+        for (part_idx, (block, refs)) in series.parts.iter().enumerate() {
+            if refs.is_empty() {
+                continue;
+            }
+            let load = loads.entry(block.meta.ulid).or_insert_with(|| BlockLoad {
+                out: Vec::new(),
+                slots: Vec::new(),
+                reader: block.chunk_reader(),
+            });
+            let entry = load.out.len();
+            let mut chunks = vec![AggrChunk::default(); refs.len()];
+            for (i, r) in refs.iter().enumerate() {
+                chunks[i].min_time = r.minTime;
+                chunks[i].max_time = r.maxTime;
+                load.reader.add_load(r.ref_id(), entry, i, r.length)?;
+            }
+            load.out.push(crate::bucket_chunk_reader::SeriesChunks {
+                labels: Labels::empty(),
+                chunks,
+            });
+            load.slots.push((series_idx, part_idx));
+        }
+    }
+
+    let mut per_series: Vec<Vec<(usize, Vec<AggrChunk>)>> = vec![Vec::new(); set.len()];
+    for load in loads.values_mut() {
+        load.reader.load(&mut load.out, request_stats)?;
+        for ((series_idx, part_idx), sc) in load.slots.iter().zip(std::mem::take(&mut load.out)) {
+            per_series[*series_idx].push((*part_idx, sc.chunks));
+        }
+    }
+    Ok(per_series
+        .into_iter()
+        .map(|mut parts| {
+            parts.sort_by_key(|(part_idx, _)| *part_idx);
+            parts.into_iter().flat_map(|(_, chunks)| chunks).collect()
+        })
+        .collect())
+}
+
 fn aggr_chunks_proto_size(chunks: &[AggrChunk]) -> usize {
     chunks.iter().map(prost::Message::encoded_len).sum()
 }
@@ -370,6 +424,52 @@ pub trait PostingsPromiseStore: Send + Sync {
     ) -> (Vec<u64>, Vec<LabelMatcher>, bool, String);
 }
 
+/// Go `bucketBlock.closed` + `pendingReaders`: kept behind one lock so pinning a block and
+/// closing it can never interleave.
+#[derive(Debug, Default)]
+pub struct BlockCloseState {
+    pub closed: bool,
+    pub pending_readers: usize,
+}
+
+/// Cooperative cancellation probe shared by every query phase.
+pub type CancelFn<'a> = dyn Fn() -> bool + Sync + 'a;
+
+/// Go `bucketBlock.pendingReaders.Add(1)` held for a whole query: the block cannot finish
+/// closing (and its index-header reader cannot be closed) while a guard is alive.
+pub struct BlockPinGuard {
+    block: Arc<BucketBlock>,
+}
+
+impl BlockPinGuard {
+    pub fn block(&self) -> &Arc<BucketBlock> {
+        &self.block
+    }
+}
+
+impl std::ops::Deref for BlockPinGuard {
+    type Target = Arc<BucketBlock>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.block
+    }
+}
+
+impl Drop for BlockPinGuard {
+    fn drop(&mut self) {
+        self.block.release_reader();
+    }
+}
+
+/// Returns `Err(ERR_CONTEXT_CANCELED)` once the request has been canceled.
+pub(crate) fn check_canceled(is_canceled: &CancelFn) -> Result<(), String> {
+    if is_canceled() {
+        Err(crate::bucket_stores::ERR_CONTEXT_CANCELED.to_string())
+    } else {
+        Ok(())
+    }
+}
+
 pub struct BucketBlock {
     pub user_id: String,
     pub meta: BlockMeta,
@@ -389,6 +489,7 @@ pub struct BucketBlock {
     pub block_stats: BucketBlockStats,
     pub pending_readers: Arc<std::sync::atomic::AtomicUsize>,
     pub closed: Arc<AtomicBool>,
+    pub close_state: Arc<(parking_lot::Mutex<BlockCloseState>, parking_lot::Condvar)>,
     pub queried: Arc<AtomicBool>,
     pub expanded_postings_promises: Arc<
         parking_lot::Mutex<
@@ -432,6 +533,10 @@ impl BucketBlock {
             block_stats: BucketBlockStats::default(),
             pending_readers: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             closed: Arc::new(AtomicBool::new(false)),
+            close_state: Arc::new((
+                parking_lot::Mutex::new(BlockCloseState::default()),
+                parking_lot::Condvar::new(),
+            )),
             queried: Arc::new(AtomicBool::new(false)),
             expanded_postings_promises: Arc::new(parking_lot::Mutex::new(HashMap::new())),
         }
@@ -500,7 +605,7 @@ impl BucketBlock {
         &self,
         strategy: Arc<dyn PostingsSelectionStrategy>,
     ) -> crate::bucket_index_reader::BucketIndexReader {
-        self.pending_readers.fetch_add(1, Ordering::SeqCst);
+        self.acquire_reader();
         crate::bucket_index_reader::BucketIndexReader::new(self.clone_ref(), strategy)
     }
 
@@ -531,24 +636,97 @@ impl BucketBlock {
             block_stats: self.block_stats.clone(),
             pending_readers: self.pending_readers.clone(),
             closed: self.closed.clone(),
+            close_state: self.close_state.clone(),
             queried: self.queried.clone(),
             expanded_postings_promises: self.expanded_postings_promises.clone(),
         })
     }
 
     pub fn chunk_reader(&self) -> crate::bucket_chunk_reader::BucketChunkReader {
-        self.pending_readers.fetch_add(1, Ordering::SeqCst);
+        self.acquire_reader();
         let mut r = crate::bucket_chunk_reader::BucketChunkReader::new(
             self.meta.ulid,
             self.chunk_object_paths(),
             self.bkt.clone(),
         );
         r.partitioners = Some(self.partitioners.clone());
+        r.block = Some(self.clone_ref());
         r
     }
 
+    /// Go `pendingReaders.Add(1)`. Does not refuse closed blocks: readers are created by
+    /// queries that already pinned the block, or by internal callers that own the block.
+    pub fn acquire_reader(&self) {
+        let (lock, _) = &*self.close_state;
+        let mut state = lock.lock();
+        state.pending_readers += 1;
+        self.pending_readers
+            .store(state.pending_readers, Ordering::SeqCst);
+    }
+
+    /// Go `pendingReaders.Done()`.
+    pub fn release_reader(&self) {
+        let (lock, cv) = &*self.close_state;
+        let mut state = lock.lock();
+        state.pending_readers = state.pending_readers.saturating_sub(1);
+        self.pending_readers
+            .store(state.pending_readers, Ordering::SeqCst);
+        if state.pending_readers == 0 {
+            cv.notify_all();
+        }
+    }
+
+    /// Pins the block for the duration of a query; `None` once the block started closing.
+    pub fn try_pin(self: &Arc<Self>) -> Option<BlockPinGuard> {
+        let (lock, _) = &*self.close_state;
+        let mut state = lock.lock();
+        if state.closed {
+            return None;
+        }
+        state.pending_readers += 1;
+        self.pending_readers
+            .store(state.pending_readers, Ordering::SeqCst);
+        Some(BlockPinGuard {
+            block: Arc::clone(self),
+        })
+    }
+
     pub fn close(&self) {
+        let (lock, _) = &*self.close_state;
+        lock.lock().closed = true;
         self.closed.store(true, Ordering::SeqCst);
+    }
+
+    /// Go `bucketBlock.Close`: refuses new pins, waits for every pending reader, and only then
+    /// closes the index-header reader.
+    pub fn close_and_wait(&self) -> Result<(), String> {
+        let wait = || {
+            let (lock, cv) = &*self.close_state;
+            let mut state = lock.lock();
+            state.closed = true;
+            self.closed.store(true, Ordering::SeqCst);
+            let mut waited = Duration::ZERO;
+            while state.pending_readers > 0 {
+                let step = Duration::from_secs(30);
+                if cv.wait_for(&mut state, step).timed_out() {
+                    waited += step;
+                    tracing::warn!(
+                        block = %self.meta.ulid,
+                        pending_readers = state.pending_readers,
+                        waited_secs = waited.as_secs(),
+                        "still waiting for pending readers before closing block"
+                    );
+                }
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(wait)
+            }
+            _ => wait(),
+        }
+        let reader = Arc::clone(&self.index_header_reader);
+        block_on_bucket(async move { reader.close().await })
     }
 }
 
@@ -577,6 +755,34 @@ impl BucketBlockSet {
                 .then_with(|| a.meta.max_time.cmp(&b.meta.max_time))
         });
         Ok(())
+    }
+
+    /// Like `filter`, but pins every selected block while the read lock is held, so a block
+    /// removed afterwards waits for the returned guards before it is closed.
+    pub fn filter_pinned(
+        &self,
+        mint: i64,
+        maxt: i64,
+        block_matchers: &[LabelMatcher],
+    ) -> Vec<BlockPinGuard> {
+        let mut pinned = Vec::new();
+        if mint > maxt {
+            return pinned;
+        }
+        let blocks = self.inner.read();
+        for b in blocks.iter() {
+            if b.meta.min_time > maxt {
+                break;
+            }
+            if b.overlaps_closed_interval(mint, maxt)
+                && (block_matchers.is_empty() || b.match_labels(block_matchers))
+            {
+                if let Some(guard) = b.try_pin() {
+                    pinned.push(guard);
+                }
+            }
+        }
+        pinned
     }
 
     pub fn remove(&self, id: Ulid) -> Option<Arc<BucketBlock>> {
@@ -854,22 +1060,25 @@ impl BucketStore {
     /// Go removeBlock: drops the block from the set and closes its index-header reader.
     pub fn remove_block(&self, id: Ulid) -> Result<(), String> {
         if let Some(block) = self.block_set.remove(id) {
-            block.close();
-            let reader = Arc::clone(&block.index_header_reader);
-            block_on_bucket(async move { reader.close().await })?;
+            block.close_and_wait()?;
         }
         Ok(())
     }
     pub fn close_all_blocks(&self) -> Result<(), String> {
         self.stop_snapshotter();
         let mut first_err = None;
-        self.block_set.for_each(|block| {
-            let reader = Arc::clone(&block.index_header_reader);
-            if let Err(err) = block_on_bucket(async move { reader.close().await }) {
+        let blocks: Vec<Arc<BucketBlock>> = {
+            let mut all = Vec::new();
+            self.block_set.for_each(|block| all.push(Arc::clone(block)));
+            all
+        };
+        // Stop admitting new pins on every block first, then wait for the running queries.
+        self.block_set.close_all()?;
+        for block in blocks {
+            if let Err(err) = block.close_and_wait() {
                 first_err.get_or_insert(err);
             }
-        });
-        self.block_set.close_all()?;
+        }
         first_err.map_or(Ok(()), Err)
     }
 
@@ -887,11 +1096,10 @@ impl BucketStore {
             None => Vec::new(),
         };
 
-        let mut blocks = Vec::new();
-        self.block_set
-            .filter(req.start, req.end, &block_matchers, |block| {
-                blocks.push(Arc::clone(block))
-            });
+        let pins = self
+            .block_set
+            .filter_pinned(req.start, req.end, &block_matchers);
+        let blocks: Vec<Arc<BucketBlock>> = pins.iter().map(|p| Arc::clone(p.block())).collect();
         let mut hints = mimir_proto::storepb::LabelNamesResponseHints::default();
         for block in &blocks {
             hints.add_queried_block(&block.meta.ulid.to_string());
@@ -959,6 +1167,18 @@ impl BucketStore {
         req: &mimir_proto::storepb::SeriesRequest,
         send: &mut dyn FnMut(mimir_proto::storepb::SeriesResponse) -> Result<(), String>,
     ) -> Result<(), String> {
+        self.series_with_sink_cancelable(req, send, &|| false)
+    }
+
+    /// `series_with_sink` that stops promptly (returning `ERR_CONTEXT_CANCELED`) once
+    /// `is_canceled` turns true, releasing the query gate, the block pins and the symbols reader.
+    pub fn series_with_sink_cancelable(
+        &self,
+        req: &mimir_proto::storepb::SeriesRequest,
+        send: &mut dyn FnMut(mimir_proto::storepb::SeriesResponse) -> Result<(), String>,
+        is_canceled: &CancelFn,
+    ) -> Result<(), String> {
+        check_canceled(is_canceled)?;
         let start = std::time::Instant::now();
         let batch_size = if req.streaming_chunks_batch_size == 0 {
             FALLBACK_STREAMING_BATCH_SIZE
@@ -979,16 +1199,15 @@ impl BucketStore {
 
         let request_stats = Arc::new(crate::stats::SafeQueryStats::new());
         let mut stats = QueryStats::default();
-        let mut blocks = Vec::new();
-        self.block_set
-            .filter(req.min_time, req.max_time, &block_matchers, |block| {
-                blocks.push(Arc::clone(block))
-            });
+        let pins = self
+            .block_set
+            .filter_pinned(req.min_time, req.max_time, &block_matchers);
+        let blocks: Vec<Arc<BucketBlock>> = pins.iter().map(|p| Arc::clone(p.block())).collect();
 
         // Go waits for the query gate only after opening the blocks.
         let wait_start = std::time::Instant::now();
         self.query_gate
-            .start()
+            .start_with_cancel(None, is_canceled)
             .map_err(|err| format!("failed to wait for turn: {err}"))?;
         let _query_gate_done = GateDone(&self.query_gate);
         stats.streaming_series_concurrency_limit_wait_duration = wait_start.elapsed();
@@ -1002,7 +1221,9 @@ impl BucketStore {
             &request_stats,
             &mut stats,
             send,
+            is_canceled,
         );
+        drop(pins);
 
         stats.merge(&request_stats.export());
         stats.streaming_series_ambient_time = start.elapsed();
@@ -1028,6 +1249,7 @@ impl BucketStore {
         request_stats: &Arc<crate::stats::SafeQueryStats>,
         stats: &mut QueryStats,
         send: &mut dyn FnMut(mimir_proto::storepb::SeriesResponse) -> Result<(), String>,
+        is_canceled: &CancelFn,
     ) -> Result<(), String> {
         use mimir_proto::storepb::{
             new_hints_series_response, new_stats_response, new_streaming_chunks_estimate,
@@ -1058,27 +1280,24 @@ impl BucketStore {
         let mut merged: BTreeMap<Labels, Vec<(Arc<BucketBlock>, Vec<crate::series_refs::seriesChunkRef>)>> =
             BTreeMap::new();
         for block in blocks {
+            check_canceled(is_canceled)?;
             let hasher = crate::series_refs::cachedSeriesHasher::new();
             let index = block.index_reader_with_stats(
                 self.postings_strategy.clone(),
                 Arc::clone(request_stats),
             );
             let (postings, pending) = index
-                .expanded_postings_with_pending(matchers)
+                .expanded_postings_promise_cancelable(matchers, request_stats, is_canceled)
                 .map_err(|err| format!("fetch series for block {}: {err}", block.meta.ulid))?;
-            let mut entries = HashMap::new();
-            for (pos, id) in postings.iter().copied().enumerate() {
-                if pos % self.max_series_per_batch.max(1) == 0 {
-                    let end = (pos + self.max_series_per_batch.max(1)).min(postings.len());
-                    entries = index
-                        .preload_series_entries(&postings[pos..end])
-                        .map_err(|err| format!("fetch series for block {}: {err}", block.meta.ulid))?;
-                }
-                let (labels, chunk_metas) = match entries.get(&id) {
-                    Some(entry) => index.series_from_entry(id, entry),
-                    None => index.series(id),
-                }
-                .map_err(|err| format!("fetch series for block {}: {err}", block.meta.ulid))?;
+            for batch in postings.chunks(self.max_series_per_batch.max(1)) {
+                check_canceled(is_canceled)?;
+                let entries = index
+                    .preload_series_entries_with_cancel(batch, is_canceled)
+                    .map_err(|err| format!("fetch series for block {}: {err}", block.meta.ulid))?;
+                let decoded = index
+                    .series_batch_from_entries(batch, &entries)
+                    .map_err(|err| format!("fetch series for block {}: {err}", block.meta.ulid))?;
+                for (id, (labels, chunk_metas)) in batch.iter().copied().zip(decoded) {
                 if !labels.matches(matchers)
                     || !pending.iter().all(|m| labels.matches(std::slice::from_ref(m)))
                 {
@@ -1103,6 +1322,7 @@ impl BucketStore {
                     .entry(labels)
                     .or_default()
                     .push((Arc::clone(block), refs));
+                }
             }
         }
         stats.streaming_series_expand_postings_duration += expand_start.elapsed();
@@ -1194,29 +1414,9 @@ impl BucketStore {
         let mut series_count = 0usize;
         let mut chunks_count = 0usize;
         for set in merged_series.chunks(series_per_batch) {
+            check_canceled(is_canceled)?;
             reserve_batch(set, &series_limiter, &chunks_limiter)?;
-            let mut loaded = Vec::with_capacity(set.len());
-            for series in set {
-                let mut aggr_chunks = Vec::new();
-                for (block, refs) in &series.parts {
-                    let mut chunks = vec![AggrChunk::default(); refs.len()];
-                    let mut reader = block.chunk_reader();
-                    for (i, r) in refs.iter().enumerate() {
-                        chunks[i].min_time = r.minTime;
-                        chunks[i].max_time = r.maxTime;
-                        reader.add_load(r.ref_id(), 0, i, r.length)?;
-                    }
-                    if !refs.is_empty() {
-                        let mut out = vec![crate::bucket_chunk_reader::SeriesChunks {
-                            labels: Labels::empty(),
-                            chunks,
-                        }];
-                        reader.load(&mut out, request_stats)?;
-                        aggr_chunks.extend(out.remove(0).chunks);
-                    }
-                }
-                loaded.push(aggr_chunks);
-            }
+            let loaded = load_chunks_batched(set, request_stats)?;
             if loaded.is_empty() {
                 continue;
             }
@@ -1275,11 +1475,10 @@ impl BucketStore {
             crate::bucket_search::search_request_block_matchers(req.request_hints.as_ref())?;
         let params = storepb_to_params(req.filter.as_ref())?;
         let order = storepb_to_ordering(req.ordering);
-        let mut blocks = Vec::new();
-        self.block_set
-            .filter(req.start, req.end, &block_matchers, |b| {
-                blocks.push(Arc::clone(b))
-            });
+        let pins = self
+            .block_set
+            .filter_pinned(req.start, req.end, &block_matchers);
+        let blocks: Vec<Arc<BucketBlock>> = pins.iter().map(|p| Arc::clone(p.block())).collect();
         let mut sets = Vec::new();
         for block in &blocks {
             let values = block_label_names_for_search(block, req)?;
@@ -1311,11 +1510,10 @@ impl BucketStore {
             crate::bucket_search::search_values_request_block_matchers(req.request_hints.as_ref())?;
         let params = storepb_to_params(req.filter.as_ref())?;
         let order = storepb_to_ordering(req.ordering);
-        let mut blocks = Vec::new();
-        self.block_set
-            .filter(req.start, req.end, &block_matchers, |b| {
-                blocks.push(Arc::clone(b))
-            });
+        let pins = self
+            .block_set
+            .filter_pinned(req.start, req.end, &block_matchers);
+        let blocks: Vec<Arc<BucketBlock>> = pins.iter().map(|p| Arc::clone(p.block())).collect();
         let mut sets = Vec::new();
         for block in &blocks {
             let values = block_label_values_for_search(block, req)?;
@@ -1353,11 +1551,10 @@ impl BucketStore {
             None => Vec::new(),
         };
 
-        let mut blocks = Vec::new();
-        self.block_set
-            .filter(req.start, req.end, &block_matchers, |block| {
-                blocks.push(Arc::clone(block))
-            });
+        let pins = self
+            .block_set
+            .filter_pinned(req.start, req.end, &block_matchers);
+        let blocks: Vec<Arc<BucketBlock>> = pins.iter().map(|p| Arc::clone(p.block())).collect();
         let mut hints = mimir_proto::storepb::LabelValuesResponseHints::default();
         for block in &blocks {
             hints.add_queried_block(&block.meta.ulid.to_string());

@@ -1002,11 +1002,15 @@ impl MultitenantCompactor {
                 .unwrap_or(Duration::from_secs(3600)),
         );
         ticker.tick().await;
-        self.compact_users().await;
+        if ctx.is_canceled() {
+            return Ok(());
+        }
+        self.compact_users_with_ctx(&ctx).await;
         loop {
             tokio::select! {
+                biased;
                 _ = ctx.canceled() => return Ok(()),
-                _ = ticker.tick() => self.compact_users().await,
+                _ = ticker.tick() => self.compact_users_with_ctx(&ctx).await,
             }
         }
     }
@@ -1085,10 +1089,21 @@ impl MultitenantCompactor {
     }
 
     pub async fn compact_users(&self) {
+        let ctx = self
+            .run_ctx
+            .read()
+            .clone()
+            .unwrap_or_else(ServiceContext::background);
+        self.compact_users_with_ctx(&ctx).await;
+    }
+
+    pub async fn compact_users_with_ctx(&self, ctx: &ServiceContext) {
         let mut succeeded = false;
         let mut errors = 0usize;
         self.metrics.runs_started.inc();
-        let result = self.compact_users_inner(&mut succeeded, &mut errors).await;
+        let result = self
+            .compact_users_inner(ctx, &mut succeeded, &mut errors)
+            .await;
         if let Err(err) = result {
             if !err.contains("canceled") {
                 errors += 1;
@@ -1116,11 +1131,15 @@ impl MultitenantCompactor {
 
     async fn compact_users_inner(
         &self,
+        ctx: &ServiceContext,
         succeeded: &mut bool,
         errors: &mut usize,
     ) -> Result<(), String> {
+        if ctx.is_canceled() {
+            return Ok(());
+        }
         info!("discovering users from bucket");
-        let users = self.discover_users_with_retries().await?;
+        let users = self.discover_users_with_retries(ctx).await?;
         info!(users = users.len(), "discovered users from bucket");
         self.metrics.tenants_discovered.set(users.len() as f64);
         let mut users = users;
@@ -1128,6 +1147,9 @@ impl MultitenantCompactor {
         let mut owned_users = BTreeSet::new();
         let sharding = self.sharding.read().clone();
         for user_id in users {
+            if ctx.is_canceled() {
+                return Ok(());
+            }
             if let Some(sharding) = &sharding {
                 match sharding.compactor_owns_user(&user_id) {
                     Ok(true) => {}
@@ -1147,7 +1169,12 @@ impl MultitenantCompactor {
                 }
             }
             owned_users.insert(user_id.clone());
-            match tenant_deletion_mark_exists(&self.bucket, &user_id).await {
+            let marked = tokio::select! {
+                biased;
+                _ = ctx.canceled() => return Ok(()),
+                marked = tenant_deletion_mark_exists(&self.bucket, &user_id) => marked,
+            };
+            match marked {
                 Ok(true) => {
                     self.metrics.tenants_skipped.inc();
                     debug!(
@@ -1164,7 +1191,7 @@ impl MultitenantCompactor {
                 }
             }
             info!(user = user_id, "starting compaction of user blocks");
-            match self.compact_user_with_retries(&user_id).await {
+            match self.compact_user_with_retries(ctx, &user_id).await {
                 Ok(()) => {
                     self.metrics.tenants_succeeded.inc();
                     info!(user = user_id, "successfully compacted user blocks");
@@ -1201,45 +1228,48 @@ impl MultitenantCompactor {
     }
 
     /// Go `retries.Wait()`, interrupted by the service context. Returns false once canceled.
-    async fn wait_retry(&self, retries: &mut Backoff) -> bool {
-        let ctx = self.run_ctx.read().clone();
-        match ctx {
-            Some(ctx) => {
-                if ctx.is_canceled() {
-                    return false;
-                }
-                tokio::select! {
-                    _ = retries.wait() => true,
-                    _ = ctx.canceled() => false,
-                }
-            }
-            None => {
-                retries.wait().await;
-                true
-            }
+    async fn wait_retry(&self, ctx: &ServiceContext, retries: &mut Backoff) -> bool {
+        if ctx.is_canceled() {
+            return false;
+        }
+        tokio::select! {
+            _ = retries.wait() => true,
+            _ = ctx.canceled() => false,
         }
     }
 
-    async fn discover_users_with_retries(&self) -> Result<Vec<String>, String> {
+    async fn discover_users_with_retries(
+        &self,
+        ctx: &ServiceContext,
+    ) -> Result<Vec<String>, String> {
         let mut last = Err("context canceled".to_string());
         let mut retries = self.retries_backoff();
         while retries.ongoing() {
-            match list_users(&self.bucket).await {
+            let listed = tokio::select! {
+                biased;
+                _ = ctx.canceled() => return Err("context canceled".to_string()),
+                listed = list_users(&self.bucket) => listed,
+            };
+            match listed {
                 Ok(users) => return Ok(users),
                 Err(err) => last = Err(format!("failed to list users: {err}")),
             }
-            if !self.wait_retry(&mut retries).await {
+            if !self.wait_retry(ctx, &mut retries).await {
                 break;
             }
         }
         last
     }
 
-    async fn compact_user_with_retries(&self, user_id: &str) -> Result<(), CompactorError> {
+    async fn compact_user_with_retries(
+        &self,
+        ctx: &ServiceContext,
+        user_id: &str,
+    ) -> Result<(), CompactorError> {
         let mut last = None;
         let mut retries = self.retries_backoff();
         while retries.ongoing() {
-            match self.compact_user(user_id).await {
+            match self.compact_user_with_ctx(ctx, user_id).await {
                 Ok(()) => return Ok(()),
                 Err(err) => {
                     if is_context_cancelled(&err) {
@@ -1248,7 +1278,7 @@ impl MultitenantCompactor {
                     last = Some(err);
                 }
             }
-            if !self.wait_retry(&mut retries).await {
+            if !self.wait_retry(ctx, &mut retries).await {
                 break;
             }
         }
@@ -1261,8 +1291,28 @@ impl MultitenantCompactor {
     }
 
     pub async fn compact_user(&self, user_id: &str) -> Result<(), CompactorError> {
+        let ctx = self
+            .run_ctx
+            .read()
+            .clone()
+            .unwrap_or_else(ServiceContext::background);
+        self.compact_user_with_ctx(&ctx, user_id).await
+    }
+
+    pub async fn compact_user_with_ctx(
+        &self,
+        ctx: &ServiceContext,
+        user_id: &str,
+    ) -> Result<(), CompactorError> {
         if let Some(compactor) = &self.compactor_ops {
-            return compactor.compact_user(user_id).await;
+            if ctx.is_canceled() {
+                return Err(CompactorError::ContextCanceled);
+            }
+            return tokio::select! {
+                biased;
+                _ = ctx.canceled() => Err(CompactorError::ContextCanceled),
+                result = compactor.compact_user(user_id) => result,
+            };
         }
         let user_bucket = self.user_bucket(user_id);
         let dedup = Arc::new(ShardAwareDeduplicateFilter::new());
@@ -1297,9 +1347,10 @@ impl MultitenantCompactor {
         let bc = self.new_bucket_compactor_for_user(user_id, user_bucket)?;
         // Go: defer c.syncerMetrics.gatherThanosSyncerMetrics(reg, userLogger) in compactUser.
         let result = bc
-            .compact(
+            .compact_with_cancel(
                 &syncer,
                 self.cfg.max_compaction_time.as_std().unwrap_or_default(),
+                ctx,
             )
             .await;
         self.syncer_metrics.gather_thanos_syncer_metrics(&registry);
@@ -1689,11 +1740,11 @@ fn cleaner_service_for_periodic_cleanup(
     parent: ServiceContext,
 ) -> Arc<ManagedBasicService> {
     let start_cleaner = cleaner.clone();
-    let start: StartingFn = Box::new(move |_ctx| {
+    let start: StartingFn = Box::new(move |ctx| {
         let cleaner = start_cleaner.clone();
         Box::pin(async move {
             let mut cleaner = cleaner.lock().await;
-            let _ = cleaner.run_cleanup().await;
+            let _ = cleaner.run_cleanup_with_ctx(&ctx).await;
             Ok(())
         })
     });
@@ -1709,7 +1760,7 @@ fn cleaner_service_for_periodic_cleanup(
                     _ = ctx.canceled() => return Ok(()),
                     _ = ticker.tick() => {
                         let mut cleaner = cleaner.lock().await;
-                        let _ = cleaner.run_cleanup().await;
+                        let _ = cleaner.run_cleanup_with_ctx(&ctx).await;
                     }
                 }
             }
@@ -1723,4 +1774,72 @@ fn cleaner_service_for_periodic_cleanup(
         watcher.stop_async();
     });
     service
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct BlockingOps {
+        calls: Arc<AtomicUsize>,
+        entered: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl CompactorOps for BlockingOps {
+        async fn compact_user(&self, _: &str) -> Result<(), CompactorError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.entered.notify_one();
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn service_stops_promptly_mid_compact_users() {
+        let dir = tempfile::tempdir().unwrap();
+        let bucket = BucketClient::new_in_memory("test");
+        for user in ["user-1", "user-2", "user-3"] {
+            bucket
+                .upload(&format!("{user}/01AAAAAAAAAAAAAAAAAAAAAAAA/meta.json"), "{}")
+                .await
+                .unwrap();
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let mut cfg = Config {
+            data_dir: dir.path().join("data").to_string_lossy().into_owned(),
+            ..Config::default()
+        };
+        cfg.sharding_ring.common.instance_id = "compactor-1".into();
+        cfg.sharding_ring.common.instance_addr = "1.2.3.4".into();
+        cfg.sharding_ring.listen_port = 9095;
+        let mut deps =
+            MultitenantCompactorDeps::new(bucket, Arc::new(StaticMultitenantConfigProvider::default()));
+        deps.compactors = Some(Arc::new(BlockingOps {
+            calls: calls.clone(),
+            entered: entered.clone(),
+        }));
+        let c = MultitenantCompactor::new(cfg, Arc::new(Registry::new()), deps).unwrap();
+        let svc = c.service();
+        svc.start_async(ServiceContext::background()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), entered.notified())
+            .await
+            .expect("compaction should have started");
+
+        let start = std::time::Instant::now();
+        svc.stop_async();
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            svc.await_terminated_ctx(ServiceContext::background()),
+        )
+        .await
+        .expect("service must stop promptly")
+        .unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(c.metrics.runs_shutdown.get(), 1.0);
+        assert_eq!(c.metrics.runs_failed.get(), 0.0);
+    }
 }

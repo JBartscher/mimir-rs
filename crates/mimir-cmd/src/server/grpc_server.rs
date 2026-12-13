@@ -409,7 +409,20 @@ pub async fn serve(
     cfg: GrpcServerConfig,
     routes: tonic::service::Routes,
     ctx: GrpcContext,
+    shutdown: watch::Receiver<bool>,
+) {
+    serve_with_shutdown_timeout(acceptor, cfg, routes, ctx, shutdown, Duration::from_secs(30)).await;
+}
+
+/// Like [`serve`], with open connections drained for at most `graceful_shutdown_timeout`
+/// (`-server.graceful-shutdown-timeout`) before being aborted.
+pub async fn serve_with_shutdown_timeout(
+    acceptor: Acceptor,
+    cfg: GrpcServerConfig,
+    routes: tonic::service::Routes,
+    ctx: GrpcContext,
     mut shutdown: watch::Receiver<bool>,
+    graceful_shutdown_timeout: Duration,
 ) {
     ctx.metrics
         .grpc_concurrent_streams_limit
@@ -475,9 +488,9 @@ pub async fn serve(
                                 _ => return,
                             },
                         };
-                        serve_conn(tls_stream, remote, cfg, routes, cache, shutdown).await;
+                        serve_conn(tls_stream, remote, cfg, routes, cache, shutdown, graceful_shutdown_timeout).await;
                     } else {
-                        serve_conn(io, remote, cfg, routes, cache, shutdown).await;
+                        serve_conn(io, remote, cfg, routes, cache, shutdown, graceful_shutdown_timeout).await;
                     }
                 });
             }
@@ -487,7 +500,10 @@ pub async fn serve(
     // Drop the acceptor immediately so the listening socket closes before draining in-flight
     // connections (matching grpc-go Server.GracefulStop).
     drop(acceptor);
-    while conns.join_next().await.is_some() {}
+    let drain = async { while conns.join_next().await.is_some() {} };
+    if tokio::time::timeout(graceful_shutdown_timeout, drain).await.is_err() {
+        conns.abort_all();
+    }
 }
 
 fn jittered(d: Duration) -> Duration {
@@ -507,6 +523,7 @@ async fn serve_conn<T>(
     routes: tonic::service::Routes,
     cache: Arc<GrpcMetricsCache>,
     mut shutdown: watch::Receiver<bool>,
+    graceful_shutdown_timeout: Duration,
 ) where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -600,11 +617,14 @@ async fn serve_conn<T>(
                 conn.as_mut().graceful_shutdown();
                 // grpc-go GracefulStop waits up to 5s on an idle transport after GOAWAY
                 // (default keepalive_timeout is 20s -> 5s; smaller values allow fast shutdown/tests).
-                let idle_grace = if cfg.keepalive_timeout.is_zero() {
+                let mut idle_grace = if cfg.keepalive_timeout.is_zero() {
                     Duration::from_secs(5)
                 } else {
                     cfg.keepalive_timeout.min(Duration::from_secs(5))
                 };
+                if !graceful_shutdown_timeout.is_zero() {
+                    idle_grace = idle_grace.min(graceful_shutdown_timeout);
+                }
                 loop {
                     let notified = conn_state.idle_notify.notified();
                     tokio::pin!(notified);
@@ -2043,6 +2063,78 @@ mod tests {
             .expect("grpc server must shut down immediately on un-prefaced raw TCP conns")
             .unwrap();
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_timeout_bounds_drain_of_never_finishing_rpc() {
+        #[derive(Clone)]
+        struct HangSvc {
+            entered: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+        }
+        impl tonic::server::NamedService for HangSvc {
+            const NAME: &'static str = "test.Hang";
+        }
+        impl tower::Service<http::Request<tonic::body::BoxBody>> for HangSvc {
+            type Response = http::Response<tonic::body::BoxBody>;
+            type Error = std::convert::Infallible;
+            type Future =
+                Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>;
+            fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+                Poll::Ready(Ok(()))
+            }
+            fn call(&mut self, _req: http::Request<tonic::body::BoxBody>) -> Self::Future {
+                let entered = Arc::clone(&self.entered);
+                Box::pin(async move {
+                    if let Some(tx) = entered.lock().take() {
+                        let _ = tx.send(());
+                    }
+                    std::future::pending::<()>().await;
+                    Ok(tonic::Status::ok("done").into_http())
+                })
+            }
+        }
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let svc = HangSvc {
+            entered: Arc::new(Mutex::new(Some(entered_tx))),
+        };
+        let (acceptor, cfg, ctx, addr) = grpc_test_server(Duration::from_secs(5));
+        let routes = tonic::service::Routes::new(svc);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let srv = tokio::spawn(serve_with_shutdown_timeout(
+            acceptor,
+            cfg,
+            routes,
+            ctx,
+            shutdown_rx,
+            Duration::from_millis(150),
+        ));
+
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (mut client, conn) = h2::client::handshake(tcp).await.unwrap();
+        let client_task = tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let req = http::Request::builder()
+            .method("POST")
+            .uri(format!("http://{addr}/test.Hang/Stream"))
+            .header("content-type", "application/grpc")
+            .body(())
+            .unwrap();
+        let (_resp_fut, mut send_stream) = client.send_request(req, false).unwrap();
+        send_stream.send_data(Bytes::new(), true).unwrap();
+        entered_rx.await.unwrap();
+
+        let start = Instant::now();
+        let _ = shutdown_tx.send(true);
+        tokio::time::timeout(Duration::from_secs(1), srv)
+            .await
+            .expect("serve must be bounded by graceful_shutdown_timeout")
+            .unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+        drop(client);
+        client_task.abort();
     }
 
     #[tokio::test]

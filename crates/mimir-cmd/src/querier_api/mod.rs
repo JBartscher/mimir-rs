@@ -509,16 +509,27 @@ pub(crate) async fn serve_query_http(module: Arc<QuerierModule>, request: &HttpR
             }
         }
     };
+    let max_body_bytes = httpgrpc_max_response_bytes(&module.config);
     let response = route_query_request(module, req).await;
-    into_httpgrpc_response(response, MAX_HTTPGRPC_RESPONSE_BYTES).await
+    into_httpgrpc_response(response, max_body_bytes).await
 }
 
-/// Upper bound for a unary httpgrpc response body, matching the default gRPC max message size
-/// used for the querier-to-frontend response path.
-const MAX_HTTPGRPC_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
+/// Upper bound for a unary httpgrpc response body: the querier worker's query-frontend client send
+/// limit (`schedulerProcessor.maxMessageSize`, `-querier.frontend-client.grpc-max-send-msg-size`).
+/// The server's own `-server.grpc-max-send-msg-size-bytes` does not apply to worker responses.
+fn httpgrpc_max_response_bytes(cfg: &mimir_config::MimirConfig) -> usize {
+    let default = mimir_config::ingester::GRPCClientConfig::default().max_send_msg_size;
+    let worker = crate::targets::extra_i64(
+        cfg,
+        &["frontend_worker", "grpc_client_config", "max_send_msg_size"],
+        "querier.frontend-client.grpc-max-send-msg-size",
+        default,
+    );
+    worker.max(1) as usize
+}
 
-/// Buffers `response` into a unary httpgrpc response. A body that fails mid-stream or exceeds
-/// `max_body_bytes` becomes an HTTP 500 carrying the error, never a 200 with a truncated body.
+/// Buffers `response` into a unary httpgrpc response. A body exceeding `max_body_bytes` becomes an
+/// HTTP 413 and a body that fails mid-stream an HTTP 500, never a 200 with a truncated body.
 async fn into_httpgrpc_response(response: Response, max_body_bytes: usize) -> HttpResponse {
     let mut out_headers: Vec<HttpGrpcHeader> = Vec::new();
     for (name, value) in response.headers() {
@@ -533,20 +544,42 @@ async fn into_httpgrpc_response(response: Response, max_body_bytes: usize) -> Ht
         }
     }
     let status = response.status().as_u16() as i32;
-    match axum::body::to_bytes(response.into_body(), max_body_bytes).await {
-        Ok(body) => HttpResponse {
-            code: status,
-            headers: out_headers,
-            body: body.to_vec().into(),
-        },
-        Err(err) => HttpResponse {
-            code: StatusCode::INTERNAL_SERVER_ERROR.as_u16() as i32,
-            headers: vec![HttpGrpcHeader {
-                key: "Content-Type".to_string(),
-                values: vec!["text/plain; charset=utf-8".to_string()],
-            }],
-            body: format!("failed to read response body: {err}\n").into_bytes().into(),
-        },
+    // Go `schedulerProcessor` builds these responses without headers; the query-frontend codec
+    // rejects a text/plain Content-Type on a 413 instead of mapping it to `TooLargeEntry`.
+    let text_response = |code: StatusCode, body: String| HttpResponse {
+        code: code.as_u16() as i32,
+        headers: Vec::new(),
+        body: body.into_bytes().into(),
+    };
+    let mut body = response.into_body();
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        match http_body_util::BodyExt::frame(&mut body).await {
+            None => break,
+            Some(Err(err)) => {
+                return text_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to read response body: {err}\n"),
+                )
+            }
+            Some(Ok(frame)) => {
+                if let Ok(data) = frame.into_data() {
+                    let attempted = buf.len().saturating_add(data.len());
+                    if attempted > max_body_bytes {
+                        return text_response(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            format!("response larger than the max message size ({attempted} vs {max_body_bytes})\n"),
+                        );
+                    }
+                    buf.extend_from_slice(&data);
+                }
+            }
+        }
+    }
+    HttpResponse {
+        code: status,
+        headers: out_headers,
+        body: buf.into(),
     }
 }
 

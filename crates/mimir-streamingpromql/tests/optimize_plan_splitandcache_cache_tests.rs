@@ -130,6 +130,7 @@ struct RecordingMaterializer {
     ranges: Arc<std::sync::Mutex<Vec<QueryTimeRange>>>,
     operators: Arc<std::sync::Mutex<Vec<Arc<std::sync::Mutex<TestOperator>>>>>,
     tracker: Arc<MemoryConsumptionTracker>,
+    annotations: Annotations,
 }
 
 impl RecordingMaterializer {
@@ -138,6 +139,7 @@ impl RecordingMaterializer {
             ranges: Arc::new(std::sync::Mutex::new(Vec::new())),
             operators: Arc::new(std::sync::Mutex::new(Vec::new())),
             tracker,
+            annotations: Annotations::new(),
         }
     }
 
@@ -160,6 +162,7 @@ impl InstantVectorMaterializer for RecordingMaterializer {
             Arc::clone(&self.tracker),
         );
         operator.evaluation_stats = Some(stats_for_range(time_range));
+        operator.annotations = self.annotations.clone();
         operator.drop_name = vec![false; operator.series.len()];
         let operator = Arc::new(std::sync::Mutex::new(operator));
         self.operators.lock().unwrap().push(Arc::clone(&operator));
@@ -415,6 +418,65 @@ fn test_cache_operator() {
     }
     second.finished_reading().unwrap();
     second.close();
+}
+
+#[test]
+fn test_cache_operator_partial_hit_sort_warning_emitted_once() {
+    let tracker = tracker();
+    let cache = Arc::new(MemoryCache::new());
+    let limits = CacheLimits {
+        min_results_cache_ttl_ms: 180 * MINUTE,
+        min_out_of_order_results_cache_ttl_ms: 8 * MINUTE,
+        max_cache_freshness_ms: 5 * MINUTE,
+        max_out_of_order_time_window_ms: 10 * MINUTE,
+        allow_caching_unaligned_queries: false,
+    };
+    let mut live = Annotations::new();
+    live.add(
+        mimir_streamingpromql::types::annotations::new_sort_in_range_query_warning(PositionRange {
+            start: 0,
+            end: 18,
+        }),
+    );
+
+    let run = |range: QueryTimeRange, expect_live_ranges: usize| {
+        let mut materializer = RecordingMaterializer::new(Arc::clone(&tracker));
+        materializer.annotations = live.clone();
+        let (mut operator, _) = cache_operator(
+            Arc::clone(&cache),
+            materializer.clone(),
+            range,
+            limits.clone(),
+            true,
+        );
+        operator.set_evaluation_time_ms(10 * HOUR);
+        operator
+            .prepare(&PrepareParams::default(), Arc::clone(&tracker))
+            .unwrap();
+        assert_eq!(expect_live_ranges, materializer.ranges().len());
+        operator.after_prepare().unwrap();
+        operator.series_metadata(&[], Arc::clone(&tracker)).unwrap();
+        while operator.next_series().is_ok() {}
+        operator.finished_reading().unwrap();
+        let (mut stats, annotations) = operator.finalize().unwrap();
+        stats.close();
+        operator.close();
+        (annotations, operator.hashed_key().to_string())
+    };
+
+    let (_, key) = run(QueryTimeRange::new_range(10 * MINUTE, 20 * MINUTE, MINUTE), 1);
+    let (annotations, key2) = run(QueryTimeRange::new_range(10 * MINUTE, 30 * MINUTE, MINUTE), 1);
+    assert_eq!(key, key2);
+
+    let (warnings, _) = annotations.as_strings("the_original_expression{}", 0, 0);
+    assert_eq!(1, warnings.len(), "{warnings:?}");
+    let (warnings, _) = annotations.as_strings("the_original_expression{}", 1, 0);
+    assert_eq!(1, warnings.len(), "{warnings:?}");
+
+    let entry = CacheEntry::unmarshal(&cache.entries().get(&key).unwrap().value).unwrap();
+    for extent in &entry.extents {
+        assert_eq!(1, extent.annotations.warnings.len(), "{:?}", extent.annotations);
+    }
 }
 
 // Upstream: pkg/streamingpromql/optimize/plan/splitandcache/cache_operator_test.go::TestCacheOperator_UnconsumedSeries

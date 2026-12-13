@@ -1,6 +1,6 @@
 //! Ported from github.com/grafana/mimir/pkg/frontend/transport/handler.go.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -15,6 +15,7 @@ use prometheus::core::{Collector, Desc};
 use prometheus::{CounterVec, Opts, Registry};
 
 use crate::inflight::MaxInflightCollector;
+use crate::querymiddleware::roundtrip::Cancellation;
 use crate::querymiddleware::querydetails::{
     context_with_empty_details, details_read, query_details_from_extension, QueryDetails,
     SharedQueryDetails,
@@ -354,6 +355,8 @@ impl UserCounterCleanup {
 struct HandlerState {
     inflight_requests: usize,
     stopped: bool,
+    next_cancellation_id: u64,
+    inflight_cancellations: HashMap<u64, Cancellation>,
 }
 
 impl Handler {
@@ -497,6 +500,70 @@ impl Handler {
         );
     }
 
+    /// [`Handler::stop`] bounded by `timeout`: once it elapses, every in-flight request that
+    /// carries a [`Cancellation`] is cancelled so wedged queries unwind. A zero timeout waits
+    /// indefinitely like [`Handler::stop`].
+    pub fn stop_with_timeout(&self, timeout: Duration) {
+        if timeout.is_zero() {
+            self.stop();
+            return;
+        }
+        let deadline = Instant::now() + timeout;
+        let mut state = lock(&self.state);
+        state.stopped = true;
+        self.logger.log(
+            LogLevel::Info,
+            &[
+                ("msg", "waiting on in-flight requests"),
+                ("requests", &state.inflight_requests.to_string()),
+            ],
+        );
+        while state.inflight_requests > 0 {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            state = match self.cond.wait_timeout(state, deadline - now) {
+                Ok((guard, _)) => guard,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+        if state.inflight_requests > 0 {
+            let pending: Vec<Cancellation> = state.inflight_cancellations.values().cloned().collect();
+            self.logger.log(
+                LogLevel::Warn,
+                &[
+                    ("msg", "timed out waiting on in-flight requests, cancelling them"),
+                    ("requests", &state.inflight_requests.to_string()),
+                    ("cancellable", &pending.len().to_string()),
+                ],
+            );
+            for cancellation in &pending {
+                cancellation.cancel("frontend shutting down");
+            }
+            let unwind_deadline = Instant::now() + Duration::from_millis(500);
+            while state.inflight_requests > 0 {
+                let now = Instant::now();
+                if now >= unwind_deadline {
+                    break;
+                }
+                state = match self.cond.wait_timeout(state, unwind_deadline - now) {
+                    Ok((guard, _)) => guard,
+                    Err(poisoned) => poisoned.into_inner().0,
+                };
+            }
+        }
+        drop(state);
+        self.logger.log(
+            LogLevel::Info,
+            &[("msg", "done waiting on in-flight requests")],
+        );
+    }
+
+    pub async fn stop_async_with_timeout(self: Arc<Self>, timeout: Duration) {
+        let _ = tokio::task::spawn_blocking(move || self.stop_with_timeout(timeout)).await;
+    }
+
     /// [`Handler::stop`] off the async runtime: the wait lasts as long as the slowest in-flight
     /// request, and blocking a runtime worker that long starves the tasks those requests need.
     pub async fn stop_async(self: Arc<Self>) {
@@ -526,10 +593,18 @@ impl Handler {
             }
             state.inflight_requests += 1;
         }
+        let cancellation_id = request.extensions().get::<Cancellation>().cloned().map(|c| {
+            let mut state = lock(&self.state);
+            let id = state.next_cancellation_id;
+            state.next_cancellation_id += 1;
+            state.inflight_cancellations.insert(id, c);
+            id
+        });
 
         struct InflightGuard<'a> {
             handler: &'a Handler,
             id: u64,
+            cancellation_id: Option<u64>,
         }
         impl Drop for InflightGuard<'_> {
             fn drop(&mut self) {
@@ -537,6 +612,9 @@ impl Handler {
                     collector.remove(self.id);
                 }
                 let mut state = lock(&self.handler.state);
+                if let Some(id) = self.cancellation_id {
+                    state.inflight_cancellations.remove(&id);
+                }
                 state.inflight_requests -= 1;
                 self.handler.cond.notify_all();
             }
@@ -544,6 +622,7 @@ impl Handler {
         let mut guard = InflightGuard {
             handler: self,
             id: 0,
+            cancellation_id,
         };
         if let Some(collector) = &self.max_inflight {
             if let Some(ids) = tenant_ids_from_request(&request) {
@@ -2220,5 +2299,79 @@ mod user_cleanup_tests {
                 .get_label()
                 .iter()
                 .any(|l| l.get_name() == "user" && l.get_value() == "active")));
+    }
+}
+
+#[cfg(test)]
+mod stop_timeout_tests {
+    use super::*;
+
+    struct NullLogger;
+    impl Logger for NullLogger {
+        fn log(&self, _: LogLevel, _: &[(&str, &str)]) {}
+    }
+
+    fn request_with(cancellation: &Cancellation) -> Request<Vec<u8>> {
+        let mut request = Request::builder().uri("/api/v1/query").body(vec![]).unwrap();
+        request.extensions_mut().insert(cancellation.clone());
+        request
+    }
+
+    #[test]
+    fn stop_with_timeout_cancels_wedged_inflight_requests() {
+        let handler = Arc::new(Handler::new(
+            HandlerConfig::default(),
+            Arc::new(|request: Request<Vec<u8>>| {
+                let cancellation = request.extensions().get::<Cancellation>().unwrap().clone();
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !cancellation.is_cancelled() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(HandlerResponse::new(StatusCode::SERVICE_UNAVAILABLE, vec![]))
+            }),
+            Arc::new(NullLogger),
+            None,
+        ));
+        let cancellation = Cancellation::new();
+        let worker = {
+            let handler = Arc::clone(&handler);
+            let request = request_with(&cancellation);
+            std::thread::spawn(move || handler.serve_http(request))
+        };
+        while lock(&handler.state).inflight_requests == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let start = Instant::now();
+        handler.stop_with_timeout(Duration::from_millis(100));
+        assert!(start.elapsed() < Duration::from_millis(500), "took {:?}", start.elapsed());
+        assert!(cancellation.is_cancelled());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn stop_with_timeout_returns_immediately_when_requests_finish() {
+        let handler = Arc::new(Handler::new(
+            HandlerConfig::default(),
+            Arc::new(|_| {
+                std::thread::sleep(Duration::from_millis(20));
+                Ok(HandlerResponse::new(StatusCode::OK, vec![]))
+            }),
+            Arc::new(NullLogger),
+            None,
+        ));
+        let cancellation = Cancellation::new();
+        let worker = {
+            let handler = Arc::clone(&handler);
+            let request = request_with(&cancellation);
+            std::thread::spawn(move || handler.serve_http(request))
+        };
+        while lock(&handler.state).inflight_requests == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let start = Instant::now();
+        handler.stop_with_timeout(Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(!cancellation.is_cancelled());
+        assert_eq!(worker.join().unwrap().status(), StatusCode::OK);
     }
 }

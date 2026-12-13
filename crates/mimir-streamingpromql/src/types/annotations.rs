@@ -67,6 +67,18 @@ impl Annotation {
         }
     }
 
+    /// An annotation whose text is already rendered (e.g. decoded from a cache entry or a
+    /// remote response); rendering it again never appends a position.
+    pub fn rendered(kind: AnnotationKind, text: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: text.into(),
+            pos: PositionRange::default(),
+            query: None,
+            detail: Arc::new(RenderedDetail),
+        }
+    }
+
     pub fn set_query(&mut self, query: &str) {
         if self.query.is_none() {
             self.query = Some(query.to_string());
@@ -93,6 +105,31 @@ impl AnnotationDetail for SimpleDetail {
         } else {
             format!("{base} ({})", pos.start_pos_input(query, 0))
         }
+    }
+
+    fn merge(&self, _previous: &Annotation) -> Option<Annotation> {
+        None
+    }
+
+    fn key(&self, base: &str) -> String {
+        base.to_string()
+    }
+
+    fn clone_box(&self) -> Box<dyn AnnotationDetail> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+#[derive(Clone)]
+struct RenderedDetail;
+
+impl AnnotationDetail for RenderedDetail {
+    fn render(&self, base: &str, _query: &str, _pos: PositionRange) -> String {
+        base.to_string()
     }
 
     fn merge(&self, _previous: &Annotation) -> Option<Annotation> {
@@ -163,12 +200,17 @@ impl Annotations {
         let mut infos = Vec::new();
         let mut skipped_warnings = 0;
         let mut skipped_infos = 0;
+        let mut seen_warnings = std::collections::HashSet::new();
+        let mut seen_infos = std::collections::HashSet::new();
         for annotation in self.entries.values() {
             let mut annotation = annotation.clone();
             annotation.set_query(query);
             let text = annotation.render();
             match annotation.kind {
                 AnnotationKind::Warning => {
+                    if !seen_warnings.insert(text.clone()) {
+                        continue;
+                    }
                     if max_warnings == 0 || warnings.len() < max_warnings {
                         warnings.push(text);
                     } else {
@@ -176,6 +218,9 @@ impl Annotations {
                     }
                 }
                 AnnotationKind::Info => {
+                    if !seen_infos.insert(text.clone()) {
+                        continue;
+                    }
                     if max_infos == 0 || infos.len() < max_infos {
                         infos.push(text);
                     } else {

@@ -332,21 +332,60 @@ async fn httpgrpc_stream_error_after_headers_is_a_500_not_an_empty_200() {
     let response = response(200, Some("application/json"), Body::from_stream(futures::stream::iter(chunks)));
     assert_eq!(response.status(), 200);
 
-    let out = into_httpgrpc_response(response, MAX_HTTPGRPC_RESPONSE_BYTES).await;
+    let out = into_httpgrpc_response(response, 1024).await;
     let body = String::from_utf8_lossy(&out.body).into_owned();
     assert_eq!(out.code, 500, "{body}");
     assert!(body.contains("series set failed mid-stream"), "{body}");
-    assert!(out.headers.iter().all(|h| h.key != "content-type" || h.values != ["application/json"]));
+    assert!(out.headers.is_empty(), "Go sends the 500 without a Content-Type: {:?}", out.headers);
 }
 
 #[tokio::test]
-async fn httpgrpc_response_over_the_size_limit_is_a_500() {
+async fn httpgrpc_response_over_the_size_limit_is_a_413() {
     let ok = into_httpgrpc_response(response(200, Some("text/plain"), "0123456789"), 10).await;
     assert_eq!((ok.code, ok.body.len()), (200, 10));
 
     let over = into_httpgrpc_response(response(200, Some("text/plain"), "0123456789!"), 10).await;
-    assert_eq!(over.code, 500);
-    assert!(!over.body.is_empty());
+    assert_eq!(over.code, 413);
+    assert!(String::from_utf8_lossy(&over.body).contains("response larger than the max message size"));
+    assert!(over.headers.is_empty(), "{:?}", over.headers);
+
+    let Err(err) = mimir_frontend::querymiddleware::decode_metrics_query_response(
+        over.code as u16,
+        &axum::http::HeaderMap::new(),
+        &over.body,
+    ) else {
+        panic!("a 413 is an error");
+    };
+    let api = err.api_error.expect("a 413 maps to an API error");
+    assert_eq!(api.error_type, mimir_frontend::querymiddleware::APIErrorType::TooLargeEntry);
+}
+
+#[tokio::test]
+async fn configured_httpgrpc_limit_is_honored() {
+    let mut cfg = MimirConfig::default();
+    assert_eq!(httpgrpc_max_response_bytes(&cfg), 100 * 1024 * 1024);
+    cfg.server.grpc_server_max_send_msg_size = 8 * 1024 * 1024;
+    assert_eq!(httpgrpc_max_response_bytes(&cfg), 100 * 1024 * 1024);
+    cfg.extra_sections.insert(
+        "frontend_worker".to_string(),
+        serde_yaml::from_str("grpc_client_config:\n  max_send_msg_size: 268435456\n").unwrap(),
+    );
+    let limit = httpgrpc_max_response_bytes(&cfg);
+    assert_eq!(limit, 256 * 1024 * 1024);
+
+    let body = vec![b'x'; 140 * 1024 * 1024];
+    let out = into_httpgrpc_response(response(200, Some("text/plain"), body), limit).await;
+    assert_eq!((out.code, out.body.len()), (200, 140 * 1024 * 1024));
+}
+
+#[tokio::test]
+async fn worker_response_over_the_server_send_limit_is_served_under_the_worker_limit() {
+    let mut cfg = MimirConfig::default();
+    cfg.server.grpc_server_max_send_msg_size = 8 * 1024 * 1024;
+    let limit = httpgrpc_max_response_bytes(&cfg);
+    let body = vec![b'x'; 10 * 1024 * 1024];
+    let out = into_httpgrpc_response(response(200, Some("text/plain"), body), limit).await;
+    assert_eq!((out.code, out.body.len()), (200, 10 * 1024 * 1024));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1390,6 +1429,75 @@ fn only_the_typed_not_supported_error_triggers_fallback_with_a_bounded_reason() 
         &format!("{prefix}x: aggregation operation with 'topk'"),
     ] {
         assert_eq!(not_supported_reason(err), None, "{err}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn storage_errors_spoofing_not_supported_text_never_fall_back() {
+    let prefix = mimir_streamingpromql::compat::NOT_SUPPORTED_BY_STREAMING_ENGINE;
+    for text in [
+        format!("{prefix}: 'fill' modifier with __name__ in the 'on' clause"),
+        format!("{prefix}: 'evil_fn' function"),
+    ] {
+        let base = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", Some(&text), false);
+        let streaming = mimir_streamingpromql::Engine::new(
+            {
+                let mut opts = mimir_streamingpromql::EngineOptions::default();
+                opts.lookback_delta_ms = 300_000;
+                opts
+            },
+            mimir_streamingpromql::QueryLimits::default(),
+        )
+        .unwrap()
+        .with_fallback_metrics(&base.registry)
+        .unwrap();
+        let mut module = (*base.module).clone();
+        module.streaming_engine = Arc::new(streaming);
+        module.fallback = true;
+        let h = Harness { module: Arc::new(module), seen: base.seen, registry: base.registry };
+        let resp = worker(&h, "GET", "/prometheus/api/v1/query?query=audit_counter&time=1", Some("test")).await;
+        assert_eq!(resp.status, 500, "{}", resp.text());
+        assert!(resp.text().contains(&text), "{}", resp.text());
+        let reasons = unsupported_query_reasons(&h.registry);
+        assert!(reasons.is_empty(), "no fallback may be recorded: {reasons:?}");
+    }
+}
+
+#[test]
+fn dynamic_function_names_collapse_to_one_metric_label() {
+    let registry = prometheus::Registry::new();
+    let engine = mimir_streamingpromql::Engine::new(
+        mimir_streamingpromql::EngineOptions::default(),
+        mimir_streamingpromql::QueryLimits::default(),
+    )
+    .unwrap()
+    .with_fallback_metrics(&registry)
+    .unwrap();
+    for f in ["'dyn_fn_1' function", "'dyn_fn_2' function", "'attacker_999' function"] {
+        query::record_unsupported_query(&engine, f);
+    }
+    assert_eq!(unsupported_query_reasons(&registry), vec!["unsupported function".to_string()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn consistency_check_errors_are_500_on_both_engines_and_limits_stay_422() {
+    let blocks = "failed to fetch some blocks (err-mimir-store-consistency-check-failed). The failed blocks are: 00000000010000000000000000";
+    let too_old = "the bucket index is too old (err-mimir-bucket-index-too-old)";
+    let limit = "the query exceeded the maximum number of series (limit: 1 series) (err-mimir-max-series-per-query)";
+    for engine in ["mimir", "prometheus"] {
+        for (err, status, kind) in [(blocks, 500, "internal"), (too_old, 500, "internal"), (limit, 422, "execution")] {
+            let h = harness_with(MimirConfig::default(), LimitsConfig::default(), engine, Some(err), false);
+            for uri in [
+                "/prometheus/api/v1/query?query=audit_counter&time=21",
+                "/prometheus/api/v1/query_range?query=audit_counter&start=0&end=60&step=15",
+                "/prometheus/api/v1/series?match[]=audit_counter",
+            ] {
+                let resp = worker(&h, "GET", uri, Some("t")).await;
+                assert_eq!(resp.status, status, "{engine} {uri}: {}", resp.text());
+                assert!(resp.text().contains(&format!("\"errorType\":\"{kind}\"")), "{engine} {uri}: {}", resp.text());
+                assert!(resp.text().contains(err), "{engine} {uri}: {}", resp.text());
+            }
+        }
     }
 }
 

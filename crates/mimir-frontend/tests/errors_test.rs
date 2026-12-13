@@ -50,3 +50,19 @@ fn test_query_middleware_errors() {
         assert_eq!(err.to_string(), expected, "case: {name}");
     }
 }
+
+#[test]
+fn frontend_error_http_grpc_500_is_internal() {
+    use mimir_frontend::querymiddleware::engine::frontend_error_to_api_error;
+    use mimir_frontend::querymiddleware::roundtrip::APIErrorType;
+    use mimir_frontend::v2::frontend::FrontendError;
+    let err = frontend_error_to_api_error(
+        FrontendError::HttpGrpc {
+            code: 500,
+            message: "boom".into(),
+        },
+        APIErrorType::Exec,
+    );
+    assert_eq!(err.error_type, APIErrorType::Internal);
+    assert_eq!(err.status_code(), 500);
+}

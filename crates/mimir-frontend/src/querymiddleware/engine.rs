@@ -293,6 +293,7 @@ pub fn frontend_error_to_api_error(err: FrontendError, fallback: APIErrorType) -
             413 => APIErrorType::TooLargeEntry,
             429 => APIErrorType::TooManyRequests,
             499 => APIErrorType::Canceled,
+            500 => APIErrorType::Internal,
             503 => APIErrorType::Unavailable,
             _ => fallback,
         },

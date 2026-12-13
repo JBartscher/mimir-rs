@@ -161,6 +161,10 @@ impl Query {
                 };
                 if let Err(error) = finish_result {
                     self.result.error = Some(error.to_string());
+                    if let crate::types::Error::NotSupported(reason) = &error {
+                        self.result.not_supported_reason =
+                            Some(crate::engine::strip_not_supported_prefix(reason.clone()));
+                    }
                     observer.release();
                 } else {
                     self.result.value = observer.value();
@@ -174,6 +178,10 @@ impl Query {
             }
             Err(error) => {
                 self.result.error = Some(error.to_string());
+                if let crate::types::Error::NotSupported(reason) = &error {
+                    self.result.not_supported_reason =
+                        Some(crate::engine::strip_not_supported_prefix(reason.clone()));
+                }
                 observer.release();
             }
         }

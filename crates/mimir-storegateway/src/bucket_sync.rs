@@ -119,9 +119,9 @@ impl BucketStore {
             return Ok(());
         };
         self.metrics.block_drops.inc();
-        block.close();
-        let reader = Arc::clone(&block.index_header_reader);
-        let _ = block_on_bucket(async move { reader.close().await });
+        if let Err(err) = block.close_and_wait() {
+            tracing::warn!(block = %id, %err, "closing the index-header reader failed");
+        }
         if let Some(pool) = &self.index_reader_pool {
             pool.record_on_disk_index_header_removal(&block.dir);
         }

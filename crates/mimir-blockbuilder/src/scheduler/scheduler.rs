@@ -235,8 +235,10 @@ impl BlockBuilderScheduler {
             .set(self.jobs.lock().as_ref().map(|j| j.assigned()).unwrap_or(0) as f64);
 
         let mut update_tick = tokio::time::interval(duration_from_go(scheduling_interval));
+        update_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         update_tick.tick().await;
         let mut enqueue_tick = tokio::time::interval(duration_from_go(enqueue_interval));
+        enqueue_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         enqueue_tick.tick().await;
         loop {
             tokio::select! {
@@ -250,7 +252,11 @@ impl BlockBuilderScheduler {
                     if let Err(err) = self.flush_offsets_to_kafka().await {
                         error!(%err, "failed to flush offsets to Kafka");
                     }
-                    if let Err(err) = self.update_schedule(&ctx).await {
+                    let updated = tokio::select! {
+                        res = self.update_schedule(&ctx) => res,
+                        _ = ctx.canceled() => return Ok(()),
+                    };
+                    if let Err(err) = updated {
                         if err.contains(ERR_PARTITION_NOT_INITIALIZED) {
                             warn!(%err, "uninitialized partition found: will restart to reconcile scheduler internal states");
                             return Err(ServiceError::failure(err));
@@ -262,6 +268,14 @@ impl BlockBuilderScheduler {
                 _ = ctx.canceled() => return Ok(()),
             }
         }
+    }
+
+    pub fn admin_clients_snapshot(&self) -> Vec<Arc<KafkaClient>> {
+        self.admin_clients.lock().clone()
+    }
+
+    pub fn admin_client(&self, cluster_id: usize) -> Option<Arc<KafkaClient>> {
+        self.admin_clients.lock().get(cluster_id).cloned()
     }
 
     pub async fn load_initial_committed_offsets(

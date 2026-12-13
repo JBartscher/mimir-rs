@@ -568,6 +568,79 @@ impl Engine {
         self.new_instant_query_with_options(storage.into_storage(), expression, time_ms, None)
     }
 
+    pub fn new_instant_query_typed(
+        &self,
+        storage: impl IntoStorage,
+        expression: &str,
+        time_ms: i64,
+    ) -> Result<Query, crate::compat::EngineError> {
+        self.new_query_from_planner_typed(
+            storage.into_storage(),
+            expression,
+            QueryTimeRange::new_instant(time_ms),
+            None,
+            None,
+        )
+    }
+
+    pub fn new_range_query_typed(
+        &self,
+        storage: impl IntoStorage,
+        expression: &str,
+        start_ms: i64,
+        end_ms: i64,
+        interval_ms: i64,
+    ) -> Result<Query, crate::compat::EngineError> {
+        validate_range(start_ms, end_ms, interval_ms)
+            .map_err(crate::compat::EngineError::Other)?;
+        self.new_query_from_planner_typed(
+            storage.into_storage(),
+            expression,
+            QueryTimeRange::new_range(start_ms, end_ms, interval_ms),
+            None,
+            None,
+        )
+    }
+
+    pub fn new_instant_query_with_context_typed(
+        &self,
+        storage: Arc<dyn Storage>,
+        expression: &str,
+        time_ms: i64,
+        query_opts: Option<&MimirQueryOpts>,
+        ctx: crate::planning::QueryContext,
+    ) -> Result<Query, crate::compat::EngineError> {
+        self.new_query_from_planner_typed(
+            storage,
+            expression,
+            QueryTimeRange::new_instant(time_ms),
+            query_opts,
+            Some(ctx),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_range_query_with_context_typed(
+        &self,
+        storage: Arc<dyn Storage>,
+        expression: &str,
+        start_ms: i64,
+        end_ms: i64,
+        interval_ms: i64,
+        query_opts: Option<&MimirQueryOpts>,
+        ctx: crate::planning::QueryContext,
+    ) -> Result<Query, crate::compat::EngineError> {
+        validate_range(start_ms, end_ms, interval_ms)
+            .map_err(crate::compat::EngineError::Other)?;
+        self.new_query_from_planner_typed(
+            storage,
+            expression,
+            QueryTimeRange::new_range(start_ms, end_ms, interval_ms),
+            query_opts,
+            Some(ctx),
+        )
+    }
+
     pub fn new_instant_query_with_options(
         &self,
         storage: Arc<dyn Storage>,
@@ -670,6 +743,19 @@ impl Engine {
         query_opts: Option<&MimirQueryOpts>,
         query_context: Option<crate::planning::QueryContext>,
     ) -> Result<Query, String> {
+        self.new_query_from_planner_typed(storage, expression, time_range, query_opts, query_context)
+            .map_err(|error| error.to_string())
+    }
+
+    fn new_query_from_planner_typed(
+        &self,
+        storage: Arc<dyn Storage>,
+        expression: &str,
+        time_range: QueryTimeRange,
+        query_opts: Option<&MimirQueryOpts>,
+        query_context: Option<crate::planning::QueryContext>,
+    ) -> Result<Query, crate::compat::EngineError> {
+        use crate::compat::EngineError;
         let enable_delayed_name_removal = self.limits.enable_delayed_name_removal;
         let lookback_delta_ms = query_opts
             .map(|opts| opts.lookback_delta_ms())
@@ -691,28 +777,23 @@ impl Engine {
             enable_delayed_name_removal,
             explain,
             query_context.as_ref(),
-        )?;
+        )
+        .map_err(classify_planner_error)?;
         let parameters = plan
             .parameters
             .clone()
-            .ok_or_else(|| "query plan has no parameters".to_string())?;
+            .ok_or_else(|| EngineError::Other("query plan has no parameters".to_string()))?;
         let root = plan
             .root
-            .ok_or_else(|| "query plan has no root node".to_string())?;
-        let top_level_value_type = root.result_type()?;
+            .ok_or_else(|| EngineError::Other("query plan has no root node".to_string()))?;
+        let top_level_value_type = root.result_type().map_err(classify_planner_error)?;
         if !time_range.is_instant {
             match top_level_value_type {
                 ValueType::Matrix => {
-                    return Err(
-                        "query expression produces a range vector, but expression for range queries must produce an instant vector or scalar"
-                            .into(),
-                    );
+                    return Err(EngineError::Other("query expression produces a range vector, but expression for range queries must produce an instant vector or scalar".into()));
                 }
                 ValueType::String => {
-                    return Err(
-                        "query expression produces a string, but expression for range queries must produce an instant vector or scalar"
-                            .into(),
-                    );
+                    return Err(EngineError::Other("query expression produces a string, but expression for range queries must produce an instant vector or scalar".into()));
                 }
                 _ => {}
             }
@@ -720,7 +801,8 @@ impl Engine {
 
         let materialization_query_id =
             self.active_query_tracker
-                .insert(expression, "materialization", time_range)?;
+                .insert(expression, "materialization", time_range)
+                .map_err(EngineError::Other)?;
         let memory_tracker = self.memory_tracker_factory.new_memory_consumption_tracker(
             self.limits.max_estimated_memory_consumption_per_query,
             expression,
@@ -742,14 +824,20 @@ impl Engine {
             Ok(request) => request,
             Err(error) => {
                 self.active_query_tracker.delete(materialization_query_id);
-                return Err(error.to_string());
+                return Err(match error {
+                    crate::types::Error::NotSupported(reason) => {
+                        EngineError::NotSupported(strip_not_supported_prefix(reason))
+                    }
+                    other => EngineError::Other(other.to_string()),
+                });
             }
         };
         self.active_query_tracker.delete(materialization_query_id);
         let mut evaluator =
-            Evaluator::new(vec![request], expression).map_err(|error| error.to_string())?;
+            Evaluator::new(vec![request], expression)
+            .map_err(|error| EngineError::Other(error.to_string()))?;
         evaluator.set_deadline(self.timeout.map(|duration| Instant::now() + duration));
-        let statement_expr = crate::expression::parse_expression(expression)?;
+        let statement_expr = crate::expression::parse_expression(expression).map_err(EngineError::Other)?;
         let mut query = Query::new(
             evaluator,
             statement_expr,
@@ -845,6 +933,24 @@ impl Engine {
                 None => Ok(None),
             }
         }))
+    }
+}
+
+pub(crate) fn strip_not_supported_prefix(reason: String) -> String {
+    let prefix = format!("{}: ", crate::compat::NOT_SUPPORTED_BY_STREAMING_ENGINE);
+    match reason.strip_prefix(&prefix) {
+        Some(rest) => rest.to_string(),
+        None => reason,
+    }
+}
+
+/// Planner and expression conversion produce unsupported-feature failures as strings prefixed
+/// with the not-supported marker; nothing else in planning emits that prefix.
+fn classify_planner_error(message: String) -> crate::compat::EngineError {
+    let prefix = format!("{}: ", crate::compat::NOT_SUPPORTED_BY_STREAMING_ENGINE);
+    match message.strip_prefix(&prefix) {
+        Some(rest) => crate::compat::EngineError::NotSupported(rest.to_string()),
+        None => crate::compat::EngineError::Other(message),
     }
 }
 

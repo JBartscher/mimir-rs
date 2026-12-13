@@ -192,25 +192,23 @@ pub fn decode_series_data(data: &querierpb::InstantVectorSeriesData) -> InstantV
     InstantVectorSeriesData { floats, histograms }
 }
 
-pub fn encode_annotations(annotations: &Annotations) -> CachedAnnotations {
-    let (warnings, infos) = annotations.as_strings("", 0, 0);
+pub fn encode_annotations(annotations: &Annotations, original_expression: &str) -> CachedAnnotations {
+    let (warnings, infos) = annotations.as_strings(original_expression, 0, 0);
     CachedAnnotations { warnings, infos }
 }
 
 pub fn decode_annotations(annotations: &CachedAnnotations) -> Annotations {
     let mut decoded = Annotations::new();
     for warning in &annotations.warnings {
-        decoded.add(crate::types::Annotation::simple(
+        decoded.add(crate::types::Annotation::rendered(
             crate::types::annotations::AnnotationKind::Warning,
             warning.clone(),
-            Default::default(),
         ));
     }
     for info in &annotations.infos {
-        decoded.add(crate::types::Annotation::simple(
+        decoded.add(crate::types::Annotation::rendered(
             crate::types::annotations::AnnotationKind::Info,
             info.clone(),
-            Default::default(),
         ));
     }
     decoded

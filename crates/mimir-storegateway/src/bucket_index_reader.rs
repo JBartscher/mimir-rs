@@ -1,7 +1,8 @@
 //! Ported from github.com/grafana/mimir/pkg/storegateway/bucket_index_reader.go
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -16,9 +17,9 @@ use mimir_tsdb::encoding::Decbuf;
 use mimir_tsdb::index::IndexReader;
 use mimir_tsdb::labels::{Label, Labels};
 use mimir_tsdb::matcher::{LabelMatcher, MatchType};
-use mimir_tsdb::postings::PostingsSource;
+use mimir_tsdb::postings::{ListPostings, PostingsSource};
 
-use crate::bucket::BucketBlock;
+use crate::bucket::{check_canceled, BucketBlock, CancelFn};
 use crate::bucket_index_postings::{
     all_postings_key, to_raw_posting_group, PostingGroup, PostingsSelectionStrategy,
     RawPostingGroup,
@@ -31,10 +32,81 @@ pub type bucketIndexLoadedSeries = BucketIndexLoadedSeries;
 pub type labelPostingOffset = LabelPostingOffset;
 
 const SERIES_BYTE_ALIGN: u64 = 16;
-const MAX_SERIES_SIZE: u64 = 10 * 1024 * 1024;
+/// Go `tsdb.MaxSeriesSize`: estimated worst case for a series size in the index.
+const MAX_SERIES_SIZE: u64 = 17 * 1024;
 const MAX_VARINT_LEN64: u64 = 10;
-const POSTINGS_CACHE_MAGIC: &[u8] = b"sgpost1:";
-const EXPANDED_CACHE_MAGIC: &[u8] = b"sgexp1:";
+/// Upper bound of concurrent range reads issued for one postings/series fetch.
+const MAX_PARALLEL_RANGE_READS: usize = 8;
+
+/// Runs `work` over `items` with a bounded number of scoped worker threads, checking
+/// `is_canceled` before every item. Results come back in item order; the first error wins.
+fn run_parts<I: Sync, T: Send>(
+    items: &[I],
+    is_canceled: &CancelFn,
+    work: &(dyn Fn(&I) -> Result<T, String> + Sync),
+) -> Result<Vec<T>, String> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    if items.len() == 1 {
+        check_canceled(is_canceled)?;
+        return Ok(vec![work(&items[0])?]);
+    }
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let results: parking_lot::Mutex<Vec<(usize, Result<T, String>)>> =
+        parking_lot::Mutex::new(Vec::with_capacity(items.len()));
+    let handle = tokio::runtime::Handle::try_current().ok();
+    std::thread::scope(|scope| {
+        for _ in 0..items.len().min(MAX_PARALLEL_RANGE_READS) {
+            scope.spawn(|| {
+                let _entered = handle.as_ref().map(|h| h.enter());
+                loop {
+                    if failed.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    if i >= items.len() {
+                        break;
+                    }
+                    let result = match check_canceled(is_canceled) {
+                        Ok(()) => work(&items[i]),
+                        Err(err) => Err(err),
+                    };
+                    if result.is_err() {
+                        failed.store(true, Ordering::Release);
+                    }
+                    results.lock().push((i, result));
+                }
+            });
+        }
+    });
+    let mut collected = results.into_inner();
+    collected.sort_by_key(|(i, _)| *i);
+    collected.into_iter().map(|(_, r)| r).collect()
+}
+
+/// Closes the wrapped symbols reader when dropped.
+pub struct SymbolsReaderGuard(pub Arc<dyn SymbolsReader>);
+
+impl Drop for SymbolsReaderGuard {
+    fn drop(&mut self) {
+        let _ = self.0.close();
+    }
+}
+
+/// Symbols resolved up front (in ascending order, as the forward-only index-header symbols
+/// reader requires) and served to the per-series decoder.
+struct PrefetchedSymbols(HashMap<u32, String>);
+
+impl SymbolsReader for PrefetchedSymbols {
+    fn read(&self, offset: u32) -> Result<String, IndexHeaderError> {
+        self.0
+            .get(&offset)
+            .cloned()
+            .ok_or_else(|| IndexHeaderError::Other(format!("symbol {offset} was not prefetched")))
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LabelPostingOffset {
@@ -78,6 +150,9 @@ pub struct BucketIndexReader {
     optional_index: bool,
     /// Per-request stats (Go passes `*safeQueryStats` to every reader call).
     pub stats: Arc<SafeQueryStats>,
+    /// Set once the reader released its pending-reader count, so `close()` followed by
+    /// `Drop` never decrements twice.
+    closed: AtomicBool,
 }
 
 impl BucketIndexReader {
@@ -91,6 +166,7 @@ impl BucketIndexReader {
             index: parking_lot::Mutex::new(None),
             optional_index: false,
             stats: Arc::new(SafeQueryStats::new()),
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -155,32 +231,6 @@ impl BucketIndexReader {
         u8::try_from(version).map_err(|_| format!("invalid index version {version}"))
     }
 
-    fn read_postings_range(&self, off: Range) -> Result<Vec<u64>, String> {
-        if off.end <= off.start {
-            return Ok(Vec::new());
-        }
-        let data = self
-            .block
-            .read_index_range(off.start, off.end - off.start)
-            .map_err(|e| e.to_string())?;
-        let mut dec = Decbuf::new(&data);
-        let count = dec.be32().map_err(|e| e.to_string())? as usize;
-        let expected = count
-            .checked_mul(4)
-            .ok_or_else(|| "postings length overflow".to_string())?;
-        if dec.len() < expected {
-            return Err(format!(
-                "invalid postings list: expected {expected} bytes, got {}",
-                dec.len()
-            ));
-        }
-        let mut refs = Vec::with_capacity(count);
-        for _ in 0..count {
-            refs.push(u64::from(dec.be32().map_err(|e| e.to_string())?));
-        }
-        Ok(refs)
-    }
-
     fn read_series_entry(&self, id: SeriesRef) -> Result<(Labels, Vec<ChunkMeta>), String> {
         let entry = self.read_series_entry_bytes(id)?;
         self.series_from_entry(id, &entry)
@@ -190,31 +240,80 @@ impl BucketIndexReader {
     /// index cache first (`FetchMultiSeriesForRefs`); every entry read from the bucket is stored
     /// back (`StoreSeriesForRef`) with `indexcache.BlockTTL`.
     pub fn preload_series_entries(&self, ids: &[SeriesRef]) -> Result<HashMap<SeriesRef, Vec<u8>>, String> {
+        self.preload_series_entries_with_cancel(ids, &|| false)
+    }
+
+    /// `preload_series_entries` that stops with `ERR_CONTEXT_CANCELED` once `is_canceled` is true.
+    ///
+    /// The cache misses are sorted and coalesced by the series partitioner, so a batch costs a
+    /// handful of range reads instead of one per series.
+    pub fn preload_series_entries_with_cancel(
+        &self,
+        ids: &[SeriesRef],
+        is_canceled: &CancelFn,
+    ) -> Result<HashMap<SeriesRef, Vec<u8>>, String> {
         if ids.is_empty() || !self.block.has_index_header {
             return Ok(HashMap::new());
         }
-        let (mut loaded, missing) = self.block.index_cache.FetchMultiSeriesForRefs(
+        let (mut loaded, mut missing) = self.block.index_cache.FetchMultiSeriesForRefs(
             &(),
             &self.block.user_id,
             self.block.meta.ulid,
             ids,
         );
+        if missing.is_empty() {
+            return Ok(loaded);
+        }
+        missing.sort_unstable();
+        missing.dedup();
         let ttl = mimir_storage::tsdb_blocks::indexcache::block_ttl(
             self.block.meta.min_time,
             self.block.meta.max_time,
         );
-        for id in missing {
-            let entry = self.read_series_entry_bytes(id)?;
-            self.block.index_cache.StoreSeriesForRef(
-                &self.block.user_id,
-                self.block.meta.ulid,
-                id,
-                entry.clone(),
-                ttl,
-            );
+        let parts = self.block.partitioners.series.partition(missing.len(), &|i| {
+            (missing[i], missing[i].saturating_add(MAX_SERIES_SIZE))
+        });
+        let fetched = run_parts(&parts, is_canceled, &|part| {
+            let part_ids = &missing[part.elem_rng[0]..part.elem_rng[1]];
+            let mut out: Vec<(SeriesRef, Vec<u8>)> = Vec::with_capacity(part_ids.len());
+            self.load_series_inner(
+                part_ids,
+                false,
+                part.start,
+                part.end,
+                None,
+                is_canceled,
+                &self.stats,
+                &mut |id, entry| {
+                    let entry = entry.to_vec();
+                    self.block.index_cache.StoreSeriesForRef(
+                        &self.block.user_id,
+                        self.block.meta.ulid,
+                        id,
+                        entry.clone(),
+                        ttl,
+                    );
+                    out.push((id, entry));
+                },
+            )?;
+            Ok(out)
+        })?;
+        for (id, entry) in fetched.into_iter().flatten() {
             loaded.insert(id, entry);
         }
         Ok(loaded)
+    }
+
+    /// Single `SymbolsReader` for the whole block (Go `indexHeaderReader.SymbolsReader`).
+    /// `None` when the block has no index-header. The reader is forward-only: offsets must be
+    /// read in ascending order.
+    pub fn symbols_reader(&self) -> Result<Option<Arc<dyn SymbolsReader>>, String> {
+        if !self.block.has_index_header {
+            return Ok(None);
+        }
+        Self::block_on(self.block.index_header_reader.symbols_reader())
+            .map(Some)
+            .map_err(|e| e.to_string())
     }
 
     pub fn series_from_entry(&self, id: SeriesRef, entry: &[u8]) -> Result<(Labels, Vec<ChunkMeta>), String> {
@@ -223,6 +322,70 @@ impl BucketIndexReader {
             s.series_processed_size_sum += entry.len();
         });
         self.decode_series_entry(id, entry)
+    }
+
+    /// `series_from_entry` resolving symbols synchronously through `symbols` instead of one
+    /// async index-header lookup per label. `symbols` may be forward-only, so callers must hand
+    /// in a reader that can serve every offset of the entry (see `series_batch_from_entries`).
+    pub fn series_from_entry_with_symbols(
+        &self,
+        id: SeriesRef,
+        entry: &[u8],
+        symbols: Option<&dyn SymbolsReader>,
+    ) -> Result<(Labels, Vec<ChunkMeta>), String> {
+        let Some(symbols) = symbols else {
+            return self.series_from_entry(id, entry);
+        };
+        self.stats.update(|s| {
+            s.series_processed += 1;
+            s.series_processed_size_sum += entry.len();
+        });
+        self.decode_series_entry_with(id, entry, &|offset| {
+            symbols.read(offset).map_err(|e| e.to_string())
+        })
+    }
+
+    /// Go `singlePassStringify`: decodes a batch of series using one symbols reader, reading
+    /// every distinct symbol exactly once in ascending order.
+    pub fn series_batch_from_entries(
+        &self,
+        ids: &[SeriesRef],
+        entries: &HashMap<SeriesRef, Vec<u8>>,
+    ) -> Result<Vec<(Labels, Vec<ChunkMeta>)>, String> {
+        let per_series = |id: SeriesRef| match entries.get(&id) {
+            Some(entry) => self.series_from_entry(id, entry),
+            None => self.series(id),
+        };
+        if !self.block.has_index_header || ids.iter().any(|id| !entries.contains_key(id)) {
+            return ids.iter().map(|id| per_series(*id)).collect();
+        }
+        let mut offsets = BTreeSet::new();
+        for id in ids {
+            Self::collect_symbol_offsets(&entries[id], &mut offsets)
+                .map_err(|e| format!("series {id}: {e}"))?;
+        }
+        let Some(reader) = self.symbols_reader()? else {
+            return ids.iter().map(|id| per_series(*id)).collect();
+        };
+        let _close = SymbolsReaderGuard(Arc::clone(&reader));
+        let mut resolved = HashMap::with_capacity(offsets.len());
+        for offset in offsets {
+            resolved.insert(offset, reader.read(offset).map_err(|e| e.to_string())?);
+        }
+        let prefetched = PrefetchedSymbols(resolved);
+        ids.iter()
+            .map(|id| self.series_from_entry_with_symbols(*id, &entries[id], Some(&prefetched)))
+            .collect()
+    }
+
+    fn collect_symbol_offsets(entry: &[u8], out: &mut BTreeSet<u32>) -> Result<(), String> {
+        let mut dec = Decbuf::new(entry);
+        let label_count = dec.uvarint().map_err(|e| e.to_string())?;
+        for _ in 0..label_count {
+            out.insert(dec.uvarint32().map_err(|e| e.to_string())?);
+            out.insert(dec.uvarint32().map_err(|e| e.to_string())?);
+        }
+        Ok(())
     }
 
     fn read_series_entry_bytes(&self, id: SeriesRef) -> Result<Vec<u8>, String> {
@@ -256,40 +419,37 @@ impl BucketIndexReader {
         id: SeriesRef,
         data: &[u8],
     ) -> Result<(Labels, Vec<ChunkMeta>), String> {
-        let mut dec = Decbuf::new(data);
-        let label_count = dec.uvarint().map_err(|e| e.to_string())?;
-        let mut symbol_offsets = Vec::with_capacity(label_count.saturating_mul(2));
-        for _ in 0..label_count {
-            symbol_offsets.push(dec.uvarint32().map_err(|e| e.to_string())?);
-            symbol_offsets.push(dec.uvarint32().map_err(|e| e.to_string())?);
-        }
-
         let index = if self.block.has_index_header {
             None
         } else {
             Some(self.index()?)
         };
+        self.decode_series_entry_with(id, data, &|offset| match &index {
+            Some(index) => index
+                .lookup_symbol(offset)
+                .map(str::to_string)
+                .map_err(|e| e.to_string()),
+            None => Self::block_on(self.block.index_header_reader.lookup_symbol(offset))
+                .map_err(|e| e.to_string()),
+        })
+    }
+
+    fn decode_series_entry_with(
+        &self,
+        id: SeriesRef,
+        data: &[u8],
+        lookup_symbol: &dyn Fn(u32) -> Result<String, String>,
+    ) -> Result<(Labels, Vec<ChunkMeta>), String> {
+        let mut dec = Decbuf::new(data);
+        let label_count = dec.uvarint().map_err(|e| e.to_string())?;
         let mut labels = Vec::with_capacity(label_count);
-        let (pairs, remainder) = symbol_offsets.as_chunks::<2>();
-        debug_assert!(remainder.is_empty());
-        for pair in pairs {
-            let name = match &index {
-                Some(index) => index
-                    .lookup_symbol(pair[0])
-                    .map_err(|e| e.to_string())?
-                    .to_string(),
-                None => Self::block_on(self.block.index_header_reader.lookup_symbol(pair[0]))
-                    .map_err(|e| e.to_string())?,
-            };
-            let value = match &index {
-                Some(index) => index
-                    .lookup_symbol(pair[1])
-                    .map_err(|e| e.to_string())?
-                    .to_string(),
-                None => Self::block_on(self.block.index_header_reader.lookup_symbol(pair[1]))
-                    .map_err(|e| e.to_string())?,
-            };
-            labels.push(Label::new(name, value));
+        for _ in 0..label_count {
+            let name_offset = dec.uvarint32().map_err(|e| e.to_string())?;
+            let value_offset = dec.uvarint32().map_err(|e| e.to_string())?;
+            labels.push(Label::new(
+                lookup_symbol(name_offset)?,
+                lookup_symbol(value_offset)?,
+            ));
         }
         let labels = Labels::from_labels(labels);
 
@@ -348,6 +508,7 @@ impl BucketIndexReader {
             index: parking_lot::Mutex::new(None),
             optional_index: true,
             stats: Arc::new(SafeQueryStats::new()),
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -360,6 +521,15 @@ impl BucketIndexReader {
         &self,
         matchers: &[LabelMatcher],
     ) -> Result<(Vec<u64>, Vec<LabelMatcher>), String> {
+        self.expanded_postings_with_pending_cancelable(matchers, &|| false)
+    }
+
+    pub fn expanded_postings_with_pending_cancelable(
+        &self,
+        matchers: &[LabelMatcher],
+        is_canceled: &CancelFn,
+    ) -> Result<(Vec<u64>, Vec<LabelMatcher>), String> {
+        check_canceled(is_canceled)?;
         let key = matcher_cache_key(matchers);
         if let Some((refs, pending)) = self.fetch_cached_expanded_postings(&key)? {
             return Ok((refs, pending));
@@ -374,7 +544,7 @@ impl BucketIndexReader {
             .iter()
             .filter_map(|g| g.matcher.clone())
             .collect::<Vec<_>>();
-        let fetched = self.fetch_postings_for_groups(&selected)?;
+        let fetched = self.fetch_postings_for_groups(&selected, is_canceled)?;
         let refs = self.combine_postings(&selected, &fetched)?;
         let refs = self.scaled_refs(refs)?;
         self.cache_expanded_postings(&key, &refs, &pending);
@@ -387,29 +557,55 @@ impl BucketIndexReader {
         matchers: &[LabelMatcher],
         stats: &SafeQueryStats,
     ) -> Result<(Vec<u64>, Vec<LabelMatcher>), String> {
+        self.expanded_postings_promise_cancelable(matchers, stats, &|| false)
+    }
+
+    /// Concurrent callers asking for the same matchers on the same block wait for the single
+    /// in-flight expansion instead of running their own.
+    pub fn expanded_postings_promise_cancelable(
+        &self,
+        matchers: &[LabelMatcher],
+        stats: &SafeQueryStats,
+        is_canceled: &CancelFn,
+    ) -> Result<(Vec<u64>, Vec<LabelMatcher>), String> {
+        let _ = stats;
         let key = matcher_cache_key(matchers);
-        let entry = {
-            let mut promises = self.block.expanded_postings_promises.lock();
-            promises
+        loop {
+            check_canceled(is_canceled)?;
+            let entry = self
+                .block
+                .expanded_postings_promises
+                .lock()
                 .entry(key.clone())
                 .or_insert_with(|| Arc::new(std::sync::OnceLock::new()))
-                .clone()
-        };
-        if let Some((refs, pending, _cached, err)) = entry.get() {
+                .clone();
+            let mut leader = false;
+            let (refs, pending, _cached, err) = entry.get_or_init(|| {
+                leader = true;
+                match self.expanded_postings_with_pending_cancelable(matchers, is_canceled) {
+                    Ok((refs, pending)) => (refs, pending, false, None),
+                    Err(err) => (Vec::new(), Vec::new(), false, Some(err)),
+                }
+            });
+            if leader || err.is_some() {
+                let mut promises = self.block.expanded_postings_promises.lock();
+                if promises.get(&key).is_some_and(|e| Arc::ptr_eq(e, &entry)) {
+                    promises.remove(&key);
+                }
+            }
             return match err {
-                Some(err) => Err(err.clone()),
                 None => Ok((refs.clone(), pending.clone())),
+                // The leader's own request was canceled; this caller's was not, so retry.
+                Some(err)
+                    if !leader
+                        && err.contains(crate::bucket_stores::ERR_CONTEXT_CANCELED)
+                        && !is_canceled() =>
+                {
+                    continue;
+                }
+                Some(err) => Err(err.clone()),
             };
         }
-        let _ = stats;
-        let result = self.expanded_postings_with_pending(matchers);
-        let value = match &result {
-            Ok((refs, pending)) => (refs.clone(), pending.clone(), false, None),
-            Err(err) => (Vec::new(), Vec::new(), false, Some(err.clone())),
-        };
-        let _ = entry.set(value);
-        self.block.expanded_postings_promises.lock().remove(&key);
-        result
     }
 
     fn to_posting_groups(&self, matchers: &[LabelMatcher]) -> Result<Vec<PostingGroup>, String> {
@@ -512,7 +708,11 @@ impl BucketIndexReader {
         }
     }
 
-    fn fetch_postings_for_groups(&self, groups: &[PostingGroup]) -> Result<Vec<Vec<u64>>, String> {
+    fn fetch_postings_for_groups(
+        &self,
+        groups: &[PostingGroup],
+        is_canceled: &CancelFn,
+    ) -> Result<Vec<Vec<u64>>, String> {
         let mut keys = Vec::new();
         let mut offsets = Vec::new();
         for group in groups {
@@ -521,7 +721,7 @@ impl BucketIndexReader {
                 offsets.push(group.offsets.get(i).copied().unwrap_or_default());
             }
         }
-        self.fetch_postings(&keys, &offsets, &self.stats)
+        self.fetch_postings(&keys, &offsets, &self.stats, is_canceled)
     }
 
     /// Go: bucketIndexReader.FetchPostingsIndexV2.
@@ -532,7 +732,7 @@ impl BucketIndexReader {
     ) -> Result<Vec<Vec<u64>>, String> {
         let keys: Vec<Label> = keys_offsets.iter().map(|k| k.label.clone()).collect();
         let offsets: Vec<Range> = keys_offsets.iter().map(|k| k.off).collect();
-        let raw = self.fetch_postings(&keys, &offsets, stats)?;
+        let raw = self.fetch_postings(&keys, &offsets, stats, &|| false)?;
         let version = self.index_version()?;
         Ok(raw
             .into_iter()
@@ -548,12 +748,16 @@ impl BucketIndexReader {
             .collect())
     }
 
+    /// Go: bucketIndexReader.fetchPostings. Cache misses are sorted by offset, coalesced by the
+    /// postings partitioner and each coalesced range is read once.
     fn fetch_postings(
         &self,
         keys: &[Label],
         offsets: &[Range],
         stats: &SafeQueryStats,
+        is_canceled: &CancelFn,
     ) -> Result<Vec<Vec<u64>>, String> {
+        check_canceled(is_canceled)?;
         let mut output = vec![Vec::new(); keys.len()];
         let cache_keys: Vec<CacheLabel> = keys
             .iter()
@@ -565,14 +769,26 @@ impl BucketIndexReader {
             self.block.meta.ulid,
             &cache_keys,
         );
+        let ttl = mimir_storage::tsdb_blocks::indexcache::block_ttl(
+            self.block.meta.min_time,
+            self.block.meta.max_time,
+        );
         let mut local = QueryStats::default();
+        let mut missing: Vec<(usize, Range)> = Vec::new();
         for (i, key) in keys.iter().enumerate() {
             if let (Some(bytes), true) = cache_result.next() {
-                if let Some(refs) = decode_postings_cache(&bytes) {
-                    local.postings_touched += 1;
-                    local.postings_touched_size_sum += bytes.len();
-                    output[i] = refs;
-                    continue;
+                let started = Instant::now();
+                let decoded = decode_cached_postings(&bytes, &postings_cache_key(key));
+                local.cached_postings_decompressions += 1;
+                local.cached_postings_decompression_time_sum += started.elapsed();
+                match decoded {
+                    Some(refs) => {
+                        local.postings_touched += 1;
+                        local.postings_touched_size_sum += bytes.len();
+                        output[i] = refs;
+                        continue;
+                    }
+                    None => local.cached_postings_decompression_errors += 1,
                 }
             }
 
@@ -587,39 +803,131 @@ impl BucketIndexReader {
                     Err(err) => return Err(format!("index header PostingsOffset: {err}")),
                 }
             }
-            let refs = if self.block.has_index_header {
-                self.read_postings_range(off)?
-            } else {
+            local.postings_to_fetch += 1;
+            if !self.block.has_index_header {
                 let index = self.index()?;
-                if key.name.is_empty() && key.value.is_empty() {
+                let refs = if key.name.is_empty() && key.value.is_empty() {
                     index.all_postings().map_err(|e| e.to_string())?
                 } else {
                     index
                         .postings(&key.name, &[&key.value])
                         .map_err(|e| e.to_string())?
-                }
-            };
-            local.postings_to_fetch += 1;
-            local.postings_fetch_count += 1;
-            local.postings_fetched += 1;
-            local.postings_fetched_size_sum += (off.end - off.start).max(0) as usize;
-            local.postings_touched += 1;
-            local.postings_touched_size_sum += refs.len() * 4;
-            let encoded = encode_postings_cache(&refs);
-            self.block.index_cache.StorePostings(
-                &self.block.user_id,
-                self.block.meta.ulid,
-                cache_keys[i].clone(),
-                encoded,
-                mimir_storage::tsdb_blocks::indexcache::block_ttl(
-                    self.block.meta.min_time,
-                    self.block.meta.max_time,
-                ),
-            );
-            output[i] = refs;
+                };
+                local.postings_fetch_count += 1;
+                local.postings_fetched += 1;
+                local.postings_fetched_size_sum += (off.end - off.start).max(0) as usize;
+                local.postings_touched += 1;
+                local.postings_touched_size_sum += refs.len() * 4;
+                self.encode_and_store_postings(
+                    key,
+                    &cache_keys[i],
+                    &refs,
+                    refs.len() * 4,
+                    ttl,
+                    &mut local,
+                );
+                output[i] = refs;
+                continue;
+            }
+            missing.push((i, off));
         }
         stats.merge(&local);
+
+        missing.sort_by_key(|(_, off)| off.start);
+        let parts = self.block.partitioners.postings.partition(missing.len(), &|i| {
+            (missing[i].1.start.max(0) as u64, missing[i].1.end.max(0) as u64)
+        });
+        let fetched = run_parts(&parts, is_canceled, &|part| {
+            let begin = Instant::now();
+            let length = part.end.saturating_sub(part.start);
+            let data = self
+                .block
+                .read_index_range(part.start as i64, length as i64)
+                .map_err(|e| format!("read postings range: {e}"))?;
+            let wanted = &missing[part.elem_rng[0]..part.elem_rng[1]];
+            let mut part_stats = QueryStats {
+                postings_fetch_count: 1,
+                postings_fetched: wanted.len(),
+                postings_fetch_duration_sum: begin.elapsed(),
+                postings_fetched_size_sum: length as usize,
+                ..QueryStats::default()
+            };
+            let mut out = Vec::with_capacity(wanted.len());
+            for (key_idx, off) in wanted {
+                let rel_start = (off.start.max(0) as u64).saturating_sub(part.start) as usize;
+                let rel_end = (off.end.max(0) as u64).saturating_sub(part.start) as usize;
+                let slice = data.get(rel_start..rel_end).ok_or_else(|| {
+                    format!(
+                        "postings range {}..{} out of bounds of the fetched {} bytes",
+                        off.start,
+                        off.end,
+                        data.len()
+                    )
+                })?;
+                let refs = decode_postings_slice(slice)?;
+                part_stats.postings_touched += 1;
+                part_stats.postings_touched_size_sum += slice.len();
+                self.encode_and_store_postings(
+                    &keys[*key_idx],
+                    &cache_keys[*key_idx],
+                    &refs,
+                    slice.len(),
+                    ttl,
+                    &mut part_stats,
+                );
+                out.push((*key_idx, refs));
+            }
+            stats.merge(&part_stats);
+            Ok(out)
+        })?;
+        for (key_idx, refs) in fetched.into_iter().flatten() {
+            output[key_idx] = refs;
+        }
         Ok(output)
+    }
+
+    /// Re-encodes fetched postings with the upstream snappy codec and stores them in the cache.
+    fn encode_and_store_postings(
+        &self,
+        key: &Label,
+        cache_key: &CacheLabel,
+        refs: &[u64],
+        original_size: usize,
+        ttl: std::time::Duration,
+        stats: &mut QueryStats,
+    ) {
+        let started = Instant::now();
+        let mut postings = ListPostings::new(refs.to_vec());
+        let encoded = crate::postings_codec::diff_varint_snappy_with_matchers_encode(
+            &mut postings,
+            refs.len(),
+            &postings_cache_key(key),
+            &[] as &[LabelMatcher],
+        );
+        stats.cached_postings_compressions += 1;
+        stats.cached_postings_compression_time_sum += started.elapsed();
+        match encoded {
+            Ok(data) => {
+                stats.cached_postings_original_size_sum += original_size;
+                stats.cached_postings_compressed_size_sum += data.len();
+                self.block.index_cache.StorePostings(
+                    &self.block.user_id,
+                    self.block.meta.ulid,
+                    cache_key.clone(),
+                    data,
+                    ttl,
+                );
+            }
+            Err(err) => {
+                stats.cached_postings_compression_errors += 1;
+                tracing::warn!(
+                    block = %self.block.meta.ulid,
+                    label = %format!("{}={}", key.name, key.value),
+                    %err,
+                    "couldn't encode postings for cache"
+                );
+            }
+        }
     }
 
     fn combine_postings(
@@ -659,29 +967,38 @@ impl BucketIndexReader {
     }
 
     fn cache_expanded_postings(&self, key: &str, refs: &[u64], pending: &[LabelMatcher]) {
-        let mut data = Vec::new();
-        data.extend_from_slice(EXPANDED_CACHE_MAGIC);
-        put_uvarint(&mut data, key.len() as u64);
-        data.extend_from_slice(key.as_bytes());
-        put_uvarint(&mut data, refs.len() as u64);
-        for r in refs {
-            put_uvarint(&mut data, *r);
-        }
-        put_uvarint(&mut data, pending.len() as u64);
-        for m in pending {
-            data.push(matcher_type_code(m.match_type));
-            put_uvarint(&mut data, m.name.len() as u64);
-            data.extend_from_slice(m.name.as_bytes());
-            put_uvarint(&mut data, m.value.len() as u64);
-            data.extend_from_slice(m.value.as_bytes());
-        }
-        self.block.index_cache.StoreExpandedPostings(
-            &self.block.user_id,
-            self.block.meta.ulid,
-            key.to_string(),
-            self.postings_strategy.name(),
-            data,
+        let started = Instant::now();
+        let mut postings = ListPostings::new(refs.to_vec());
+        let encoded = crate::postings_codec::diff_varint_snappy_with_matchers_encode(
+            &mut postings,
+            refs.len(),
+            &key.to_string(),
+            pending,
         );
+        self.stats.update(|s| {
+            s.cached_postings_compressions += 1;
+            s.cached_postings_compression_time_sum += started.elapsed();
+            s.cached_postings_original_size_sum += refs.len() * 4;
+            match &encoded {
+                Ok(data) => s.cached_postings_compressed_size_sum += data.len(),
+                Err(_) => s.cached_postings_compression_errors += 1,
+            }
+        });
+        match encoded {
+            Ok(data) => self.block.index_cache.StoreExpandedPostings(
+                &self.block.user_id,
+                self.block.meta.ulid,
+                key.to_string(),
+                self.postings_strategy.name(),
+                data,
+            ),
+            Err(err) => tracing::warn!(
+                block = %self.block.meta.ulid,
+                matchers_key = key,
+                %err,
+                "can't encode expanded postings cache"
+            ),
+        }
     }
 
     fn fetch_cached_expanded_postings(
@@ -698,13 +1015,25 @@ impl BucketIndexReader {
         let Some(data) = data.filter(|_| ok) else {
             return Ok(None);
         };
-        let Some((cached_key, refs, pending)) = decode_expanded_cache(&data) else {
+        let started = Instant::now();
+        let decoded = crate::postings_codec::diff_varint_snappy_matchers_decode(&data);
+        self.stats.update(|s| {
+            s.cached_postings_decompressions += 1;
+            s.cached_postings_decompression_time_sum += started.elapsed();
+            if decoded.is_err() {
+                s.cached_postings_decompression_errors += 1;
+            }
+        });
+        let Ok((mut postings, cached_key, pending)) = decoded else {
             return Ok(None);
         };
         if cached_key != key {
             return Ok(None);
         }
-        Ok(Some((refs, pending)))
+        match crate::postings_codec::expand_postings(&mut postings) {
+            Ok(refs) => Ok(Some((refs, pending))),
+            Err(_) => Ok(None),
+        }
     }
     /// Go: bucketIndexReader.loadSeries.
     pub fn load_series(
@@ -716,16 +1045,54 @@ impl BucketIndexReader {
         loaded: &mut BucketIndexLoadedSeries,
         stats: &SafeQueryStats,
     ) -> Result<(), String> {
+        self.load_series_inner(ids, refetch, start, end, None, &|| false, stats, &mut |id, entry| {
+            loaded.add_series(id, entry.to_vec());
+        })
+    }
+
+    /// Reads `[start, end)` once and hands every series entry of `ids` (sorted) to `sink`.
+    /// Records the Go `recordLoadSeriesStats` counters. `index_size` clamps refetch ranges.
+    #[allow(clippy::too_many_arguments)]
+    fn load_series_inner(
+        &self,
+        ids: &[SeriesRef],
+        refetch: bool,
+        start: u64,
+        end: u64,
+        index_size: Option<u64>,
+        is_canceled: &CancelFn,
+        stats: &SafeQueryStats,
+        sink: &mut dyn FnMut(SeriesRef, &[u8]),
+    ) -> Result<(), String> {
         let started = Instant::now();
-        if refetch {
-            stats.update(|s| s.series_refetches += 1);
-        } else {
-            stats.update(|s| s.series_fetch_duration_sum += started.elapsed());
-        }
+        let result = self.load_series_range(
+            ids, refetch, start, end, index_size, is_canceled, stats, sink,
+        );
         stats.update(|s| {
+            if refetch {
+                s.series_refetches += 1;
+            } else {
+                s.series_fetch_duration_sum += started.elapsed();
+            }
             s.series_fetched += ids.len();
             s.series_fetched_size_sum += end.saturating_sub(start) as usize;
         });
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_series_range(
+        &self,
+        ids: &[SeriesRef],
+        refetch: bool,
+        start: u64,
+        end: u64,
+        index_size: Option<u64>,
+        is_canceled: &CancelFn,
+        stats: &SafeQueryStats,
+        sink: &mut dyn FnMut(SeriesRef, &[u8]),
+    ) -> Result<(), String> {
+        check_canceled(is_canceled)?;
         if ids.is_empty() {
             return Ok(());
         }
@@ -760,13 +1127,27 @@ impl BucketIndexReader {
                         slice.len().saturating_sub(body_start)
                     ));
                 }
-                let next_end = id
+                let mut next_end = id
                     .saturating_add(MAX_VARINT_LEN64)
                     .saturating_add(series_size)
                     .saturating_add(1);
-                return self.load_series(&ids[i..], true, id, next_end, loaded, stats);
+                if let Some(size) = index_size {
+                    if next_end > size {
+                        next_end = size.max(id.saturating_add(1));
+                    }
+                }
+                return self.load_series_inner(
+                    &ids[i..],
+                    true,
+                    id,
+                    next_end,
+                    index_size,
+                    is_canceled,
+                    stats,
+                    sink,
+                );
             }
-            loaded.add_series(id, slice[body_start..body_end].to_vec());
+            sink(id, &slice[body_start..body_end]);
             pos = id.saturating_add(body_end as u64);
         }
         Ok(())
@@ -848,14 +1229,9 @@ impl BucketIndexReader {
     }
 
     pub fn close(&self) {
-        self.block
-            .pending_readers
-            .try_update(
-                std::sync::atomic::Ordering::SeqCst,
-                std::sync::atomic::Ordering::SeqCst,
-                |v| Some(v.saturating_sub(1)),
-            )
-            .ok();
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            self.block.release_reader();
+        }
     }
 }
 
@@ -885,31 +1261,39 @@ fn matcher_cache_key(matchers: &[LabelMatcher]) -> LabelMatchersKey {
     mimir_storage::tsdb_blocks::indexcache::canonical_label_matchers_key(&converted)
 }
 
-fn matcher_type_code(ty: MatchType) -> u8 {
-    match ty {
-        MatchType::Equal => 0,
-        MatchType::NotEqual => 1,
-        MatchType::RegexMatch => 2,
-        MatchType::RegexNotMatch => 3,
-    }
+fn postings_cache_key(label: &Label) -> LabelMatchersKey {
+    format!("{}={}", label.name, label.value)
 }
 
-fn matcher_type_from_code(code: u8) -> Option<MatchType> {
-    match code {
-        0 => Some(MatchType::Equal),
-        1 => Some(MatchType::NotEqual),
-        2 => Some(MatchType::RegexMatch),
-        3 => Some(MatchType::RegexNotMatch),
-        _ => None,
+/// Go `decodePostings` + the key check of `fetchPostings`: only entries written with the
+/// upstream snappy codec for exactly this label, and without pending matchers, are usable.
+fn decode_cached_postings(data: &[u8], expected_key: &str) -> Option<Vec<u64>> {
+    let (mut postings, key, pending) =
+        crate::postings_codec::diff_varint_snappy_matchers_decode(data).ok()?;
+    if !pending.is_empty() || key != expected_key {
+        return None;
     }
+    crate::postings_codec::expand_postings(&mut postings).ok()
 }
 
-fn put_uvarint(out: &mut Vec<u8>, mut v: u64) {
-    while v >= 0x80 {
-        out.push(v as u8 | 0x80);
-        v >>= 7;
+/// Decodes one big-endian postings list: a 4-byte count followed by `count` 4-byte refs.
+fn decode_postings_slice(data: &[u8]) -> Result<Vec<u64>, String> {
+    let mut dec = Decbuf::new(data);
+    let count = dec.be32().map_err(|e| e.to_string())? as usize;
+    let expected = count
+        .checked_mul(4)
+        .ok_or_else(|| "postings length overflow".to_string())?;
+    if dec.len() < expected {
+        return Err(format!(
+            "invalid postings list: expected {expected} bytes, got {}",
+            dec.len()
+        ));
     }
-    out.push(v as u8);
+    let mut refs = Vec::with_capacity(count);
+    for _ in 0..count {
+        refs.push(u64::from(dec.be32().map_err(|e| e.to_string())?));
+    }
+    Ok(refs)
 }
 
 fn read_uvarint(mut data: &[u8]) -> Result<(u64, usize), String> {
@@ -930,68 +1314,6 @@ fn read_uvarint(mut data: &[u8]) -> Result<(u64, usize), String> {
         shift += 7;
     }
     Err("varint overflow".to_string())
-}
-
-fn encode_postings_cache(refs: &[u64]) -> Vec<u8> {
-    let mut out = Vec::from(POSTINGS_CACHE_MAGIC);
-    put_uvarint(&mut out, refs.len() as u64);
-    for r in refs {
-        put_uvarint(&mut out, *r);
-    }
-    out
-}
-
-fn decode_postings_cache(data: &[u8]) -> Option<Vec<u64>> {
-    let mut data = data.strip_prefix(POSTINGS_CACHE_MAGIC)?;
-    let (count, n) = read_uvarint(data).ok()?;
-    data = &data[n..];
-    let mut out = Vec::with_capacity(count as usize);
-    for _ in 0..count {
-        let (v, n) = read_uvarint(data).ok()?;
-        data = &data[n..];
-        out.push(v);
-    }
-    Some(out)
-}
-
-fn decode_expanded_cache(data: &[u8]) -> Option<(String, Vec<u64>, Vec<LabelMatcher>)> {
-    let mut data = data.strip_prefix(EXPANDED_CACHE_MAGIC)?;
-    let (key_len, n) = read_uvarint(data).ok()?;
-    data = &data[n..];
-    let key = std::str::from_utf8(data.get(..key_len as usize)?)
-        .ok()?
-        .to_string();
-    data = &data[key_len as usize..];
-    let (refs_len, n) = read_uvarint(data).ok()?;
-    data = &data[n..];
-    let mut refs = Vec::with_capacity(refs_len as usize);
-    for _ in 0..refs_len {
-        let (v, n) = read_uvarint(data).ok()?;
-        data = &data[n..];
-        refs.push(v);
-    }
-    let (pending_len, n) = read_uvarint(data).ok()?;
-    data = &data[n..];
-    let mut pending = Vec::with_capacity(pending_len as usize);
-    for _ in 0..pending_len {
-        let (&code, rest) = data.split_first()?;
-        data = rest;
-        let ty = matcher_type_from_code(code)?;
-        let (name_len, n) = read_uvarint(data).ok()?;
-        data = &data[n..];
-        let name = std::str::from_utf8(data.get(..name_len as usize)?)
-            .ok()?
-            .to_string();
-        data = &data[name_len as usize..];
-        let (value_len, n) = read_uvarint(data).ok()?;
-        data = &data[n..];
-        let value = std::str::from_utf8(data.get(..value_len as usize)?)
-            .ok()?
-            .to_string();
-        data = &data[value_len as usize..];
-        pending.push(LabelMatcher::new(ty, name, value).ok()?);
-    }
-    Some((key, refs, pending))
 }
 
 fn union_postings(lists: &[Vec<u64>]) -> Vec<u64> {

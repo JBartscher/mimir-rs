@@ -194,6 +194,22 @@ fn check_job_canceled(cancel: &ServiceContext) -> Result<()> {
     Ok(())
 }
 
+async fn cancelable<T, E: Into<CompactorError>>(
+    cancel: &ServiceContext,
+    fut: impl std::future::Future<Output = std::result::Result<T, E>>,
+) -> Result<T> {
+    check_job_canceled(cancel)?;
+    tokio::select! {
+        biased;
+        _ = cancel.canceled() => Err(CompactorError::ContextCanceled),
+        result = fut => result.map_err(Into::into),
+    }
+}
+
+fn is_context_cancelled(err: &CompactorError) -> bool {
+    matches!(err, CompactorError::ContextCanceled)
+}
+
 pub fn default_group_key(resolution: i64, labels: &BTreeMap<String, String>) -> String {
     let labels = Labels::from_map(labels.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     format!("{resolution}@{}", labels.stable_hash())
@@ -948,18 +964,26 @@ impl BlocksCompactor for TsdbCompactor {
         dirs: &[PathBuf],
         open: &[Arc<Block>],
     ) -> Result<Vec<Ulid>> {
-        let blocks = self.open(dirs, open)?;
-        let refs: Vec<&Block> = blocks.iter().map(|b| b.as_ref()).collect();
-        let start = Instant::now();
-        let meta = compact_blocks_with_float_encoding_and_segment_size_and_metrics(
-            dest,
-            &refs,
-            self.float_encoding,
-            self.segment_size,
-            self.metrics.as_deref(),
-        );
-        self.observe_run(start);
-        Ok(meta?.map(|m| vec![m.ulid]).unwrap_or_default())
+        let this = self.clone();
+        let dest = dest.to_path_buf();
+        let dirs = dirs.to_vec();
+        let open = open.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let blocks = this.open(&dirs, &open)?;
+            let refs: Vec<&Block> = blocks.iter().map(|b| b.as_ref()).collect();
+            let start = Instant::now();
+            let meta = compact_blocks_with_float_encoding_and_segment_size_and_metrics(
+                &dest,
+                &refs,
+                this.float_encoding,
+                this.segment_size,
+                this.metrics.as_deref(),
+            );
+            this.observe_run(start);
+            Ok(meta?.map(|m| vec![m.ulid]).unwrap_or_default())
+        })
+        .await
+        .map_err(|err| CompactorError::other(format!("compaction task failed: {err}")))?
     }
 
     async fn compact_with_splitting(
@@ -969,22 +993,30 @@ impl BlocksCompactor for TsdbCompactor {
         open: &[Arc<Block>],
         shard_count: u64,
     ) -> Result<Vec<Ulid>> {
-        let blocks = self.open(dirs, open)?;
-        let refs: Vec<&Block> = blocks.iter().map(|b| b.as_ref()).collect();
-        let start = Instant::now();
-        if let Some(m) = &self.metrics {
-            m.populating_blocks.set(1.0);
-        }
-        let ids = compact_blocks_with_splitting(dest, &refs, shard_count);
-        if let Some(m) = &self.metrics {
-            m.populating_blocks.set(0.0);
-        }
-        self.observe_run(start);
-        let ids = ids?;
-        Ok(ids
-            .into_iter()
-            .map(|id| id.unwrap_or_else(Ulid::nil))
-            .collect())
+        let this = self.clone();
+        let dest = dest.to_path_buf();
+        let dirs = dirs.to_vec();
+        let open = open.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let blocks = this.open(&dirs, &open)?;
+            let refs: Vec<&Block> = blocks.iter().map(|b| b.as_ref()).collect();
+            let start = Instant::now();
+            if let Some(m) = &this.metrics {
+                m.populating_blocks.set(1.0);
+            }
+            let ids = compact_blocks_with_splitting(&dest, &refs, shard_count);
+            if let Some(m) = &this.metrics {
+                m.populating_blocks.set(0.0);
+            }
+            this.observe_run(start);
+            let ids = ids?;
+            Ok(ids
+                .into_iter()
+                .map(|id| id.unwrap_or_else(Ulid::nil))
+                .collect())
+        })
+        .await
+        .map_err(|err| CompactorError::other(format!("compaction task failed: {err}")))?
     }
 }
 
@@ -1121,7 +1153,7 @@ impl BucketCompactor {
         cancel: &ServiceContext,
     ) -> Result<(bool, Vec<Ulid>)> {
         check_job_canceled(cancel)?;
-        let to_compact = self.planner.plan(job.metas()).await?;
+        let to_compact = cancelable(cancel, self.planner.plan(job.metas())).await?;
         if to_compact.is_empty() {
             return Ok((false, Vec::new()));
         }
@@ -1131,7 +1163,7 @@ impl BucketCompactor {
         for meta in &to_compact {
             check_job_canceled(cancel)?;
             let dir = sub_dir.join(meta.ulid.to_string());
-            download_block(&self.bucket, meta.ulid, &dir).await?;
+            cancelable(cancel, download_block(&self.bucket, meta.ulid, &dir)).await?;
             dirs.push(dir);
         }
 
@@ -1189,6 +1221,7 @@ impl BucketCompactor {
         }
 
         let compaction_start = Instant::now();
+        check_job_canceled(cancel)?;
         let compacted_ids = if job.use_splitting() {
             self.compactor
                 .compact_with_splitting(sub_dir, &dirs, &[], u64::from(job.splitting_shards()))
@@ -1196,6 +1229,7 @@ impl BucketCompactor {
         } else {
             self.compactor.compact(sub_dir, &dirs, &[]).await?
         };
+        check_job_canceled(cancel)?;
         let _ = compaction_start;
 
         if !has_non_zero_ulids(&compacted_ids) {
@@ -1355,14 +1389,31 @@ impl BucketCompactor {
         max_compaction_time: Duration,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<(bool, Option<tokio::time::Instant>)> {
+        self.compact_once_with_deadline_and_cancel(
+            syncer,
+            max_compaction_time,
+            deadline,
+            &ServiceContext::background(),
+        )
+        .await
+    }
+
+    pub async fn compact_once_with_deadline_and_cancel(
+        &self,
+        syncer: &MetaSyncer,
+        max_compaction_time: Duration,
+        deadline: Option<tokio::time::Instant>,
+        cancel: &ServiceContext,
+    ) -> Result<(bool, Option<tokio::time::Instant>)> {
+        check_job_canceled(cancel)?;
         let mut deadline = deadline;
         tracing::info!("start sync of metas");
-        let mut metas = syncer.sync_metas().await?;
+        let mut metas = cancelable(cancel, syncer.sync_metas()).await?;
         tracing::info!("start of GC");
-        syncer.garbage_collect(&mut metas).await?;
+        cancelable(cancel, syncer.garbage_collect(&mut metas)).await?;
         let mut jobs = if let Some(grouper) = &self.grouper {
             let metas: std::collections::BTreeMap<_, _> = metas.into_iter().collect();
-            grouper.groups(&metas).await?
+            cancelable(cancel, grouper.groups(&metas)).await?
         } else {
             let mut jobs = Vec::new();
             for meta in metas.into_values() {
@@ -1397,7 +1448,7 @@ impl BucketCompactor {
         }
 
         if let Some(wait) = &self.wait_period {
-            jobs = wait.filter(jobs).await?;
+            jobs = cancelable(cancel, wait.filter(jobs)).await?;
         }
         if let Some(sort) = self.sort_jobs {
             jobs = sort(jobs);
@@ -1431,6 +1482,7 @@ impl BucketCompactor {
         let mut workers = tokio::task::JoinSet::new();
         for _ in 0..concurrency {
             let this = Arc::clone(&this);
+            let cancel = cancel.clone();
             let job_rx = Arc::clone(&job_rx);
             let err_tx = err_tx.clone();
             let finished_all_jobs = Arc::clone(&finished_all_jobs);
@@ -1440,6 +1492,9 @@ impl BucketCompactor {
                     let Some((job, permit)) = next else {
                         return;
                     };
+                    if check_job_canceled(&cancel).is_err() {
+                        return;
+                    }
                     if let Some(own) = &this.own_job {
                         match own(&job) {
                             Err(err) => {
@@ -1454,7 +1509,7 @@ impl BucketCompactor {
                         }
                     }
                     this.metrics.group_compaction_runs_started.inc();
-                    match this.run_compaction_job(&job).await {
+                    match this.run_compaction_job_with_cancel(&job, &cancel).await {
                         Ok((rerun, ids)) => {
                             this.metrics.group_compaction_runs_completed.inc();
                             if has_non_zero_ulids(&ids) {
@@ -1464,6 +1519,9 @@ impl BucketCompactor {
                                 finished_all_jobs
                                     .store(false, std::sync::atomic::Ordering::SeqCst);
                             }
+                        }
+                        Err(err) if is_context_cancelled(&err) => {
+                            return;
                         }
                         Err(err) => {
                             this.metrics.group_compaction_runs_failed.inc();
@@ -1490,6 +1548,7 @@ impl BucketCompactor {
 
         let mut job_errs = Vec::new();
         let mut max_compaction_time_reached = false;
+        let mut canceled = false;
         for job in jobs {
             let timer = async {
                 match deadline {
@@ -1497,7 +1556,19 @@ impl BucketCompactor {
                     None => std::future::pending::<()>().await,
                 }
             };
+            // The timer arm comes before the permit arm: with an idle worker the permit is ready
+            // immediately, which would otherwise start a job after the deadline has passed.
             let permit = tokio::select! {
+                biased;
+                _ = cancel.canceled() => {
+                    canceled = true;
+                    break;
+                }
+                _ = timer => {
+                    max_compaction_time_reached = true;
+                    tracing::info!("max compaction time reached, no more compactions will be started");
+                    break;
+                }
                 Some(err) = err_rx.recv() => {
                     job_errs.push(err);
                     break;
@@ -1506,11 +1577,6 @@ impl BucketCompactor {
                     Ok(permit) => permit,
                     Err(_) => break,
                 },
-                _ = timer => {
-                    max_compaction_time_reached = true;
-                    tracing::info!("max compaction time reached, no more compactions will be started");
-                    break;
-                }
             };
             if job_tx.send((job, permit)).is_err() {
                 break;
@@ -1528,6 +1594,9 @@ impl BucketCompactor {
             job_errs.push(err);
         }
 
+        if canceled || cancel.is_canceled() {
+            return Err(CompactorError::ContextCanceled);
+        }
         match job_errs.len() {
             0 => {}
             1 => return Err(job_errs.remove(0)),
@@ -1545,10 +1614,26 @@ impl BucketCompactor {
     /// started once it has elapsed since the first planning. The compaction work directory is kept
     /// on error so the next run does not have to download everything again.
     pub async fn compact(&self, syncer: &MetaSyncer, max_compaction_time: Duration) -> Result<()> {
+        self.compact_with_cancel(syncer, max_compaction_time, &ServiceContext::background())
+            .await
+    }
+
+    pub async fn compact_with_cancel(
+        &self,
+        syncer: &MetaSyncer,
+        max_compaction_time: Duration,
+        cancel: &ServiceContext,
+    ) -> Result<()> {
         let mut deadline = None;
         loop {
+            check_job_canceled(cancel)?;
             let (should_continue, next_deadline) = self
-                .compact_once_with_deadline(syncer, max_compaction_time, deadline)
+                .compact_once_with_deadline_and_cancel(
+                    syncer,
+                    max_compaction_time,
+                    deadline,
+                    cancel,
+                )
                 .await?;
             deadline = next_deadline;
             if !should_continue {
@@ -2357,5 +2442,104 @@ impl MetadataFilter for NoCompactionMarkFilter {
         }
         *self.marked.lock().await = marked;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingFilter {
+        calls: Arc<AtomicUsize>,
+        cancel_on_call: Option<ServiceContext>,
+    }
+
+    #[async_trait]
+    impl MetadataFilter for CountingFilter {
+        async fn filter(
+            &self,
+            _metas: &mut HashMap<Ulid, BlockMeta>,
+            _synced: &GaugeVec,
+        ) -> std::result::Result<(), mimir_storage::tsdb_blocks::block::fetcher::MetaFetcherError>
+        {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(ctx) = &self.cancel_on_call {
+                ctx.cancel();
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+    }
+
+    fn fixture(
+        dir: &Path,
+        calls: Arc<AtomicUsize>,
+        cancel_on_call: Option<ServiceContext>,
+    ) -> (BucketCompactor, MetaSyncer) {
+        let bucket = BucketClient::new_in_memory("test");
+        let filter: Arc<dyn MetadataFilter> = Arc::new(CountingFilter {
+            calls,
+            cancel_on_call,
+        });
+        let fetcher = MetaFetcher::new(
+            bucket.clone(),
+            1,
+            dir.join("meta"),
+            None,
+            vec![filter],
+            Duration::ZERO,
+        )
+        .unwrap();
+        let syncer = MetaSyncer::new(
+            bucket.clone(),
+            fetcher,
+            Arc::new(ShardAwareDeduplicateFilter::new()),
+            Counter::new("marked", "marked").unwrap(),
+        );
+        let bc = BucketCompactor::new(
+            dir.join("work"),
+            bucket,
+            Arc::new(TsdbCompactor::new(vec![10_000], Encoding::Xor, None)),
+            Arc::new(SplitAndMergePlannerAdapter::new(vec![10_000])),
+            1,
+            true,
+            0,
+            1,
+            0,
+            BucketCompactorMetrics::new(Counter::new("m", "m").unwrap(), None),
+            32,
+            1,
+        )
+        .unwrap();
+        (bc, syncer)
+    }
+
+    #[tokio::test]
+    async fn compact_with_cancel_does_not_start_sync_when_already_canceled() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (bc, syncer) = fixture(dir.path(), calls.clone(), None);
+        let ctx = ServiceContext::background();
+        ctx.cancel();
+        let res = bc.compact_with_cancel(&syncer, Duration::ZERO, &ctx).await;
+        assert!(matches!(res, Err(CompactorError::ContextCanceled)));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn compact_with_cancel_aborts_in_flight_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let ctx = ServiceContext::background();
+        let (bc, syncer) = fixture(dir.path(), calls.clone(), Some(ctx.clone()));
+        let res = tokio::time::timeout(
+            Duration::from_secs(1),
+            bc.compact_with_cancel(&syncer, Duration::ZERO, &ctx),
+        )
+        .await
+        .expect("compaction must stop promptly on cancel");
+        assert!(matches!(res, Err(CompactorError::ContextCanceled)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

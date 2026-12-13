@@ -345,6 +345,12 @@ pub struct PreparedChunkSelect {
 }
 
 impl PreparedChunkSelect {
+    /// Handle to pause this select's Head read registration while the consumer is blocked
+    /// outside the TSDB. It goes stale if the stream re-snapshots because blocks changed.
+    pub fn head_read_pause_handle(&self) -> Option<crate::head::HeadReadPauseHandle> {
+        self._head_guard.as_ref().map(HeadReadGuard::pause_handle)
+    }
+
     #[inline]
     pub fn total_refs(&self) -> usize {
         self.head_refs.as_ref().map_or(0, |r| r.len())

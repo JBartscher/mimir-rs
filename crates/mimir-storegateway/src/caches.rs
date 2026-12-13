@@ -25,8 +25,8 @@ use prometheus::Registry;
 
 const BACKEND_MEMCACHED: &str = "memcached";
 
-fn component_registerer(registry: &Registry) -> Registerer {
-    Registerer::new(registry).wrap_with([("component", "store-gateway")])
+fn component_registerer(registry: &Registry, component: &str) -> Registerer {
+    Registerer::new(registry).wrap_with([("component", component)])
 }
 
 /// Exposes every metric of private registries through `registerer`. Used for collectors
@@ -112,10 +112,18 @@ impl CacheRegistries {
     }
 
     pub fn register(self, registry: Option<&Registry>) -> Result<(), String> {
+        self.register_for_component("store-gateway", registry)
+    }
+
+    pub fn register_for_component(
+        self,
+        component: &str,
+        registry: Option<&Registry>,
+    ) -> Result<(), String> {
         let Some(registry) = registry else {
             return Ok(());
         };
-        let registerer = component_registerer(registry);
+        let registerer = component_registerer(registry, component);
         SubRegistryCollector::register(&registerer, vec![self.plain, self.thanos, self.cortex])
     }
 }
@@ -309,6 +317,66 @@ pub fn new_store_caching_bucket(
     Ok(caching.as_caching().cloned())
 }
 
+/// Go `tsdb.CreateCachingBucket` for components that only use the metadata cache (querier).
+/// Returns `None` when no metadata cache backend is configured.
+pub fn new_metadata_caching_bucket(
+    bucket: &mimir_storage::BucketClient,
+    cache_bucket_id: &str,
+    component: &str,
+    cfg: &mimir_config::MetadataCacheConfig,
+    registry: Option<&Registry>,
+) -> Result<Option<CachingBucket>, String> {
+    if cfg.backend.is_empty() {
+        return Ok(None);
+    }
+    let registries = CacheRegistries::new()?;
+    let client = new_backend_client("metadata-cache", &cfg.backend, &cfg.memcached, &registries)?;
+    let Some(client) = client else {
+        return Ok(None);
+    };
+    let caching = new_metadata_caching_bucket_with_client(bucket, cache_bucket_id, cfg, client, &registries)?;
+    registries.register_for_component(component, registry)?;
+    Ok(Some(caching))
+}
+
+/// Same as [`new_metadata_caching_bucket`] with an explicit cache client.
+pub fn new_metadata_caching_bucket_with_cache(
+    bucket: &mimir_storage::BucketClient,
+    cache_bucket_id: &str,
+    component: &str,
+    cfg: &mimir_config::MetadataCacheConfig,
+    cache: Arc<dyn Cache>,
+    registry: Option<&Registry>,
+) -> Result<CachingBucket, String> {
+    let registries = CacheRegistries::new()?;
+    let caching = new_metadata_caching_bucket_with_client(bucket, cache_bucket_id, cfg, cache, &registries)?;
+    registries.register_for_component(component, registry)?;
+    Ok(caching)
+}
+
+fn new_metadata_caching_bucket_with_client(
+    bucket: &mimir_storage::BucketClient,
+    cache_bucket_id: &str,
+    cfg: &mimir_config::MetadataCacheConfig,
+    client: Arc<dyn Cache>,
+    registries: &CacheRegistries,
+) -> Result<CachingBucket, String> {
+    let mut caching_cfg = CachingBucketConfig::new();
+    storage_caching::configure_metadata_caching(
+        &bucket_handle("metadata-cache", client),
+        &storage_metadata_cache_config(cfg),
+        &mut caching_cfg,
+    );
+    mimir_storage::tsdb_blocks::bucketcache::caching_bucket::new_caching_bucket(
+        cache_bucket_id,
+        bucket.name(),
+        bucket.clone(),
+        caching_cfg,
+        &registries.plain,
+    )
+    .map_err(|e| format!("create caching bucket: {e}"))
+}
+
 fn storage_metadata_cache_config(
     cfg: &mimir_config::MetadataCacheConfig,
 ) -> storage_caching::MetadataCacheConfig {
@@ -489,6 +557,77 @@ mod tests {
         fn name(&self) -> String {
             "timer".to_string()
         }
+    }
+
+    fn counter_sum(registry: &Registry, name: &str, component: &str) -> f64 {
+        registry
+            .gather()
+            .iter()
+            .filter(|mf| mf.get_name() == name)
+            .flat_map(|mf| mf.get_metric().iter())
+            .filter(|m| {
+                m.get_label()
+                    .iter()
+                    .any(|l| l.get_name() == "component" && l.get_value() == component)
+            })
+            .map(|m| m.get_counter().get_value())
+            .sum()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn querier_metadata_caching_bucket_caches_bucket_index_and_emits_metrics() {
+        let bucket = mimir_storage::BucketClient::new_in_memory("bkt");
+        let idx = mimir_storage::tsdb_blocks::bucketindex::Index {
+            version: 1,
+            updated_at: 123,
+            ..Default::default()
+        };
+        mimir_storage::tsdb_blocks::bucketindex::write_index(bucket.clone(), "tenant-a", &idx)
+            .await
+            .unwrap();
+
+        let registry = Registry::new();
+        let cache = Arc::new(mimir_cache::mock::MockCache::new());
+        let cfg = mimir_config::MetadataCacheConfig::default();
+        let caching = new_metadata_caching_bucket_with_cache(
+            &bucket,
+            "",
+            "querier",
+            &cfg,
+            cache,
+            Some(&registry),
+        )
+        .unwrap();
+        let store: Arc<dyn mimir_storage::tsdb_blocks::bucketindex::BucketIndexStore> =
+            Arc::new(caching);
+
+        let first = mimir_storage::tsdb_blocks::bucketindex::read_index_with_bucket(
+            Arc::clone(&store),
+            "tenant-a",
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.updated_at, 123);
+
+        // Remove the object: a second read can only succeed from the metadata cache.
+        bucket.delete("tenant-a/bucket-index.json.gz").await.unwrap();
+        let second = mimir_storage::tsdb_blocks::bucketindex::read_index_with_bucket(store, "tenant-a")
+            .await
+            .unwrap();
+        assert_eq!(second.updated_at, 123);
+
+        let requests = counter_sum(
+            &registry,
+            "thanos_store_bucket_cache_operation_requests_total",
+            "querier",
+        );
+        let hits = counter_sum(
+            &registry,
+            "thanos_store_bucket_cache_operation_hits_total",
+            "querier",
+        );
+        assert!(requests > 0.0, "requests={requests}");
+        assert!(hits > 0.0, "hits={hits}");
     }
 
     #[test]

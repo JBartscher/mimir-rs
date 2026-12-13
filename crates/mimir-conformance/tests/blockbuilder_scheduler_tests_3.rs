@@ -1,8 +1,4 @@
-#![allow(
-    clippy::await_holding_lock,
-    clippy::needless_range_loop,
-    clippy::unnecessary_cast
-)]
+#![allow(clippy::needless_range_loop, clippy::unnecessary_cast)]
 
 //! Ports of scheduler/scheduler_test.go (flush, load, populate, update schedule).
 
@@ -15,6 +11,14 @@ use common::*;
 use mimir_blockbuilder::scheduler::*;
 use mimir_blockbuilder::schedulerpb::{JobKey, JobSpec, OffsetRange};
 use mimir_common::services::ServiceContext;
+
+fn group_of(s: &BlockBuilderScheduler) -> String {
+    s.cfg.read().unwrap().consumer_group.clone()
+}
+
+fn topic_of(s: &BlockBuilderScheduler) -> String {
+    s.cfg.read().unwrap().kafka.topic.clone()
+}
 
 fn compartment_spec(partition: i32, ranges: &[(i32, i64, i64)]) -> JobSpec {
     JobSpec {
@@ -67,9 +71,9 @@ fn test_kafka_flush() {
             .unwrap();
         sched.flush_offsets_to_kafka().await.unwrap();
         let committed = fetch_committed(
-            sched.admin_clients.lock().first().unwrap(),
-            &sched.cfg.read().unwrap().consumer_group,
-            &sched.cfg.read().unwrap().kafka.topic,
+            &sched.admin_client(0).unwrap(),
+            &group_of(&sched),
+            &topic_of(&sched),
         )
         .await
         .unwrap();
@@ -80,9 +84,9 @@ fn test_kafka_flush() {
     mimir_common::block_on_for_tests(async {
         sched.flush_offsets_to_kafka().await.unwrap();
         let committed = fetch_committed(
-            sched.admin_clients.lock().first().unwrap(),
-            &sched.cfg.read().unwrap().consumer_group,
-            &sched.cfg.read().unwrap().kafka.topic,
+            &sched.admin_client(0).unwrap(),
+            &group_of(&sched),
+            &topic_of(&sched),
         )
         .await
         .unwrap();
@@ -94,9 +98,9 @@ fn test_kafka_flush() {
     mimir_common::block_on_for_tests(async {
         sched.flush_offsets_to_kafka().await.unwrap();
         let committed = fetch_committed(
-            sched.admin_clients.lock().first().unwrap(),
-            &sched.cfg.read().unwrap().consumer_group,
-            &sched.cfg.read().unwrap().kafka.topic,
+            &sched.admin_client(0).unwrap(),
+            &group_of(&sched),
+            &topic_of(&sched),
         )
         .await
         .unwrap();
@@ -153,12 +157,9 @@ fn test_kafka_flush_multi_cluster() {
         (2, vec![(0, 300), (2, 77)]),
     ] {
         let client = sched.admin_clients.lock()[cluster].clone();
-        let committed = mimir_common::block_on_for_tests(fetch_committed(
-            &client,
-            &sched.cfg.read().unwrap().consumer_group,
-            "ingest",
-        ))
-        .unwrap();
+        let committed =
+            mimir_common::block_on_for_tests(fetch_committed(&client, &group_of(&sched), "ingest"))
+                .unwrap();
         for (partition, offset) in expected {
             assert_eq!(
                 committed.get(&partition),
@@ -183,8 +184,8 @@ fn test_kafka_flush_multi_cluster_clusters_fail_to_commit() {
     assert!(!err.contains("write compartment 2"), "{err}");
 
     let committed = mimir_common::block_on_for_tests(fetch_committed(
-        &sched.admin_clients.lock()[0],
-        &sched.cfg.read().unwrap().consumer_group,
+        &sched.admin_client(0).unwrap(),
+        &group_of(&sched),
         "ingest",
     ))
     .unwrap();
@@ -275,7 +276,7 @@ fn test_update_schedule_probe_failure() {
             .unwrap();
         for _ in 0..3 {
             produce_async(
-                sched.admin_clients.lock().first().unwrap(),
+                &sched.admin_client(0).unwrap(),
                 "ingest",
                 0,
                 chrono::Utc::now().timestamp_millis(),
@@ -409,7 +410,7 @@ fn test_update_schedule_startup_probe_failed() {
     let finder = std::sync::Arc::new(MockOffsetFinder::with_error("probe failed"));
     mimir_common::block_on_for_tests(async {
         produce_async(
-            sched.admin_clients.lock().first().unwrap(),
+            &sched.admin_client(0).unwrap(),
             "ingest",
             0,
             chrono::Utc::now().timestamp_millis(),
@@ -417,7 +418,7 @@ fn test_update_schedule_startup_probe_failed() {
         )
         .await;
         produce_async(
-            sched.admin_clients.lock().first().unwrap(),
+            &sched.admin_client(0).unwrap(),
             "ingest",
             0,
             chrono::Utc::now().timestamp_millis(),
@@ -425,7 +426,7 @@ fn test_update_schedule_startup_probe_failed() {
         )
         .await;
         produce_async(
-            sched.admin_clients.lock().first().unwrap(),
+            &sched.admin_client(0).unwrap(),
             "ingest",
             0,
             chrono::Utc::now().timestamp_millis(),

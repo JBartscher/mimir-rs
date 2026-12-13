@@ -388,8 +388,7 @@ const UNKNOWN_UNSUPPORTED_REASON: &str = "unsupported";
 
 /// Go `errors.As(err, &NotSupportedError{})`: the error must be the streaming engine's
 /// `NotSupportedError`, which renders as `not supported by streaming engine: <reason>`. Anything
-/// else (parse errors, evaluation errors, errors that merely quote that text) is not a fallback
-/// trigger. Returns the bounded metric reason.
+/// else is not a fallback trigger. Returns the bounded metric reason.
 pub(crate) fn not_supported_reason(err: &str) -> Option<String> {
     let prefix = mimir_streamingpromql::compat::NOT_SUPPORTED_BY_STREAMING_ENGINE;
     let rest = err.strip_prefix(prefix)?;
@@ -398,54 +397,55 @@ pub(crate) fn not_supported_reason(err: &str) -> Option<String> {
         None if rest.is_empty() => "",
         None => return None,
     };
-    Some(bounded_unsupported_reason(reason))
+    Some(bounded_unsupported_reason(reason).to_string())
 }
 
-fn is_reason_token(token: &str) -> bool {
-    !token.is_empty()
-        && token.len() <= 32
-        && token
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_:!=<>+-*/%^~&|. ".contains(c))
-}
-
-/// Keeps a reason only when it has one of the engine's static shapes (an operator or function
-/// name from the PromQL grammar slotted into a fixed template), so the metric label can never
-/// carry arbitrary caller text.
-fn bounded_unsupported_reason(reason: &str) -> String {
+/// Maps a reason to a compile-time constant label, so the metric cardinality is bounded by this
+/// table no matter what text the reason carries.
+fn bounded_unsupported_reason(reason: &str) -> &'static str {
     const STATIC: &[&str] = &[
         mimir_streamingpromql::compat::FALLBACK_FORCED_BY_HTTP_HEADER,
         "'fill' modifier with many-to-one/one-to-many matching (group_left/group_right)",
         "'fill' modifier with __name__ in the 'on' clause",
     ];
-    const HEADS: &[&str] = &[
-        "aggregation operation with '",
-        "binary expression with '",
-        "unary expression with '",
-        "binary expression with many-to-many matching for '",
-        "unknown aggregation operation: ",
-        "unknown binary operation: ",
-        "unknown unary operation: ",
-    ];
-    if STATIC.contains(&reason) {
-        return reason.to_string();
+    macro_rules! agg_labels {
+        ($($op:literal),*) => {
+            [$(($op, concat!("aggregation operation with '", $op, "'"))),*]
+        };
     }
-    for head in HEADS {
-        if let Some(token) = reason.strip_prefix(head) {
-            let token = token.strip_suffix('\'').unwrap_or(token);
-            if is_reason_token(token) {
-                return reason.to_string();
-            }
-        }
+    const AGG_LABELS: [(&str, &str); 14] = agg_labels!(
+        "topk", "bottomk", "count_values", "quantile", "limitk", "limit_ratio", "stddev", "stdvar", "sum", "min",
+        "max", "avg", "group", "count"
+    );
+    if let Some(known) = STATIC.iter().find(|s| **s == reason) {
+        return known;
     }
-    for tail in ["' function", "' binary expression"] {
-        if let Some(token) = reason.strip_prefix('\'').and_then(|r| r.strip_suffix(tail)) {
-            if is_reason_token(token) {
-                return reason.to_string();
-            }
-        }
+    if let Some(op) = reason.strip_prefix("aggregation operation with '").and_then(|r| r.strip_suffix('\'')) {
+        return AGG_LABELS
+            .iter()
+            .find(|(name, _)| *name == op)
+            .map_or("unsupported aggregation", |(_, label)| label);
     }
-    UNKNOWN_UNSUPPORTED_REASON.to_string()
+    if reason.starts_with("unknown aggregation operation: ") {
+        return "unsupported aggregation";
+    }
+    if reason.starts_with("binary expression with '")
+        || reason.starts_with("binary expression with many-to-many matching for '")
+        || reason.starts_with("unknown binary operation: ")
+        || (reason.starts_with('\'') && reason.ends_with("' binary expression"))
+    {
+        return "unsupported binary expression";
+    }
+    if reason.starts_with("unary expression with '") || reason.starts_with("unknown unary operation: ") {
+        return "unsupported unary expression";
+    }
+    if reason.starts_with("query plan version ") {
+        return "unsupported query plan version";
+    }
+    if reason.starts_with('\'') && reason.ends_with("' function") {
+        return "unsupported function";
+    }
+    UNKNOWN_UNSUPPORTED_REASON
 }
 
 fn force_fallback_from_headers(headers: &axum::http::HeaderMap) -> Result<bool, ApiError> {
@@ -466,7 +466,7 @@ fn force_fallback_from_headers(headers: &axum::http::HeaderMap) -> Result<bool, 
 pub(crate) fn record_unsupported_query(engine: &mimir_streamingpromql::Engine, reason: &str) {
     if let Some(counter) = &engine.metrics().unsupported_queries {
         counter
-            .with_label_values(&[bounded_unsupported_reason(reason).as_str()])
+            .with_label_values(&[bounded_unsupported_reason(reason)])
             .inc();
     }
 }
@@ -573,7 +573,7 @@ fn evaluate_streaming_with_fallback(
         mimir_querier::query_context::TenantQueryContext::new(tenant, &request.propagation, None),
     );
     let built = if range {
-        module.streaming_engine.new_range_query_with_context(
+        module.streaming_engine.new_range_query_with_context_typed(
             storage,
             query,
             start,
@@ -583,7 +583,7 @@ fn evaluate_streaming_with_fallback(
             query_context,
         )
     } else {
-        module.streaming_engine.new_instant_query_with_context(
+        module.streaming_engine.new_instant_query_with_context_typed(
             storage,
             query,
             start,
@@ -593,16 +593,21 @@ fn evaluate_streaming_with_fallback(
     };
     let mut q = match built {
         Ok(q) => q,
-        Err(err) => {
+        Err(mimir_streamingpromql::compat::EngineError::NotSupported(reason)) => {
             if module.fallback {
-                if let Some(reason) = not_supported_reason(&err) {
-                    record_fallback(module, &reason);
-                    clear_error_classification();
-                    return evaluate_classic(
-                        module, tenant, request, range, start, end, step_ms, opts, query, protobuf,
-                    );
-                }
+                record_fallback(module, &reason);
+                clear_error_classification();
+                return evaluate_classic(
+                    module, tenant, request, range, start, end, step_ms, opts, query, protobuf,
+                );
             }
+            return Err(construction_error(
+                mimir_streamingpromql::compat::EngineError::NotSupported(reason).to_string(),
+                false,
+                false,
+            ));
+        }
+        Err(mimir_streamingpromql::compat::EngineError::Other(err)) => {
             let timeout = err.starts_with("query timed out");
             let canceled = err.starts_with("query was canceled");
             return Err(construction_error(err, timeout, canceled));
@@ -610,16 +615,16 @@ fn evaluate_streaming_with_fallback(
     };
     let res = block_on(with_query_context(async { q.exec() }));
     q.close();
-    if let Some(err) = res.error {
-        if module.fallback {
-            if let Some(reason) = not_supported_reason(&err) {
-                record_fallback(module, &reason);
-                clear_error_classification();
-                return evaluate_classic(
-                    module, tenant, request, range, start, end, step_ms, opts, query, protobuf,
-                );
-            }
+    if module.fallback {
+        if let Some(reason) = res.not_supported_reason() {
+            record_fallback(module, reason);
+            clear_error_classification();
+            return evaluate_classic(
+                module, tenant, request, range, start, end, step_ms, opts, query, protobuf,
+            );
         }
+    }
+    if let Some(err) = res.error {
         return Err(translated_api_error(err));
     }
     if protobuf {

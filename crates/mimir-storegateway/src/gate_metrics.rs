@@ -89,6 +89,27 @@ impl<G: Gate> Gate for InstrumentedGate<G> {
     fn start_until(&self, deadline: Option<Instant>) -> Result<(), String> {
         let start = Instant::now();
         let result = self.delegate.start_until(deadline);
+        self.record(start, result)
+    }
+
+    fn start_with_cancel(
+        &self,
+        deadline: Option<Instant>,
+        is_canceled: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let start = Instant::now();
+        let result = self.delegate.start_with_cancel(deadline, is_canceled);
+        self.record(start, result)
+    }
+
+    fn done(&self) {
+        self.metrics.in_flight.dec();
+        self.delegate.done();
+    }
+}
+
+impl<G: Gate> InstrumentedGate<G> {
+    fn record(&self, start: Instant, result: Result<(), String>) -> Result<(), String> {
         let reason = match &result {
             Ok(()) => "permitted",
             Err(e) if e == ERR_CONTEXT_DEADLINE_EXCEEDED || e == ERR_GATE_TIMEOUT => {
@@ -105,11 +126,6 @@ impl<G: Gate> Gate for InstrumentedGate<G> {
             self.metrics.in_flight.inc();
         }
         result
-    }
-
-    fn done(&self) {
-        self.metrics.in_flight.dec();
-        self.delegate.done();
     }
 }
 
