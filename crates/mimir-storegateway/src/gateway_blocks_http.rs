@@ -1003,9 +1003,27 @@ fn shard_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
+fn block_on<F>(future: F) -> F::Output
+where
+    F: std::future::Future + Send,
+    F::Output: Send,
+{
     match tokio::runtime::Handle::try_current() {
-        Ok(handle) => tokio::task::block_in_place(|| handle.block_on(future)),
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| handle.block_on(future))
+        }
+        Ok(_) => std::thread::scope(|scope| {
+            scope
+                .spawn(move || match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt.block_on(future),
+                    Err(_) => panic!("failed to build runtime"),
+                })
+                .join()
+                .unwrap_or_else(|e| std::panic::resume_unwind(e))
+        }),
         Err(_) => {
             match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
