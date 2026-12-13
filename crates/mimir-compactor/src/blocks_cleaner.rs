@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use parking_lot::RwLock;
 
+use mimir_common::services::ServiceContext;
 use mimir_storage::bucket::TenantConfigProvider;
 use mimir_storage::shipper::{
     is_block_dir, BlockMeta, DeletionMark, DELETION_MARK_FILENAME, META_FILENAME,
@@ -177,6 +178,8 @@ impl BlocksCleanerConfigProvider for StaticCleanerConfigProvider {
             .unwrap_or((Duration::ZERO, true))
     }
 }
+
+const CONTEXT_CANCELED: &str = "context canceled";
 
 fn is_concurrent_block_delete(err: &BucketIndexError) -> bool {
     matches!(err, BucketIndexError::Other(message) if message.starts_with("read meta file attributes:") && message.contains("object not found"))
@@ -395,10 +398,19 @@ impl BlocksCleaner {
     }
 
     pub async fn run_cleanup(&mut self) -> Result<(), String> {
+        self.run_cleanup_with_ctx(&ServiceContext::background())
+            .await
+    }
+
+    pub async fn run_cleanup_with_ctx(&mut self, ctx: &ServiceContext) -> Result<(), String> {
         self.instrument_started_cleanup_run();
-        let result = match self.refresh_owned_users().await {
-            Ok(users) => self.clean_users(&users).await,
-            Err(err) => Err(err),
+        let result = if ctx.is_canceled() {
+            Err(CONTEXT_CANCELED.to_string())
+        } else {
+            match self.refresh_owned_users_with_ctx(ctx).await {
+                Ok(users) => self.clean_users_with_ctx(ctx, &users).await,
+                Err(err) => Err(err),
+            }
         };
         self.instrument_finished_cleanup_run(result.as_ref().err().map(String::as_str));
         result
@@ -443,11 +455,21 @@ impl BlocksCleaner {
     }
 
     pub async fn refresh_owned_users(&mut self) -> Result<OwnedUsers, String> {
-        let (mut users, deleted) = self
-            .users_scanner
-            .scan_users()
+        self.refresh_owned_users_with_ctx(&ServiceContext::background())
             .await
-            .map_err(|e| format!("failed to discover users from bucket: {e}"))?;
+    }
+
+    pub async fn refresh_owned_users_with_ctx(
+        &mut self,
+        ctx: &ServiceContext,
+    ) -> Result<OwnedUsers, String> {
+        let scanned = tokio::select! {
+            biased;
+            _ = ctx.canceled() => return Err(CONTEXT_CANCELED.to_string()),
+            scanned = self.users_scanner.scan_users() => scanned,
+        };
+        let (mut users, deleted) =
+            scanned.map_err(|e| format!("failed to discover users from bucket: {e}"))?;
         let mut rng = rand::thread_rng();
         users.shuffle(&mut rng);
         let active_set: HashSet<String> = users.iter().cloned().collect();
@@ -489,6 +511,15 @@ impl BlocksCleaner {
     /// Go `cleanUsers`: runs tenants not already in flight with up to `cleanup_concurrency`
     /// concurrent workers and returns every failure as a multierror.
     pub async fn clean_users(&self, users: &OwnedUsers) -> Result<(), String> {
+        self.clean_users_with_ctx(&ServiceContext::background(), users)
+            .await
+    }
+
+    pub async fn clean_users_with_ctx(
+        &self,
+        ctx: &ServiceContext,
+        users: &OwnedUsers,
+    ) -> Result<(), String> {
         use futures::StreamExt;
         let tokens: Vec<String> = {
             let mut inflight = self.inflight_users.lock();
@@ -501,24 +532,52 @@ impl BlocksCleaner {
         };
         let errs: Vec<String> = futures::stream::iter(tokens)
             .map(|user_id| async move {
-                let result = if users.deleted.contains(&user_id) {
-                    self.delete_user_marked_for_deletion(&user_id)
-                        .await
-                        .map_err(|e| {
-                            format!("failed to delete user {user_id} marked for deletion: {e}")
-                        })
-                } else {
-                    self.clean_user(&user_id)
-                        .await
-                        .map_err(|e| format!("failed to delete blocks for user {user_id}: {e}"))
+                struct InflightGuard<'a> {
+                    set: &'a parking_lot::Mutex<HashSet<String>>,
+                    user_id: &'a str,
+                }
+                impl Drop for InflightGuard<'_> {
+                    fn drop(&mut self) {
+                        self.set.lock().remove(self.user_id);
+                    }
+                }
+                let _guard = InflightGuard {
+                    set: &self.inflight_users,
+                    user_id: &user_id,
                 };
-                self.inflight_users.lock().remove(&user_id);
+                let result = if ctx.is_canceled() {
+                    Ok(())
+                } else {
+                    let work = async {
+                        if users.deleted.contains(&user_id) {
+                            self.delete_user_marked_for_deletion(&user_id)
+                                .await
+                                .map_err(|e| {
+                                    format!(
+                                        "failed to delete user {user_id} marked for deletion: {e}"
+                                    )
+                                })
+                        } else {
+                            self.clean_user(&user_id).await.map_err(|e| {
+                                format!("failed to delete blocks for user {user_id}: {e}")
+                            })
+                        }
+                    };
+                    tokio::select! {
+                        biased;
+                        _ = ctx.canceled() => Ok(()),
+                        result = work => result,
+                    }
+                };
                 result.err()
             })
             .buffer_unordered(self.cfg.cleanup_concurrency.max(1))
             .filter_map(|e| async move { e })
             .collect()
             .await;
+        if ctx.is_canceled() && errs.is_empty() {
+            return Err(CONTEXT_CANCELED.to_string());
+        }
         match errs.len() {
             0 => Ok(()),
             1 => Err(errs.into_iter().next().unwrap_or_default()),
@@ -1214,4 +1273,39 @@ pub fn tempdir_in(dir: &str, prefix: &str) -> Result<std::path::PathBuf, std::io
     let path = std::path::Path::new(dir).join(format!("{prefix}{}-{seq}", std::process::id()));
     std::fs::create_dir_all(&path)?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn run_cleanup_with_ctx_aborts_when_canceled_without_failing() {
+        let bucket = BucketClient::new_in_memory("test");
+        for user in ["user-1", "user-2"] {
+            bucket
+                .upload(&format!("{user}/01AAAAAAAAAAAAAAAAAAAAAAAA/meta.json"), "{}")
+                .await
+                .unwrap();
+        }
+        let mut cleaner = BlocksCleaner::new(
+            BlocksCleanerConfig {
+                cleanup_concurrency: 1,
+                ..Default::default()
+            },
+            bucket,
+            Arc::new(|_| Ok(true)),
+            Arc::new(StaticCleanerConfigProvider::default()),
+            None,
+        );
+        let ctx = ServiceContext::background();
+        ctx.cancel();
+        let res = tokio::time::timeout(Duration::from_secs(1), cleaner.run_cleanup_with_ctx(&ctx))
+            .await
+            .expect("cleanup must abort promptly");
+        assert_eq!(res, Err("context canceled".to_string()));
+        assert_eq!(cleaner.metrics.runs_failed.get(), 0.0);
+        assert_eq!(cleaner.metrics.runs_completed.get(), 0.0);
+        assert!(cleaner.last_owned_users.is_empty());
+    }
 }
