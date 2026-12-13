@@ -84,8 +84,8 @@ impl<T: Send + 'static> ResponseStream<T> for GrpcResponseStream<T> {
 }
 
 pub(crate) struct GrpcIngesterQueryClient {
-    client: tokio::sync::Mutex<
-        mimir_proto::ingesterpb::ingester_client::IngesterClient<crate::grpc::CustomCompressionChannel>,
+    client: mimir_proto::ingesterpb::ingester_client::IngesterClient<
+        crate::grpc::CustomCompressionChannel,
     >,
     cluster_label: String,
 }
@@ -102,7 +102,7 @@ impl GrpcIngesterQueryClient {
             .max_decoding_message_size(usize::MAX)
             .max_encoding_message_size(usize::MAX);
         Self {
-            client: tokio::sync::Mutex::new(client),
+            client,
             cluster_label,
         }
     }
@@ -117,7 +117,7 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
     ) -> BoxFuture<'a, Result<Box<dyn QueryStreamClient>, QueryError>> {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
-            let mut client = self.client.lock().await;
+            let mut client = self.client.clone();
             let response = client
                 .query_stream(request?)
                 .await
@@ -135,7 +135,7 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
     ) -> BoxFuture<'a, Result<ExemplarQueryResponse, QueryError>> {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
-            let mut client = self.client.lock().await;
+            let mut client = self.client.clone();
             client
                 .query_exemplars(request?)
                 .await
@@ -152,7 +152,7 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
     ) -> BoxFuture<'a, Result<LabelValuesResponse, QueryError>> {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
-            let mut client = self.client.lock().await;
+            let mut client = self.client.clone();
             client
                 .label_values(request?)
                 .await
@@ -169,7 +169,7 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
     ) -> BoxFuture<'a, Result<LabelNamesResponse, QueryError>> {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
-            let mut client = self.client.lock().await;
+            let mut client = self.client.clone();
             client
                 .label_names(request?)
                 .await
@@ -186,7 +186,7 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
     ) -> BoxFuture<'a, Result<MetricsForLabelMatchersResponse, QueryError>> {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
-            let mut client = self.client.lock().await;
+            let mut client = self.client.clone();
             client
                 .metrics_for_label_matchers(request?)
                 .await
@@ -203,7 +203,7 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
     ) -> BoxFuture<'a, Result<MetricsMetadataResponse, QueryError>> {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
-            let mut client = self.client.lock().await;
+            let mut client = self.client.clone();
             client
                 .metrics_metadata(request?)
                 .await
@@ -220,7 +220,7 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
     ) -> BoxFuture<'a, Result<Box<dyn ResponseStream<LabelNamesAndValuesResponse>>, QueryError>> {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
-            let mut client = self.client.lock().await;
+            let mut client = self.client.clone();
             let response = client
                 .label_names_and_values(request?)
                 .await
@@ -240,7 +240,7 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
     ) -> BoxFuture<'a, Result<Box<dyn ResponseStream<LabelValuesCardinalityResponse>>, QueryError>> {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
-            let mut client = self.client.lock().await;
+            let mut client = self.client.clone();
             let response = client
                 .label_values_cardinality(request?)
                 .await
@@ -260,7 +260,7 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
     ) -> BoxFuture<'a, Result<Box<dyn ResponseStream<ActiveSeriesResponse>>, QueryError>> {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
-            let mut client = self.client.lock().await;
+            let mut client = self.client.clone();
             let response = client
                 .active_series(request?)
                 .await
@@ -280,7 +280,7 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
     ) -> BoxFuture<'a, Result<Box<dyn ResponseStream<SearchResultBatch>>, QueryError>> {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
-            let mut client = self.client.lock().await;
+            let mut client = self.client.clone();
             let response = client
                 .search_label_names(request?)
                 .await
@@ -300,7 +300,7 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
     ) -> BoxFuture<'a, Result<Box<dyn ResponseStream<SearchResultBatch>>, QueryError>> {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
-            let mut client = self.client.lock().await;
+            let mut client = self.client.clone();
             let response = client
                 .search_label_values(request?)
                 .await
@@ -320,7 +320,7 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
     ) -> BoxFuture<'a, Result<UserStatsResponse, QueryError>> {
         let request = request_with_user(*req, user_id, ctx, &self.cluster_label);
         Box::pin(async move {
-            let mut client = self.client.lock().await;
+            let mut client = self.client.clone();
             client
                 .user_stats(request?)
                 .await
@@ -337,7 +337,7 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
     ) -> BoxFuture<'a, Result<UsersStatsResponse, QueryError>> {
         let request = request_with_user(*req, user_id, ctx, &self.cluster_label);
         Box::pin(async move {
-            let mut client = self.client.lock().await;
+            let mut client = self.client.clone();
             client
                 .all_user_stats(request?)
                 .await

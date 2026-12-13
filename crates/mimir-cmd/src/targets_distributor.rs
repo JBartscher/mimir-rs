@@ -446,7 +446,7 @@ fn now_ms() -> i64 {
 }
 
 pub(crate) struct GrpcIngesterPushClient {
-    client: tokio::sync::Mutex<IngesterClient<crate::grpc::CustomCompressionChannel>>,
+    client: IngesterClient<crate::grpc::CustomCompressionChannel>,
 }
 
 impl IngesterPushClient for GrpcIngesterPushClient {
@@ -480,7 +480,7 @@ impl IngesterPushClient for GrpcIngesterPushClient {
                     }
                 }
             }
-            let mut client = self.client.lock().await;
+            let mut client = self.client.clone();
             client
                 .push(req)
                 .await
@@ -563,7 +563,7 @@ impl IngesterPushPool for GrpcIngesterPushPool {
                 .max_decoding_message_size(usize::MAX)
                 .max_encoding_message_size(usize::MAX);
             let client: Arc<dyn IngesterPushClient> = Arc::new(GrpcIngesterPushClient {
-                client: tokio::sync::Mutex::new(client),
+                client,
             });
             self.clients.lock().insert(addr, Arc::clone(&client));
             let _ = user_id;
