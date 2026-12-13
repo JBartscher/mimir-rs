@@ -408,6 +408,25 @@ fn err_invalid_argument_code(code: &str, message: String) -> S3Error {
     }))
 }
 
+/// Largest object a single `CopyObject` can copy (objtools `maxSingleCopySize`).
+pub const MAX_SINGLE_COPY_SIZE: u64 = 5 * 1024 * 1024 * 1024;
+
+/// minio-go `CopySrcOptions.Marshal`: the `x-amz-copy-source` value
+/// (`/bucket/key[?versionId=id]`, path encoded).
+fn copy_source(bucket: &str, name: &str, version_id: &str) -> String {
+    let mut source = format!("/{}", signer::encode_path(&format!("{bucket}/{name}")));
+    if !version_id.is_empty() {
+        source.push_str("?versionId=");
+        source.push_str(&signer::encode_path(version_id));
+    }
+    source
+}
+
+fn copy_source_header(source: &str) -> Result<HeaderValue, S3Error> {
+    HeaderValue::from_str(source)
+        .map_err(|e| S3Error::Other(format!("invalid x-amz-copy-source header: {e}")))
+}
+
 /// minio-go `trimEtag`.
 fn trim_etag(etag: &str) -> String {
     etag.strip_prefix('"')
@@ -1173,6 +1192,15 @@ impl S3Bucket {
 
     /// minio-go `StatObject`.
     async fn stat_object(&self, name: &str) -> Result<S3ObjectInfo, S3Error> {
+        self.stat_object_version(name, "").await.map(|(info, _)| info)
+    }
+
+    /// minio-go `StatObject` with `StatObjectOptions.VersionID`; also returns the content type.
+    async fn stat_object_version(
+        &self,
+        name: &str,
+        version_id: &str,
+    ) -> Result<(S3ObjectInfo, String), S3Error> {
         if let Err(e) = check_valid_bucket_name(&self.name) {
             return Err(err_invalid_argument_code("InvalidBucketName", e));
         }
@@ -1183,6 +1211,9 @@ impl S3Bucket {
             ));
         }
         let mut meta = RequestMetadata::new(&self.name, name);
+        if !version_id.is_empty() {
+            meta.query = vec![("versionId".into(), version_id.to_string())];
+        }
         if let Some(s @ ServerSideEncryption::C(_)) = &self.default_sse {
             s.marshal(&mut meta.custom_header).map_err(S3Error::Other)?;
         }
@@ -1191,7 +1222,164 @@ impl S3Bucket {
         if resp.status != 200 && resp.status != 206 {
             return Err(response_error(&resp, &self.name, name));
         }
-        to_object_info(&resp, &self.name, name)
+        let info = to_object_info(&resp, &self.name, name)?;
+        Ok((info, resp.header("content-type").to_string()))
+    }
+
+    /// objtools `s3Bucket.ServerSideCopy`: copies `name` (optionally a specific version) from
+    /// this bucket to `dst_name` in `dst` inside S3. Objects up to 5 GiB use a single
+    /// `CopyObject`; larger ones use a multipart upload of `UploadPartCopy` parts, aborted on error.
+    pub async fn server_side_copy(
+        &self,
+        name: &str,
+        dst: &S3Bucket,
+        dst_name: &str,
+        source_version_id: &str,
+    ) -> Result<(), S3BucketError> {
+        self.server_side_copy_with_limit(name, dst, dst_name, source_version_id, MAX_SINGLE_COPY_SIZE)
+            .await
+    }
+
+    /// [`Self::server_side_copy`] with a configurable single-copy size limit (also the multipart
+    /// part size), so tests can exercise the multipart path without 5 GiB objects.
+    #[doc(hidden)]
+    pub async fn server_side_copy_with_limit(
+        &self,
+        name: &str,
+        dst: &S3Bucket,
+        dst_name: &str,
+        source_version_id: &str,
+        max_single_copy_size: u64,
+    ) -> Result<(), S3BucketError> {
+        self.server_side_copy_inner(name, dst, dst_name, source_version_id, max_single_copy_size)
+            .await
+            .map_err(S3BucketError::new)
+    }
+
+    async fn server_side_copy_inner(
+        &self,
+        name: &str,
+        dst: &S3Bucket,
+        dst_name: &str,
+        source_version_id: &str,
+        max_single_copy_size: u64,
+    ) -> Result<(), S3Error> {
+        self.bucket_check()?;
+        dst.bucket_check()?;
+        check_valid_object_name(name)?;
+        check_valid_object_name(dst_name)?;
+        let (info, content_type) = self.stat_object_version(name, source_version_id).await?;
+        let size = u64::try_from(info.size)
+            .map_err(|_| S3Error::Other(format!("object {name} has an unknown size")))?;
+        if size > MAX_OBJECT_SIZE {
+            return Err(err_entity_too_large(size, MAX_OBJECT_SIZE));
+        }
+        let source = copy_source(&self.name, name, source_version_id);
+        if size <= max_single_copy_size {
+            return dst.copy_object(dst_name, &source).await;
+        }
+        let part_size = max_single_copy_size
+            .max(size.div_ceil(MAX_PARTS_COUNT))
+            .clamp(1, MAX_PART_SIZE);
+        dst.copy_object_multipart(dst_name, &source, size, part_size, &content_type)
+            .await
+    }
+
+    /// minio-go `CopyObject`: a single server-side `PUT` with `x-amz-copy-source`.
+    async fn copy_object(&self, name: &str, source: &str) -> Result<(), S3Error> {
+        let mut meta = RequestMetadata::new(&self.name, name);
+        meta.custom_header.insert("x-amz-copy-source", copy_source_header(source)?);
+        meta.content_sha256_hex = signer::EMPTY_SHA256_HEX.to_string();
+        meta.expect_200_ok_with_error = true;
+        let resp = self.client.execute_method("PUT", meta).await?;
+        if resp.status != 200 {
+            return Err(response_error(&resp, &self.name, name));
+        }
+        match client::xml_root_children(&resp.body) {
+            Some((root, _)) if root == "CopyObjectResult" => Ok(()),
+            _ => Err(response_error(&resp, &self.name, name)),
+        }
+    }
+
+    /// minio-go `ComposeObject` for one source: `UploadPartCopy` over byte ranges of `size`.
+    async fn copy_object_multipart(
+        &self,
+        name: &str,
+        source: &str,
+        size: u64,
+        part_size: u64,
+        content_type: &str,
+    ) -> Result<(), S3Error> {
+        let opts = PutOptions {
+            sse: None,
+            storage_class: String::new(),
+            part_size: 0,
+            send_content_md5: false,
+            content_type: (!content_type.is_empty()).then(|| content_type.to_string()),
+            if_match: None,
+            if_none_match: None,
+        };
+        let upload_id = self.initiate_multipart_upload(name, &opts).await?;
+        let mut abort_guard = S3AbortOnDrop::new(&self.client, &self.name, name, upload_id.clone());
+        let result = async {
+            let mut parts = Vec::new();
+            let mut start = 0u64;
+            let mut number = 1u64;
+            while start < size {
+                let length = part_size.min(size - start);
+                let etag = self
+                    .upload_part_copy(name, &upload_id, number, source, start, start + length - 1)
+                    .await?;
+                parts.push((number, etag));
+                start += length;
+                number += 1;
+            }
+            self.complete_multipart_upload(name, &upload_id, &parts, &opts).await
+        }
+        .await;
+        abort_guard.disarm();
+        if result.is_err() {
+            self.abort_multipart_upload(name, &upload_id).await;
+        }
+        result
+    }
+
+    /// minio-go `uploadPartCopy`: returns the trimmed ETag of the copied part.
+    async fn upload_part_copy(
+        &self,
+        name: &str,
+        upload_id: &str,
+        part_number: u64,
+        source: &str,
+        start: u64,
+        end: u64,
+    ) -> Result<String, S3Error> {
+        let mut meta = RequestMetadata::new(&self.name, name);
+        meta.query = vec![
+            ("partNumber".into(), part_number.to_string()),
+            ("uploadId".into(), upload_id.to_string()),
+        ];
+        meta.custom_header.insert("x-amz-copy-source", copy_source_header(source)?);
+        meta.custom_header.insert(
+            "x-amz-copy-source-range",
+            HeaderValue::from_str(&format!("bytes={start}-{end}"))
+                .map_err(|e| S3Error::Other(format!("invalid copy source range: {e}")))?,
+        );
+        meta.content_sha256_hex = signer::EMPTY_SHA256_HEX.to_string();
+        meta.expect_200_ok_with_error = true;
+        let resp = self.client.execute_method("PUT", meta).await?;
+        if resp.status != 200 {
+            return Err(response_error(&resp, &self.name, name));
+        }
+        match client::xml_root_children(&resp.body) {
+            Some((root, fields)) if root == "CopyPartResult" => fields
+                .into_iter()
+                .find(|(k, _)| k == "ETag")
+                .map(|(_, v)| trim_etag(&v))
+                .filter(|etag| !etag.is_empty())
+                .ok_or_else(|| S3Error::Other("CopyPartResult is missing an ETag".into())),
+            _ => Err(response_error(&resp, &self.name, name)),
+        }
     }
 
     /// thanos `Exists`.

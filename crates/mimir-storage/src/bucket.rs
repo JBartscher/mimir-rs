@@ -1007,6 +1007,66 @@ impl BucketClient {
             .await
     }
 
+    /// Whether this client talks to S3 (the only backend with server-side copy).
+    pub fn is_s3(&self) -> bool {
+        matches!(self.backend, Backend::S3(_))
+    }
+
+    /// objtools `ServerSideCopy`: copies `name` (a specific version when `source_version_id` is
+    /// not empty) to `dst_name` in `dst` without moving the data through this process. Both
+    /// clients must be S3; objects above 5 GiB are copied with a multipart `UploadPartCopy`.
+    pub async fn server_side_copy(
+        &self,
+        name: &str,
+        dst: &BucketClient,
+        dst_name: &str,
+        source_version_id: &str,
+    ) -> Result<(), BucketError> {
+        self.server_side_copy_with_limit(
+            name,
+            dst,
+            dst_name,
+            source_version_id,
+            s3::MAX_SINGLE_COPY_SIZE,
+        )
+        .await
+    }
+
+    /// [`Self::server_side_copy`] with a configurable single-copy size limit, for tests.
+    #[doc(hidden)]
+    pub async fn server_side_copy_with_limit(
+        &self,
+        name: &str,
+        dst: &BucketClient,
+        dst_name: &str,
+        source_version_id: &str,
+        max_single_copy_size: u64,
+    ) -> Result<(), BucketError> {
+        let (Backend::S3(source), Backend::S3(destination)) = (&self.backend, &dst.backend) else {
+            return Err(BucketError::Config(
+                "server-side copy needs an S3 source and an S3 destination bucket".to_string(),
+            ));
+        };
+        for object in [name, dst_name] {
+            if object.trim().is_empty() {
+                return Err(BucketError::InvalidPath(
+                    object.to_string(),
+                    "object name cannot be empty".to_string(),
+                ));
+            }
+        }
+        source
+            .server_side_copy_with_limit(
+                &self.full_name(name),
+                destination,
+                &dst.full_name(dst_name),
+                source_version_id,
+                max_single_copy_size,
+            )
+            .await
+            .map_err(BucketError::S3)
+    }
+
     /// Returns `true` if object `name` exists in the bucket.
     pub async fn exists(&self, name: &str) -> Result<bool, BucketError> {
         let timer = self.timer(metrics::OP_EXISTS);

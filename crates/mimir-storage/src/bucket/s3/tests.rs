@@ -32,6 +32,7 @@ struct FakeState {
     seen: Vec<Seen>,
     next_upload: u64,
     fail_next: Vec<(u16, String)>,
+    fail_copy_part: Option<u64>,
 }
 
 /// A minimal path-style S3 server (enough for every operation the bucket client performs).
@@ -240,6 +241,47 @@ impl FakeS3 {
                     format!("<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>b</Name><Prefix>{prefix}</Prefix><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated>{contents}{cps}</ListBucketResult>").as_bytes(),
                 )
             }
+            "PUT" if headers.contains_key("x-amz-copy-source") => {
+                let source = headers["x-amz-copy-source"].trim_start_matches('/');
+                let source = source.split('?').next().unwrap();
+                let source_key = super::query_unescape(source.split_once('/').unwrap().1).unwrap();
+                let Some(object) = st.objects.get(&source_key).cloned() else {
+                    return resp(
+                        404,
+                        "",
+                        b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>",
+                    );
+                };
+                let data = match headers.get("x-amz-copy-source-range") {
+                    Some(range) => {
+                        let (a, b) = range.trim_start_matches("bytes=").split_once('-').unwrap();
+                        object[a.parse::<usize>().unwrap()..=b.parse::<usize>().unwrap()].to_vec()
+                    }
+                    None => object,
+                };
+                match q.get("partNumber") {
+                    Some(number) => {
+                        let n: u64 = number.parse().unwrap();
+                        if st.fail_copy_part == Some(n) {
+                            return resp(
+                                403,
+                                "",
+                                b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>AccessDenied</Code><Message>denied</Message></Error>",
+                            );
+                        }
+                        st.uploads.get_mut(&q["uploadId"]).unwrap().insert(n, data);
+                        resp(
+                            200,
+                            "",
+                            format!("<CopyPartResult><ETag>&quot;copy-{n}&quot;</ETag></CopyPartResult>").as_bytes(),
+                        )
+                    }
+                    None => {
+                        st.objects.insert(key, data);
+                        resp(200, "", b"<CopyObjectResult><ETag>&quot;x&quot;</ETag></CopyObjectResult>")
+                    }
+                }
+            }
             "PUT" if q.contains_key("partNumber") => {
                 let n: u64 = q["partNumber"].parse().unwrap();
                 st.uploads.get_mut(&q["uploadId"]).unwrap().insert(n, body);
@@ -320,6 +362,18 @@ impl FakeS3 {
 
     pub fn object(&self, key: &str) -> Option<Vec<u8>> {
         self.state.lock().unwrap().objects.get(key).cloned()
+    }
+
+    pub fn put_object(&self, key: &str, data: Vec<u8>) {
+        self.state.lock().unwrap().objects.insert(key.to_string(), data);
+    }
+
+    pub fn fail_copy_part(&self, part: u64) {
+        self.state.lock().unwrap().fail_copy_part = Some(part);
+    }
+
+    pub fn open_uploads(&self) -> usize {
+        self.state.lock().unwrap().uploads.len()
     }
 
     pub fn fail_next(&self, status: u16, body: &str) {
@@ -974,4 +1028,112 @@ async fn w22_deep_07_s3_v1_common_prefixes_pagination_and_delete_200_ok() {
     b.delete("t1/obj").await.unwrap();
 
     srv.abort();
+}
+
+fn copy_requests(seen: &[Seen]) -> Vec<&Seen> {
+    seen.iter()
+        .filter(|s| s.method == "PUT" && !s.h("x-amz-copy-source").is_empty())
+        .collect()
+}
+
+#[tokio::test]
+async fn server_side_copy_uses_a_single_copy_object_up_to_the_limit() {
+    let fake = FakeS3::start("us-east-1").await;
+    let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+    let data: Vec<u8> = (0..10u8).collect();
+    fake.put_object("t1/src/index", data.clone());
+    b.server_side_copy_with_limit("t1/src/index", &b, "t2/dst/index", "ver 1", 10)
+        .await
+        .unwrap();
+    assert_eq!(fake.object("t2/dst/index").unwrap(), data);
+    let seen = fake.seen();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].method, "HEAD");
+    assert!(seen[0].target.ends_with("?versionId=ver%201"), "{}", seen[0].target);
+    let copies = copy_requests(&seen);
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].target, "/test-bucket/t2/dst/index");
+    assert_eq!(copies[0].h("x-amz-copy-source"), "/test-bucket/t1/src/index?versionId=ver%201");
+    assert_eq!(copies[0].h("x-amz-copy-source-range"), "");
+}
+
+#[tokio::test]
+async fn server_side_copy_above_the_limit_is_a_multipart_upload_part_copy() {
+    let fake = FakeS3::start("us-east-1").await;
+    let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+    let data: Vec<u8> = (0..25u8).collect();
+    fake.put_object("src", data.clone());
+    b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
+    assert_eq!(fake.object("dst").unwrap(), data);
+    assert_eq!(fake.open_uploads(), 0);
+    let seen = fake.seen();
+    let methods: Vec<String> = seen
+        .iter()
+        .map(|s| format!("{} {}", s.method, s.target.split('?').nth(1).unwrap_or("")))
+        .collect();
+    assert_eq!(seen.len(), 6, "{methods:?}");
+    assert_eq!(methods[0], "HEAD ");
+    assert_eq!(methods[1], "POST uploads=");
+    let copies = copy_requests(&seen);
+    let ranges: Vec<&str> = copies.iter().map(|s| s.h("x-amz-copy-source-range")).collect();
+    assert_eq!(ranges, ["bytes=0-9", "bytes=10-19", "bytes=20-24"]);
+    for (index, copy) in copies.iter().enumerate() {
+        assert_eq!(copy.h("x-amz-copy-source"), "/test-bucket/src");
+        assert!(copy.target.contains(&format!("partNumber={}", index + 1)), "{}", copy.target);
+    }
+    let complete = seen.last().unwrap();
+    assert_eq!(complete.method, "POST");
+    assert!(complete.target.contains("uploadId="), "{}", complete.target);
+}
+
+#[tokio::test]
+async fn server_side_copy_aborts_the_multipart_upload_when_a_part_fails() {
+    let fake = FakeS3::start("us-east-1").await;
+    let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+    fake.put_object("src", (0..25u8).collect());
+    fake.fail_copy_part(2);
+    let err = b
+        .server_side_copy_with_limit("src", &b, "dst", "", 10)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "AccessDenied", "{err}");
+    assert_eq!(fake.open_uploads(), 0, "the upload must be aborted");
+    assert!(fake.object("dst").is_none());
+    assert!(fake
+        .seen()
+        .iter()
+        .any(|s| s.method == "DELETE" && s.target.contains("uploadId=")));
+}
+
+#[tokio::test]
+async fn server_side_copy_of_a_missing_source_fails_before_copying() {
+    let fake = FakeS3::start("us-east-1").await;
+    let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+    let err = b.server_side_copy("missing", &b, "dst", "").await.unwrap_err();
+    assert!(err.is_obj_not_found(), "{err}");
+    assert!(copy_requests(&fake.seen()).is_empty());
+}
+
+#[tokio::test]
+async fn bucket_client_server_side_copy_needs_s3_on_both_sides() {
+    let fake = FakeS3::start("us-east-1").await;
+    let s3 = BucketClient::from_s3(bucket(&s3_cfg(&fake.endpoint, "us-east-1")));
+    let memory = BucketClient::new_in_memory("mem");
+    assert!(s3.is_s3() && !memory.is_s3());
+    let err = s3.server_side_copy("a", &memory, "b", "").await.unwrap_err();
+    assert!(err.to_string().contains("S3 source and an S3 destination"), "{err}");
+    let err = memory.server_side_copy("a", &s3, "b", "").await.unwrap_err();
+    assert!(err.to_string().contains("S3 source and an S3 destination"), "{err}");
+}
+
+#[tokio::test]
+async fn bucket_client_server_side_copy_applies_each_sides_prefix() {
+    let fake = FakeS3::start("us-east-1").await;
+    let s3 = BucketClient::from_s3(bucket(&s3_cfg(&fake.endpoint, "us-east-1")));
+    fake.put_object("p1/src", b"hello".to_vec());
+    s3.with_prefix("p1")
+        .server_side_copy("src", &s3.with_prefix("p2"), "dst", "")
+        .await
+        .unwrap();
+    assert_eq!(fake.object("p2/dst").unwrap(), b"hello");
 }
