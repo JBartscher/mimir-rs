@@ -656,6 +656,8 @@ struct SendLoopWorker {
     metrics: NotifierMetrics,
     auth: Option<(String, String)>,
     oauth2: Option<Arc<OAuth2TokenManager>>,
+    #[cfg(test)]
+    after_empty_queue: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl SendLoopWorker {
@@ -755,6 +757,10 @@ async fn run_send_loop(
                 batch
             };
             if batch.is_empty() {
+                #[cfg(test)]
+                if let Some(hook) = &worker.after_empty_queue {
+                    hook();
+                }
                 break;
             }
             let sent = tokio::select! {
@@ -769,9 +775,19 @@ async fn run_send_loop(
                     .inc_by(batch.len() as f64);
             }
         }
-        match *stop_rx.borrow() {
+        let stop = *stop_rx.borrow();
+        match stop {
             LoopStop::Running => {}
-            LoopStop::Drain | LoopStop::Cancel => return,
+            LoopStop::Cancel => return,
+            // An enqueue can land after the queue was seen empty and before the loop was closed.
+            // `close` marks the queue closed before it signals `Drain`, so once `Drain` is
+            // observed nothing more can be accepted and what is left must still be sent.
+            LoopStop::Drain => {
+                if l.queue.lock().alerts.is_empty() {
+                    return;
+                }
+                continue;
+            }
         }
         tokio::select! {
             _ = l.has_work.notified() => {}
@@ -1286,6 +1302,8 @@ impl AlertmanagerNotifier {
                     metrics: self.metrics.clone(),
                     auth,
                     oauth2: tenant.oauth2.clone(),
+                    #[cfg(test)]
+                    after_empty_queue: None,
                 };
                 let guard = ActiveLoopGuard::new(Arc::clone(&self.active_loops));
                 let handle = tokio::spawn(run_send_loop(
@@ -1794,6 +1812,52 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert_eq!(notifier.active_send_loops(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn alert_accepted_between_empty_queue_check_and_drain_is_still_delivered() {
+        let (url, received, srv) = spawn_alert_sink().await;
+        let (stop_tx, stop_rx) = watch::channel(LoopStop::Running);
+        let l = Arc::new(SendLoop {
+            user: "tenant-a".to_string(),
+            url: url.clone(),
+            queue: Mutex::new(SendLoopQueue::default()),
+            has_work: Notify::new(),
+            stop_tx,
+            handle: Mutex::new(None),
+        });
+        let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (l_h, fired_h) = (Arc::clone(&l), Arc::clone(&fired));
+        let worker = SendLoopWorker {
+            client: reqwest::Client::new(),
+            oauth2_client: reqwest::Client::new(),
+            request_url: format!("{url}/api/v2/alerts"),
+            host_header: None,
+            opts: NotifierOptions::default(),
+            metrics: NotifierMetrics::new(None),
+            auth: None,
+            oauth2: None,
+            after_empty_queue: Some(Arc::new(move || {
+                if !fired_h.swap(true, Ordering::SeqCst) {
+                    l_h.enqueue(vec![test_alert("late")], 10).unwrap();
+                    l_h.close(LoopStop::Drain);
+                }
+            })),
+        };
+        let guard = ActiveLoopGuard::new(Arc::new(AtomicUsize::new(0)));
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            run_send_loop(worker, Arc::clone(&l), stop_rx, guard),
+        )
+        .await
+        .expect("the send loop must exit after draining");
+
+        assert!(fired.load(Ordering::SeqCst));
+        let bodies = received.lock().clone();
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        assert!(bodies[0].contains("late"), "{bodies:?}");
+        assert!(l.queue.lock().alerts.is_empty());
+        srv.abort();
     }
 
     #[test]

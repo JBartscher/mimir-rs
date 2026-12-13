@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use mimir_common::limiter::ReactivePermit;
+use mimir_common::terminating_stream::{TerminalSlot, TerminatingReceiverStream};
 use mimir_config::parse_go_duration;
 use mimir_proto::cortexpb;
 use mimir_proto::ingesterpb;
@@ -34,7 +35,7 @@ use mimir_tsdb::compact::{
     merge_head_chunks_with_tombstones, reencode_chunk_without_tombstones,
 };
 use mimir_tsdb::db::Tsdb;
-use mimir_tsdb::head::{HeadReadGuard, HeadReadIsolation};
+use mimir_tsdb::head::{HeadReadGuard, HeadReadIsolation, HeadReadPauseHandle};
 use mimir_tsdb::labels::Labels;
 use mimir_tsdb::matcher::{LabelMatcher, MatchType};
 use mimir_tsdb::querier::{
@@ -395,7 +396,12 @@ pub(crate) enum SendOutcome {
     ReceiverClosed,
     Canceled,
     DeadlineExceeded,
+    HeadReadInvalidated,
 }
+
+/// How long a response send may stay blocked while the stream still holds its Head read
+/// registration before the registration is paused so a stalled client cannot pin Head truncation.
+const HEAD_READ_PAUSE_AFTER: Duration = Duration::from_secs(1);
 
 async fn sleep_until_opt(deadline: Option<Instant>) {
     match deadline {
@@ -412,15 +418,43 @@ pub(crate) fn send_blocking_cancellable<T>(
     item: T,
     cancel: &mimir_common::services::ServiceContext,
     deadline: Option<Instant>,
+    head_read: Option<&HeadReadPauseHandle>,
 ) -> SendOutcome {
     rt.block_on(async {
+        let send = tx.send(item);
+        tokio::pin!(send);
+        let sent = |res: Result<(), mpsc::error::SendError<T>>| {
+            if res.is_ok() {
+                SendOutcome::Sent
+            } else {
+                SendOutcome::ReceiverClosed
+            }
+        };
+        if let Some(handle) = head_read {
+            tokio::select! {
+                biased;
+                _ = cancel.canceled() => return SendOutcome::Canceled,
+                _ = sleep_until_opt(deadline) => return SendOutcome::DeadlineExceeded,
+                res = &mut send => return sent(res),
+                _ = tokio::time::sleep(HEAD_READ_PAUSE_AFTER) => {}
+            }
+            handle.pause();
+            let outcome = tokio::select! {
+                biased;
+                _ = cancel.canceled() => SendOutcome::Canceled,
+                _ = sleep_until_opt(deadline) => SendOutcome::DeadlineExceeded,
+                res = &mut send => sent(res),
+            };
+            if !handle.resume() && outcome == SendOutcome::Sent {
+                return SendOutcome::HeadReadInvalidated;
+            }
+            return outcome;
+        }
         tokio::select! {
             biased;
             _ = cancel.canceled() => SendOutcome::Canceled,
             _ = sleep_until_opt(deadline) => SendOutcome::DeadlineExceeded,
-            res = tx.send(item) => {
-                if res.is_ok() { SendOutcome::Sent } else { SendOutcome::ReceiverClosed }
-            }
+            res = &mut send => sent(res),
         }
     })
 }
@@ -431,6 +465,8 @@ pub(crate) struct CancellableTx<T> {
     cancel: mimir_common::services::ServiceContext,
     deadline: Option<Instant>,
     stopped: std::sync::atomic::AtomicU8,
+    terminal: TerminalSlot,
+    head_read: std::sync::OnceLock<HeadReadPauseHandle>,
 }
 
 impl<T> CancellableTx<T> {
@@ -438,12 +474,14 @@ impl<T> CancellableTx<T> {
     const CLOSED: u8 = 1;
     const CANCELED: u8 = 2;
     const DEADLINE: u8 = 3;
+    const HEAD_READ_INVALIDATED: u8 = 4;
 
     fn latched(&self) -> Option<SendOutcome> {
         match self.stopped.load(AtomicOrdering::Acquire) {
             Self::CLOSED => Some(SendOutcome::ReceiverClosed),
             Self::CANCELED => Some(SendOutcome::Canceled),
             Self::DEADLINE => Some(SendOutcome::DeadlineExceeded),
+            Self::HEAD_READ_INVALIDATED => Some(SendOutcome::HeadReadInvalidated),
             _ => None,
         }
     }
@@ -454,6 +492,7 @@ impl<T> CancellableTx<T> {
             SendOutcome::ReceiverClosed => Self::CLOSED,
             SendOutcome::Canceled => Self::CANCELED,
             SendOutcome::DeadlineExceeded => Self::DEADLINE,
+            SendOutcome::HeadReadInvalidated => Self::HEAD_READ_INVALIDATED,
         };
         if self
             .stopped
@@ -465,11 +504,21 @@ impl<T> CancellableTx<T> {
                 SendOutcome::DeadlineExceeded => {
                     Some(Status::deadline_exceeded("context deadline exceeded"))
                 }
+                SendOutcome::HeadReadInvalidated => Some(Status::unavailable(
+                    "ingester head was truncated while the response stream was blocked",
+                )),
                 _ => None,
             };
             if let Some(s) = status {
-                let _ = self.tx.try_send(Err(s));
+                *self.terminal.lock() = Some(s);
             }
+        }
+    }
+
+    /// Registers the Head read this stream holds so a send that stays blocked can release it.
+    pub(crate) fn set_head_read(&self, handle: Option<HeadReadPauseHandle>) {
+        if let Some(h) = handle {
+            let _ = self.head_read.set(h);
         }
     }
 
@@ -497,7 +546,14 @@ impl<T> CancellableTx<T> {
         if let Some(o) = self.latched() {
             return Err(o);
         }
-        match send_blocking_cancellable(&self.rt, &self.tx, item, &self.cancel, self.deadline) {
+        match send_blocking_cancellable(
+            &self.rt,
+            &self.tx,
+            item,
+            &self.cancel,
+            self.deadline,
+            self.head_read.get(),
+        ) {
             SendOutcome::Sent => Ok(()),
             o => {
                 self.latch(o);
@@ -511,8 +567,9 @@ impl Ingester {
     pub(crate) fn cancellable_channel<T>(
         &self,
         capacity: usize,
-    ) -> (CancellableTx<T>, mpsc::Receiver<Result<T, Status>>) {
+    ) -> (CancellableTx<T>, TerminatingReceiverStream<T>) {
         let (tx, rx) = mpsc::channel(capacity);
+        let terminal = TerminalSlot::default();
         let deadline = crate::grpc::current_rpc_deadline_context().and_then(|d| d.deadline);
         (
             CancellableTx {
@@ -521,8 +578,10 @@ impl Ingester {
                 cancel: self.read_cancel_context(),
                 deadline,
                 stopped: std::sync::atomic::AtomicU8::new(CancellableTx::<T>::RUNNING),
+                terminal: Arc::clone(&terminal),
+                head_read: std::sync::OnceLock::new(),
             },
-            rx,
+            TerminatingReceiverStream::new(rx, terminal),
         )
     }
 }
@@ -1176,6 +1235,7 @@ impl Ingester {
                                 }
                             },
                         };
+                        tx.set_head_read(prepared.head_read_pause_handle());
                         let mut num_series = 0usize;
                         let mut num_samples = 0usize;
                         let mut series_batch: Vec<ingesterpb::QueryStreamSeries> =
@@ -1310,7 +1370,7 @@ impl Ingester {
                         permit.finish(tx.deadline_exceeded());
                     });
 
-                    return Ok(Box::pin(ReceiverStream::new(rx)));
+                    return Ok(Box::pin(rx));
                 }
             }
         } else {
@@ -1593,6 +1653,7 @@ impl Ingester {
                                 }
                             },
                         };
+                        tx.set_head_read(prepared.head_read_pause_handle());
                         let mut num_series = 0usize;
                         let mut num_samples = 0usize;
                         let mut builder = QueryStreamBatchBuilder::with_capacity(64 * 1024);
@@ -1706,7 +1767,7 @@ impl Ingester {
                         permit.finish(tx.deadline_exceeded());
                     });
 
-                    return Ok(Box::pin(ReceiverStream::new(rx)));
+                    return Ok(Box::pin(rx));
                 }
             }
         } else {
@@ -3083,7 +3144,7 @@ impl Ingester {
         user_id: &str,
         req: ingesterpb::LabelNamesAndValuesRequest,
     ) -> Result<
-        ReceiverStream<Result<ingesterpb::LabelNamesAndValuesResponse, Status>>,
+        TerminatingReceiverStream<ingesterpb::LabelNamesAndValuesResponse>,
         IngesterError,
     > {
         self.handle_label_names_and_values_rx_with_sink(
@@ -3102,7 +3163,7 @@ impl Ingester {
         req: ingesterpb::LabelNamesAndValuesRequest,
         err_sink: ReadErrorSink,
     ) -> Result<
-        ReceiverStream<Result<ingesterpb::LabelNamesAndValuesResponse, Status>>,
+        TerminatingReceiverStream<ingesterpb::LabelNamesAndValuesResponse>,
         IngesterError,
     > {
         let permit = self.start_read_request(md).await?;
@@ -3114,8 +3175,7 @@ impl Ingester {
             Ok(Some(db)) => db,
             Ok(None) => {
                 permit.finish(false);
-                let (_tx, rx) = mpsc::channel(1);
-                return Ok(ReceiverStream::new(rx));
+                return Ok(TerminatingReceiverStream::closed());
             }
             Err(e) => {
                 permit.finish(e.is_deadline_exceeded());
@@ -3263,7 +3323,7 @@ impl Ingester {
             }
             permit.finish(tx.deadline_exceeded());
         });
-        Ok(ReceiverStream::new(rx))
+        Ok(rx)
     }
 
     pub async fn handle_label_names_and_values(
@@ -3426,7 +3486,7 @@ impl Ingester {
         user_id: &str,
         req: ingesterpb::LabelValuesCardinalityRequest,
     ) -> Result<
-        ReceiverStream<Result<ingesterpb::LabelValuesCardinalityResponse, Status>>,
+        TerminatingReceiverStream<ingesterpb::LabelValuesCardinalityResponse>,
         IngesterError,
     > {
         self.handle_label_values_cardinality_rx_with_sink(
@@ -3445,7 +3505,7 @@ impl Ingester {
         req: ingesterpb::LabelValuesCardinalityRequest,
         err_sink: ReadErrorSink,
     ) -> Result<
-        ReceiverStream<Result<ingesterpb::LabelValuesCardinalityResponse, Status>>,
+        TerminatingReceiverStream<ingesterpb::LabelValuesCardinalityResponse>,
         IngesterError,
     > {
         let permit = self.start_read_request(md).await?;
@@ -3457,8 +3517,7 @@ impl Ingester {
             Ok(Some(db)) => db,
             Ok(None) => {
                 permit.finish(false);
-                let (_tx, rx) = mpsc::channel(1);
-                return Ok(ReceiverStream::new(rx));
+                return Ok(TerminatingReceiverStream::closed());
             }
             Err(e) => {
                 permit.finish(e.is_deadline_exceeded());
@@ -3667,7 +3726,7 @@ impl Ingester {
             }
             permit.finish(tx.deadline_exceeded());
         });
-        Ok(ReceiverStream::new(rx))
+        Ok(rx)
     }
 
     pub async fn handle_label_values_cardinality(
@@ -3886,7 +3945,7 @@ impl Ingester {
         md: &MetadataMap,
         user_id: &str,
         req: ingesterpb::ActiveSeriesRequest,
-    ) -> Result<ReceiverStream<Result<ingesterpb::ActiveSeriesResponse, Status>>, IngesterError>
+    ) -> Result<TerminatingReceiverStream<ingesterpb::ActiveSeriesResponse>, IngesterError>
     {
         self.handle_active_series_rx_with_sink(md, user_id, req, ReadErrorSink::default())
             .await
@@ -3898,7 +3957,7 @@ impl Ingester {
         user_id: &str,
         req: ingesterpb::ActiveSeriesRequest,
         err_sink: ReadErrorSink,
-    ) -> Result<ReceiverStream<Result<ingesterpb::ActiveSeriesResponse, Status>>, IngesterError>
+    ) -> Result<TerminatingReceiverStream<ingesterpb::ActiveSeriesResponse>, IngesterError>
     {
         let permit = self.start_read_request(md).await?;
         let matchers = match active_series_matchers(&req.matchers) {
@@ -3917,8 +3976,7 @@ impl Ingester {
             Ok(Some(db)) => db,
             Ok(None) => {
                 permit.finish(false);
-                let (_tx, rx) = mpsc::channel(1);
-                return Ok(ReceiverStream::new(rx));
+                return Ok(TerminatingReceiverStream::closed());
             }
             Err(e) => {
                 permit.finish(e.is_deadline_exceeded());
@@ -4010,7 +4068,7 @@ impl Ingester {
             permit.finish(tx.deadline_exceeded());
         });
 
-        Ok(ReceiverStream::new(rx))
+        Ok(rx)
     }
 
     pub async fn handle_active_series(
@@ -4130,7 +4188,7 @@ impl Ingester {
         req: ingesterpb::SearchLabelNamesRequest,
         hints: SearchHints,
         matchers: Vec<LabelMatcher>,
-    ) -> Result<ReceiverStream<Result<ingesterpb::SearchResultBatch, Status>>, IngesterError> {
+    ) -> Result<TerminatingReceiverStream<ingesterpb::SearchResultBatch>, IngesterError> {
         self.handle_search_label_names_with_hints_rx_with_sink(
             md,
             user_id,
@@ -4150,7 +4208,7 @@ impl Ingester {
         hints: SearchHints,
         matchers: Vec<LabelMatcher>,
         err_sink: ReadErrorSink,
-    ) -> Result<ReceiverStream<Result<ingesterpb::SearchResultBatch, Status>>, IngesterError> {
+    ) -> Result<TerminatingReceiverStream<ingesterpb::SearchResultBatch>, IngesterError> {
         let permit = self.start_read_request(md).await?;
         if let Err(e) = self.enforce_read_consistency(md, user_id).await {
             permit.finish(e.is_deadline_exceeded());
@@ -4160,8 +4218,7 @@ impl Ingester {
             Ok(Some(db)) => db,
             Ok(None) => {
                 permit.finish(false);
-                let (_tx, rx) = mpsc::channel(1);
-                return Ok(ReceiverStream::new(rx));
+                return Ok(TerminatingReceiverStream::closed());
             }
             Err(e) => {
                 permit.finish(e.is_deadline_exceeded());
@@ -4203,7 +4260,7 @@ impl Ingester {
             }
             permit.finish(tx.deadline_exceeded());
         });
-        Ok(ReceiverStream::new(rx))
+        Ok(rx)
     }
 
     pub async fn handle_search_label_names_with_hints(
@@ -4274,7 +4331,7 @@ impl Ingester {
         req: ingesterpb::SearchLabelValuesRequest,
         hints: SearchHints,
         matchers: Vec<LabelMatcher>,
-    ) -> Result<ReceiverStream<Result<ingesterpb::SearchResultBatch, Status>>, IngesterError> {
+    ) -> Result<TerminatingReceiverStream<ingesterpb::SearchResultBatch>, IngesterError> {
         self.handle_search_label_values_with_hints_rx_with_sink(
             md,
             user_id,
@@ -4294,7 +4351,7 @@ impl Ingester {
         hints: SearchHints,
         matchers: Vec<LabelMatcher>,
         err_sink: ReadErrorSink,
-    ) -> Result<ReceiverStream<Result<ingesterpb::SearchResultBatch, Status>>, IngesterError> {
+    ) -> Result<TerminatingReceiverStream<ingesterpb::SearchResultBatch>, IngesterError> {
         let permit = self.start_read_request(md).await?;
         if let Err(e) = self.enforce_read_consistency(md, user_id).await {
             permit.finish(e.is_deadline_exceeded());
@@ -4304,8 +4361,7 @@ impl Ingester {
             Ok(Some(db)) => db,
             Ok(None) => {
                 permit.finish(false);
-                let (_tx, rx) = mpsc::channel(1);
-                return Ok(ReceiverStream::new(rx));
+                return Ok(TerminatingReceiverStream::closed());
             }
             Err(e) => {
                 permit.finish(e.is_deadline_exceeded());
@@ -4348,7 +4404,7 @@ impl Ingester {
             }
             permit.finish(tx.deadline_exceeded());
         });
-        Ok(ReceiverStream::new(rx))
+        Ok(rx)
     }
 
     pub async fn handle_search_label_values_with_hints(

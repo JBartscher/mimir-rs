@@ -1556,10 +1556,17 @@ impl BucketCompactor {
                     None => std::future::pending::<()>().await,
                 }
             };
+            // The timer arm comes before the permit arm: with an idle worker the permit is ready
+            // immediately, which would otherwise start a job after the deadline has passed.
             let permit = tokio::select! {
                 biased;
                 _ = cancel.canceled() => {
                     canceled = true;
+                    break;
+                }
+                _ = timer => {
+                    max_compaction_time_reached = true;
+                    tracing::info!("max compaction time reached, no more compactions will be started");
                     break;
                 }
                 Some(err) = err_rx.recv() => {
@@ -1570,11 +1577,6 @@ impl BucketCompactor {
                     Ok(permit) => permit,
                     Err(_) => break,
                 },
-                _ = timer => {
-                    max_compaction_time_reached = true;
-                    tracing::info!("max compaction time reached, no more compactions will be started");
-                    break;
-                }
             };
             if job_tx.send((job, permit)).is_err() {
                 break;

@@ -336,7 +336,7 @@ async fn httpgrpc_stream_error_after_headers_is_a_500_not_an_empty_200() {
     let body = String::from_utf8_lossy(&out.body).into_owned();
     assert_eq!(out.code, 500, "{body}");
     assert!(body.contains("series set failed mid-stream"), "{body}");
-    assert!(out.headers.iter().all(|h| h.key != "content-type" || h.values != ["application/json"]));
+    assert!(out.headers.is_empty(), "Go sends the 500 without a Content-Type: {:?}", out.headers);
 }
 
 #[tokio::test]
@@ -347,14 +347,25 @@ async fn httpgrpc_response_over_the_size_limit_is_a_413() {
     let over = into_httpgrpc_response(response(200, Some("text/plain"), "0123456789!"), 10).await;
     assert_eq!(over.code, 413);
     assert!(String::from_utf8_lossy(&over.body).contains("response larger than the max message size"));
+    assert!(over.headers.is_empty(), "{:?}", over.headers);
+
+    let Err(err) = mimir_frontend::querymiddleware::decode_metrics_query_response(
+        over.code as u16,
+        &axum::http::HeaderMap::new(),
+        &over.body,
+    ) else {
+        panic!("a 413 is an error");
+    };
+    let api = err.api_error.expect("a 413 maps to an API error");
+    assert_eq!(api.error_type, mimir_frontend::querymiddleware::APIErrorType::TooLargeEntry);
 }
 
 #[tokio::test]
 async fn configured_httpgrpc_limit_is_honored() {
     let mut cfg = MimirConfig::default();
     assert_eq!(httpgrpc_max_response_bytes(&cfg), 100 * 1024 * 1024);
-    cfg.server.grpc_server_max_send_msg_size = 256 * 1024 * 1024;
-    assert_eq!(httpgrpc_max_response_bytes(&cfg), 256 * 1024 * 1024);
+    cfg.server.grpc_server_max_send_msg_size = 8 * 1024 * 1024;
+    assert_eq!(httpgrpc_max_response_bytes(&cfg), 100 * 1024 * 1024);
     cfg.extra_sections.insert(
         "frontend_worker".to_string(),
         serde_yaml::from_str("grpc_client_config:\n  max_send_msg_size: 268435456\n").unwrap(),
@@ -365,6 +376,16 @@ async fn configured_httpgrpc_limit_is_honored() {
     let body = vec![b'x'; 140 * 1024 * 1024];
     let out = into_httpgrpc_response(response(200, Some("text/plain"), body), limit).await;
     assert_eq!((out.code, out.body.len()), (200, 140 * 1024 * 1024));
+}
+
+#[tokio::test]
+async fn worker_response_over_the_server_send_limit_is_served_under_the_worker_limit() {
+    let mut cfg = MimirConfig::default();
+    cfg.server.grpc_server_max_send_msg_size = 8 * 1024 * 1024;
+    let limit = httpgrpc_max_response_bytes(&cfg);
+    let body = vec![b'x'; 10 * 1024 * 1024];
+    let out = into_httpgrpc_response(response(200, Some("text/plain"), body), limit).await;
+    assert_eq!((out.code, out.body.len()), (200, 10 * 1024 * 1024));
 }
 
 #[tokio::test(flavor = "multi_thread")]

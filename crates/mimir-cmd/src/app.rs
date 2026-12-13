@@ -1373,7 +1373,6 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         );
     }
     shutdown_requested.store(true, Ordering::Release);
-    servers.close_http_listener();
 
     // 10. Shutdown order (reverse module dependencies): stop the Ingester FIRST (so the lifecycler
     // transitions to LEAVING, flushes blocks and unregisters while HTTP/gRPC and memberlist are

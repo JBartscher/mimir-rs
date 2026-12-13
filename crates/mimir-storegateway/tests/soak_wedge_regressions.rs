@@ -234,6 +234,36 @@ fn series_stream_cancels_promptly_on_client_drop_and_releases_query_gate() {
     stores.close_all().unwrap();
 }
 
+#[test]
+fn series_stream_with_stalled_client_stops_on_close_all_and_drains_to_unavailable() {
+    let (stores, _delay_store, _stage, _sync, _block) = delayed_stores(50, None, 1);
+    let stores = Arc::new(stores);
+    let stream = stores.series_stream(TENANT, series_request("metric", 0, 400, false, 1));
+    // The client never reads: the producer fills the response buffer and blocks sending.
+    std::thread::sleep(Duration::from_millis(500));
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let closer = Arc::clone(&stores);
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        let _ = done_tx.send(closer.close_all());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("close_all must not wait for a client that stopped reading")
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "close_all took {:?}",
+        started.elapsed()
+    );
+
+    let items: Vec<_> = futures::executor::block_on(stream.collect::<Vec<_>>());
+    assert!(items.len() >= 2, "buffered responses are delivered before the terminal error");
+    let last = items.last().unwrap().as_ref().expect_err("a canceled stream must not end cleanly");
+    assert_eq!(tonic::Code::Unavailable, last.code());
+}
+
 /// A bucket reader that counts range reads per object kind and can delay them.
 struct CountingReader {
     inner: ObjectBucketReader,

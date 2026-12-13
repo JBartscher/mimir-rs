@@ -68,6 +68,7 @@ pub mod sockaddr;
 pub mod summary;
 pub mod sync_util;
 pub mod tenant;
+pub mod terminating_stream;
 pub mod test_util;
 pub mod thread_pool;
 pub mod time;

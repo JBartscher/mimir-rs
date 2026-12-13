@@ -514,21 +514,18 @@ pub(crate) async fn serve_query_http(module: Arc<QuerierModule>, request: &HttpR
     into_httpgrpc_response(response, max_body_bytes).await
 }
 
-/// Upper bound for a unary httpgrpc response body: the querier-to-frontend gRPC send limit.
+/// Upper bound for a unary httpgrpc response body: the querier worker's query-frontend client send
+/// limit (`schedulerProcessor.maxMessageSize`, `-querier.frontend-client.grpc-max-send-msg-size`).
+/// The server's own `-server.grpc-max-send-msg-size-bytes` does not apply to worker responses.
 fn httpgrpc_max_response_bytes(cfg: &mimir_config::MimirConfig) -> usize {
+    let default = mimir_config::ingester::GRPCClientConfig::default().max_send_msg_size;
     let worker = crate::targets::extra_i64(
         cfg,
         &["frontend_worker", "grpc_client_config", "max_send_msg_size"],
         "querier.frontend-client.grpc-max-send-msg-size",
-        0,
+        default,
     );
-    if worker > 0 {
-        return worker as usize;
-    }
-    if cfg.server.grpc_server_max_send_msg_size > 0 {
-        return cfg.server.grpc_server_max_send_msg_size as usize;
-    }
-    mimir_config::ingester::GRPCClientConfig::default().max_send_msg_size.max(1) as usize
+    worker.max(1) as usize
 }
 
 /// Buffers `response` into a unary httpgrpc response. A body exceeding `max_body_bytes` becomes an
@@ -547,12 +544,11 @@ async fn into_httpgrpc_response(response: Response, max_body_bytes: usize) -> Ht
         }
     }
     let status = response.status().as_u16() as i32;
+    // Go `schedulerProcessor` builds these responses without headers; the query-frontend codec
+    // rejects a text/plain Content-Type on a 413 instead of mapping it to `TooLargeEntry`.
     let text_response = |code: StatusCode, body: String| HttpResponse {
         code: code.as_u16() as i32,
-        headers: vec![HttpGrpcHeader {
-            key: "Content-Type".to_string(),
-            values: vec!["text/plain; charset=utf-8".to_string()],
-        }],
+        headers: Vec::new(),
         body: body.into_bytes().into(),
     };
     let mut body = response.into_body();

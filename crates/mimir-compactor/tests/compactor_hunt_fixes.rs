@@ -485,6 +485,33 @@ async fn compaction_stops_starting_jobs_after_max_compaction_time() {
     assert_eq!(planner.calls.lock().unwrap().len(), 5);
 }
 
+// An already expired tenant deadline must not admit a job just because a worker is idle.
+#[tokio::test]
+async fn expired_compaction_deadline_admits_no_job_to_an_idle_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let planner = Arc::new(SlowPlanner::default());
+    let c = planner_compactor(
+        dir.path(),
+        1,
+        planner.clone(),
+        Arc::new(StaticJobsGrouper(jobs(5))),
+    );
+    let syncer = test_syncer(c.bucket.clone(), dir.path());
+    let expired = tokio::time::Instant::now() - Duration::from_secs(1);
+    let (rerun, deadline) = c
+        .compact_once_with_deadline_and_cancel(
+            &syncer,
+            Duration::from_secs(3600),
+            Some(expired),
+            &mimir_common::services::ServiceContext::background(),
+        )
+        .await
+        .unwrap();
+    assert!(!rerun);
+    assert_eq!(deadline, Some(expired));
+    assert!(planner.calls.lock().unwrap().is_empty());
+}
+
 // P2-9: max time delta histogram, DeleteAll with ignore dirs, compact dir kept on error.
 #[tokio::test]
 async fn compact_once_observes_max_time_delta_and_cleans_compact_dir() {

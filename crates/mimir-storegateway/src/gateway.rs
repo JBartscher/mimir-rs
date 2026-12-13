@@ -639,9 +639,7 @@ impl StoreGateway {
                     .await;
         }
         self.unset_prepare_shutdown_marker();
-        self.stores
-            .shutdown
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.stores.signal_shutdown();
         let stores = Arc::clone(&self.stores);
         match tokio::task::spawn_blocking(move || stores.close_all()).await {
             Ok(Err(err)) => tracing::warn!(%err, "failed to stop store-gateway stores"),

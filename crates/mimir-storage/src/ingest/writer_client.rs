@@ -856,25 +856,11 @@ impl KafkaWriterClient {
                     .map(|i| i.enqueued_at)
                     .min()
                     .unwrap_or_else(Instant::now);
-                let order_key = (topic.clone(), partition);
-                let order_guard = match this.try_begin_order(&order_key) {
-                    Ok(g) => g,
-                    Err(_) => {
-                        drop(initial_permit.take());
-                        let deadline = earliest_enqueue + this.write_timeout;
-                        match this.acquire_partition_order(&order_key, deadline).await {
-                            Ok(g) => g,
-                            Err(GateStop::TimedOut) => {
-                                this.fail_items_with_err(sub_batch, ProducerError::RecordTimeout);
-                                continue;
-                            }
-                            Err(GateStop::Closed) => {
-                                this.fail_items_with_err(sub_batch, ProducerError::Closed);
-                                continue;
-                            }
-                        }
-                    }
-                };
+                // The in-flight permit is taken before the order slot. A batch that holds a slot
+                // while it waits for a permit would send as soon as an earlier batch frees one,
+                // ahead of a retrying earlier batch that marked the partition as draining after
+                // this one registered. The permit stays held while waiting for the order gate: the
+                // batches that gate waits for already hold their own permits and need no more.
                 let permit = match initial_permit.take() {
                     Some(p) => p,
                     None => {
@@ -889,6 +875,24 @@ impl KafkaWriterClient {
                             },
                             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
                                 this.fail_items_with_err(sub_batch, ProducerError::RecordTimeout);
+                                continue;
+                            }
+                        }
+                    }
+                };
+                let order_key = (topic.clone(), partition);
+                let order_guard = match this.try_begin_order(&order_key) {
+                    Ok(g) => g,
+                    Err(_) => {
+                        let deadline = earliest_enqueue + this.write_timeout;
+                        match this.acquire_partition_order(&order_key, deadline).await {
+                            Ok(g) => g,
+                            Err(GateStop::TimedOut) => {
+                                this.fail_items_with_err(sub_batch, ProducerError::RecordTimeout);
+                                continue;
+                            }
+                            Err(GateStop::Closed) => {
+                                this.fail_items_with_err(sub_batch, ProducerError::Closed);
                                 continue;
                             }
                         }
@@ -3056,6 +3060,220 @@ mod tests {
         let expected: Vec<String> = (0..TOTAL_BATCHES).map(|i| format!("seq-{i:02}")).collect();
         assert_eq!(*arrived.lock(), expected);
 
+        client.close();
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn batch_waiting_for_an_inflight_permit_cannot_overtake_a_retrying_batch() {
+        use crate::ingest::kafka_client::process_fetch_partition_batches;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(SyncMutex::new(Vec::<Vec<u8>>::new()));
+        let (release_first, release_rx) = watch::channel(false);
+        let second_failed = Arc::new(AtomicBool::new(false));
+        let (acc_c, failed_c) = (Arc::clone(&accepted), Arc::clone(&second_failed));
+
+        let srv = tokio::spawn(async move {
+            loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let (acc_c, failed_c, mut rel_c) =
+                (Arc::clone(&acc_c), Arc::clone(&failed_c), release_rx.clone());
+            tokio::spawn(async move {
+            let port = addr.port() as i32;
+            let (mut rd, mut wr) = stream.into_split();
+            let (frame_tx, mut frame_rx) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
+            tokio::spawn(async move {
+                let mut len_buf = [0u8; 4];
+                while rd.read_exact(&mut len_buf).await.is_ok() {
+                    let mut payload = vec![0u8; u32::from_be_bytes(len_buf) as usize];
+                    if rd.read_exact(&mut payload).await.is_err()
+                        || frame_tx.send(Bytes::from(payload)).is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            let mut deferred_first: Option<BytesMut> = None;
+            loop {
+                let mut buf = tokio::select! {
+                    frame = frame_rx.recv() => match frame {
+                        Some(f) => f,
+                        None => break,
+                    },
+                    () = async { let _ = rel_c.wait_for(|released| *released).await; }, if deferred_first.is_some() => {
+                        let frame = deferred_first.take().unwrap();
+                        if wr.write_all(&frame).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+                let key_i16 = i16::from_be_bytes([buf[0], buf[1]]);
+                let ver = i16::from_be_bytes([buf[2], buf[3]]);
+                let Ok(api_key) = ApiKey::try_from(key_i16) else {
+                    break;
+                };
+                let hdr_ver = match api_key {
+                    ApiKey::ApiVersions => ApiVersionsRequest::header_version(ver),
+                    ApiKey::Metadata => MetadataRequest::header_version(ver),
+                    ApiKey::Produce => ProduceRequest::header_version(ver),
+                    _ => break,
+                };
+                let Ok(req_hdr) = RequestHeader::decode(&mut buf, hdr_ver) else {
+                    break;
+                };
+                let mut out = BytesMut::new();
+                out.put_u32(0);
+                let mut resp_hdr = ResponseHeader::default();
+                resp_hdr.correlation_id = req_hdr.correlation_id;
+                resp_hdr
+                    .encode(&mut out, api_key.response_header_version(ver))
+                    .unwrap();
+                let mut defer = false;
+                match api_key {
+                    ApiKey::ApiVersions => {
+                        let _ = ApiVersionsRequest::decode(&mut buf, ver);
+                        let mut resp = ApiVersionsResponse::default();
+                        for (k, mn, mx) in [
+                            (ApiKey::ApiVersions as i16, 0, 3),
+                            (ApiKey::Metadata as i16, 1, 12),
+                            (ApiKey::Produce as i16, 3, 9),
+                        ] {
+                            let mut av = ApiVersion::default();
+                            av.api_key = k;
+                            av.min_version = mn;
+                            av.max_version = mx;
+                            resp.api_keys.push(av);
+                        }
+                        resp.encode(&mut out, ver).unwrap();
+                    }
+                    ApiKey::Metadata => {
+                        let _ = MetadataRequest::decode(&mut buf, ver);
+                        let mut resp = MetadataResponse::default();
+                        let mut b = MetadataResponseBroker::default();
+                        b.node_id = BrokerId(0);
+                        b.host = StrBytes::from_static_str("127.0.0.1");
+                        b.port = port;
+                        resp.brokers.push(b);
+                        resp.controller_id = BrokerId(0);
+                        let mut mt = MetadataResponseTopic::default();
+                        mt.name = Some(TopicName(StrBytes::from_static_str("ingest")));
+                        let mut mp = MetadataResponsePartition::default();
+                        mp.partition_index = 0;
+                        mp.leader_id = BrokerId(0);
+                        mt.partitions.push(mp);
+                        resp.topics.push(mt);
+                        resp.encode(&mut out, ver).unwrap();
+                    }
+                    ApiKey::Produce => {
+                        let req = ProduceRequest::decode(&mut buf, ver).unwrap();
+                        let mut resp = ProduceResponse::default();
+                        for rt in &req.topic_data {
+                            let mut tr = TopicProduceResponse::default();
+                            tr.name = rt.name.clone();
+                            for rp in &rt.partition_data {
+                                let mut pr = PartitionProduceResponse::default();
+                                pr.index = rp.index;
+                                let (recs, _, _) =
+                                    process_fetch_partition_batches(rp.records.clone().unwrap(), 0)
+                                        .unwrap();
+                                let tag = recs[0].value[..2].to_vec();
+                                let released = *rel_c.borrow();
+                                if tag == b"r1" && !released {
+                                    failed_c.store(true, Ordering::SeqCst);
+                                    pr.error_code = ResponseError::UnknownTopicOrPartition.code();
+                                } else {
+                                    acc_c.lock().push(tag.clone());
+                                    pr.base_offset = acc_c.lock().len() as i64;
+                                    defer = tag == b"r0";
+                                }
+                                tr.partition_responses.push(pr);
+                            }
+                            resp.responses.push(tr);
+                        }
+                        resp.encode(&mut out, ver).unwrap();
+                    }
+                    _ => {}
+                }
+                let frame_len = (out.len() - 4) as u32;
+                out[0..4].copy_from_slice(&frame_len.to_be_bytes());
+                if defer {
+                    deferred_first = Some(out);
+                    continue;
+                }
+                if wr.write_all(&out).await.is_err() {
+                    break;
+                }
+            }
+            });
+            }
+        });
+
+        let mut cfg = KafkaConfig {
+            address: StringSliceCSV(vec![addr.to_string()]),
+            topic: "ingest".to_string(),
+            producer_compression: "none".to_string(),
+            write_timeout: GoDuration::from_secs(10),
+            ..Default::default()
+        };
+        cfg.dial_timeout = GoDuration::from_secs(2);
+        let client = KafkaWriterClient::new(
+            &cfg,
+            2,
+            None,
+            KafkaWriterClientOptions {
+                disable_default_topic: false,
+                disable_linger: false,
+            },
+        )
+        .unwrap();
+        client.set_batch_max_bytes(96);
+
+        let mut receivers = Vec::new();
+        for i in 0..3 {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            client.produce(
+                WriterRecord {
+                    topic: "ingest".to_string(),
+                    partition: 0,
+                    key: Bytes::from(format!("k{i}")),
+                    value: Bytes::from(format!("r{i}{}", "x".repeat(24))),
+                    ..Default::default()
+                },
+                Box::new(move |_rec, res| {
+                    let _ = tx.send(res);
+                }),
+            );
+            receivers.push(rx);
+        }
+
+        // r0 is in flight (response held back) and r1 keeps failing with a retriable error until
+        // its in-client retries are exhausted, so r1 is retrying behind r0. r2 can only run once
+        // r0 frees a permit.
+        let started = Instant::now();
+        while !second_failed.load(Ordering::SeqCst) {
+            assert!(started.elapsed() < Duration::from_secs(5), "r1 never failed");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        release_first.send(true).unwrap();
+
+        for rx in receivers {
+            tokio::time::timeout(Duration::from_secs(10), rx)
+                .await
+                .expect("produce timed out")
+                .expect("callback dropped")
+                .expect("produce failed");
+        }
+        assert_eq!(
+            *accepted.lock(),
+            vec![b"r0".to_vec(), b"r1".to_vec(), b"r2".to_vec()],
+            "r2 must not be sent before the retrying r1"
+        );
         client.close();
         srv.abort();
     }

@@ -1981,6 +1981,147 @@ mod tests {
         ing.stop().await.unwrap();
     }
 
+    async fn fill_then_block_sends(
+        tx: crate::query::CancellableTx<u32>,
+    ) -> Result<(), crate::query::SendOutcome> {
+        tokio::task::spawn_blocking(move || {
+            tx.blocking_send(Ok(0))?;
+            tx.blocking_send(Ok(1))?;
+            tx.blocking_send(Ok(2))
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn full_response_channel_hitting_shutdown_ends_with_unavailable_not_clean_eof() {
+        use std::time::Duration;
+        use tokio_stream::StreamExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ing = test_ingester(&tmp);
+        let (tx, mut stream) = ing.cancellable_channel::<u32>(2);
+        let producer = tokio::spawn(fill_then_block_sends(tx));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!producer.is_finished(), "third send must block on the full channel");
+        ing.read_cancel_context().cancel();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), producer)
+                .await
+                .unwrap()
+                .unwrap(),
+            Err(crate::query::SendOutcome::Canceled)
+        );
+
+        assert_eq!(stream.next().await.unwrap().unwrap(), 0);
+        assert_eq!(stream.next().await.unwrap().unwrap(), 1);
+        let status = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(status.code(), tonic::Code::Unavailable);
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn full_response_channel_hitting_deadline_ends_with_deadline_exceeded_not_clean_eof() {
+        use crate::grpc::{RpcDeadlineContext, RPC_DEADLINE_CONTEXT};
+        use std::time::{Duration, Instant};
+        use tokio_stream::StreamExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ing = test_ingester(&tmp);
+        let dctx = RpcDeadlineContext::new(Some(Instant::now() + Duration::from_millis(150)));
+        let (tx, mut stream) = RPC_DEADLINE_CONTEXT
+            .scope(dctx, async { ing.cancellable_channel::<u32>(2) })
+            .await;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), fill_then_block_sends(tx))
+                .await
+                .unwrap(),
+            Err(crate::query::SendOutcome::DeadlineExceeded)
+        );
+
+        assert_eq!(stream.next().await.unwrap().unwrap(), 0);
+        assert_eq!(stream.next().await.unwrap().unwrap(), 1);
+        let status = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(status.code(), tonic::Code::DeadlineExceeded);
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn stalled_query_stream_hit_by_shutdown_drains_to_unavailable() {
+        use std::time::Duration;
+        use tokio_stream::StreamExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ing = ingester_with_head_and_block(&tmp, "t-stall").await;
+        let md = tonic::metadata::MetadataMap::new();
+        let mut stalled = ing
+            .handle_query_stream_bimodal(&md, "t-stall", stall_query_req())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::timeout(Duration::from_secs(10), ing.stop())
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut last = None;
+        while let Some(item) = stalled.next().await {
+            last = Some(item);
+        }
+        assert_eq!(
+            last.expect("stream must not be empty").unwrap_err().code(),
+            tonic::Code::Unavailable
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn flush_wait_completes_while_query_stream_without_deadline_is_stalled() {
+        use std::time::{Duration, Instant};
+        use tokio_stream::StreamExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ing = ingester_with_head_and_block(&tmp, "t-stall").await;
+        let md = tonic::metadata::MetadataMap::new();
+        let mut stalled = ing
+            .handle_query_stream_bimodal(&md, "t-stall", stall_query_req())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let app = ingester_router(Arc::clone(&ing));
+        let started = Instant::now();
+        let resp = tokio::time::timeout(
+            Duration::from_secs(10),
+            app.oneshot(
+                axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri("/ingester/flush?wait=true")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            ),
+        )
+        .await
+        .expect("flush?wait=true must not hang on a stalled QueryStream without a deadline")
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "flush took {:?}",
+            started.elapsed()
+        );
+
+        let mut last = None;
+        while let Some(item) = stalled.next().await {
+            last = Some(item);
+        }
+        assert_eq!(
+            last.expect("stream must not be empty").unwrap_err().code(),
+            tonic::Code::Unavailable,
+            "a stream whose Head read was truncated under it must fail, not end cleanly"
+        );
+        ing.stop().await.unwrap();
+    }
+
     #[tokio::test]
     async fn flush_wait_skips_shipping_when_shipping_service_not_running() {
         use std::time::Duration;

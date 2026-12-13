@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use mimir_common::terminating_stream::{TerminalSlot, TerminatingReceiverStream};
 use mimir_proto::storepb::label_matcher::Type as WireMatchType;
 use mimir_proto::storepb::{
     LabelMatcher, LabelNamesRequest, LabelNamesResponse, LabelValuesRequest, LabelValuesResponse,
@@ -171,6 +172,29 @@ use crate::sharding_strategy::ShardingStrategy;
 
 pub const GRPC_CONTEXT_METADATA_TENANT_ID: &str = "__org_id__";
 const SERIES_STREAM_BUFFER: usize = 2;
+
+/// Blocks on a full response channel but gives up as soon as the store-gateway shuts down, so a
+/// client that stopped reading cannot pin block readers and stall `BucketStores::close_all`.
+fn send_series_unless_shutdown(
+    tx: &tokio::sync::mpsc::Sender<Result<mimir_proto::storepb::SeriesResponse, tonic::Status>>,
+    resp: mimir_proto::storepb::SeriesResponse,
+    shutdown: &std::sync::atomic::AtomicBool,
+    notify: &tokio::sync::Notify,
+) -> Result<(), ()> {
+    futures::executor::block_on(async {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if shutdown.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(());
+        }
+        tokio::select! {
+            biased;
+            _ = &mut notified => Err(()),
+            res = tx.send(Ok(resp)) => res.map_err(|_| ()),
+        }
+    })
+}
 
 pub type SeriesResponseStream = std::pin::Pin<
     Box<
@@ -616,6 +640,8 @@ pub struct BucketStores {
     sync_lock: parking_lot::Mutex<()>,
     /// Set when the store-gateway stops: in-flight `Series` requests are canceled.
     pub shutdown: Arc<std::sync::atomic::AtomicBool>,
+    /// Wakes `Series` producers blocked on a full response channel; see [`Self::signal_shutdown`].
+    shutdown_notify: Arc<tokio::sync::Notify>,
 }
 
 impl BucketStores {
@@ -708,6 +734,7 @@ impl BucketStores {
             cache_bucket_id: String::new(),
             sync_lock: parking_lot::Mutex::new(()),
             shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            shutdown_notify: Arc::new(tokio::sync::Notify::new()),
             bucket_store_metrics,
             sync_backoff_min: Duration::from_secs(1),
             sync_backoff_max: Duration::from_secs(10),
@@ -1134,9 +1161,16 @@ impl BucketStores {
         self.sync_users_blocks_with_retries(BucketStore::sync_blocks)
     }
 
+    /// Cancels in-flight `Series` requests, including producers blocked sending to a client that
+    /// stopped reading, so they release their block pins before the stores are closed.
+    pub fn signal_shutdown(&self) {
+        self.shutdown.store(true, std::sync::atomic::Ordering::Release);
+        self.shutdown_notify.notify_waiters();
+    }
+
     /// Go BucketStores.stopping: closes every tenant store and its index-header readers.
     pub fn close_all(&self) -> Result<(), String> {
-        self.shutdown.store(true, std::sync::atomic::Ordering::Release);
+        self.signal_shutdown();
         let users: Vec<String> = self.stores.read().keys().cloned().collect();
         let mut first_err = None;
         for user in users {
@@ -1229,30 +1263,39 @@ impl BucketStores {
         req: mimir_proto::storepb::SeriesRequest,
     ) -> SeriesResponseStream {
         let (tx, rx) = tokio::sync::mpsc::channel(SERIES_STREAM_BUFFER);
+        let terminal = TerminalSlot::default();
+        let stream = TerminatingReceiverStream::new(rx, Arc::clone(&terminal));
         // Go: a tenant without a bucket store answers with an empty stream before any
         // request validation.
         let Some(store) = self.get_store(user_id) else {
-            return Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx));
+            return Box::pin(stream);
         };
         if let Err(err) = validate_series_request_matchers(
             &req.matchers,
             req.request_hints.as_ref().map(|h| h.block_matchers.as_slice()),
         ) {
-            let _ = tx.try_send(Err(map_series_error(&err)));
-            return Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx));
+            *terminal.lock() = Some(map_series_error(&err));
+            return Box::pin(stream);
         }
         let shutdown = Arc::clone(&self.shutdown);
+        let shutdown_notify = Arc::clone(&self.shutdown_notify);
         let run = move || {
             let result = store.series_with_sink_cancelable(
                 &req,
                 &mut |resp| {
-                    tx.blocking_send(Ok(resp))
+                    send_series_unless_shutdown(&tx, resp, &shutdown, &shutdown_notify)
                         .map_err(|_| ERR_CONTEXT_CANCELED.to_string())
                 },
                 &|| tx.is_closed() || shutdown.load(std::sync::atomic::Ordering::Acquire),
             );
             if let Err(err) = result {
-                let _ = tx.blocking_send(Err(map_series_error(&err)));
+                // The channel can be full, so the terminal error goes through the slot the
+                // stream reads once the buffered responses are drained.
+                *terminal.lock() = Some(if shutdown.load(std::sync::atomic::Ordering::Acquire) {
+                    tonic::Status::unavailable("store-gateway is shutting down")
+                } else {
+                    map_series_error(&err)
+                });
             }
         };
         match tokio::runtime::Handle::try_current() {
@@ -1263,7 +1306,7 @@ impl BucketStores {
                 std::thread::spawn(run);
             }
         }
-        Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx))
+        Box::pin(stream)
     }
 
     pub fn search_label_names(
