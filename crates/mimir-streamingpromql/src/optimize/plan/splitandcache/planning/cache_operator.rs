@@ -24,7 +24,7 @@ use crate::planning::{
     Node, QueryContext, QueryParameters, QueryPlan, QueryPlanEncodingOptions,
     ResultsCacheStats, QUERY_PLAN_VERSION_ZERO,
 };
-use crate::types::annotations::{Annotation, AnnotationDetail, AnnotationKind};
+use crate::types::annotations::{Annotation, AnnotationKind};
 use crate::types::pool::{
     get_fpoint_slice, get_hpoint_slice, get_series_metadata_slice, put_fpoint_slice,
     put_hpoint_slice, put_series_metadata_slice, LabelsMemoryAccounting, F_POINT_SIZE,
@@ -128,31 +128,6 @@ pub(crate) fn append_hpoints(
     Ok(())
 }
 
-#[derive(Clone)]
-struct RenderedAnnotation;
-
-impl AnnotationDetail for RenderedAnnotation {
-    fn render(&self, base: &str, _query: &str, _pos: PositionRange) -> String {
-        base.to_string()
-    }
-
-    fn merge(&self, _previous: &Annotation) -> Option<Annotation> {
-        None
-    }
-
-    fn key(&self, base: &str) -> String {
-        base.to_string()
-    }
-
-    fn clone_box(&self) -> Box<dyn AnnotationDetail> {
-        Box::new(self.clone())
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
-
 /// Go `querierpb.EncodeAnnotations`.
 pub(crate) fn encode_annotations(annotations: &Annotations, original_expression: &str) -> querierpb::Annotations {
     if annotations.is_empty() {
@@ -166,20 +141,10 @@ pub(crate) fn encode_annotations(annotations: &Annotations, original_expression:
 pub(crate) fn decode_annotations(annotations: &querierpb::Annotations) -> Annotations {
     let mut decoded = Annotations::new();
     for info in &annotations.infos {
-        decoded.add(Annotation::new(
-            AnnotationKind::Info,
-            info.clone(),
-            Default::default(),
-            Box::new(RenderedAnnotation),
-        ));
+        decoded.add(Annotation::rendered(AnnotationKind::Info, info.clone()));
     }
     for warning in &annotations.warnings {
-        decoded.add(Annotation::new(
-            AnnotationKind::Warning,
-            warning.clone(),
-            Default::default(),
-            Box::new(RenderedAnnotation),
-        ));
+        decoded.add(Annotation::rendered(AnnotationKind::Warning, warning.clone()));
     }
     decoded
 }

@@ -1006,7 +1006,7 @@ impl CacheOperator {
             end_t: self.extents.cacheable_range_end_t,
             series_metadata,
             data,
-            annotations: encode_annotations(annotations),
+            annotations: encode_annotations(annotations, &self.query_parameters.original_expression),
             stats: stats.encode(),
             newest_evaluation_trace_id,
             oldest_evaluation_time,

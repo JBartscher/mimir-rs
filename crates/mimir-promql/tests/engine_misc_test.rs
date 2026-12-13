@@ -636,3 +636,24 @@ fn test_count_values_without_grouping_drops_metric_name_type_and_unit() {
         got
     );
 }
+
+#[test]
+fn sort_family_range_query_emits_exactly_one_warning() {
+    for func in ["sort", "sort_desc"] {
+        let expr = format!("{func}(metric)");
+        let (_, queryable) = loaded("load 1m\n  metric{a=\"1\"} 1 2 3\n  metric{a=\"2\"} 4 5 6");
+        let engine = Engine::new(EngineOpts {
+            max_samples: 10_000,
+            timeout: Duration::from_secs(600),
+            ..EngineOpts::default()
+        });
+        let query = engine
+            .new_range_query(queryable, None, &expr, 60_000, 120_000, 60_000)
+            .unwrap_or_else(|e| panic!("{expr}: {e}"));
+        let mut result = query.exec();
+        assert!(result.error().is_none(), "{expr}: {:?}", result.error());
+        let warnings = result.warnings.warnings(&expr);
+        assert_eq!(1, warnings.len(), "{expr}: {warnings:?}");
+        assert!(warnings[0].contains("sort is ineffective for range queries"));
+    }
+}
