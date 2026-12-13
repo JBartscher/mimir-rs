@@ -580,6 +580,9 @@ impl SchedulerExecutor {
                         &key,
                         &spec,
                     ) => outcome,
+                    // Aborting a job that never checks `job_ctx` drops it mid-flight; upload
+                    // cleanup and marker writes run detached, so the drop cannot leave half
+                    // of a block or of a local+global marker pair behind.
                     () = job_ctx.canceled() => Err(ExecutorError::ContextCanceled),
                 };
                 if updater.finish().await {
@@ -1025,11 +1028,11 @@ pub async fn execute_compaction_job(
             if is_block_file_not_found_error(&err).is_some() {
                 return Ok((UpdateType::UPDATE_TYPE_ABANDON, Vec::new()));
             }
-            if compactor
-                .handle_known_compaction_errors(&job, &err)
-                .await
-                .is_ok()
-            {
+            let handled = compactor
+                .handle_known_compaction_errors_with_cancel(&job, &err, cancel)
+                .await;
+            check_canceled(cancel)?;
+            if handled.is_ok() {
                 return Ok((UpdateType::UPDATE_TYPE_COMPLETE, Vec::new()));
             }
             Ok((UpdateType::UPDATE_TYPE_REASSIGN, Vec::new()))

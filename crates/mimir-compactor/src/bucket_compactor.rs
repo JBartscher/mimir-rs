@@ -527,7 +527,7 @@ pub async fn upload_block_dir_observed(
     uploaded: &mut (dyn FnMut(&str) + Send),
 ) -> Result<BlockMeta> {
     use mimir_storage::shipper::{
-        delete_block, gather_file_stats, CHUNKS_DIRNAME, INDEX_FILENAME,
+        gather_file_stats, CHUNKS_DIRNAME, INDEX_FILENAME,
         SPARSE_INDEX_HEADER_FILENAME,
     };
 
@@ -548,6 +548,7 @@ pub async fn upload_block_dir_observed(
     let mut meta = meta.clone();
     meta.thanos.files = gather_file_stats(block_dir)?;
     let meta_bytes = meta.encode_json_bytes()?;
+    let mut cleanup = UploadCleanup::new(bucket, id);
 
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     let chunks_dir = block_dir.join(CHUNKS_DIRNAME);
@@ -582,11 +583,11 @@ pub async fn upload_block_dir_observed(
 
     for (rel_path, path) in &files {
         if let Err(err) = check_job_canceled(cancel) {
-            let _ = delete_block(bucket, id).await;
+            cleanup.run().await;
             return Err(err);
         }
         if let Err(err) = bucket.upload_file(&format!("{id}/{rel_path}"), path).await {
-            return Err(match delete_block(bucket, id).await {
+            return Err(match cleanup.run_checked().await {
                 Ok(()) => CompactorError::other(format!("upload {rel_path}: {err}")),
                 Err(clean_err) => CompactorError::other(format!(
                     "upload {rel_path}: failed to clean block after upload issue. Partial block in system. Err: {clean_err}: {err}"
@@ -597,14 +598,77 @@ pub async fn upload_block_dir_observed(
     }
 
     if let Err(err) = check_job_canceled(cancel) {
-        let _ = delete_block(bucket, id).await;
+        cleanup.run().await;
         return Err(err);
     }
     bucket
         .upload(&format!("{id}/{META_FILENAME}"), Bytes::from(meta_bytes))
         .await
         .map_err(|err| CompactorError::other(format!("upload meta.json: {err}")))?;
+    cleanup.disarm();
     Ok(meta)
+}
+
+/// Runs `fut` on its own task, so dropping the caller (a job aborted on a revoked lease) cannot
+/// cancel it half-way.
+async fn run_to_completion<T: Send + 'static>(
+    fut: impl std::future::Future<Output = T> + Send + 'static,
+) -> Result<T> {
+    tokio::spawn(fut)
+        .await
+        .map_err(|err| CompactorError::other(format!("detached bucket operation failed: {err}")))
+}
+
+/// Deletes a partially uploaded block, also when the upload future is dropped mid-flight.
+struct UploadCleanup {
+    bucket: BucketClient,
+    id: Ulid,
+    armed: bool,
+}
+
+impl UploadCleanup {
+    fn new(bucket: &BucketClient, id: Ulid) -> Self {
+        Self {
+            bucket: bucket.clone(),
+            id,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    async fn run_checked(&mut self) -> std::result::Result<(), mimir_storage::BucketError> {
+        self.armed = false;
+        let (bucket, id) = (self.bucket.clone(), self.id);
+        match run_to_completion(async move {
+            mimir_storage::shipper::delete_block(&bucket, id).await
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(err) => Err(mimir_storage::BucketError::Config(err.to_string())),
+        }
+    }
+
+    async fn run(&mut self) {
+        let _ = self.run_checked().await;
+    }
+}
+
+impl Drop for UploadCleanup {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let (bucket, id) = (self.bucket.clone(), self.id);
+            handle.spawn(async move {
+                let _ = mimir_storage::shipper::delete_block(&bucket, id).await;
+            });
+        }
+    }
 }
 
 pub async fn mark_block_for_deletion(
@@ -613,9 +677,13 @@ pub async fn mark_block_for_deletion(
     details: &str,
     counter: &Counter,
 ) -> Result<()> {
-    crate::global_markers::mark_for_deletion(bucket, id, details, Some(counter))
-        .await
-        .map_err(CompactorError::from)
+    let (bucket, details, counter) = (bucket.clone(), details.to_string(), counter.clone());
+    run_to_completion(async move {
+        crate::global_markers::mark_for_deletion(&bucket, id, &details, Some(&counter))
+            .await
+            .map_err(CompactorError::from)
+    })
+    .await?
 }
 
 pub async fn mark_block_for_no_compact(
@@ -625,10 +693,14 @@ pub async fn mark_block_for_no_compact(
     details: &str,
     counters: &[Counter],
 ) -> Result<()> {
-    let counters: Vec<&Counter> = counters.iter().collect();
-    crate::global_markers::mark_for_no_compact(bucket, id, reason, details, &counters)
-        .await
-        .map_err(CompactorError::from)
+    let (bucket, details, counters) = (bucket.clone(), details.to_string(), counters.to_vec());
+    run_to_completion(async move {
+        let counters: Vec<&Counter> = counters.iter().collect();
+        crate::global_markers::mark_for_no_compact(&bucket, id, reason, &details, &counters)
+            .await
+            .map_err(CompactorError::from)
+    })
+    .await?
 }
 
 pub async fn garbage_collect_blocks(
@@ -1231,6 +1303,7 @@ impl BucketCompactor {
                     .get(idx)
                     .is_some_and(|h| h.symbol_table_size > self.block_symbol_table_size_threshold)
             {
+                check_job_canceled(cancel)?;
                 let _ = mark_block_for_no_compact(
                     &self.bucket,
                     block.ulid,
@@ -1519,9 +1592,27 @@ impl BucketCompactor {
         job: &Job,
         err: &CompactorError,
     ) -> Result<()> {
+        self.handle_known_compaction_errors_with_cancel(job, err, &ServiceContext::background())
+            .await
+    }
+
+    /// Like [`Self::handle_known_compaction_errors`], but stops with `ContextCanceled` before
+    /// any step that mutates the bucket once `cancel` fires.
+    pub async fn handle_known_compaction_errors_with_cancel(
+        &self,
+        job: &Job,
+        err: &CompactorError,
+        cancel: &ServiceContext,
+    ) -> Result<()> {
+        check_job_canceled(cancel)?;
         if let Some(id) = is_issue_347_error(err) {
-            return repair_issue_347(&self.bucket, &self.metrics.blocks_marked_for_deletion, id)
-                .await;
+            return repair_issue_347_with_cancel(
+                &self.bucket,
+                &self.metrics.blocks_marked_for_deletion,
+                id,
+                cancel,
+            )
+            .await;
         }
         if let Some(id) = is_out_of_order_chunk_error(err) {
             if !self.skip_unhealthy_blocks {
@@ -1585,6 +1676,7 @@ impl BucketCompactor {
             }
             let mut all_marked = true;
             for meta in &metas {
+                check_job_canceled(cancel)?;
                 let details =
                     format!("{reason:?}: marking input block as no compact to unblock compaction");
                 if mark_block_for_no_compact(
@@ -1645,6 +1737,24 @@ pub async fn repair_issue_347(
     blocks_marked_for_deletion: &Counter,
     id: Ulid,
 ) -> Result<()> {
+    repair_issue_347_with_cancel(
+        bucket,
+        blocks_marked_for_deletion,
+        id,
+        &ServiceContext::background(),
+    )
+    .await
+}
+
+/// [`repair_issue_347`] that stops with `ContextCanceled` before uploading the repaired block
+/// and before marking the broken block for deletion once `cancel` fires.
+pub async fn repair_issue_347_with_cancel(
+    bucket: &BucketClient,
+    blocks_marked_for_deletion: &Counter,
+    id: Ulid,
+    cancel: &ServiceContext,
+) -> Result<()> {
+    check_job_canceled(cancel)?;
     tracing::info!(%id, "repairing block broken by https://github.com/prometheus/tsdb/issues/347");
     let tmp = RepairDir::create(id)?;
     let bdir = tmp.0.join(id.to_string());
@@ -1665,11 +1775,13 @@ pub async fn repair_issue_347(
                 "repaired block is invalid {res_id}: {err}"
             )));
         }
+        check_job_canceled(cancel)?;
         tracing::info!(new_id = %res_id, "uploading repaired block");
-        upload_block_dir(bucket, &res_dir, &res_meta, &ServiceContext::background())
+        upload_block_dir(bucket, &res_dir, &res_meta, cancel)
             .await
             .map_err(|err| CompactorError::other(format!("upload of {res_id} failed: {err}")))?;
     }
+    check_job_canceled(cancel)?;
     tracing::info!(%id, "deleting broken block");
     mark_block_for_deletion(bucket, id, "source of repaired block", blocks_marked_for_deletion)
         .await
