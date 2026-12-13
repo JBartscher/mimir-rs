@@ -1,0 +1,1970 @@
+//! Distributor + cost-attribution modules (pkg/mimir/modules.go
+//! initDistributorService/initDistributor/initCostAttributionService,
+//! pkg/api/api.go RegisterDistributor/RegisterCostAttribution).
+//!
+//! Also ported from github.com/grafana/mimir/pkg/distributor/distributor.go (New,
+//! newRingAndLifecycler, starting, running), distributor_ring.go, http_admin.go,
+//! ingester_stats.gohtml, ha_tracker.go (service loop), ha_tracker_http.go,
+//! ha_tracker_status.gohtml and ha_tracker_nop.go.
+
+#![allow(clippy::field_reassign_with_default, clippy::type_complexity)]
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{anyhow, Context, Result};
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{on, MethodFilter};
+use axum::Router;
+use futures::future::BoxFuture;
+use futures::StreamExt;
+use mimir_common::limiter::RateLimiter;
+use mimir_common::logging::Logger;
+use mimir_common::services::{
+    basic_service, BoxFuture as ServiceBoxFuture, ManagedBasicService, Service,
+    ServiceContext, ServiceError,
+};
+use mimir_config::ingester::KVStoreConfig;
+use mimir_config::{DistributorInstanceLimits, MimirConfig, Overrides};
+use mimir_distributor::costattribution::Manager as CostAttributionManager;
+use mimir_distributor::distributor::{
+    Config, Distributor, IngesterPushClient, IngesterPushPool, IngestPartitionRings,
+    PartitionWriter, ServiceState as DistributorServiceState, StaticPartitionRing,
+    INSTANCE_INGESTION_RATE_TICK_INTERVAL,
+};
+use mimir_distributor::ha_tracker::{DefaultHaTracker, HaTracker};
+use mimir_distributor::instance_count::HealthyInstanceDelegate;
+use mimir_distributor::push::RetryConfig;
+use mimir_distributor::query::{MimirQueryRing, QueryContext, UserIDStats};
+use mimir_distributor::rate_strategy::{
+    new_global_rate_strategy, new_global_rate_strategy_with_burst_factor,
+    new_infinite_rate_strategy, new_request_rate_strategy, ReadLifecycler,
+};
+use mimir_proto::cortexpb::{WriteRequest, WriteResponse};
+use mimir_proto::ingesterpb::ingester_client::IngesterClient;
+use mimir_proto::ringpb::InstanceState;
+use mimir_ring::kv::memberlist::MemberlistKv;
+use mimir_ring::kv::multi::runtime_config_provider;
+use mimir_ring::kv::{
+    build_kv_client_with_multi_config_provider, registerer_with_kv_name, Registerer,
+};
+use mimir_ring::lifecycler::{
+    AutoForgetDelegate, BasicLifecycler, BasicLifecyclerConfig, BasicLifecyclerDelegate,
+    InstanceRegisterDelegate, LeaveOnStoppingDelegate,
+};
+use mimir_ring::partition_ring::{
+    PartitionInstanceLifecycler, PartitionRingWatcher, PartitionRingWatchers,
+};
+use mimir_ring::ring::http::{go_http_error, RingPageHandler, StatusPageConfig};
+use mimir_ring::ring::model::ring_desc_codec;
+use mimir_ring::ring::replication_set_tracker::{BoxDynError, RingContext};
+use mimir_ring::ring::replication_strategy::DefaultReplicationStrategy;
+use mimir_ring::ring::util::{get_instance_addr, get_instance_port, join_host_port, wait_instance_state};
+use mimir_ring::ring::{Ring, RingSettings};
+use prometheus::Registry;
+
+use crate::modules::ModuleStates;
+use crate::targets::{
+    add_module, effective_value, extra_bool, extra_duration, extra_i64, extra_str,
+    kv_store_config, module_failure_listener, start_service, timer_service,
+};
+
+const DISTRIBUTOR_RING_KEY: &str = "distributor";
+const DISTRIBUTOR_RING_NUM_TOKENS: usize = 1;
+const HA_TRACKER_CLEANUP_CYCLE_PERIOD: Duration = Duration::from_secs(30 * 60);
+const HA_TRACKER_CLEANUP_CYCLE_JITTER_VARIANCE: f64 = 0.2;
+const HA_TRACKER_DELETION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+pub(crate) struct DistributorModule {
+    pub distributor: Arc<Distributor>,
+    pub service: Arc<ManagedBasicService>,
+    pub cost_attribution_registry: Option<Registry>,
+    pub cost_attribution_service: Option<Arc<ManagedBasicService>>,
+    /// False when the ingester's cost-attribution service is the process module.
+    pub register_cost_attribution_module: bool,
+    /// Go `canJoinDistributorsRing`: only a real distributor joins the distributors ring and
+    /// serves the write path; queriers and rulers embed it for the read/local-write path.
+    pub can_join_ring: bool,
+    pub distributor_ring: Option<Arc<Ring>>,
+    pub distributor_ring_service: Option<Arc<ManagedBasicService>>,
+    pub distributor_lifecycler_service: Option<Arc<ManagedBasicService>>,
+    pub ring_heartbeat_timeout: Duration,
+    pub ha_tracker: Option<Arc<DefaultHaTracker>>,
+    pub ha_tracker_service: Option<Arc<ManagedBasicService>>,
+    /// Ingest-storage Kafka writer service, started as a distributor subservice (Go:
+    /// ingestStorageWriter is appended to subservices in distributor.New).
+    pub ingest_storage_writer: Option<Arc<dyn Service>>,
+    pub http: DistributorHttpConfig,
+}
+
+#[derive(Clone)]
+pub(crate) struct DistributorHttpConfig {
+    pub multitenancy_enabled: bool,
+    pub tenant_federation_enabled: bool,
+    pub tenant_federation_max_tenants: i64,
+    pub otlp_translation_headers: bool,
+    pub influx_endpoint_enabled: bool,
+    pub skip_label_name_validation_header: bool,
+    pub skip_label_count_validation_header: bool,
+}
+
+pub(crate) struct IngesterRingAccess {
+    pub ring: Arc<Ring>,
+    pub _partition_ring: Option<Arc<PartitionRingWatcher>>,
+    pub _partition_lifecycler: Option<PartitionInstanceLifecycler>,
+    pub _partition_ring_watchers: Option<Arc<PartitionRingWatchers>>,
+}
+
+/// pkg/mimir/modules.go initDistributorService: the Kafka writer is only needed by the
+/// distributor and by rulers writing locally.
+fn ingest_storage_writer_enabled(cfg: &MimirConfig) -> bool {
+    cfg.is_distributor_enabled() || (cfg.is_ruler_enabled() && ruler_local_writes_enabled(cfg))
+}
+
+/// pkg/mimir/mimir.go `rulerLocalWritesEnabled`.
+fn ruler_local_writes_enabled(cfg: &MimirConfig) -> bool {
+    extra_bool(
+        cfg,
+        &["ruler", "rule_evaluation_write_enabled"],
+        "ruler.rule-evaluation-write-enabled",
+        true,
+    ) && extra_str(cfg, &["ruler", "distributor", "address"], "ruler.distributor.address", "")
+        .is_empty()
+}
+
+pub(crate) fn build_distributor_config(cfg: &MimirConfig) -> Result<Config> {
+    let mut c = Config::default();
+    c.max_recv_msg_size = extra_i64(cfg, &["distributor", "max_recv_msg_size"], "distributor.max-recv-msg-size", 100 << 20).max(0) as usize;
+    c.max_otlp_request_size = extra_i64(cfg, &["distributor", "max_otlp_request_size"], "distributor.max-otlp-request-size", 100 << 20).max(0) as usize;
+    c.max_influx_request_size = extra_i64(cfg, &["distributor", "max_influx_request_size"], "distributor.max-influx-request-size", 100 << 20).max(0) as usize;
+    c.max_request_pool_buffer_size = extra_i64(cfg, &["distributor", "max_request_pool_buffer_size"], "distributor.max-request-pool-buffer-size", 0).max(0) as usize;
+    c.remote_timeout = extra_duration(cfg, &["distributor", "remote_timeout"], "distributor.remote-timeout", Duration::from_secs(2));
+    c.shuffle_sharding_enabled = extra_bool(cfg, &["querier", "shuffle_sharding_ingesters_enabled"], "querier.shuffle-sharding-ingesters-enabled", true);
+    c.ingesters_lookback_period = cfg
+        .blocks_storage
+        .tsdb
+        .retention_period
+        .as_std()
+        .unwrap_or(Duration::ZERO);
+    c.streaming_chunks_per_ingester_series_buffer_size = extra_i64(cfg, &["querier", "streaming_chunks_per_ingester_series_buffer_size"], "querier.streaming-chunks-per-ingester-buffer-size", 256).max(0) as u64;
+    c.minimize_ingester_requests = extra_bool(cfg, &["querier", "minimize_ingester_requests"], "querier.minimize-ingester-requests", true);
+    c.minimise_ingester_requests_hedging_delay = extra_duration(cfg, &["querier", "minimize_ingester_requests_hedging_delay"], "querier.minimize-ingester-requests-hedging-delay", Duration::ZERO);
+    c.prefer_availability_zones = extra_str(cfg, &["querier", "prefer_availability_zones"], "querier.prefer-availability-zones", "")
+        .split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
+    c.write_requests_buffer_pooling_enabled = extra_bool(cfg, &["distributor", "write_requests_buffer_pooling_enabled"], "distributor.write-requests-buffer-pooling-enabled", true);
+    c.reusable_ingester_push_workers = extra_i64(cfg, &["distributor", "reusable_ingester_push_workers"], "distributor.reusable-ingester-push-workers", 2000).max(0) as usize;
+    c.ingest_storage_enabled = cfg.ingest_storage.enabled;
+    c.compartments_enabled = cfg.compartments.enabled;
+    c.write_compartment_id = extra_i64(cfg, &["distributor", "write_compartment_id"], "distributor.write-compartment-id", 0).max(0) as usize;
+    c.read_compartments = cfg.compartments.read.num_compartments.max(1) as usize;
+    c.ingest_storage_send_to_ingesters = cfg.ingest_storage.migration.distributor_send_to_ingesters_enabled;
+    c.ingest_storage_ignore_errors = cfg.ingest_storage.migration.ignore_ingest_storage_errors;
+    c.default_limits = cfg.distributor_instance_limits().unwrap_or_default();
+    c.retry = RetryConfig {
+        enabled: extra_bool(cfg, &["distributor", "retry_after_header", "enabled"], "distributor.retry-after-header.enabled", true),
+        min_backoff: extra_duration(cfg, &["distributor", "retry_after_header", "min_backoff"], "distributor.retry-after-header.min-backoff", Duration::from_secs(6)),
+        max_backoff: extra_duration(cfg, &["distributor", "retry_after_header", "max_backoff"], "distributor.retry-after-header.max-backoff", Duration::from_secs(96)),
+    };
+    let rcfg = mimir_config::ReactiveLimiterConfig {
+        enabled: extra_bool(cfg, &["distributor", "reactive_limiter", "enabled"], "distributor.reactive-limiter.enabled", false),
+        ..Default::default()
+    };
+    c.reactive_limiter = rcfg;
+    c.validate(&cfg.limits, cfg.compartments.enabled, cfg.compartments.write.num_compartments.max(0) as usize)
+        .map_err(|e| anyhow!(e))?;
+    Ok(c)
+}
+
+/// `distributor.RingConfig` (`util.CommonRingConfig` registered with prefix `distributor.ring.`
+/// and key prefix `collectors/`, plus the zone and auto-forget settings).
+#[derive(Clone, Debug)]
+pub(crate) struct DistributorRingConfig {
+    pub kvstore: KVStoreConfig,
+    pub heartbeat_period: Duration,
+    pub heartbeat_timeout: Duration,
+    pub instance_id: String,
+    pub instance_interface_names: Vec<String>,
+    pub instance_port: i64,
+    pub instance_addr: String,
+    pub instance_enable_ipv6: bool,
+    pub instance_zone: String,
+    pub auto_forget_unhealthy_periods: i64,
+}
+
+pub(crate) fn distributor_ring_config(cfg: &MimirConfig) -> Result<DistributorRingConfig> {
+    let ring = effective_value(cfg, "distributor", &["ring"])?;
+    let string = |key: &str| {
+        ring.get(key)
+            .and_then(serde_yaml::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let duration = |key: &str, default: Duration| {
+        ring.get(key)
+            .and_then(serde_yaml::Value::as_str)
+            .and_then(|s| mimir_config::parse_go_duration(s).ok())
+            .map(|ns| Duration::from_nanos(ns.max(0) as u64))
+            .unwrap_or(default)
+    };
+    let int = |key: &str, default: i64| {
+        ring.get(key)
+            .and_then(serde_yaml::Value::as_i64)
+            .unwrap_or(default)
+    };
+    let mut instance_id = string("instance_id");
+    if instance_id.is_empty() || instance_id == "<hostname>" {
+        instance_id = mimir_config::ingester::default_hostname();
+    }
+    let mut instance_interface_names: Vec<String> = ring
+        .get("instance_interface_names")
+        .and_then(serde_yaml::Value::as_sequence)
+        .map(|s| {
+            s.iter()
+                .filter_map(serde_yaml::Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if instance_interface_names.is_empty() {
+        instance_interface_names = mimir_common::netutil::private_network_interfaces_with_fallback(
+            &["eth0".to_string(), "en0".to_string()],
+        );
+    }
+    Ok(DistributorRingConfig {
+        kvstore: kv_store_config(cfg, "distributor", &["ring"])?,
+        heartbeat_period: duration("heartbeat_period", Duration::from_secs(15)),
+        heartbeat_timeout: duration("heartbeat_timeout", Duration::from_secs(60)),
+        instance_id,
+        instance_interface_names,
+        instance_port: int("instance_port", 0),
+        instance_addr: string("instance_addr"),
+        instance_enable_ipv6: ring
+            .get("instance_enable_ipv6")
+            .and_then(serde_yaml::Value::as_bool)
+            .unwrap_or(false),
+        instance_zone: string("instance_availability_zone"),
+        auto_forget_unhealthy_periods: int("auto_forget_unhealthy_periods", 10),
+    })
+}
+
+/// Healthy distributor counts kept by `healthyInstanceDelegate`, read by the global rate
+/// strategies (Go passes the `*Distributor` itself as `ReadLifecycler`).
+struct DistributorHealthCounts {
+    healthy: Arc<AtomicU32>,
+    healthy_in_zone: Arc<AtomicU32>,
+    zones: Arc<AtomicU32>,
+}
+
+impl ReadLifecycler for DistributorHealthCounts {
+    fn healthy_instances_count(&self) -> usize {
+        self.healthy.load(Ordering::Relaxed) as usize
+    }
+    fn healthy_instances_in_zone_count(&self) -> usize {
+        self.healthy_in_zone.load(Ordering::Relaxed) as usize
+    }
+    fn zones_count(&self) -> usize {
+        self.zones.load(Ordering::Relaxed) as usize
+    }
+}
+
+/// Go `newRingAndLifecycler`.
+fn new_ring_and_lifecycler(
+    rc: &DistributorRingConfig,
+    counts: &DistributorHealthCounts,
+    memberlist: Option<Arc<MemberlistKv>>,
+    registry: &Registry,
+    runtime_config: Option<Arc<mimir_config::RuntimeConfigManager>>,
+    grpc_port: u16,
+) -> Result<(Arc<Ring>, Arc<BasicLifecycler>)> {
+    let reg = Registerer::new(registry).wrap_with_prefix("cortex_");
+    let lifecycler_kv = build_kv_client_with_multi_config_provider(
+        &rc.kvstore,
+        ring_desc_codec(),
+        memberlist.clone(),
+        registerer_with_kv_name(Some(&reg), "distributor-lifecycler").as_ref(),
+        runtime_config.as_ref().map(runtime_config_provider),
+    )
+    .context("failed to initialize distributors' KV store")?;
+
+    let host = get_instance_addr(
+        &rc.instance_addr,
+        &rc.instance_interface_names,
+        rc.instance_enable_ipv6,
+    )
+    .map_err(|e| anyhow!("failed to build distributors' lifecycler config: {e}"))?;
+    let port = get_instance_port(rc.instance_port, i64::from(grpc_port));
+    let lifecycler_cfg = BasicLifecyclerConfig {
+        id: rc.instance_id.clone(),
+        addr: join_host_port(&host, &port.to_string()),
+        zone: rc.instance_zone.clone(),
+        heartbeat_period: rc.heartbeat_period,
+        heartbeat_timeout: rc.heartbeat_timeout,
+        tokens_observe_period: Duration::ZERO,
+        num_tokens: DISTRIBUTOR_RING_NUM_TOKENS,
+        keep_instance_in_the_ring_on_shutdown: false,
+        token_generator: None,
+        versions: HashMap::new(),
+    };
+
+    let mut delegate: Arc<dyn BasicLifecyclerDelegate> = Arc::new(InstanceRegisterDelegate::new(
+        InstanceState::Active,
+        lifecycler_cfg.num_tokens,
+    ));
+    delegate = Arc::new(HealthyInstanceDelegate::new(
+        Arc::clone(&counts.healthy),
+        Arc::clone(&counts.healthy_in_zone),
+        Arc::clone(&counts.zones),
+        rc.heartbeat_timeout,
+        delegate,
+    ));
+    delegate = Arc::new(LeaveOnStoppingDelegate::new(delegate));
+    if rc.auto_forget_unhealthy_periods > 0 {
+        delegate = Arc::new(AutoForgetDelegate::new(
+            rc.heartbeat_timeout * rc.auto_forget_unhealthy_periods as u32,
+            delegate,
+        ));
+    }
+    let lifecycler = BasicLifecycler::new(
+        lifecycler_cfg,
+        "distributor",
+        DISTRIBUTOR_RING_KEY,
+        lifecycler_kv,
+        delegate,
+        Some(&reg),
+    );
+
+    let ring_kv = build_kv_client_with_multi_config_provider(
+        &rc.kvstore,
+        ring_desc_codec(),
+        memberlist,
+        registerer_with_kv_name(Some(&reg), "distributor-ring").as_ref(),
+        runtime_config.as_ref().map(runtime_config_provider),
+    )
+    .context("failed to initialize distributors' ring client")?;
+    let settings = RingSettings {
+        heartbeat_timeout: rc.heartbeat_timeout,
+        replication_factor: 1,
+        zone_awareness_enabled: false,
+        excluded_zones: Vec::new(),
+        subring_cache_disabled: false,
+    };
+    let ring = Ring::with_store_and_strategy(
+        settings,
+        "distributor",
+        DISTRIBUTOR_RING_KEY,
+        ring_kv,
+        Arc::new(DefaultReplicationStrategy),
+        Some(&reg),
+    )
+    .context("failed to initialize distributors' ring client")?;
+    Ok((ring, lifecycler))
+}
+
+/// `distributor.HATrackerConfig` (`-distributor.ha-tracker.*`; KV prefix `ha-tracker/`, default
+/// store `memberlist`).
+pub(crate) fn ha_tracker_config(
+    cfg: &MimirConfig,
+) -> Result<mimir_distributor::ha_tracker::HATrackerConfig> {
+    Ok(mimir_distributor::ha_tracker::HATrackerConfig {
+        enable_ha_tracker: extra_bool(
+            cfg,
+            &["distributor", "ha_tracker", "enable_ha_tracker"],
+            "distributor.ha-tracker.enable",
+            false,
+        ),
+        enable_elected_replica_metric: extra_bool(
+            cfg,
+            &["distributor", "ha_tracker", "enable_elected_replica_metric"],
+            "distributor.ha-tracker.enable-elected-replica-metric",
+            false,
+        ),
+        kvstore: kv_store_config(cfg, "distributor", &["ha_tracker"])?,
+    })
+}
+
+fn ha_tracker_service(
+    tracker: Arc<DefaultHaTracker>,
+    update_timeout: Duration,
+) -> Arc<ManagedBasicService> {
+    let start_tracker = Arc::clone(&tracker);
+    basic_service(
+        Some(Box::new(move |_ctx: ServiceContext| {
+            let tracker = Arc::clone(&start_tracker);
+            Box::pin(async move {
+                tracker
+                    .sync_state_on_start()
+                    .await
+                    .map_err(|e| ServiceError::failure(e.to_string()))
+            }) as ServiceBoxFuture<'static, Result<(), ServiceError>>
+        })),
+        Some(Box::new(move |ctx: ServiceContext| {
+            let tracker = Arc::clone(&tracker);
+            Box::pin(async move {
+                let watcher = tracker.start_watching(ctx.clone());
+                let mut cleanup = tokio::time::interval(mimir_common::time::duration_with_jitter(
+                    HA_TRACKER_CLEANUP_CYCLE_PERIOD,
+                    HA_TRACKER_CLEANUP_CYCLE_JITTER_VARIANCE,
+                ));
+                cleanup.tick().await;
+                let mut update = tokio::time::interval(update_timeout.max(Duration::from_millis(1)));
+                update.tick().await;
+                loop {
+                    tokio::select! {
+                        _ = ctx.canceled() => break,
+                        _ = update.tick() => tracker.update_kv_store_all(now_ms()).await,
+                        _ = cleanup.tick() => {
+                            tracker.cleanup_runs.inc();
+                            let deadline = SystemTime::now()
+                                .checked_sub(HA_TRACKER_DELETION_TIMEOUT)
+                                .unwrap_or(UNIX_EPOCH);
+                            tracker.cleanup_old_replicas(system_time_ms(deadline)).await;
+                        }
+                    }
+                }
+                let _ = watcher.await;
+                Ok(())
+            }) as ServiceBoxFuture<'static, Result<(), ServiceError>>
+        })),
+        None,
+    )
+    .with_name("ha-tracker")
+}
+
+fn system_time_ms(t: SystemTime) -> i64 {
+    t.duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn now_ms() -> i64 {
+    system_time_ms(SystemTime::now())
+}
+
+pub(crate) struct GrpcIngesterPushClient {
+    client: tokio::sync::Mutex<IngesterClient<crate::grpc::CustomCompressionChannel>>,
+}
+
+impl IngesterPushClient for GrpcIngesterPushClient {
+    fn push<'a>(
+        &'a self,
+        _ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a WriteRequest,
+        metadata: &'a tonic::metadata::MetadataMap,
+    ) -> BoxFuture<'a, Result<WriteResponse, BoxDynError>> {
+        Box::pin(async move {
+            let mut req = tonic::Request::new(req.clone());
+            if !user_id.is_empty() {
+                req.metadata_mut().insert(
+                    mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME,
+                    user_id
+                        .parse()
+                        .map_err(|e| Arc::new(std::io::Error::other(e)) as BoxDynError)?,
+                );
+            }
+            for key in ["content-type", "content-encoding"] {
+                if let Some(v) = metadata.get(key) {
+                    if let Ok(v) = v.to_str() {
+                        req.metadata_mut().insert(
+                            key,
+                            v.parse().map_err(|e| {
+                                Arc::new(std::io::Error::other(format!("metadata: {e}")))
+                                    as BoxDynError
+                            })?,
+                        );
+                    }
+                }
+            }
+            let mut client = self.client.lock().await;
+            client
+                .push(req)
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| Arc::new(e) as BoxDynError)
+        })
+    }
+}
+
+pub(crate) struct GrpcIngesterPushPool {
+    pub user_id: String,
+    client_config: mimir_common::grpc::GrpcClientSettings,
+    clients: parking_lot::Mutex<HashMap<String, Arc<dyn IngesterPushClient>>>,
+}
+
+impl GrpcIngesterPushPool {
+    pub fn new(ingester_client_cfg: mimir_config::IngesterClientConfig, user_id: String) -> Self {
+        Self {
+            user_id,
+            client_config: grpc_client_settings(&ingester_client_cfg),
+            clients: parking_lot::Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+fn grpc_client_settings(
+    cfg: &mimir_config::IngesterClientConfig,
+) -> mimir_common::grpc::GrpcClientSettings {
+    let g = &cfg.grpc_client_config;
+    mimir_common::grpc::GrpcClientSettings {
+        max_recv_msg_size: g.max_recv_msg_size.max(0) as usize,
+        max_send_msg_size: g.max_send_msg_size.max(0) as usize,
+        grpc_compression: g.grpc_compression.clone(),
+        initial_stream_window_size: g.initial_stream_window_size.0 as u32,
+        initial_connection_window_size: g.initial_connection_window_size.0 as u32,
+        tls_enabled: g.tls_enabled,
+        tls_cert_path: g.tls_cert_path.clone(),
+        tls_key_path: g.tls_key_path.clone(),
+        tls_ca_path: g.tls_ca_path.clone(),
+        tls_server_name: g.tls_server_name.clone(),
+        tls_insecure_skip_verify: g.tls_insecure_skip_verify,
+        tls_cipher_suites: g.tls_cipher_suites.clone(),
+        tls_min_version: g.tls_min_version.clone(),
+        connect_timeout: g.connect_timeout.as_std().unwrap_or(Duration::from_secs(5)),
+        keepalive_time: g.keepalive_time.as_std().unwrap_or(Duration::from_secs(20)),
+        keepalive_timeout: g
+            .keepalive_timeout
+            .as_std()
+            .unwrap_or(Duration::from_secs(10)),
+    }
+}
+
+impl IngesterPushPool for GrpcIngesterPushPool {
+    fn get_client_for_instance<'a>(
+        &'a self,
+        instance: &'a mimir_proto::ringpb::InstanceDesc,
+    ) -> BoxFuture<'a, Result<Arc<dyn IngesterPushClient>, BoxDynError>> {
+        let addr = instance.addr.clone();
+        let user_id = self.user_id.clone();
+        let client_config = self.client_config.clone();
+        let existing = self.clients.lock().get(&addr).cloned();
+        Box::pin(async move {
+            if let Some(c) = existing {
+                return Ok(c);
+            }
+            let endpoint = client_config
+                .connect(&addr)
+                .map_err(|e| Arc::new(std::io::Error::other(e)) as BoxDynError)?;
+            let channel = endpoint
+                .connect()
+                .await
+                .map_err(|e| Arc::new(e) as BoxDynError)?;
+            let channel = crate::grpc::CustomCompressionChannel::new(
+                channel,
+                &client_config.grpc_compression,
+                client_config.max_recv_msg_size,
+                client_config.max_send_msg_size,
+            );
+            let client = IngesterClient::new(channel)
+                .max_decoding_message_size(usize::MAX)
+                .max_encoding_message_size(usize::MAX);
+            let client: Arc<dyn IngesterPushClient> = Arc::new(GrpcIngesterPushClient {
+                client: tokio::sync::Mutex::new(client),
+            });
+            self.clients.lock().insert(addr, Arc::clone(&client));
+            let _ = user_id;
+            Ok(client)
+        })
+    }
+}
+
+pub(crate) fn build_cost_attribution(
+    cfg: &MimirConfig,
+    overrides: Overrides,
+    registry: Option<&Registry>,
+) -> Result<Option<(Arc<CostAttributionManager>, Registry, Arc<ManagedBasicService>)>> {
+    if cfg.cost_attribution_registry_path.is_empty() {
+        return Ok(None);
+    }
+    let ca_reg = Registry::new();
+    let mgr = CostAttributionManager::new(
+        cfg.cost_attribution_eviction_interval.as_std().unwrap_or(Duration::ZERO),
+        overrides,
+        registry,
+        &ca_reg,
+    )
+    .map_err(|e| anyhow!("creating cost attribution manager: {e}"))?;
+    let cleanup = timer_service(
+        "cost-attribution-service",
+        cfg.cost_attribution_cleanup_interval.as_std().unwrap_or(Duration::from_secs(180)),
+        {
+            let mgr = Arc::clone(&mgr);
+            move || mgr.purge_inactive_attributions_until(SystemTime::now())
+        },
+    );
+    Ok(Some((mgr, ca_reg, cleanup)))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn init(
+    cfg: &MimirConfig,
+    overrides: Overrides,
+    ring_access: IngesterRingAccess,
+    memberlist: Option<Arc<MemberlistKv>>,
+    runtime_config: Option<Arc<mimir_config::RuntimeConfigManager>>,
+    cost_attribution_metrics_registered_elsewhere: bool,
+    logger: Arc<dyn Logger>,
+    registry: &Registry,
+    grpc_port: u16,
+) -> Result<DistributorModule> {
+    let _ = &logger;
+    let can_join_ring = cfg.is_distributor_enabled();
+    let mut dcfg = build_distributor_config(cfg)?;
+    let instance_limits_fn = {
+        let rt = runtime_config.clone();
+        Arc::new(move || {
+            rt.as_ref()
+                .and_then(|m| m.get_config().distributor_limits.clone())
+                .unwrap_or_default()
+        }) as Arc<dyn Fn() -> DistributorInstanceLimits + Send + Sync>
+    };
+    dcfg.instance_limits_fn = Some(instance_limits_fn);
+
+    let ha_cfg = ha_tracker_config(cfg)?;
+    let ha_tracker = if can_join_ring && ha_cfg.enable_ha_tracker {
+        let kv = build_kv_client_with_multi_config_provider(
+            &ha_cfg.kvstore,
+            mimir_distributor::ha_tracker::replica_codec(),
+            memberlist.clone(),
+            registerer_with_kv_name(
+                Some(&Registerer::new(registry).wrap_with_prefix("cortex_")),
+                "distributor-hatracker",
+            )
+            .as_ref(),
+            runtime_config.as_ref().map(runtime_config_provider),
+        )
+        .context("creating HA tracker")?;
+        let limits: Arc<dyn mimir_distributor::ha_tracker::HaTrackerLimits> =
+            Arc::new(overrides.clone());
+        Some(Arc::new(DefaultHaTracker::new(ha_cfg, limits, kv, Some(registry))))
+    } else {
+        None
+    };
+
+    let ingester_pool: Arc<dyn IngesterPushPool> = Arc::new(GrpcIngesterPushPool::new(
+        cfg.ingester_client.clone(),
+        String::new(),
+    ));
+
+    let (cost_attribution, cost_attribution_registry, cost_attribution_service) =
+        match build_cost_attribution(
+            cfg,
+            overrides.clone(),
+            (!cost_attribution_metrics_registered_elsewhere).then_some(registry),
+        )? {
+            Some((m, r, s)) => (Some(m), Some(r), Some(s)),
+            None => (None, None, None),
+        };
+
+    let ingest_storage_writer = build_ingest_storage_writer(cfg, &dcfg, registry)?;
+    let partition_rings = build_ingest_partition_rings(cfg, &ring_access)?;
+    let compartment_router = cfg.compartments.enabled.then(|| {
+        mimir_common::compartments::TopicRouter::new(
+            cfg.compartments.read.num_compartments.max(1) as usize,
+            &cfg.ingest_storage.kafka.topic,
+        )
+    });
+    let limits = Arc::new(overrides.clone());
+    let mut builder = Distributor::builder(dcfg, Arc::clone(&limits), ring_access.ring.clone(), ingester_pool);
+    builder.reg = Some(registry.clone());
+    builder.partition_writer = ingest_storage_writer.writer.clone();
+    builder.ingest_partition_rings = Some(partition_rings);
+    builder.query_partition_rings = build_query_partition_rings(cfg, &ring_access)?;
+    builder.compartment_router = compartment_router;
+    builder.query_ring = Some(Arc::new(MimirQueryRing::new(Arc::clone(&ring_access.ring))));
+    builder.query_client_pool = Some(Arc::new(
+        crate::ingester_query_client::GrpcIngesterQueryPool::new(&cfg.ingester_client)
+            .map_err(|e| anyhow!("invalid ingester client config: {e}"))?,
+    ));
+    if let Some(ha) = &ha_tracker {
+        builder.ha_tracker = Some(Arc::clone(ha) as Arc<dyn HaTracker>);
+    }
+    if let Some(ca) = &cost_attribution {
+        builder.cost_attribution = Some(Arc::clone(ca));
+    }
+    let mut distributor = builder.build();
+
+    let ring_cfg = distributor_ring_config(cfg)?;
+    let (distributor_ring, distributor_lifecycler) = if can_join_ring {
+        let counts = DistributorHealthCounts {
+            healthy: Arc::clone(&distributor.healthy_instances_count),
+            healthy_in_zone: Arc::clone(&distributor.healthy_instances_in_zone_count),
+            zones: Arc::clone(&distributor.ring_zones_count),
+        };
+        let (ring, lifecycler) = new_ring_and_lifecycler(
+            &ring_cfg,
+            &counts,
+            memberlist,
+            registry,
+            runtime_config.clone(),
+            grpc_port,
+        )?;
+        let read: Arc<dyn ReadLifecycler> = Arc::new(counts);
+        distributor.request_rate_limiter = Arc::new(RateLimiter::new(
+            new_global_rate_strategy(new_request_rate_strategy(Arc::clone(&limits)), Arc::clone(&read)),
+            Duration::from_secs(10),
+        ));
+        distributor.ingestion_rate_limiter = Arc::new(RateLimiter::new(
+            new_global_rate_strategy_with_burst_factor(
+                Arc::clone(&limits),
+                Arc::clone(&read),
+                !ring_cfg.instance_zone.is_empty(),
+            ),
+            Duration::from_secs(10),
+        ));
+        distributor.distributors_ring = Some(read);
+        (Some(ring), Some(lifecycler))
+    } else {
+        distributor.request_rate_limiter = Arc::new(RateLimiter::new(
+            new_infinite_rate_strategy(),
+            Duration::from_secs(10),
+        ));
+        distributor.ingestion_rate_limiter = Arc::new(RateLimiter::new(
+            new_infinite_rate_strategy(),
+            Duration::from_secs(10),
+        ));
+        (None, None)
+    };
+    let distributor = Arc::new(distributor);
+    distributor.set_state(DistributorServiceState::New);
+    init_instance_limit_metrics(&distributor);
+
+    let ring_wait = distributor_ring
+        .clone()
+        .zip(distributor_lifecycler.as_ref().map(|l| l.instance_id().to_string()));
+    let service = basic_service(
+        {
+            let d = Arc::clone(&distributor);
+            Some(Box::new(move |ctx: ServiceContext| {
+                let d = Arc::clone(&d);
+                let ring_wait = ring_wait.clone();
+                Box::pin(async move {
+                    d.set_state(DistributorServiceState::Starting);
+                    if let Some((ring, instance_id)) = ring_wait {
+                        let (ring_ctx, cancel) = RingContext::background().with_cancel();
+                        let wait = wait_instance_state(
+                            &ring_ctx,
+                            ring.as_ref(),
+                            &instance_id,
+                            InstanceState::Active,
+                        );
+                        tokio::select! {
+                            res = wait => res.map_err(|e| ServiceError::failure(e.to_string()))?,
+                            _ = ctx.canceled() => {
+                                cancel.cancel(None);
+                                return Err(ServiceError::Canceled);
+                            }
+                        }
+                    }
+                    d.set_state(DistributorServiceState::Running);
+                    Ok(())
+                }) as ServiceBoxFuture<'static, Result<(), ServiceError>>
+            }))
+        },
+        {
+            let d = Arc::clone(&distributor);
+            Some(Box::new(move |ctx: ServiceContext| {
+                let d = Arc::clone(&d);
+                Box::pin(async move {
+                    let mut ticker = tokio::time::interval(INSTANCE_INGESTION_RATE_TICK_INTERVAL);
+                    ticker.tick().await;
+                    loop {
+                        tokio::select! {
+                            _ = ctx.canceled() => return Ok(()),
+                            _ = ticker.tick() => {
+                                d.ingestion_rate.tick();
+                                set_instance_limit_gauges(&d);
+                            }
+                        }
+                    }
+                }) as ServiceBoxFuture<'static, Result<(), ServiceError>>
+            }))
+        },
+        {
+            let d = Arc::clone(&distributor);
+            Some(Box::new(move |_err| {
+                let d = Arc::clone(&d);
+                Box::pin(async move {
+                    d.set_state(DistributorServiceState::Stopping);
+                    d.set_state(DistributorServiceState::Terminated);
+                    Ok(())
+                }) as ServiceBoxFuture<'static, Result<(), ServiceError>>
+            }))
+        },
+    )
+    .with_name("distributor-service");
+
+    let ha_tracker_service = ha_tracker.as_ref().map(|t| {
+        ha_tracker_service(
+            Arc::clone(t),
+            overrides
+                .defaults()
+                .ha_tracker_update_timeout
+                .as_std()
+                .unwrap_or(Duration::from_secs(15)),
+        )
+    });
+    let (tenant_federation_enabled, tenant_federation_max_tenants) = cfg.tenant_federation_config();
+    Ok(DistributorModule {
+        distributor,
+        service,
+        cost_attribution_registry,
+        cost_attribution_service,
+        register_cost_attribution_module: !cost_attribution_metrics_registered_elsewhere,
+        can_join_ring,
+        distributor_ring_service: distributor_ring.as_ref().map(|r| Arc::clone(r).into_service()),
+        distributor_ring,
+        distributor_lifecycler_service: distributor_lifecycler.map(BasicLifecycler::into_service),
+        ring_heartbeat_timeout: ring_cfg.heartbeat_timeout,
+        ha_tracker,
+        ha_tracker_service,
+        ingest_storage_writer: ingest_storage_writer.service,
+        http: DistributorHttpConfig {
+            multitenancy_enabled: cfg.multitenancy_enabled,
+            tenant_federation_enabled,
+            tenant_federation_max_tenants,
+            otlp_translation_headers: extra_bool(
+                cfg,
+                &["api", "otlp_translation_headers_enabled"],
+                "api.otlp-translation-headers-enabled",
+                false,
+            ),
+            influx_endpoint_enabled: extra_bool(
+                cfg,
+                &["distributor", "influx_endpoint_enabled"],
+                "distributor.influx-endpoint-enabled",
+                false,
+            ),
+            skip_label_name_validation_header: extra_bool(
+                cfg,
+                &["api", "skip_label_name_validation_header_enabled"],
+                "api.skip-label-name-validation-header-enabled",
+                false,
+            ),
+            skip_label_count_validation_header: extra_bool(
+                cfg,
+                &["api", "skip_label_count_validation_header_enabled"],
+                "api.skip-label-count-validation-header-enabled",
+                false,
+            ),
+        },
+    })
+}
+
+const REJECTED_REQUEST_REASONS: [&str; 3] = [
+    "distributor_max_ingestion_rate",
+    "distributor_max_inflight_push_requests",
+    "distributor_max_inflight_push_requests_bytes",
+];
+
+/// Go `distributor.New`: the expected `cortex_distributor_instance_rejected_requests_total`
+/// reasons are initialised at zero and `cortex_distributor_instance_limits` reports the
+/// effective limits.
+fn init_instance_limit_metrics(d: &Distributor) {
+    if let Some(rejected) = &d.metrics.rejected_requests {
+        for reason in REJECTED_REQUEST_REASONS {
+            rejected.with_label_values(&[reason]);
+        }
+    }
+    set_instance_limit_gauges(d);
+}
+
+fn set_instance_limit_gauges(d: &Distributor) {
+    let Some(gauge) = &d.metrics.instance_limits else {
+        return;
+    };
+    let il = d.get_instance_limits();
+    gauge
+        .with_label_values(&["max_inflight_push_requests"])
+        .set(il.max_inflight_push_requests as f64);
+    gauge
+        .with_label_values(&["max_inflight_push_requests_bytes"])
+        .set(il.max_inflight_push_requests_bytes as f64);
+    gauge
+        .with_label_values(&["max_ingestion_rate"])
+        .set(il.max_ingestion_rate);
+}
+
+struct IngestStorageWriterHandle {
+    writer: Option<Arc<dyn PartitionWriter>>,
+    service: Option<Arc<dyn Service>>,
+}
+
+/// Builds the ingest-storage Kafka writer (Go: distributor.New with writerEnabled) and
+/// wraps it in a BasicService that starts/stops it as a distributor subservice.
+fn build_ingest_storage_writer(
+    cfg: &MimirConfig,
+    dcfg: &Config,
+    registry: &Registry,
+) -> Result<IngestStorageWriterHandle> {
+    if !dcfg.ingest_storage_enabled || !ingest_storage_writer_enabled(cfg) {
+        return Ok(IngestStorageWriterHandle {
+            writer: None,
+            service: None,
+        });
+    }
+    let writer_kafka_cfg = if cfg.compartments.enabled {
+        cfg.ingest_storage
+            .kafka
+            .write_compartment_config(cfg_write_compartment_id(dcfg))
+    } else {
+        cfg.ingest_storage.kafka.clone()
+    };
+    let auto_create_topics = cfg.compartments.enabled.then(|| {
+        mimir_common::compartments::TopicRouter::new(
+            cfg.compartments.read.num_compartments.max(1) as usize,
+            &cfg.ingest_storage.kafka.topic,
+        )
+        .topics()
+    });
+    let writer = Arc::new(
+        mimir_storage::ingest::Writer::new(
+            writer_kafka_cfg,
+            Some(registry),
+            mimir_storage::ingest::WriterOptions {
+                auto_create_topics,
+                ..Default::default()
+            },
+        )
+        .map_err(|e| anyhow!("creating ingest storage Kafka writer: {e}"))?,
+    );
+    let writer_for_service = Arc::clone(&writer);
+    let writer_for_stop = Arc::clone(&writer);
+    let service = basic_service(
+        Some(Box::new(move |_ctx: ServiceContext| {
+            let writer = Arc::clone(&writer_for_service);
+            Box::pin(async move {
+                writer
+                    .start()
+                    .await
+                    .map_err(|e| ServiceError::failure(e.to_string()))?;
+                Ok(())
+            }) as ServiceBoxFuture<'static, Result<(), ServiceError>>
+        })),
+        Some(Box::new(move |ctx: ServiceContext| {
+            Box::pin(async move {
+                ctx.canceled().await;
+                Ok(())
+            }) as ServiceBoxFuture<'static, Result<(), ServiceError>>
+        })),
+        Some(Box::new(move |_err| {
+            let writer = Arc::clone(&writer_for_stop);
+            Box::pin(async move {
+                writer.stop();
+                Ok(())
+            }) as ServiceBoxFuture<'static, Result<(), ServiceError>>
+        })),
+    )
+    .with_name("ingest-storage-writer");
+    Ok(IngestStorageWriterHandle {
+        writer: Some(Arc::new(
+            mimir_distributor::partition_writer::KafkaPartitionWriter::new(writer),
+        )),
+        service: Some(service),
+    })
+}
+
+fn cfg_write_compartment_id(dcfg: &Config) -> usize {
+    dcfg.write_compartment_id
+}
+
+/// pkg/mimir/modules.go: `IngesterPartitionInstanceRings = ring.NewPartitionInstanceRings(
+/// IngesterPartitionRingWatchers, IngesterRing, Ingester.IngesterRing.HeartbeatTimeout)`, the
+/// partition rings the distributor's read path queries ingesters through.
+fn build_query_partition_rings(
+    cfg: &MimirConfig,
+    ring_access: &IngesterRingAccess,
+) -> Result<Option<Arc<dyn mimir_distributor::query::QueryPartitionRingSet>>> {
+    if !cfg.ingest_storage.enabled {
+        return Ok(None);
+    }
+    let watchers = match &ring_access._partition_ring_watchers {
+        Some(watchers) if watchers.count() > 0 => Arc::clone(watchers),
+        _ => PartitionRingWatchers::new(vec![Arc::clone(ring_access._partition_ring.as_ref().ok_or_else(|| {
+            anyhow!("ingest storage requires the ingester partition ring")
+        })?)])
+        .map_err(|e| anyhow!("ingester partition ring watchers: {e}"))?,
+    };
+    let heartbeat_timeout = cfg.ingester.ring.heartbeat_timeout.as_std().unwrap_or_default();
+    let rings = mimir_ring::partition_ring::PartitionInstanceRings::new(
+        &watchers,
+        Arc::clone(&ring_access.ring) as Arc<dyn mimir_ring::partition_ring::InstanceRingReader>,
+        heartbeat_timeout,
+    );
+    Ok(Some(Arc::new(mimir_distributor::query::MimirPartitionRingSet::new(
+        Arc::new(rings),
+        heartbeat_timeout,
+    ))))
+}
+
+/// Builds the per-read-compartment partition rings. The distributor reads the same
+/// partition ring KV the ingesters write (Go: IngesterPartitionRingWatchers).
+fn build_ingest_partition_rings(
+    cfg: &MimirConfig,
+    ring_access: &IngesterRingAccess,
+) -> Result<IngestPartitionRings> {
+    if !cfg.ingest_storage.enabled {
+        return Ok(Arc::new(Vec::new));
+    }
+    let topic = cfg.ingest_storage.kafka.topic.clone();
+    let watchers: Vec<Arc<PartitionRingWatcher>> = match &ring_access._partition_ring_watchers {
+        Some(watchers) if watchers.count() > 0 => watchers.all().to_vec(),
+        _ => vec![Arc::clone(ring_access._partition_ring.as_ref().ok_or_else(|| {
+            anyhow!("ingest storage requires the ingester partition ring")
+        })?)],
+    };
+    Ok(Arc::new(move || {
+        watchers
+            .iter()
+            .map(|watcher| {
+                Arc::new(StaticPartitionRing {
+                    ring: watcher.partition_ring(),
+                    topic: topic.clone(),
+                    instance_ring: None,
+                    heartbeat_timeout: Duration::ZERO,
+                }) as Arc<dyn mimir_distributor::distributor::PartitionRing>
+            })
+            .collect()
+    }))
+}
+
+pub(crate) async fn start(
+    module: &DistributorModule,
+    logger: &dyn Logger,
+    modules: &Arc<ModuleStates>,
+    module_failed_tx: tokio::sync::mpsc::UnboundedSender<(String, String)>,
+) -> Result<()> {
+    if let Some(ca) = &module.cost_attribution_service {
+        if module.register_cost_attribution_module {
+            add_module(modules, "cost-attribution-service", ca);
+        }
+        let svc: Arc<dyn Service> = ca.clone();
+        start_service(logger, "cost-attribution-service", &svc).await?;
+    }
+    let subservices: [(&str, Option<Arc<dyn Service>>); 4] = [
+        (
+            "distributor-lifecycler",
+            module.distributor_lifecycler_service.clone().map(|s| s as Arc<dyn Service>),
+        ),
+        (
+            "distributor-ring",
+            module.distributor_ring_service.clone().map(|s| s as Arc<dyn Service>),
+        ),
+        (
+            "ha-tracker",
+            module.ha_tracker_service.clone().map(|s| s as Arc<dyn Service>),
+        ),
+        ("ingest-storage-writer", module.ingest_storage_writer.clone()),
+    ];
+    for (name, svc) in subservices {
+        if let Some(svc) = svc {
+            start_service(logger, name, &svc).await?;
+            module_failure_listener(&svc, name.to_string(), module_failed_tx.clone());
+        }
+    }
+    add_module(modules, "distributor-service", &module.service);
+    start_service(logger, "distributor-service", &(module.service.clone() as Arc<dyn Service>)).await?;
+    module_failure_listener(
+        &(module.service.clone() as Arc<dyn Service>),
+        "distributor-service".to_string(),
+        module_failed_tx,
+    );
+    Ok(())
+}
+
+pub(crate) async fn stop(module: &DistributorModule, logger: &dyn Logger) {
+    crate::targets::stop_service(
+        logger,
+        "distributor-service",
+        &(module.service.clone() as Arc<dyn Service>),
+    )
+    .await;
+    let subservices: [(&str, Option<Arc<dyn Service>>); 5] = [
+        ("ingest-storage-writer", module.ingest_storage_writer.clone()),
+        (
+            "ha-tracker",
+            module.ha_tracker_service.clone().map(|s| s as Arc<dyn Service>),
+        ),
+        (
+            "distributor-ring",
+            module.distributor_ring_service.clone().map(|s| s as Arc<dyn Service>),
+        ),
+        (
+            "distributor-lifecycler",
+            module.distributor_lifecycler_service.clone().map(|s| s as Arc<dyn Service>),
+        ),
+        (
+            "cost-attribution-service",
+            module.cost_attribution_service.clone().map(|s| s as Arc<dyn Service>),
+        ),
+    ];
+    for (name, svc) in subservices {
+        if let Some(svc) = svc {
+            crate::targets::stop_service(logger, name, &svc).await;
+        }
+    }
+}
+
+pub(crate) fn index_links(module: &DistributorModule) -> Vec<crate::http::IndexPageLink> {
+    let _ = module;
+    vec![
+        crate::http::IndexPageLink {
+            desc: "Ring status".to_string(),
+            path: "/distributor/ring".to_string(),
+            dangerous: false,
+        },
+        crate::http::IndexPageLink {
+            desc: "Usage statistics".to_string(),
+            path: "/distributor/all_user_stats".to_string(),
+            dangerous: false,
+        },
+        crate::http::IndexPageLink {
+            desc: "HA tracker status".to_string(),
+            path: "/distributor/ha_tracker".to_string(),
+            dangerous: false,
+        },
+    ]
+}
+
+fn get_only<H, T>(handler: H) -> axum::routing::MethodRouter
+where
+    H: axum::handler::Handler<T, ()>,
+    T: 'static,
+{
+    on(MethodFilter::GET, handler)
+}
+
+fn post_only<H, T>(handler: H) -> axum::routing::MethodRouter
+where
+    H: axum::handler::Handler<T, ()>,
+    T: 'static,
+{
+    on(MethodFilter::POST, handler)
+}
+
+/// pkg/api/api.go `RegisterDistributor`. Only the `distributor` module registers these routes;
+/// queriers and rulers only depend on `DistributorService`.
+pub(crate) fn router(module: &DistributorModule) -> Router {
+    let d = Arc::clone(&module.distributor);
+    let push_handler = mimir_distributor::http_server::HttpPushHandler {
+        distributor: Arc::clone(&d),
+        metrics: Arc::new(d.push_metrics.clone()),
+        retry: d.cfg.retry.clone(),
+        max_request_size: d.cfg.max_recv_msg_size,
+        allow_skip_label_name_validation: module.http.skip_label_name_validation_header,
+        allow_skip_label_count_validation: module.http.skip_label_count_validation_header,
+    };
+    let http = module.http.clone();
+
+    let push_http = http.clone();
+    let push_route = move |req: Request| {
+        let handler = push_handler.clone();
+        let http = push_http.clone();
+        async move {
+            if let Some(resp) = authenticate(&http, req.headers()) {
+                return resp;
+            }
+            let max = handler.distributor.cfg.max_recv_msg_size;
+            handle_push(handler, max, req).await
+        }
+    };
+    let otlp_d = Arc::clone(&d);
+    let otlp_http = http.clone();
+    let otlp_route = move |req: Request| {
+        let d = Arc::clone(&otlp_d);
+        let http = otlp_http.clone();
+        async move {
+            if let Some(resp) = authenticate(&http, req.headers()) {
+                return resp;
+            }
+            handle_otlp(d, &http, req).await
+        }
+    };
+    let influx_d = Arc::clone(&d);
+    let influx_http = http.clone();
+    let influx_route = move |req: Request| {
+        let d = Arc::clone(&influx_d);
+        let http = influx_http.clone();
+        async move {
+            if let Some(resp) = authenticate(&http, req.headers()) {
+                return resp;
+            }
+            handle_influx(d, req).await
+        }
+    };
+
+    let stats_d = Arc::clone(&d);
+    let ha = module.ha_tracker.clone();
+
+    let mut router = Router::new()
+        .route("/api/v1/push", post_only(push_route))
+        .route("/otlp/v1/metrics", post_only(otlp_route))
+        .merge(ring_routes(module.distributor_ring.clone(), module.ring_heartbeat_timeout))
+        .route(
+            "/distributor/all_user_stats",
+            get_only(move |req: Request| {
+                let d = Arc::clone(&stats_d);
+                async move { all_user_stats(d, req).await }
+            }),
+        )
+        .route(
+            "/distributor/ha_tracker",
+            get_only(move |req: Request| {
+                let ha = ha.clone();
+                async move {
+                    match ha {
+                        Some(tracker) => ha_tracker_page(&tracker, req.headers()).await,
+                        None => crate::http::not_found_handler().await,
+                    }
+                }
+            }),
+        );
+    if module.http.influx_endpoint_enabled {
+        router = router.route("/api/v1/push/influx/write", post_only(influx_route));
+    }
+    router
+}
+
+/// dskit `middleware.AuthenticateUser` followed by Mimir's `newTenantValidationMiddleware`
+/// (`auth=true` routes). Without multi-tenancy the no-auth tenant header is injected upstream.
+/// Returns the rejection response, if any.
+fn authenticate(http: &DistributorHttpConfig, headers: &HeaderMap) -> Option<Response> {
+    if !http.multitenancy_enabled {
+        return None;
+    }
+    let org_id = match mimir_common::tenant::extract_org_id_from_http_headers(headers) {
+        Ok(id) => id,
+        Err(e) => return Some(go_http_error(StatusCode::UNAUTHORIZED, &e.to_string())),
+    };
+    let ids = match mimir_common::tenant::parse_tenant_ids(&org_id) {
+        Ok(ids) => ids,
+        Err(e) => return Some(go_http_error(StatusCode::UNAUTHORIZED, &e.to_string())),
+    };
+    let max = if http.tenant_federation_enabled {
+        http.tenant_federation_max_tenants
+    } else {
+        1
+    };
+    if max > 0 && ids.len() as i64 > max {
+        return Some(go_http_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!(
+                "too many tenant IDs present in the request. max: {max} actual: {}",
+                ids.len()
+            ),
+        ));
+    }
+    None
+}
+
+/// Reads at most `limit + 1` bytes of `body` (Go `io.LimitReader(reader, maxSize+1)`); the
+/// flag reports whether the body exceeded `limit`.
+async fn read_body_limited(body: Body, limit: usize) -> Result<(Vec<u8>, bool), axum::Error> {
+    let mut stream = body.into_data_stream();
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        let room = limit.saturating_add(1) - out.len();
+        out.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        if out.len() > limit {
+            return Ok((out, true));
+        }
+    }
+    Ok((out, false))
+}
+
+fn content_length(headers: &HeaderMap) -> Option<usize> {
+    headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok())
+}
+
+fn max_write_message_size_response(compressed: usize, actual: usize, limit: usize) -> Response {
+    let err = mimir_distributor::errors::DistributorMaxWriteMessageSizeError {
+        compressed,
+        actual,
+        limit,
+    };
+    go_http_error(StatusCode::BAD_REQUEST, &err.to_string())
+}
+
+/// `util.ParseProtoReader(..., maxRecvMsgSize, ..., util.RawSnappy)` size checks of the
+/// remote-write handler: the declared length, the bounded body read and the snappy decoded
+/// length are all checked against `-distributor.max-recv-msg-size` before decoding.
+async fn handle_push(
+    handler: mimir_distributor::http_server::HttpPushHandler,
+    max: usize,
+    req: Request,
+) -> Response {
+    let (parts, body) = req.into_parts();
+    if let Some(len) = content_length(&parts.headers).filter(|len| *len > max) {
+        return max_write_message_size_response(len, 0, max);
+    }
+    let (body, truncated) = match read_body_limited(body, max).await {
+        Ok(v) => v,
+        Err(e) => return go_http_error(StatusCode::BAD_REQUEST, &format!("read body: {e}")),
+    };
+    match snappy_decoded_len(&body) {
+        Some(decoded) if decoded > max => return max_write_message_size_response(0, decoded, max),
+        _ if truncated => return max_write_message_size_response(0, 0, max),
+        _ => {}
+    }
+    handler
+        .push(Request::from_parts(parts, Body::from(body)))
+        .await
+}
+
+/// `snappy.DecodedLen`: the uvarint length header of a raw snappy block.
+fn snappy_decoded_len(block: &[u8]) -> Option<usize> {
+    let mut value: u64 = 0;
+    for (i, b) in block.iter().take(10).enumerate() {
+        value |= u64::from(b & 0x7f) << (7 * i);
+        if b & 0x80 == 0 {
+            return (value <= u64::from(u32::MAX)).then_some(value as usize);
+        }
+    }
+    None
+}
+
+fn otlp_limits(overrides: &Overrides, tenant: &str) -> mimir_distributor::otel::OtlpLimits {
+    use mimir_distributor::otel::{NameValidationScheme, OtlpLimits, TranslationStrategy};
+    let l = overrides.for_tenant(tenant);
+    OtlpLimits {
+        suffixes_enabled: overrides.otel_metric_suffixes_enabled(tenant),
+        created_timestamp_zero_ingestion_enabled: l.otel_created_timestamp_zero_ingestion_enabled,
+        promote_resource_attributes: l.promote_otel_resource_attributes.0.clone(),
+        keep_identifying_resource_attributes: l.otel_keep_identifying_resource_attributes,
+        convert_histograms_to_nhcb: l.otel_convert_histograms_to_nhcb,
+        promote_scope_metadata: l.otel_promote_scope_metadata,
+        native_delta_ingestion: l.otel_native_delta_ingestion,
+        translation_strategy: TranslationStrategy::parse(&overrides.otel_translation_strategy(tenant).0)
+            .unwrap_or(TranslationStrategy::UnderscoreEscapingWithSuffixes),
+        name_validation_scheme: match overrides.name_validation_scheme(tenant) {
+            mimir_config::NameValidationScheme::Utf8 => NameValidationScheme::Utf8,
+            _ => NameValidationScheme::Legacy,
+        },
+        label_name_underscore_sanitization: l.otel_label_name_underscore_sanitization,
+        label_name_preserve_multiple_underscores: l.otel_label_name_preserve_multiple_underscores,
+    }
+}
+
+fn otel_retry_config(retry: &RetryConfig) -> mimir_distributor::otel::RetryConfig {
+    mimir_distributor::otel::RetryConfig {
+        enabled: retry.enabled,
+        min_backoff_ms: retry.min_backoff.as_millis() as i64,
+        max_backoff_ms: retry.max_backoff.as_millis() as i64,
+    }
+}
+
+/// Runs a synchronous OTLP/Influx handler on the blocking pool; its push callback drives the
+/// async distributor push there, never on a runtime worker thread.
+async fn run_blocking_handler<H>(handler: H, parts: axum::http::request::Parts, body: Vec<u8>) -> Response
+where
+    H: Fn(axum::http::Request<Vec<u8>>) -> axum::http::Response<Vec<u8>> + Send + 'static,
+{
+    let mut http_req = axum::http::Request::builder()
+        .method(parts.method)
+        .uri(parts.uri)
+        .version(parts.version);
+    for (k, v) in &parts.headers {
+        http_req = http_req.header(k, v);
+    }
+    let http_req = match http_req.body(body) {
+        Ok(r) => r,
+        Err(e) => return go_http_error(StatusCode::BAD_REQUEST, &e.to_string()),
+    };
+    match tokio::task::spawn_blocking(move || handler(http_req)).await {
+        Ok(resp) => {
+            let (parts, body) = resp.into_parts();
+            Response::from_parts(parts, Body::from(body))
+        }
+        Err(e) => go_http_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+fn blocking_push(
+    d: Arc<Distributor>,
+    tenant: String,
+    rt: tokio::runtime::Handle,
+) -> impl Fn(&mut mimir_distributor::otel::OtlpPushRequest) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+       + Send
+       + Sync
+       + 'static {
+    move |req: &mut mimir_distributor::otel::OtlpPushRequest| {
+        rt.block_on(d.push_request(&tenant, req.write_request()))
+            .map(|_| ())
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
+    }
+}
+
+async fn handle_otlp(d: Arc<Distributor>, http: &DistributorHttpConfig, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let max = d.cfg.max_otlp_request_size;
+    let (body, _) = match read_body_limited(body, max).await {
+        Ok(v) => v,
+        Err(e) => return go_http_error(StatusCode::BAD_REQUEST, &format!("read body: {e}")),
+    };
+    let tenant = mimir_common::tenant::extract_org_id_from_http_headers(&parts.headers)
+        .unwrap_or_default();
+    let cfg = mimir_distributor::otel::OtlpHandlerConfig {
+        max_recv_msg_size: max,
+        allow_translation_headers: http.otlp_translation_headers,
+        retry: otel_retry_config(&d.cfg.retry),
+        tenant_id: tenant.clone(),
+        limits: otlp_limits(&d.limits, &tenant),
+        resource_attribute_promotion: Default::default(),
+        keep_identifying_resource_attributes: false,
+        push_metrics: Some(d.push_metrics.clone()),
+    };
+    let push = blocking_push(Arc::clone(&d), tenant, tokio::runtime::Handle::current());
+    let handler = mimir_distributor::otel::otlp_handler(cfg, push);
+    run_blocking_handler(handler, parts, body).await
+}
+
+async fn handle_influx(d: Arc<Distributor>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let max = d.cfg.max_influx_request_size;
+    let (body, _) = match read_body_limited(body, max).await {
+        Ok(v) => v,
+        Err(e) => return go_http_error(StatusCode::BAD_REQUEST, &format!("read body: {e}")),
+    };
+    let tenant = mimir_common::tenant::extract_org_id_from_http_headers(&parts.headers)
+        .unwrap_or_default();
+    let cfg = mimir_distributor::otel::InfluxHandlerConfig {
+        max_recv_msg_size: max,
+        retry: otel_retry_config(&d.cfg.retry),
+        tenant_id: tenant.clone(),
+    };
+    let push = blocking_push(Arc::clone(&d), tenant, tokio::runtime::Handle::current());
+    let handler = mimir_distributor::otel::influx_handler(cfg, push);
+    run_blocking_handler(handler, parts, body).await
+}
+
+/// `/distributor/ring`: the distributors ring page, or the Go "not running with global limits"
+/// page when this distributor does not join the ring.
+fn ring_routes(ring: Option<Arc<Ring>>, heartbeat_timeout: Duration) -> Router {
+    let get_ring = ring.clone();
+    Router::new().route(
+        "/distributor/ring",
+        on(MethodFilter::GET, move |headers: HeaderMap, raw: axum::extract::RawQuery| {
+            let ring = get_ring.clone();
+            async move {
+                match ring {
+                    Some(ring) => {
+                        RingPageHandler::new(ring, heartbeat_timeout, StatusPageConfig::default())
+                            .handle_get(&headers, raw.0.as_deref())
+                            .await
+                    }
+                    None => html_response(RING_DISABLED_PAGE.to_string()),
+                }
+            }
+        })
+        .on(MethodFilter::POST, move |req: Request| {
+            let ring = ring.clone();
+            async move {
+                match ring {
+                    Some(ring) => {
+                        RingPageHandler::new(ring, heartbeat_timeout, StatusPageConfig::default())
+                            .handle_post(req)
+                            .await
+                    }
+                    None => html_response(RING_DISABLED_PAGE.to_string()),
+                }
+            }
+        }),
+    )
+}
+
+const RING_DISABLED_PAGE: &str = r#"
+			<!DOCTYPE html>
+			<html>
+				<head>
+					<meta charset="UTF-8">
+					<title>Distributor Status</title>
+				</head>
+				<body>
+					<h1>Distributor Status</h1>
+					<p>Distributor is not running with global limits enabled</p>
+				</body>
+			</html>"#;
+
+fn html_response(body: String) -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        body,
+    )
+        .into_response()
+}
+
+/// Go `html/template` text escaping (`htmlEscaper`).
+fn go_html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\0' => out.push('\u{FFFD}'),
+            '"' => out.push_str("&#34;"),
+            '&' => out.push_str("&amp;"),
+            '\'' => out.push_str("&#39;"),
+            '+' => out.push_str("&#43;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Go `encoding/json` float64 encoding (`strconv.AppendFloat(..., 'f' or 'e', -1, 64)`).
+fn go_json_float(f: f64) -> String {
+    if !f.is_finite() {
+        return "null".to_string();
+    }
+    let abs = f.abs();
+    if abs != 0.0 && !(1e-6..1e21).contains(&abs) {
+        let s = format!("{f:e}");
+        let (mantissa, exp) = s.split_once('e').unwrap_or((&s, "0"));
+        let exp: i32 = exp.parse().unwrap_or(0);
+        let sign = if exp < 0 { '-' } else { '+' };
+        return format!("{mantissa}e{sign}{:02}", exp.abs());
+    }
+    format!("{f}")
+}
+
+/// Go `time.Time.String()` of a local wall clock (without the monotonic reading).
+fn go_time_string(t: SystemTime) -> String {
+    let utc: chrono::DateTime<chrono::Utc> = t.into();
+    let local = utc.with_timezone(&chrono::Local);
+    mimir_ring::kv::memberlist::gofmt::format_go_time_string(&local.fixed_offset())
+}
+
+fn go_rfc3339_nano(t: SystemTime) -> String {
+    let utc: chrono::DateTime<chrono::Utc> = t.into();
+    let local = utc.with_timezone(&chrono::Local).fixed_offset();
+    let mut s = local.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let nanos = local.timestamp_subsec_nanos();
+    if nanos > 0 {
+        let frac = format!("{nanos:09}");
+        s.push('.');
+        s.push_str(frac.trim_end_matches('0'));
+    }
+    if local.offset().local_minus_utc() == 0 {
+        s.push('Z');
+    } else {
+        s.push_str(&local.format("%:z").to_string());
+    }
+    s
+}
+
+fn sort_user_stats(stats: &mut [UserIDStats]) {
+    stats.sort_by(|a, b| {
+        b.stats
+            .num_series
+            .cmp(&a.stats.num_series)
+            .then_with(|| a.user_id.cmp(&b.user_id))
+    });
+}
+
+fn user_stats_json(stats: &[UserIDStats]) -> String {
+    let rows: Vec<String> = stats
+        .iter()
+        .map(|s| {
+            format!(
+                "{{\"userID\":{},\"ingestionRate\":{},\"numSeries\":{},\"APIIngestionRate\":{},\"RuleIngestionRate\":{}}}",
+                serde_json::Value::String(s.user_id.clone()),
+                go_json_float(s.stats.ingestion_rate),
+                s.stats.num_series,
+                go_json_float(s.stats.api_ingestion_rate),
+                go_json_float(s.stats.rule_ingestion_rate),
+            )
+        })
+        .collect();
+    format!("[{}]", rows.join(","))
+}
+
+/// `ingester_stats.gohtml` rendered with `ingesterStatsPageContents`.
+fn ingester_stats_html(now: SystemTime, stats: &[UserIDStats], replication_factor: usize) -> String {
+    let mut out = String::from(
+        "<!DOCTYPE html>\n<html>\n<head>\n    <meta charset=\"UTF-8\">\n    <title>Ingester Stats</title>\n</head>\n<body>\n<h1>Ingester Stats</h1>\n<p>Current time: ",
+    );
+    out.push_str(&go_html_escape(&go_time_string(now)));
+    out.push_str(&format!(
+        "</p>\n<p><b>NB stats do not account for replication factor, which is currently set to {replication_factor}</b></p>\n<form action=\"\" method=\"POST\">\n    <input type=\"hidden\" name=\"csrf_token\" value=\"$__CSRF_TOKEN_PLACEHOLDER__\">\n    <table border=\"1\">\n        <thead>\n        <tr>\n            <th>User</th>\n            <th># Series</th>\n            <th>Total Ingest Rate</th>\n            <th>API Ingest Rate</th>\n            <th>Rule Ingest Rate</th>\n        </tr>\n        </thead>\n        <tbody>\n        "
+    ));
+    for s in stats {
+        out.push_str(&format!(
+            "\n            <tr>\n                <td>{}</td>\n                <td align='right'>{}</td>\n                <td align='right'>{:.2}</td>\n                <td align='right'>{:.2}</td>\n                <td align='right'>{:.2}</td>\n            </tr>\n        ",
+            go_html_escape(&s.user_id),
+            s.stats.num_series,
+            s.stats.ingestion_rate,
+            s.stats.api_ingestion_rate,
+            s.stats.rule_ingestion_rate,
+        ));
+    }
+    out.push_str("\n        </tbody>\n    </table>\n</form>\n</body>\n</html>");
+    out
+}
+
+/// `Distributor.AllUserStatsHandler` (pkg/distributor/http_admin.go).
+async fn all_user_stats(d: Arc<Distributor>, req: Request) -> Response {
+    let ctx = QueryContext::new("");
+    let mut stats = match d.all_user_stats(&ctx).await {
+        Ok(stats) => stats,
+        Err(e) => return go_http_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    sort_user_stats(&mut stats);
+    let first_accept = req
+        .headers()
+        .get(header::ACCEPT)
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+    if first_accept.is_some_and(|a| a.contains("json")) {
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            format!("{}\n", user_stats_json(&stats)),
+        )
+            .into_response();
+    }
+    html_response(ingester_stats_html(
+        SystemTime::now(),
+        &stats,
+        d.ingesters_ring.replication_factor(),
+    ))
+}
+
+fn json_response(body: String) -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response()
+}
+
+struct HaTrackerReplica {
+    user_id: String,
+    cluster: String,
+    replica: String,
+    last_election_time: SystemTime,
+    elected_last_seen_time: SystemTime,
+    update_time: i64,
+    failover_time: i64,
+}
+
+fn ms_to_system_time(ms: i64) -> SystemTime {
+    if ms >= 0 {
+        UNIX_EPOCH + Duration::from_millis(ms as u64)
+    } else {
+        UNIX_EPOCH - Duration::from_millis(ms.unsigned_abs())
+    }
+}
+
+fn until_nanos(deadline: SystemTime, now: SystemTime) -> i64 {
+    match deadline.duration_since(now) {
+        Ok(d) => d.as_nanos().min(i64::MAX as u128) as i64,
+        Err(e) => -(e.duration().as_nanos().min(i64::MAX as u128) as i64),
+    }
+}
+
+async fn ha_tracker_replicas(tracker: &DefaultHaTracker, now: SystemTime) -> Vec<HaTrackerReplica> {
+    let keys = tracker.client().list("").await.unwrap_or_default();
+    let mut out = Vec::new();
+    for key in keys {
+        let Some((user, cluster)) = key.split_once('/') else {
+            continue;
+        };
+        let Some(entry) = tracker.debug_cluster(user, cluster) else {
+            continue;
+        };
+        let (update_timeout, _, failover_timeout, _) = tracker.user_timeouts_for_test(user);
+        let received_at = ms_to_system_time(entry.elected.received_at);
+        out.push(HaTrackerReplica {
+            user_id: user.to_string(),
+            cluster: cluster.to_string(),
+            replica: entry.elected.replica.clone(),
+            last_election_time: ms_to_system_time(entry.elected.elected_at),
+            elected_last_seen_time: received_at,
+            update_time: until_nanos(received_at + update_timeout, now),
+            failover_time: until_nanos(received_at + failover_timeout, now),
+        });
+    }
+    out.sort_by(|a, b| a.user_id.cmp(&b.user_id).then_with(|| a.cluster.cmp(&b.cluster)));
+    out
+}
+
+/// `defaultHaTracker.ServeHTTP` (ha_tracker_http.go + ha_tracker_status.gohtml).
+async fn ha_tracker_page(tracker: &DefaultHaTracker, headers: &HeaderMap) -> Response {
+    let now = SystemTime::now();
+    let replicas = ha_tracker_replicas(tracker, now).await;
+    let accept = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if accept.contains("application/json") {
+        let elected = if replicas.is_empty() {
+            "null".to_string()
+        } else {
+            let rows: Vec<String> = replicas
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{{\"userID\":{},\"cluster\":{},\"replica\":{},\"lastElectionTime\":\"{}\",\"electedLastSeenTime\":\"{}\",\"updateDuration\":{},\"failoverDuration\":{}}}",
+                        serde_json::Value::String(r.user_id.clone()),
+                        serde_json::Value::String(r.cluster.clone()),
+                        serde_json::Value::String(r.replica.clone()),
+                        go_rfc3339_nano(r.last_election_time),
+                        go_rfc3339_nano(r.elected_last_seen_time),
+                        r.update_time,
+                        r.failover_time,
+                    )
+                })
+                .collect();
+            format!("[{}]", rows.join(","))
+        };
+        return json_response(format!(
+            "{{\"elected\":{elected},\"now\":\"{}\"}}",
+            go_rfc3339_nano(now)
+        ));
+    }
+    let mut out = String::from(
+        "<!DOCTYPE html>\n<html>\n<head>\n    <meta charset=\"UTF-8\">\n    <title>HA Tracker Status</title>\n</head>\n<body>\n<h1>HA Tracker Status</h1>\n<p>Current time: ",
+    );
+    out.push_str(&go_html_escape(&go_time_string(now)));
+    out.push_str("</p>\n<table width=\"100%\" border=\"1\">\n    <thead>\n    <tr>\n        <th>User ID</th>\n        <th>Cluster</th>\n        <th>Replica</th>\n        <th>Last Election</th>\n        <th>Elected Last Seen Time</th>\n        <th>Time Until Update</th>\n        <th>Time Until Failover</th>\n    </tr>\n    </thead>\n    <tbody>\n    ");
+    for r in &replicas {
+        out.push_str(&format!(
+            "\n        <tr>\n            <td>{}</td>\n            <td>{}</td>\n            <td>{}</td>\n            <td>{}</td>\n            <td>{}</td>\n            <td>{}</td>\n            <td>{}</td>\n        </tr>\n    ",
+            go_html_escape(&r.user_id),
+            go_html_escape(&r.cluster),
+            go_html_escape(&r.replica),
+            go_html_escape(&go_time_string(r.last_election_time)),
+            go_html_escape(&go_time_string(r.elected_last_seen_time)),
+            go_html_escape(&mimir_config::duration::format_go_duration(r.update_time)),
+            go_html_escape(&mimir_config::duration::format_go_duration(r.failover_time)),
+        ));
+    }
+    out.push_str("\n    </tbody>\n</table>\n</body>\n</html>");
+    html_response(out)
+}
+
+pub(crate) fn grpc_service(module: &DistributorModule) -> Option<DistributorGrpc> {
+    module.can_join_ring.then(|| DistributorGrpc {
+        distributor: Arc::clone(&module.distributor),
+    })
+}
+
+pub(crate) struct DistributorGrpc {
+    distributor: Arc<Distributor>,
+}
+
+#[async_trait::async_trait]
+impl mimir_distributor::distributorpb::Distributor for DistributorGrpc {
+    async fn push(
+        &self,
+        request: tonic::Request<WriteRequest>,
+    ) -> Result<tonic::Response<WriteResponse>, tonic::Status> {
+        let tenant = mimir_common::tenant::extract_org_id_from_grpc_metadata(request.metadata())
+            .map_err(|e| tonic::Status::unknown(e.to_string()))?;
+        self.distributor
+            .push_request(&tenant, request.into_inner())
+            .await
+            .map(tonic::Response::new)
+            .map_err(|e| e.to_tonic_status())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mimir_distributor::query::UserStats;
+
+    fn cfg(args: &[&str], yaml: &str) -> MimirConfig {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mimir.yaml");
+        std::fs::write(&path, yaml).unwrap();
+        let mut all: Vec<String> = Vec::new();
+        if !yaml.is_empty() {
+            all.push(format!("-config.file={}", path.display()));
+        }
+        all.extend(args.iter().map(|a| a.to_string()));
+        let outcome = crate::cli::parse_cli_for_run("mimir", &all);
+        outcome
+            .config
+            .unwrap_or_else(|| panic!("parse failed: {}", outcome.stderr))
+    }
+
+    // cmdapp P1-2 / dist-am P1-3: distributor ring kv.Config defaults (collectors/ prefix,
+    // memberlist) and full consul/etcd sub-config decoding.
+    #[test]
+    fn distributor_ring_kvstore_uses_go_defaults_and_backend_sub_config() {
+        let rc = distributor_ring_config(&cfg(&["-target=distributor"], "")).unwrap();
+        assert_eq!(rc.kvstore.store, "memberlist");
+        assert_eq!(rc.kvstore.prefix, "collectors/");
+        assert_eq!(rc.heartbeat_period, Duration::from_secs(15));
+        assert_eq!(rc.heartbeat_timeout, Duration::from_secs(60));
+        assert_eq!(rc.auto_forget_unhealthy_periods, 10);
+        assert!(!rc.instance_id.is_empty() && rc.instance_id != "<hostname>");
+
+        let rc = distributor_ring_config(&cfg(
+            &["-target=distributor", "-distributor.ring.consul.hostname=consul:8500"],
+            "distributor:\n  ring:\n    instance_availability_zone: zone-a\n    kvstore:\n      store: etcd\n      etcd:\n        endpoints: [etcd-0:2379]\n",
+        ))
+        .unwrap();
+        assert_eq!(rc.kvstore.store, "etcd");
+        assert_eq!(rc.kvstore.prefix, "collectors/");
+        assert_eq!(rc.kvstore.consul.host, "consul:8500");
+        assert_eq!(rc.kvstore.etcd.endpoints, vec!["etcd-0:2379".to_string()]);
+        assert_eq!(rc.instance_zone, "zone-a");
+    }
+
+    // cmdapp P0-4 / P1-1 / dist-am P0-3: HA tracker KV defaults (memberlist, ha-tracker/), the
+    // -distributor.ha-tracker.enable flag and consul sub-config.
+    #[test]
+    fn ha_tracker_config_matches_go_flags_and_defaults() {
+        let ha = ha_tracker_config(&cfg(&["-target=distributor"], "")).unwrap();
+        assert!(!ha.enable_ha_tracker);
+        assert_eq!(ha.kvstore.store, "memberlist");
+        assert_eq!(ha.kvstore.prefix, "ha-tracker/");
+
+        let ha = ha_tracker_config(&cfg(
+            &[
+                "-target=distributor",
+                "-distributor.ha-tracker.enable=true",
+                "-distributor.ha-tracker.store=consul",
+                "-distributor.ha-tracker.consul.hostname=consul.svc:8500",
+            ],
+            "",
+        ))
+        .unwrap();
+        assert!(ha.enable_ha_tracker);
+        assert_eq!(ha.kvstore.store, "consul");
+        assert_eq!(ha.kvstore.prefix, "ha-tracker/");
+        assert_eq!(ha.kvstore.consul.host, "consul.svc:8500");
+
+        let ha = ha_tracker_config(&cfg(
+            &["-target=distributor"],
+            "distributor:\n  ha_tracker:\n    enable_ha_tracker: true\n",
+        ))
+        .unwrap();
+        assert!(ha.enable_ha_tracker);
+    }
+
+    // cmdapp P1-9 / cmdapp P1-4: streaming chunks buffer flag + default, and the Kafka writer for
+    // rulers with local writes.
+    #[test]
+    fn distributor_config_streaming_buffer_and_writer_predicate() {
+        let c = build_distributor_config(&cfg(&["-target=querier"], "")).unwrap();
+        assert_eq!(c.streaming_chunks_per_ingester_series_buffer_size, 256);
+        assert!(!ingest_storage_writer_enabled(&cfg(&["-target=querier"], "")));
+        let c = build_distributor_config(&cfg(
+            &["-target=querier", "-querier.streaming-chunks-per-ingester-buffer-size=64"],
+            "",
+        ))
+        .unwrap();
+        assert_eq!(c.streaming_chunks_per_ingester_series_buffer_size, 64);
+
+        assert!(ingest_storage_writer_enabled(&cfg(&["-target=ruler"], "")));
+        assert!(!ingest_storage_writer_enabled(&cfg(
+            &["-target=ruler", "-ruler.rule-evaluation-write-enabled=false"],
+            "",
+        )));
+        assert!(!ingest_storage_writer_enabled(&cfg(
+            &["-target=ruler", "-ruler.distributor.address=dns:///distributor:9095"],
+            "",
+        )));
+        assert!(ingest_storage_writer_enabled(&cfg(&["-target=distributor"], "")));
+    }
+
+    fn stats(user: &str, series: u64, rate: f64) -> UserIDStats {
+        UserIDStats {
+            user_id: user.to_string(),
+            stats: UserStats {
+                ingestion_rate: rate,
+                num_series: series,
+                api_ingestion_rate: rate,
+                rule_ingestion_rate: 0.0,
+            },
+        }
+    }
+
+    // A6 / dist-am P1-9: userStatsByTimeseries ordering and the encoding/json row shape.
+    #[test]
+    fn all_user_stats_sorted_and_encoded_like_go() {
+        let mut s = vec![
+            stats("query-demo", 1, 0.8666666666666667),
+            stats("b", 13, 0.0),
+            stats("write-demo", 13, 0.0),
+        ];
+        sort_user_stats(&mut s);
+        assert_eq!(
+            user_stats_json(&s),
+            r#"[{"userID":"b","ingestionRate":0,"numSeries":13,"APIIngestionRate":0,"RuleIngestionRate":0},{"userID":"write-demo","ingestionRate":0,"numSeries":13,"APIIngestionRate":0,"RuleIngestionRate":0},{"userID":"query-demo","ingestionRate":0.8666666666666667,"numSeries":1,"APIIngestionRate":0.8666666666666667,"RuleIngestionRate":0}]"#
+        );
+        let html = ingester_stats_html(UNIX_EPOCH, &s[2..], 3);
+        assert!(html.contains("<td>query-demo</td>\n                <td align='right'>1</td>\n                <td align='right'>0.87</td>"), "{html}");
+        assert!(html.contains("which is currently set to 3</b></p>"));
+        assert!(html.ends_with("    </table>\n</form>\n</body>\n</html>"));
+    }
+
+    #[test]
+    fn go_json_float_and_html_escape() {
+        assert_eq!(go_json_float(0.0), "0");
+        assert_eq!(go_json_float(1.5), "1.5");
+        assert_eq!(go_json_float(1e21), "1e+21");
+        assert_eq!(go_json_float(1e-7), "1e-07");
+        assert_eq!(go_html_escape("a+b <c> & 'd' \"e\""), "a&#43;b &lt;c&gt; &amp; &#39;d&#39; &#34;e&#34;");
+    }
+
+    // dist-am P1-2: auth=true distributor routes reject a missing tenant (401 no org id) and too
+    // many tenants (422) when multi-tenancy is enabled.
+    #[test]
+    fn push_routes_authenticate_like_dskit() {
+        let http = DistributorHttpConfig {
+            multitenancy_enabled: true,
+            tenant_federation_enabled: false,
+            tenant_federation_max_tenants: 0,
+            otlp_translation_headers: false,
+            influx_endpoint_enabled: false,
+            skip_label_name_validation_header: false,
+            skip_label_count_validation_header: false,
+        };
+        let resp = authenticate(&http, &HeaderMap::new()).expect("must reject");
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let mut h = HeaderMap::new();
+        h.insert("X-Scope-OrgID", "a|b".parse().unwrap());
+        assert_eq!(authenticate(&http, &h).unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+        h.insert("X-Scope-OrgID", "a".parse().unwrap());
+        assert!(authenticate(&http, &h).is_none());
+        let off = DistributorHttpConfig {
+            multitenancy_enabled: false,
+            ..http
+        };
+        assert!(authenticate(&off, &HeaderMap::new()).is_none());
+    }
+
+    // dist-am P0-5: the snappy length header is read without decompressing.
+    #[test]
+    fn snappy_decoded_len_reads_uvarint_header() {
+        assert_eq!(snappy_decoded_len(&[0x80, 0x80, 0x80, 0x40]), Some(1 << 27));
+        assert_eq!(snappy_decoded_len(&[0x05, 0, 0]), Some(5));
+        assert_eq!(snappy_decoded_len(&[0xff; 12]), None);
+    }
+
+    // cmdapp P0-2: the healthy-instance delegate counts feed the global rate strategies.
+    #[test]
+    fn health_counts_back_the_read_lifecycler() {
+        let counts = DistributorHealthCounts {
+            healthy: Arc::new(AtomicU32::new(3)),
+            healthy_in_zone: Arc::new(AtomicU32::new(2)),
+            zones: Arc::new(AtomicU32::new(2)),
+        };
+        assert_eq!(counts.healthy_instances_count(), 3);
+        assert_eq!(counts.healthy_instances_in_zone_count(), 2);
+        assert_eq!(counts.zones_count(), 2);
+    }
+}

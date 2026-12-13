@@ -11,15 +11,31 @@ path = "src/main.rs"
 [dependencies]
 mimir-common = { path = "../mimir-common" }
 mimir-config = { path = "../mimir-config" }
+mimir-alertmanager = { path = "../mimir-alertmanager" }
+mimir-blockbuilder = { path = "../mimir-blockbuilder" }
+mimir-compactor = { path = "../mimir-compactor" }
+mimir-continuoustest = { path = "../mimir-continuoustest" }
+mimir-distributor = { path = "../mimir-distributor" }
+mimir-frontend = { path = "../mimir-frontend" }
 mimir-ingester = { path = "../mimir-ingester" }
+mimir-overrides-exporter = { path = "../mimir-overrides-exporter" }
 mimir-proto = { path = "../mimir-proto" }
+mimir-promql = { path = "../mimir-promql" }
+mimir-querier = { path = "../mimir-querier" }
+mimir-ruler = { path = "../mimir-ruler" }
+mimir-scheduler = { path = "../mimir-scheduler" }
+mimir-streamingpromql = { path = "../mimir-streamingpromql" }
+mimir-storegateway = { path = "../mimir-storegateway" }
+mimir-usagetracker = { path = "../mimir-usagetracker" }
 mimir-ring = { path = "../mimir-ring" }
 mimir-storage = { path = "../mimir-storage" }
 mimir-tsdb = { path = "../mimir-tsdb" }
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 axum = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true }
+crc32c = { workspace = true }
 flate2 = { workspace = true }
 futures = { workspace = true }
 http = "1"
@@ -37,6 +53,7 @@ rustls-native-certs = { workspace = true }
 rustls-pki-types = { workspace = true }
 socket2 = { version = "0.5", features = ["all"] }
 tokio-rustls = { workspace = true }
+object_store = { workspace = true }
 prometheus = { workspace = true }
 prost = { workspace = true }
 prost-types = { workspace = true }
@@ -44,9 +61,11 @@ reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
+snap = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { workspace = true }
 tonic = { workspace = true }
+ulid = { workspace = true }
 tower = { workspace = true }
 tracing = { workspace = true }
 zstd = { workspace = true }

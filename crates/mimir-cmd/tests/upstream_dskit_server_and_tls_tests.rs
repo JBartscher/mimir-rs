@@ -102,6 +102,8 @@ fn test_http_state(cfg: MimirConfig, reg: Registry) -> AppHttpState {
         memberlist_kv: None,
         modules: ModuleStates::new(),
         cost_attribution_registry: None,
+        ingester_ring_pages: None,
+        module_index_links: Vec::new(),
     }
 }
 

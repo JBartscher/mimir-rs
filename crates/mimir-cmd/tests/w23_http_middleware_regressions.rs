@@ -74,6 +74,8 @@ async fn w23_csc_11_otel_span_511_and_metrics_on_method_mismatch() {
         memberlist_kv: None,
         modules,
         cost_attribution_registry: None,
+        ingester_ring_pages: None,
+        module_index_links: Vec::new(),
     });
 
     let reg = Registry::new();
@@ -276,6 +278,8 @@ async fn w24_f8_f9_compartments_partition_ring_post_and_prefixed_root_head_405()
         memberlist_kv: None,
         modules,
         cost_attribution_registry: None,
+        ingester_ring_pages: None,
+        module_index_links: Vec::new(),
     });
 
     let reg = Registry::new();

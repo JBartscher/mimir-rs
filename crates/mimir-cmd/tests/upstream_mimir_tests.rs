@@ -105,6 +105,8 @@ fn test_http_state(cfg: MimirConfig, reg: Registry) -> AppHttpState {
         memberlist_kv: None,
         modules,
         cost_attribution_registry: None,
+        ingester_ring_pages: None,
+        module_index_links: Vec::new(),
     }
 }
 
@@ -1780,15 +1782,13 @@ fn test_only_valid_runtime_config_is_loaded() {
     assert_eq!(overrides.for_tenant(user_id).query_ingesters_within, ModelDuration::from_hours(15));
     assert_eq!(get_reload_gauge(&reg), 1.0);
 
-    let write_atomic = |contents: &str| {
-        let tmp = dir.path().join("test.tmp");
-        fs::write(&tmp, contents).unwrap();
-        fs::rename(&tmp, &load_path).unwrap();
-    };
-
     mgr.start_reloader();
 
-    write_atomic("overrides:\n  '12345':\n    query_ingesters_within: 2h\n");
+    fs::write(
+        &load_path,
+        "overrides:\n  '12345':\n    query_ingesters_within: 2h\n",
+    )
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while get_reload_gauge(&reg) != 0.0 {
         assert!(Instant::now() < deadline, "reload failure gauge never became 0");
@@ -1796,7 +1796,11 @@ fn test_only_valid_runtime_config_is_loaded() {
     }
     assert_eq!(overrides.for_tenant(user_id).query_ingesters_within, ModelDuration::from_hours(15));
 
-    write_atomic("overrides:\n  '12345':\n    query_ingesters_within: 20h\n");
+    fs::write(
+        &load_path,
+        "overrides:\n  '12345':\n    query_ingesters_within: 20h\n",
+    )
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while get_reload_gauge(&reg) != 1.0 {
         assert!(Instant::now() < deadline, "reload success gauge never became 1");

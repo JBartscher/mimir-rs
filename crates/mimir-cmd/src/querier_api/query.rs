@@ -1,0 +1,878 @@
+//! Ported from github.com/prometheus/prometheus/web/api/v1/api.go (query, queryRange,
+//! queryExemplars, formatQuery, extractQueryOpts, queryTimeout, queryConstructionError,
+//! returnAPIError, truncateResults).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::response::Response;
+use mimir_distributor::query::QueryContext;
+use mimir_promql::ast::extract_selectors;
+use mimir_promql::engine as classic;
+use mimir_promql::parse::Parser;
+use mimir_proto::client::compat::{PromLabelMatcher, PromMatchType};
+use mimir_streamingpromql::operators::selectors::Storage;
+use mimir_tsdb::matcher::LabelMatcher;
+
+use super::form::{self, go_parse_bool, parse_duration, parse_limit, parse_time, parse_time_param};
+use super::json::{self, Escape};
+use crate::protobuf_codec;
+use mimir_proto::cortexpb;
+use super::{api_success, clear_error_classification, message_api_error, translated_api_error, ApiError, ApiRequest, ErrorType};
+use crate::targets_querier::{
+    block_on, with_query_context, ClassicQueryable, QuerierModule, StreamingStorage,
+};
+
+const TRUNCATED: &str = "results truncated due to limit";
+
+struct QueryOptions {
+    lookback_delta_ns: i64,
+    use_start_timestamps: Option<bool>,
+    per_step_stats: bool,
+}
+
+/// extractQueryOpts.
+fn extract_query_opts(request: &ApiRequest) -> Result<QueryOptions, ApiError> {
+    let mut lookback_delta_ns = 0;
+    let raw = request.form.get("lookback_delta");
+    if !raw.is_empty() {
+        lookback_delta_ns = parse_duration(raw)
+            .map_err(|err| ApiError::bad_data(format!("error parsing lookback delta duration: {err}")))?;
+    }
+    let mut use_start_timestamps = None;
+    if let Some(value) = request
+        .headers
+        .get("X-Prometheus-Use-Start-Timestamps")
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+        .filter(|v| !v.is_empty())
+    {
+        let parsed = go_parse_bool(&value).map_err(|err| {
+            ApiError::bad_data(format!(
+                "error parsing X-Prometheus-Use-Start-Timestamps header: {err}"
+            ))
+        })?;
+        use_start_timestamps = Some(parsed);
+    }
+    Ok(QueryOptions {
+        lookback_delta_ns,
+        use_start_timestamps,
+        per_step_stats: request.form.get("stats") == "all",
+    })
+}
+
+/// queryTimeout.
+fn query_timeout(request: &ApiRequest) -> Result<i64, ApiError> {
+    let raw = request.form.get("timeout");
+    if raw.is_empty() {
+        return Ok(0);
+    }
+    let timeout = parse_duration(raw).map_err(|err| ApiError::invalid_param(err, "timeout"))?;
+    if timeout <= 0 {
+        return Err(ApiError::bad_data(format!(
+            "invalid parameter \"timeout\": timeout must be positive, got {}",
+            form::go_duration_string(timeout)
+        )));
+    }
+    Ok(timeout)
+}
+
+/// queryConstructionError.
+fn construction_error(message: String, timeout: bool, canceled: bool) -> ApiError {
+    if timeout {
+        return ApiError::new(ErrorType::Timeout, message);
+    }
+    if canceled {
+        return ApiError::new(ErrorType::Canceled, message);
+    }
+    ApiError::invalid_param(message, "query")
+}
+
+/// returnAPIError for classic engine errors.
+fn classic_exec_error(err: &classic::engine::EngineError) -> ApiError {
+    use classic::engine::EngineError as E;
+    let message = err.to_string();
+    match err {
+        E::QueryCanceled => ApiError::new(ErrorType::Canceled, message),
+        E::QueryTimeout => ApiError::new(ErrorType::Timeout, message),
+        E::TooManySeries | E::TooManySamplesRead => ApiError::new(ErrorType::CostLimit, message),
+        E::Storage(_) => translated_api_error(message),
+        _ => {
+            let _ = mimir_querier::error_translate_queryable::take_last_error_classification();
+            message_api_error(message)
+        }
+    }
+}
+
+struct Evaluated {
+    result_type: &'static str,
+    result: String,
+    protobuf: Option<protobuf_codec::PromqlResult>,
+    warnings: Vec<String>,
+    infos: Vec<String>,
+}
+
+pub(crate) fn handle_query(module: &Arc<QuerierModule>, tenant: &str, request: &ApiRequest, range: bool) -> Response {
+    let protobuf = negotiates_protobuf(request);
+    match evaluate(module, tenant, request, range, protobuf) {
+        Ok(Evaluated {
+            protobuf: Some(result),
+            warnings,
+            infos,
+            ..
+        }) => protobuf_success(result, warnings, infos),
+        Ok(evaluated) => {
+            let data = format!(
+                "{{\"resultType\":\"{}\",\"result\":{}}}",
+                evaluated.result_type, evaluated.result
+            );
+            api_success(&data, evaluated.warnings, evaluated.infos)
+        }
+        Err(err) => err.response(),
+    }
+}
+
+/// Prometheus API negotiateCodec over the JSON codec (first) and Mimir's protobuf codec.
+fn negotiates_protobuf(request: &ApiRequest) -> bool {
+    let accept = request
+        .headers
+        .get(axum::http::header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    for (typ, sub_type) in parse_accept(accept) {
+        let satisfies = |t: &str, s: &str| {
+            (typ == "*" && sub_type == "*") || (typ == t && (sub_type == "*" || sub_type == s))
+        };
+        if satisfies("application", "json") {
+            return false;
+        }
+        if satisfies(
+            protobuf_codec::QUERY_RESPONSE_MIME_TYPE_TYPE,
+            protobuf_codec::QUERY_RESPONSE_MIME_TYPE_SUBTYPE,
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// goautoneg ParseAccept (type/subtype in preference order).
+fn parse_accept(header: &str) -> Vec<(String, String)> {
+    struct Clause {
+        typ: String,
+        sub_type: String,
+        q: f64,
+        params: usize,
+    }
+    let split = |s: &str, sep: char| -> (String, String) {
+        match s.find(sep) {
+            Some(i) => (s[..i].to_string(), s[i + 1..].to_string()),
+            None => (s.to_string(), String::new()),
+        }
+    };
+    let mut clauses = Vec::new();
+    let mut remaining = header.to_string();
+    while !remaining.is_empty() {
+        let (part, rest) = split(&remaining, ',');
+        remaining = rest;
+        let part = part.trim_matches(' ');
+        let (media, mut params) = split(part, ';');
+        let (typ, sub_rest) = split(&media, '/');
+        let typ = typ.trim_matches(' ').to_string();
+        let sub_type = if sub_rest.is_empty() {
+            if typ != "*" {
+                continue;
+            }
+            "*".to_string()
+        } else {
+            let (sub, extra) = split(&sub_rest, '/');
+            if !extra.is_empty() {
+                continue;
+            }
+            sub.trim_matches(' ').to_string()
+        };
+        let mut clause = Clause {
+            typ,
+            sub_type,
+            q: 1.0,
+            params: 0,
+        };
+        while !params.is_empty() {
+            let (param, rest) = split(&params, ';');
+            params = rest;
+            let (key, value_rest) = split(&param, '=');
+            if value_rest.is_empty() {
+                continue;
+            }
+            let (value, extra) = split(&value_rest, '=');
+            if !extra.is_empty() {
+                continue;
+            }
+            if key.trim_matches(' ') == "q" {
+                clause.q = value.parse::<f32>().map(f64::from).unwrap_or(0.0);
+            } else {
+                clause.params += 1;
+            }
+        }
+        clauses.push(clause);
+    }
+    let less = |a: &Clause, b: &Clause| {
+        a.q > b.q
+            || (a.typ != "*" && b.typ == "*")
+            || (a.sub_type != "*" && b.sub_type == "*")
+            || a.params > b.params
+    };
+    for i in 1..clauses.len() {
+        let mut j = i;
+        while j > 0 && less(&clauses[j], &clauses[j - 1]) {
+            clauses.swap(j, j - 1);
+            j -= 1;
+        }
+    }
+    clauses.into_iter().map(|c| (c.typ, c.sub_type)).collect()
+}
+
+fn protobuf_success(result: protobuf_codec::PromqlResult, warnings: Vec<String>, infos: Vec<String>) -> Response {
+    let resp = protobuf_codec::V1Response {
+        status: "success".to_string(),
+        error_type: String::new(),
+        error: String::new(),
+        warnings: json::cap_annotations(warnings, 10, "warning"),
+        infos: json::cap_annotations(infos, 10, "info"),
+        data: Some(protobuf_codec::ResponseData::QueryData(protobuf_codec::QueryData { result })),
+    };
+    match protobuf_codec::ProtobufCodec.encode(&resp) {
+        Ok(body) => super::response(200, Some(cortexpb::QUERY_RESPONSE_MIME_TYPE), body),
+        Err(err) => ApiError::new(ErrorType::Internal, err).response(),
+    }
+}
+
+fn pb_labels(labels: &mimir_tsdb::labels::Labels) -> Vec<protobuf_codec::Label> {
+    let mut out = Vec::new();
+    labels.range(|name, value| {
+        out.push(protobuf_codec::Label {
+            name: name.to_string(),
+            value: value.to_string(),
+        })
+    });
+    out
+}
+
+fn pb_histogram(h: &mimir_tsdb::chunkenc::FloatHistogram) -> protobuf_codec::FloatHistogram {
+    use mimir_tsdb::chunkenc::CounterResetHint as Hint;
+    let spans = |spans: &[mimir_tsdb::chunkenc::HistogramSpan]| {
+        spans
+            .iter()
+            .map(|s| protobuf_codec::HistSpan {
+                offset: s.offset,
+                length: s.length,
+            })
+            .collect()
+    };
+    protobuf_codec::FloatHistogram {
+        counter_reset_hint: match h.counter_reset_hint {
+            Hint::UnknownCounterReset => protobuf_codec::CounterResetHint::Unknown,
+            Hint::CounterReset => protobuf_codec::CounterResetHint::Reset,
+            Hint::NotCounterReset => protobuf_codec::CounterResetHint::NotReset,
+            Hint::GaugeType => protobuf_codec::CounterResetHint::Gauge,
+        },
+        schema: h.schema,
+        zero_threshold: h.zero_threshold,
+        zero_count: h.zero_count,
+        count: h.count,
+        sum: h.sum,
+        positive_spans: spans(&h.positive_spans),
+        negative_spans: spans(&h.negative_spans),
+        positive_buckets: h.positive_buckets.clone(),
+        negative_buckets: h.negative_buckets.clone(),
+        custom_values: h.custom_values.clone(),
+    }
+}
+
+fn pb_len(result: &protobuf_codec::PromqlResult) -> usize {
+    match result {
+        protobuf_codec::PromqlResult::Vector(v) => v.len(),
+        protobuf_codec::PromqlResult::Matrix(m) => m.len(),
+        _ => 0,
+    }
+}
+
+fn pb_truncate(result: &mut protobuf_codec::PromqlResult, limit: usize) {
+    match result {
+        protobuf_codec::PromqlResult::Vector(v) => v.truncate(limit),
+        protobuf_codec::PromqlResult::Matrix(m) => m.truncate(limit),
+        _ => {}
+    }
+}
+
+fn classic_protobuf(value: classic::value::Value) -> protobuf_codec::PromqlResult {
+    use protobuf_codec::{FPoint, HPoint, PromqlResult, Sample, Series};
+    match value {
+        classic::value::Value::Matrix(series) => PromqlResult::Matrix(
+            series
+                .iter()
+                .map(|s| Series {
+                    metric: pb_labels(&s.metric),
+                    floats: s.floats.iter().map(|p| FPoint { t: p.t, f: p.f }).collect(),
+                    histograms: s
+                        .histograms
+                        .iter()
+                        .map(|p| HPoint { t: p.t, h: pb_histogram(&p.h) })
+                        .collect(),
+                })
+                .collect(),
+        ),
+        classic::value::Value::Vector(samples) => PromqlResult::Vector(
+            samples
+                .iter()
+                .map(|s| Sample {
+                    metric: pb_labels(&s.metric),
+                    t: s.t,
+                    f: s.f,
+                    h: s.h.as_ref().map(pb_histogram),
+                })
+                .collect(),
+        ),
+        classic::value::Value::Scalar(s) => PromqlResult::Scalar { t: s.t, v: s.v },
+        classic::value::Value::String(s) => PromqlResult::String { t: s.t, v: s.v.clone() },
+    }
+}
+
+fn streaming_protobuf(value: mimir_streamingpromql::Value) -> protobuf_codec::PromqlResult {
+    use protobuf_codec::{FPoint, HPoint, PromqlResult, Sample, Series};
+    let empty = mimir_tsdb::chunkenc::FloatHistogram::default();
+    match value {
+        mimir_streamingpromql::Value::Matrix(series) => PromqlResult::Matrix(
+            series
+                .iter()
+                .map(|s| Series {
+                    metric: pb_labels(&s.metric),
+                    floats: s.floats.iter().map(|p| FPoint { t: p.t, f: p.f }).collect(),
+                    histograms: s
+                        .histograms
+                        .iter()
+                        .map(|p| HPoint {
+                            t: p.t,
+                            h: pb_histogram(p.h.as_deref().unwrap_or(&empty)),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        ),
+        mimir_streamingpromql::Value::Vector(samples) => PromqlResult::Vector(
+            samples
+                .iter()
+                .map(|s| Sample {
+                    metric: pb_labels(&s.metric),
+                    t: s.t,
+                    f: s.f,
+                    h: s.h.as_deref().map(pb_histogram),
+                })
+                .collect(),
+        ),
+        mimir_streamingpromql::Value::Scalar(s) => PromqlResult::Scalar { t: s.t, v: s.v },
+        mimir_streamingpromql::Value::String(s) => PromqlResult::String { t: s.t, v: s.v.clone() },
+    }
+}
+
+fn evaluate(
+    module: &Arc<QuerierModule>,
+    tenant: &str,
+    request: &ApiRequest,
+    range: bool,
+    protobuf: bool,
+) -> Result<Evaluated, ApiError> {
+    let form = &request.form;
+    let limit = parse_limit(form.get("limit")).map_err(|err| ApiError::invalid_param(err, "limit"))?;
+    let (start, end, step_ns) = if range {
+        let start = parse_time(form.get("start")).map_err(|err| ApiError::invalid_param(err, "start"))?;
+        let end = parse_time(form.get("end")).map_err(|err| ApiError::invalid_param(err, "end"))?;
+        if end < start {
+            return Err(ApiError::invalid_param("end timestamp must not be before start time", "end"));
+        }
+        let step = parse_duration(form.get("step")).map_err(|err| ApiError::invalid_param(err, "step"))?;
+        if step <= 0 {
+            return Err(ApiError::invalid_param(
+                "zero or negative query resolution step widths are not accepted. Try a positive integer",
+                "step",
+            ));
+        }
+        if (end as i128 - start as i128) * 1_000_000 / step as i128 > 11_000 {
+            return Err(ApiError::bad_data(
+                "exceeded maximum resolution of 11,000 points per timeseries. Try decreasing the query resolution (?step=XX)",
+            ));
+        }
+        (start, end, step)
+    } else {
+        let time = parse_time_param(form, "time", form_now()).map_err(|err| ApiError::invalid_param(err, "time"))?;
+        (time, time, 0)
+    };
+    query_timeout(request)?;
+    let opts = extract_query_opts(request)?;
+    let query = form.get("query");
+    let step_ms = step_ns / 1_000_000;
+
+    clear_error_classification();
+    let (result_type, mut result, mut pb, mut warnings, infos) = if module.engine == "prometheus" {
+        let queryable: Arc<dyn classic::storage::Queryable> = Arc::new(ClassicQueryable {
+            inner: Arc::clone(&module.queryable),
+            tenant_id: tenant.to_string(),
+            propagation: request.propagation.clone(),
+        });
+        let classic_opts = classic::engine::QueryOpts {
+            enable_per_step_stats: opts.per_step_stats,
+            lookback_delta: Duration::from_nanos(opts.lookback_delta_ns.max(0) as u64),
+            use_start_timestamps: opts.use_start_timestamps,
+            ..classic::engine::QueryOpts::default()
+        };
+        let built = if range {
+            module.classic_engine.new_range_query(queryable, Some(classic_opts), query, start, end, step_ms)
+        } else {
+            module.classic_engine.new_instant_query(queryable, Some(classic_opts), query, start)
+        };
+        let q = built.map_err(|err| {
+            use classic::engine::EngineError as E;
+            construction_error(
+                err.to_string(),
+                matches!(err, E::QueryTimeout),
+                matches!(err, E::QueryCanceled),
+            )
+        })?;
+        let mut res = block_on(with_query_context(async { q.exec() }));
+        q.close();
+        if let Some(err) = res.error.as_ref() {
+            return Err(classic_exec_error(err));
+        }
+        let (warnings, infos) = res.warnings.as_strings(query, 0, 0);
+        let value = res
+            .value
+            .take()
+            .ok_or_else(|| ApiError::new(ErrorType::Execution, "query returned no result"))?;
+        if protobuf {
+            let result_type = value.value_type().as_str();
+            let pb = classic_protobuf(value);
+            (result_type, EncodedValue::list(Vec::new()), Some(pb), warnings, infos)
+        } else {
+            let (result_type, result) = classic_value(value)?;
+            (result_type, result, None, warnings, infos)
+        }
+    } else {
+        let storage: Arc<dyn Storage> = Arc::new(StreamingStorage {
+            inner: Arc::clone(&module.queryable),
+            tenant_id: tenant.to_string(),
+            propagation: request.propagation.clone(),
+        });
+        let mimir_opts = mimir_streamingpromql::types::MimirQueryOpts::new(
+            opts.per_step_stats,
+            opts.lookback_delta_ns / 1_000_000,
+            opts.use_start_timestamps,
+            Vec::new(),
+        );
+        let query_context: mimir_streamingpromql::planning::QueryContext = Arc::new(
+            mimir_querier::query_context::TenantQueryContext::new(tenant, &request.propagation, None),
+        );
+        let built = if range {
+            module.streaming_engine.new_range_query_with_context(
+                storage,
+                query,
+                start,
+                end,
+                step_ms,
+                Some(&mimir_opts),
+                query_context,
+            )
+        } else {
+            module.streaming_engine.new_instant_query_with_context(
+                storage,
+                query,
+                start,
+                Some(&mimir_opts),
+                query_context,
+            )
+        };
+        let mut q = built.map_err(|err| {
+            let timeout = err.starts_with("query timed out");
+            let canceled = err.starts_with("query was canceled");
+            construction_error(err, timeout, canceled)
+        })?;
+        let res = block_on(with_query_context(async { q.exec() }));
+        q.close();
+        if let Some(err) = res.error {
+            return Err(translated_api_error(err));
+        }
+        if protobuf {
+            let result_type = res.value.value_type().as_str();
+            let pb = streaming_protobuf(res.value);
+            (result_type, EncodedValue::list(Vec::new()), Some(pb), res.warnings, res.infos)
+        } else {
+            let (result_type, result) = streaming_value(res.value)?;
+            (result_type, result, None, res.warnings, res.infos)
+        }
+    };
+    let len = pb.as_ref().map_or(result.len, pb_len);
+    if limit > 0 && len > limit {
+        result.items.truncate(limit);
+        if let Some(pb) = pb.as_mut() {
+            pb_truncate(pb, limit);
+        }
+        warnings.push(TRUNCATED.to_string());
+    }
+    Ok(Evaluated {
+        result_type,
+        result: result.encode(),
+        protobuf: pb,
+        warnings,
+        infos,
+    })
+}
+
+fn form_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+/// An encoded result value; vectors and matrices keep their items so they can be truncated.
+struct EncodedValue {
+    items: Vec<String>,
+    len: usize,
+    scalar: Option<String>,
+}
+
+impl EncodedValue {
+    fn list(items: Vec<String>) -> Self {
+        Self {
+            len: items.len(),
+            items,
+            scalar: None,
+        }
+    }
+
+    fn single(encoded: String) -> Self {
+        Self {
+            items: Vec::new(),
+            len: 0,
+            scalar: Some(encoded),
+        }
+    }
+
+    fn encode(self) -> String {
+        match self.scalar {
+            Some(encoded) => encoded,
+            None => format!("[{}]", self.items.join(",")),
+        }
+    }
+}
+
+fn classic_value(value: classic::value::Value) -> Result<(&'static str, EncodedValue), ApiError> {
+    let result_type = value.value_type().as_str();
+    let encoded = match value {
+        classic::value::Value::Matrix(series) => EncodedValue::list(
+            series
+                .iter()
+                .map(|s| {
+                    let mut out = String::new();
+                    json::write_series(
+                        &mut out,
+                        &s.metric,
+                        s.floats.iter().map(|p| (p.t, p.f)),
+                        s.histograms.iter().map(|p| (p.t, &p.h)),
+                    );
+                    out
+                })
+                .collect(),
+        ),
+        classic::value::Value::Vector(samples) => EncodedValue::list(
+            samples
+                .iter()
+                .map(|s| {
+                    let mut out = String::new();
+                    json::write_sample(&mut out, &s.metric, s.t, s.f, s.h.as_ref());
+                    out
+                })
+                .collect(),
+        ),
+        classic::value::Value::Scalar(s) => EncodedValue::single(json::scalar(s.t, s.v).map_err(internal)?),
+        classic::value::Value::String(s) => EncodedValue::single(json::string_value(s.t, &s.v).map_err(internal)?),
+    };
+    Ok((result_type, encoded))
+}
+
+fn streaming_value(value: mimir_streamingpromql::Value) -> Result<(&'static str, EncodedValue), ApiError> {
+    let result_type = value.value_type().as_str();
+    let empty = mimir_tsdb::chunkenc::FloatHistogram::default();
+    let encoded = match value {
+        mimir_streamingpromql::Value::Matrix(series) => EncodedValue::list(
+            series
+                .iter()
+                .map(|s| {
+                    let mut out = String::new();
+                    json::write_series(
+                        &mut out,
+                        &s.metric,
+                        s.floats.iter().map(|p| (p.t, p.f)),
+                        s.histograms.iter().map(|p| (p.t, p.h.as_deref().unwrap_or(&empty))),
+                    );
+                    out
+                })
+                .collect(),
+        ),
+        mimir_streamingpromql::Value::Vector(samples) => EncodedValue::list(
+            samples
+                .iter()
+                .map(|s| {
+                    let mut out = String::new();
+                    json::write_sample(&mut out, &s.metric, s.t, s.f, s.h.as_deref());
+                    out
+                })
+                .collect(),
+        ),
+        mimir_streamingpromql::Value::Scalar(s) => EncodedValue::single(json::scalar(s.t, s.v).map_err(internal)?),
+        mimir_streamingpromql::Value::String(s) => {
+            EncodedValue::single(json::string_value(s.t, &s.v).map_err(internal)?)
+        }
+    };
+    Ok((result_type, encoded))
+}
+
+fn internal(message: String) -> ApiError {
+    ApiError::new(ErrorType::Internal, message)
+}
+
+/// formatQuery.
+pub(crate) fn handle_format_query(request: &ApiRequest) -> Response {
+    let parser = form::promql_parser();
+    match parser.parse_expr(request.form.get("query")) {
+        (Some(expr), Ok(())) => {
+            let formatted = mimir_promql::prettify(&expr);
+            api_success(&json::string(&formatted, Escape::Jsoniter), Vec::new(), Vec::new())
+        }
+        (_, Err(err)) => ApiError::invalid_param(err, "query").response(),
+        (None, Ok(())) => ApiError::invalid_param("no expression found in input", "query").response(),
+    }
+}
+
+pub(crate) fn label_matcher_to_prom(matcher: &LabelMatcher) -> PromLabelMatcher {
+    let match_type = match matcher.match_type {
+        mimir_tsdb::matcher::MatchType::Equal => PromMatchType::MatchEqual,
+        mimir_tsdb::matcher::MatchType::NotEqual => PromMatchType::MatchNotEqual,
+        mimir_tsdb::matcher::MatchType::RegexMatch => PromMatchType::MatchRegexp,
+        mimir_tsdb::matcher::MatchType::RegexNotMatch => PromMatchType::MatchNotRegexp,
+    };
+    PromLabelMatcher::from_validated(match_type, matcher.name.clone(), matcher.value.clone())
+}
+
+fn label_pairs(pairs: &[mimir_proto::cortexpb::LabelPair]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|pair| {
+            (
+                pair.name_str().unwrap_or_default().to_string(),
+                pair.value_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// queryExemplars.
+pub(crate) async fn handle_query_exemplars(module: &Arc<QuerierModule>, tenant: &str, request: &ApiRequest) -> Response {
+    let form = &request.form;
+    let start = match parse_time_param(form, "start", form::MIN_TIME_MS) {
+        Ok(start) => start,
+        Err(err) => return ApiError::invalid_param(err, "start").response(),
+    };
+    let end = match parse_time_param(form, "end", form::MAX_TIME_MS) {
+        Ok(end) => end,
+        Err(err) => return ApiError::invalid_param(err, "end").response(),
+    };
+    if end < start {
+        return ApiError::bad_data("end timestamp must not be before start timestamp").response();
+    }
+    let parser = form::promql_parser();
+    let expr = match parser.parse_expr(form.get("query")) {
+        (Some(expr), Ok(())) => expr,
+        (_, Err(err)) => return ApiError::bad_data(err.to_string()).response(),
+        (None, Ok(())) => return ApiError::bad_data("no expression found in input").response(),
+    };
+    let selectors = extract_selectors(&expr);
+    if selectors.is_empty() {
+        return super::response(204, None, axum::body::Body::empty());
+    }
+    let Some(distributor) = module.distributor.as_ref() else {
+        return ApiError::new(ErrorType::Execution, "exemplar querying requires a distributor").response();
+    };
+    let querier = DistributorExemplarQueryable {
+        distributor: Arc::clone(distributor),
+    };
+    match select_exemplars(module, querier, tenant, &request.propagation, start, end, &selectors) {
+        Ok(results) => api_success(&exemplars_json(&results), Vec::new(), Vec::new()),
+        Err(err) => message_api_error(err).response(),
+    }
+}
+
+/// The exemplar queryable chain of initTenantFederation and initQuerier:
+/// labelaccess.WrapExemplarQueryable(tenantfederation.NewExemplarQueryable(distributor)).
+pub(crate) fn select_exemplars<F>(
+    module: &QuerierModule,
+    upstream: F,
+    tenant: &str,
+    propagation: &mimir_common::propagation::Context,
+    start: i64,
+    end: i64,
+    matchers: &[Vec<LabelMatcher>],
+) -> Result<Vec<ExemplarQueryResult>, String>
+where
+    F: TenantExemplarQueryable,
+{
+    let next = || -> Result<ExemplarQuerierChain<F::Querier>, String> {
+        if module.tenant_federation_enabled {
+            let max_concurrent = crate::targets::extra_i64(
+                &module.config,
+                &["tenant_federation", "max_concurrent"],
+                "tenant-federation.max-concurrent",
+                mimir_querier::tenantfederation::DEFAULT_CONCURRENCY as i64,
+            )
+            .max(0) as usize;
+            mimir_querier::tenantfederation::MergeExemplarQueryable::new(
+                TenantExemplarQueryableAdapter(upstream),
+                true,
+                max_concurrent,
+            )
+            .with_tenants_queried(module.exemplar_tenants_queried.clone())
+            .exemplar_querier(&mimir_querier::tenantfederation::TenantContext::new(tenant))
+            .map(ExemplarQuerierChain::Federated)
+        } else {
+            Ok(ExemplarQuerierChain::Upstream(upstream.exemplar_querier(tenant)?))
+        }
+    };
+    if module.label_access_control_enabled {
+        return mimir_querier::labelaccess::wrap_exemplar_querier(propagation, Some(tenant), next)?
+            .select(start, end, matchers);
+    }
+    mimir_querier::labelaccess::ExemplarQuerier::select(&next()?, start, end, matchers)
+}
+
+pub(crate) type ExemplarQueryResult = mimir_querier::labelaccess::QueryResult;
+
+/// storage.ExemplarQueryable for one tenant org ID.
+pub(crate) trait TenantExemplarQueryable {
+    type Querier: mimir_querier::tenantfederation::ExemplarQuerier;
+    fn exemplar_querier(&self, tenant: &str) -> Result<Self::Querier, String>;
+}
+
+struct TenantExemplarQueryableAdapter<F>(F);
+
+impl<F: TenantExemplarQueryable> mimir_querier::tenantfederation::ExemplarQueryable<F::Querier>
+    for TenantExemplarQueryableAdapter<F>
+{
+    fn exemplar_querier(
+        &self,
+        ctx: &mimir_querier::tenantfederation::TenantContext,
+    ) -> Result<F::Querier, String> {
+        self.0.exemplar_querier(ctx.org_id().unwrap_or_default())
+    }
+}
+
+pub(crate) enum ExemplarQuerierChain<Q> {
+    Upstream(Q),
+    Federated(mimir_querier::tenantfederation::MergeExemplarQuerierResult<Q>),
+}
+
+impl<Q: mimir_querier::tenantfederation::ExemplarQuerier> mimir_querier::labelaccess::ExemplarQuerier
+    for ExemplarQuerierChain<Q>
+{
+    fn select(&self, start_ms: i64, end_ms: i64, matchers: &[Vec<LabelMatcher>]) -> Result<Vec<ExemplarQueryResult>, String> {
+        use mimir_querier::tenantfederation::MergeExemplarQuerierResult as Merge;
+        match self {
+            Self::Upstream(q) | Self::Federated(Merge::Upstream(q)) => q.select(start_ms, end_ms, matchers),
+            Self::Federated(Merge::Merged(q)) => q.select(start_ms, end_ms, matchers),
+        }
+    }
+}
+
+/// Port of pkg/querier/distributor_queryable.go distributorExemplarQueryable.
+struct DistributorExemplarQueryable {
+    distributor: Arc<mimir_distributor::distributor::Distributor>,
+}
+
+impl TenantExemplarQueryable for DistributorExemplarQueryable {
+    type Querier = DistributorExemplarQuerier;
+    fn exemplar_querier(&self, tenant: &str) -> Result<Self::Querier, String> {
+        Ok(DistributorExemplarQuerier {
+            distributor: Arc::clone(&self.distributor),
+            tenant: tenant.to_string(),
+        })
+    }
+}
+
+struct DistributorExemplarQuerier {
+    distributor: Arc<mimir_distributor::distributor::Distributor>,
+    tenant: String,
+}
+
+impl mimir_querier::tenantfederation::ExemplarQuerier for DistributorExemplarQuerier {
+    fn select(&self, start_ms: i64, end_ms: i64, matchers: &[Vec<LabelMatcher>]) -> Result<Vec<ExemplarQueryResult>, String> {
+        let tenant = mimir_common::tenant::parse_single_tenant_id(&self.tenant).map_err(|err| err.to_string())?;
+        let prom_matchers: Vec<Vec<PromLabelMatcher>> = matchers
+            .iter()
+            .map(|set| set.iter().map(label_matcher_to_prom).collect())
+            .collect();
+        let matcher_refs: Vec<&[PromLabelMatcher]> = prom_matchers.iter().map(Vec::as_slice).collect();
+        let query_ctx = QueryContext::new(tenant);
+        let response = block_on(self.distributor.query.query_exemplars(&query_ctx, start_ms, end_ms, &matcher_refs))
+            .map_err(|err| err.to_string())?;
+        Ok(response.timeseries.iter().map(timeseries_to_exemplar_result).collect())
+    }
+}
+
+fn labels_from_pairs(pairs: &[mimir_proto::cortexpb::LabelPair]) -> mimir_tsdb::labels::Labels {
+    let pairs = label_pairs(pairs);
+    mimir_tsdb::labels::Labels::from_pairs(pairs.iter().map(|(n, v)| (n.as_str(), v.as_str())))
+}
+
+pub(crate) fn timeseries_to_exemplar_result(series: &mimir_proto::cortexpb::TimeSeries) -> ExemplarQueryResult {
+    ExemplarQueryResult {
+        series_labels: labels_from_pairs(&series.labels),
+        exemplars: series
+            .exemplars
+            .iter()
+            .map(|e| mimir_querier::labelaccess::Exemplar {
+                labels: labels_from_pairs(&e.labels),
+                value: e.value,
+                timestamp_ms: e.timestamp_ms,
+            })
+            .collect(),
+    }
+}
+
+fn tsdb_label_pairs(labels: &mimir_tsdb::labels::Labels) -> Vec<(String, String)> {
+    labels.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect()
+}
+
+/// []exemplar.QueryResult encoded with marshalExemplarJSON.
+pub(crate) fn exemplars_json(results: &[ExemplarQueryResult]) -> String {
+    let mut out = String::from("[");
+    for (idx, series) in results.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"seriesLabels\":");
+        json::write_label_pairs(&mut out, &tsdb_label_pairs(&series.series_labels), Escape::Jsoniter);
+        out.push_str(",\"exemplars\":[");
+        for (i, exemplar) in series.exemplars.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"labels\":");
+            json::write_label_pairs(&mut out, &tsdb_label_pairs(&exemplar.labels), Escape::Jsoniter);
+            out.push_str(",\"value\":");
+            json::write_marshal_float(&mut out, exemplar.value);
+            out.push_str(",\"timestamp\":");
+            json::write_timestamp(&mut out, exemplar.timestamp_ms);
+            out.push('}');
+        }
+        out.push_str("]}");
+    }
+    out.push(']');
+    out
+}

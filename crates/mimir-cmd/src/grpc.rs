@@ -12,7 +12,7 @@ use std::task::{Context, Poll};
 
 use axum::body::Body;
 use axum::Router;
-use bytes::{Buf, BufMut, Bytes, BytesMut};
+use bytes::Bytes;
 use futures::Future;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request as HttpRequestMsg, Uri};
 use crate::modules::ModuleStates;
@@ -455,8 +455,8 @@ impl Http for HttpGrpcBridge {
             path: raw_url_path,
             route_url,
         } = split_go_url_clean_redirect(&req.url);
-        let uri = if pending_redirect.is_some() {
-            Uri::from_static("/__clean_path_redirect__")
+        let (uri, long_query) = if pending_redirect.is_some() {
+            (Uri::from_static("/__clean_path_redirect__"), None)
         } else {
             parse_go_url_to_http_uri(route_url.as_deref().unwrap_or(&req.url))
                 .map_err(|e| Status::unknown(format!("parse {:?}: {e}", req.url)))?
@@ -494,6 +494,9 @@ impl Http for HttpGrpcBridge {
         http_req
             .extensions_mut()
             .insert(HandledByHttpgrpcServer);
+        if let Some(query) = long_query {
+            http_req.extensions_mut().insert(query);
+        }
         http_req
             .extensions_mut()
             .insert(CapturedMatchedRoute(Arc::clone(&matched_route_cell)));
@@ -854,9 +857,9 @@ fn validate_go_url(raw: &str) -> Result<(), String> {
 /// Parses `req.url` with Go `net/url.Parse` tolerance (accepting relative paths without leading
 /// `/` and unescaped `{}`/`[]`/`"`/`|`/`^`/spaces in query strings) and encodes disallowed
 /// RFC 3986 characters so `http::Uri` can pass it into Axum's `Router`.
-fn parse_go_url_to_http_uri(raw: &str) -> Result<Uri, String> {
+fn parse_go_url_to_http_uri(raw: &str) -> Result<(Uri, Option<HttpGrpcRawQuery>), String> {
     if raw.is_empty() {
-        return Ok(Uri::from_static("/"));
+        return Ok((Uri::from_static("/"), None));
     }
     validate_go_url(raw)?;
     let without_frag = raw.split('#').next().unwrap_or(raw);
@@ -904,828 +907,59 @@ fn parse_go_url_to_http_uri(raw: &str) -> Result<Uri, String> {
             encode_ascii_unsafe(path_part, &mut encoded);
         }
     }
-    if let Some(q) = query_part {
-        encoded.push('?');
-        encode_ascii_unsafe(q, &mut encoded);
-    }
     if encoded.is_empty() {
         encoded.push('/');
     }
-    encoded.parse::<Uri>().map_err(|e| e.to_string())
-}
-
-const GRPC_ACCEPT_ENCODING_ALL: &str = "identity,gzip,zstd,snappy,s2";
-
-fn s2_compress_framed_into(input: &[u8], out: &mut BytesMut) -> Result<(), std::io::Error> {
-    let start = out.len();
-    mimir_proto::snappy::compress_framed_buf(input, out)?;
-    // Both S2 and Snappy framing share chunk types 0x00/0x01, masked CRC32C checksums,
-    // and raw Snappy blocks <= 64 KiB (a strict subset of S2 raw blocks).
-    if out.len() >= start + 10 {
-        out[start + 4..start + 10].copy_from_slice(b"S2sTwO");
-    }
-    Ok(())
-}
-
-fn compress_grpc_payload_into(
-    enc: &str,
-    payload: &[u8],
-    out: &mut BytesMut,
-) -> Result<(), std::io::Error> {
-    use std::io::Write as _;
-    match enc {
-        "gzip" => {
-            let mut encoder =
-                flate2::write::GzEncoder::new(out.writer(), flate2::Compression::default());
-            encoder.write_all(payload)?;
-            encoder.finish()?;
-            Ok(())
-        }
-        "zstd" => zstd::stream::copy_encode(payload, out.writer(), 0),
-        "snappy" => mimir_proto::snappy::compress_framed_buf(payload, out),
-        "s2" => s2_compress_framed_into(payload, out),
-        _ => {
-            out.put_slice(payload);
-            Ok(())
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum BoundedDecompressAlgo {
-    Identity,
-    Gzip,
-    Zstd,
-    Snappy,
-    S2,
-}
-
-/// Pre-Tonic streaming request body wrapper enforcing `max_recv` on wire frame lengths,
-/// bounding `gzip`/`zstd`/`snappy`/`s2` decompression to `max_recv`, and enforcing
-/// non-client-streaming gRPC cardinality (0 frames or 2+ frames -> `Code::Internal`) before
-/// emitting frame 1 so inner handlers never execute on frame 1 when frame 2 is present.
-fn zstd_window_log_max(max_recv: usize) -> u32 {
-    // Standard streaming zstd encoders at default level 3 emit windowLog=21 (2 MiB) when
-    // uncompressed size is unknown; cap to [21, 23] (2 MiB..8 MiB) so normal frames work
-    // while preventing multi-hundred-MiB / GiB window-allocation bombs.
-    if max_recv == 0 {
-        return 21;
-    }
-    let bits = usize::BITS - (max_recv - 1).leading_zeros();
-    bits.clamp(21, 23)
-}
-
-#[doc(hidden)]
-#[allow(clippy::result_large_err)]
-pub async fn drive_bounded_grpc_decompress_for_test(
-    chunks: Vec<Bytes>,
-    algo: &str,
-    max_recv: usize,
-) -> Result<Vec<u8>, Status> {
-    use http_body_util::BodyExt as _;
-
-    struct VecBody(std::collections::VecDeque<Bytes>);
-    impl hyper::body::Body for VecBody {
-        type Data = Bytes;
-        type Error = Status;
-        fn poll_frame(
-            mut self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-        ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
-            match self.0.pop_front() {
-                Some(b) => Poll::Ready(Some(Ok(hyper::body::Frame::data(b)))),
-                None => Poll::Ready(None),
-            }
-        }
-    }
-
-    let algo = match algo {
-        "gzip" => BoundedDecompressAlgo::Gzip,
-        "zstd" => BoundedDecompressAlgo::Zstd,
-        "snappy" => BoundedDecompressAlgo::Snappy,
-        "s2" => BoundedDecompressAlgo::S2,
-        _ => BoundedDecompressAlgo::Identity,
+    let Some(q) = query_part else {
+        return encoded.parse::<Uri>().map(|uri| (uri, None)).map_err(|e| e.to_string());
     };
-    let inner = tonic::body::BoxBody::new(VecBody(chunks.into()));
-    let body = BoundedGrpcDecompressBody::new(inner, algo, max_recv);
-    let collected = body.collect().await?;
-    Ok(collected.to_bytes().to_vec())
+    let mut query = String::with_capacity(q.len());
+    encode_ascii_unsafe(q, &mut query);
+    if encoded.len() + 1 + query.len() > HTTP_URI_MAX_LEN {
+        // net/http keeps any URL.RawQuery; http::Uri stops at 64 KiB.
+        let uri = encoded.parse::<Uri>().map_err(|e| e.to_string())?;
+        return Ok((uri, Some(HttpGrpcRawQuery(query))));
+    }
+    encoded.push('?');
+    encoded.push_str(&query);
+    encoded.parse::<Uri>().map(|uri| (uri, None)).map_err(|e| e.to_string())
 }
 
-struct BoundedGrpcDecompressBody {
-    inner: tonic::body::BoxBody,
-    algo: BoundedDecompressAlgo,
-    max_recv: usize,
-    in_buf: BytesMut,
-    out_buf: BytesMut,
-    buffered_frame1: Option<Bytes>,
-    frames_seen: usize,
-    pending_trailers: Option<http::HeaderMap>,
-    done: bool,
-}
+/// Longest URI `http::Uri` parses.
+const HTTP_URI_MAX_LEN: usize = u16::MAX as usize - 1;
 
-impl BoundedGrpcDecompressBody {
-    fn new(inner: tonic::body::BoxBody, algo: BoundedDecompressAlgo, max_recv: usize) -> Self {
-        Self {
-            inner,
-            algo,
-            max_recv,
-            in_buf: BytesMut::new(),
-            out_buf: BytesMut::new(),
-            buffered_frame1: None,
-            frames_seen: 0,
-            pending_trailers: None,
-            done: false,
-        }
+/// Query string of an httpgrpc request whose URL is longer than `http::Uri` allows: the request
+/// URI then carries the path only and handlers read the query from this extension, as Go
+/// handlers read `r.URL.RawQuery`.
+#[derive(Clone, Debug)]
+pub struct HttpGrpcRawQuery(pub String);
+
+/// Splits an httpgrpc request URL that `http::Uri` cannot hold into its path and raw query.
+pub fn split_long_url(url: &str) -> (&str, Option<HttpGrpcRawQuery>) {
+    if url.len() <= HTTP_URI_MAX_LEN {
+        return (url, None);
     }
-
-    #[allow(clippy::result_large_err)]
-    fn check_incoming_header(&self) -> Result<(), Status> {
-        if self.in_buf.len() >= 5 {
-            let msg_len = u32::from_be_bytes([
-                self.in_buf[1],
-                self.in_buf[2],
-                self.in_buf[3],
-                self.in_buf[4],
-            ]) as usize;
-            if msg_len > self.max_recv {
-                return Err(Status::resource_exhausted(format!(
-                    "grpc: received message larger than max ({msg_len} vs. {})",
-                    self.max_recv
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// Decompresses at most one complete gRPC frame from `self.in_buf`, returning its
-    /// uncompressed 5-byte-framed `Bytes` if a complete frame was available.
-    #[allow(clippy::result_large_err)]
-    fn drain_one_frame(&mut self) -> Result<Option<Bytes>, Status> {
-        use std::io::Read as _;
-        if self.in_buf.len() < 5 {
-            return Ok(None);
-        }
-        let flag = self.in_buf[0];
-        let msg_len = u32::from_be_bytes([
-            self.in_buf[1],
-            self.in_buf[2],
-            self.in_buf[3],
-            self.in_buf[4],
-        ]) as usize;
-        if msg_len > self.max_recv {
-            return Err(Status::resource_exhausted(format!(
-                "grpc: received message larger than max ({msg_len} vs. {})",
-                self.max_recv
-            )));
-        }
-        let Some(frame_end) = 5usize.checked_add(msg_len) else {
-            return Err(Status::internal("gRPC frame length overflow"));
-        };
-        if self.in_buf.len() < frame_end {
-            return Ok(None);
-        }
-        match self.algo {
-            BoundedDecompressAlgo::Identity => match flag {
-                0 => {
-                    return Ok(Some(self.in_buf.split_to(frame_end).freeze()));
-                }
-                1 => {
-                    return Err(Status::internal(
-                        "grpc: compressed flag set with identity or empty encoding",
-                    ));
-                }
-                other => {
-                    return Err(Status::internal(format!(
-                        "protocol error: received message with invalid compression flag: {other} (valid flags are 0 and 1), while sending request"
-                    )));
-                }
-            },
-            BoundedDecompressAlgo::Gzip
-            | BoundedDecompressAlgo::Zstd
-            | BoundedDecompressAlgo::Snappy
-            | BoundedDecompressAlgo::S2 => match flag {
-                0 => {
-                    self.out_buf.extend_from_slice(&self.in_buf[..frame_end]);
-                }
-                1 => {
-                    let compressed = &self.in_buf[5..frame_end];
-                    let limit = (self.max_recv as u64).saturating_add(1);
-                    let mut decompressed =
-                        Vec::with_capacity(compressed.len().min(self.max_recv).min(64 * 1024));
-                    let map_custom_err = |codec: &str, e: std::io::Error| -> Status {
-                        if e.get_ref()
-                            .is_some_and(|r| r.is::<mimir_proto::snappy::DecompressLimitExceeded>())
-                        {
-                            Status::resource_exhausted(format!(
-                                "grpc: received message after decompression larger than max {}",
-                                self.max_recv
-                            ))
-                        } else {
-                            Status::internal(format!("{codec} decompression failed: {e}"))
-                        }
-                    };
-                    match self.algo {
-                        BoundedDecompressAlgo::Gzip => {
-                            let mut dec = flate2::read::MultiGzDecoder::new(compressed).take(limit);
-                            dec.read_to_end(&mut decompressed).map_err(|e| {
-                                Status::internal(format!("gzip decompression failed: {e}"))
-                            })?;
-                        }
-                        BoundedDecompressAlgo::Zstd => {
-                            let window_log = zstd_window_log_max(self.max_recv);
-                            let mut dec = zstd::stream::read::Decoder::new(compressed).map_err(|e| {
-                                Status::internal(format!("zstd decompression failed: {e}"))
-                            })?;
-                            dec.window_log_max(window_log).map_err(|e| {
-                                Status::internal(format!("zstd decompression failed: {e}"))
-                            })?;
-                            dec.take(limit).read_to_end(&mut decompressed).map_err(|e| {
-                                Status::internal(format!("zstd decompression failed: {e}"))
-                            })?;
-                        }
-                        BoundedDecompressAlgo::Snappy => {
-                            mimir_proto::snappy::decompress_framed_bounded_into(
-                                compressed,
-                                &mut decompressed,
-                                self.max_recv,
-                            )
-                            .map_err(|e| map_custom_err("snappy", e))?;
-                        }
-                        BoundedDecompressAlgo::S2 => {
-                            mimir_proto::s2::decompress_framed_into(
-                                compressed,
-                                &mut decompressed,
-                                self.max_recv,
-                            )
-                            .map_err(|e| map_custom_err("s2", e))?;
-                        }
-                        BoundedDecompressAlgo::Identity => unreachable!(),
-                    }
-                    if decompressed.len() > self.max_recv {
-                        return Err(Status::resource_exhausted(format!(
-                            "grpc: received message after decompression larger than max {}",
-                            self.max_recv
-                        )));
-                    }
-                    let dec_len_u32 = u32::try_from(decompressed.len()).map_err(|_| {
-                        Status::resource_exhausted(format!(
-                            "grpc: received message after decompression larger than max {}",
-                            self.max_recv
-                        ))
-                    })?;
-                    self.out_buf.put_u8(0);
-                    self.out_buf.extend_from_slice(&dec_len_u32.to_be_bytes());
-                    self.out_buf.extend_from_slice(&decompressed);
-                }
-                other => {
-                    return Err(Status::internal(format!(
-                        "protocol error: received message with invalid compression flag: {other} (valid flags are 0 and 1), while sending request"
-                    )));
-                }
-            },
-        }
-        self.in_buf.advance(frame_end);
-        Ok(Some(self.out_buf.split().freeze()))
-    }
-
-    #[allow(clippy::result_large_err)]
-    fn process_buffered_frames(&mut self) -> Result<(), Status> {
-        while self.in_buf.len() >= 5 {
-            self.check_incoming_header()?;
-            let Some(frame) = self.drain_one_frame()? else {
-                break;
-            };
-            if self.frames_seen == 0 {
-                self.buffered_frame1 = Some(frame);
-                self.frames_seen = 1;
-            } else {
-                self.buffered_frame1 = None;
-                return Err(Status::internal(
-                    "cardinality violation: received multiple request messages for non-client-streaming RPC",
-                ));
-            }
-        }
-        Ok(())
+    let url = url.split('#').next().unwrap_or(url);
+    match url.split_once('?') {
+        Some((path, query)) => (path, Some(HttpGrpcRawQuery(query.to_string()))),
+        None => (url, None),
     }
 }
 
-impl hyper::body::Body for BoundedGrpcDecompressBody {
-    type Data = Bytes;
-    type Error = Status;
-
-    #[allow(clippy::result_large_err)]
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
-        if let Some(trailers) = self.pending_trailers.take() {
-            self.done = true;
-            return Poll::Ready(Some(Ok(hyper::body::Frame::trailers(trailers))));
-        }
-        if self.done {
-            return Poll::Ready(None);
-        }
-        if let Err(st) = self.process_buffered_frames() {
-            self.buffered_frame1 = None;
-            self.done = true;
-            return Poll::Ready(Some(Err(st)));
-        }
-        loop {
-            match Pin::new(&mut self.inner).poll_frame(cx) {
-                Poll::Ready(Some(Ok(frame))) => {
-                    if frame.is_data() {
-                        if let Ok(data) = frame.into_data() {
-                            if !data.is_empty() {
-                                if self.frames_seen >= 1 {
-                                    self.buffered_frame1 = None;
-                                    self.done = true;
-                                    return Poll::Ready(Some(Err(Status::internal(
-                                        "cardinality violation: received multiple request messages for non-client-streaming RPC",
-                                    ))));
-                                }
-                                if self.frames_seen == 0
-                                    && matches!(self.algo, BoundedDecompressAlgo::Identity)
-                                    && self.in_buf.is_empty()
-                                    && data.len() >= 5
-                                    && data[0] == 0
-                                {
-                                    let msg_len = u32::from_be_bytes([
-                                        data[1], data[2], data[3], data[4],
-                                    ]) as usize;
-                                    if msg_len > self.max_recv {
-                                        self.done = true;
-                                        return Poll::Ready(Some(Err(Status::resource_exhausted(
-                                            format!(
-                                                "grpc: received message larger than max ({msg_len} vs. {})",
-                                                self.max_recv
-                                            ),
-                                        ))));
-                                    }
-                                    if 5usize.checked_add(msg_len) == Some(data.len()) {
-                                        self.buffered_frame1 = Some(data);
-                                        self.frames_seen = 1;
-                                        continue;
-                                    }
-                                }
-                                if self.in_buf.len() < 5 && self.in_buf.len() + data.len() >= 5 {
-                                    let need = 5 - self.in_buf.len();
-                                    self.in_buf.extend_from_slice(&data[..need]);
-                                    if let Err(st) = self.check_incoming_header() {
-                                        self.buffered_frame1 = None;
-                                        self.done = true;
-                                        return Poll::Ready(Some(Err(st)));
-                                    }
-                                    self.in_buf.extend_from_slice(&data[need..]);
-                                } else {
-                                    self.in_buf.extend_from_slice(&data);
-                                    if let Err(st) = self.check_incoming_header() {
-                                        self.buffered_frame1 = None;
-                                        self.done = true;
-                                        return Poll::Ready(Some(Err(st)));
-                                    }
-                                }
-                                if let Err(st) = self.process_buffered_frames() {
-                                    self.buffered_frame1 = None;
-                                    self.done = true;
-                                    return Poll::Ready(Some(Err(st)));
-                                }
-                            }
-                        }
-                    } else {
-                        match frame.into_trailers() {
-                            Ok(trailers) => {
-                                if !self.in_buf.is_empty() {
-                                    self.buffered_frame1 = None;
-                                    self.done = true;
-                                    return Poll::Ready(Some(Err(Status::internal(
-                                        "Unexpected EOF decoding stream.",
-                                    ))));
-                                }
-                                if self.frames_seen == 0 {
-                                    self.done = true;
-                                    return Poll::Ready(Some(Err(Status::internal(
-                                        "cardinality violation: received no request message from non-client-streaming RPC",
-                                    ))));
-                                }
-                                if let Some(f1) = self.buffered_frame1.take() {
-                                    self.pending_trailers = Some(trailers);
-                                    return Poll::Ready(Some(Ok(hyper::body::Frame::data(f1))));
-                                }
-                                self.done = true;
-                                return Poll::Ready(Some(Ok(hyper::body::Frame::trailers(
-                                    trailers,
-                                ))));
-                            }
-                            Err(other_frame) => {
-                                return Poll::Ready(Some(Ok(other_frame)));
-                            }
-                        }
-                    }
-                }
-                Poll::Ready(Some(Err(e))) => {
-                    self.buffered_frame1 = None;
-                    self.done = true;
-                    return Poll::Ready(Some(Err(e)));
-                }
-                Poll::Ready(None) => {
-                    if !self.in_buf.is_empty() {
-                        self.buffered_frame1 = None;
-                        self.done = true;
-                        return Poll::Ready(Some(Err(Status::internal(
-                            "Unexpected EOF decoding stream.",
-                        ))));
-                    }
-                    if self.frames_seen == 0 {
-                        self.done = true;
-                        return Poll::Ready(Some(Err(Status::internal(
-                            "cardinality violation: received no request message from non-client-streaming RPC",
-                        ))));
-                    }
-                    self.done = true;
-                    if let Some(f1) = self.buffered_frame1.take() {
-                        return Poll::Ready(Some(Ok(hyper::body::Frame::data(f1))));
-                    }
-                    return Poll::Ready(None);
-                }
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.done
-    }
+/// The raw query of `parts`: the httpgrpc out-of-band one, else the URI's.
+pub fn raw_query(parts: &http::request::Parts) -> Option<&str> {
+    parts
+        .extensions
+        .get::<HttpGrpcRawQuery>()
+        .map(|q| q.0.as_str())
+        .or_else(|| parts.uri.query())
 }
 
-fn status_to_trailers(status: Status) -> http::HeaderMap {
-    let mut headers = status.into_http().into_parts().0.headers;
-    headers.remove(http::header::CONTENT_TYPE);
-    headers
-}
-
-struct CompressGrpcBody {
-    inner: tonic::body::BoxBody,
-    encoding: Option<&'static str>,
-    max_send: usize,
-    buf: BytesMut,
-    out_buf: BytesMut,
-    out_queue: std::collections::VecDeque<Bytes>,
-    pending_trailers: Option<http::HeaderMap>,
-    done: bool,
-}
-
-impl CompressGrpcBody {
-    fn new(inner: tonic::body::BoxBody, encoding: Option<&'static str>, max_send: usize) -> Self {
-        Self {
-            inner,
-            encoding,
-            max_send,
-            buf: BytesMut::new(),
-            out_buf: BytesMut::new(),
-            out_queue: std::collections::VecDeque::new(),
-            pending_trailers: None,
-            done: false,
-        }
-    }
-
-    fn drain_frames(&mut self) -> Result<(), Box<Status>> {
-        while self.buf.len() >= 5 {
-            let flag = self.buf[0];
-            let msg_len =
-                u32::from_be_bytes([self.buf[1], self.buf[2], self.buf[3], self.buf[4]]) as usize;
-            let Some(frame_end) = 5usize.checked_add(msg_len) else {
-                break;
-            };
-            if self.buf.len() < frame_end {
-                break;
-            }
-            if flag == 0 && msg_len > 0 {
-                if let Some(enc) = self.encoding {
-                    let hdr_pos = self.out_buf.len();
-                    self.out_buf.extend_from_slice(&[1, 0, 0, 0, 0]);
-                    if let Err(e) = compress_grpc_payload_into(
-                        enc,
-                        &self.buf[5..frame_end],
-                        &mut self.out_buf,
-                    ) {
-                        self.out_buf.truncate(hdr_pos);
-                        return Err(Box::new(Status::internal(format!(
-                            "compress gRPC response: {e}"
-                        ))));
-                    }
-                    let comp_len = self.out_buf.len() - (hdr_pos + 5);
-                    if comp_len > self.max_send {
-                        self.out_buf.truncate(hdr_pos);
-                        self.buf.clear();
-                        return Err(Box::new(Status::resource_exhausted(format!(
-                            "trying to send message larger than max ({comp_len} vs. {})",
-                            self.max_send
-                        ))));
-                    }
-                    let comp_len_u32 = u32::try_from(comp_len).map_err(|_| {
-                        Box::new(Status::internal(
-                            "compressed gRPC response frame exceeds u32::MAX",
-                        ))
-                    })?;
-                    self.out_buf[hdr_pos + 1..hdr_pos + 5]
-                        .copy_from_slice(&comp_len_u32.to_be_bytes());
-                } else {
-                    if msg_len > self.max_send {
-                        self.buf.clear();
-                        return Err(Box::new(Status::resource_exhausted(format!(
-                            "trying to send message larger than max ({msg_len} vs. {})",
-                            self.max_send
-                        ))));
-                    }
-                    self.out_buf.extend_from_slice(&self.buf[..frame_end]);
-                }
-            } else {
-                if msg_len > self.max_send {
-                    self.buf.clear();
-                    return Err(Box::new(Status::resource_exhausted(format!(
-                        "trying to send message larger than max ({msg_len} vs. {})",
-                        self.max_send
-                    ))));
-                }
-                self.out_buf.extend_from_slice(&self.buf[..frame_end]);
-            }
-            self.buf.advance(frame_end);
-        }
-        if !self.out_buf.is_empty() {
-            self.out_queue.push_back(self.out_buf.split().freeze());
-        }
-        Ok(())
-    }
-}
-
-impl hyper::body::Body for CompressGrpcBody {
-    type Data = Bytes;
-    type Error = Status;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
-        if let Some(chunk) = self.out_queue.pop_front() {
-            return Poll::Ready(Some(Ok(hyper::body::Frame::data(chunk))));
-        }
-        if let Some(trailers) = self.pending_trailers.take() {
-            self.done = true;
-            return Poll::Ready(Some(Ok(hyper::body::Frame::trailers(trailers))));
-        }
-        if self.done {
-            return Poll::Ready(None);
-        }
-        loop {
-            match Pin::new(&mut self.inner).poll_frame(cx) {
-                Poll::Ready(Some(Ok(frame))) => {
-                    if frame.is_data() {
-                        if let Ok(data) = frame.into_data() {
-                            self.buf.extend_from_slice(&data);
-                            if let Err(status) = self.drain_frames() {
-                                if !self.out_buf.is_empty() {
-                                    let chunk = self.out_buf.split().freeze();
-                                    self.out_queue.push_back(chunk);
-                                }
-                                let err_trailers = status_to_trailers(*status);
-                                if let Some(chunk) = self.out_queue.pop_front() {
-                                    self.pending_trailers = Some(err_trailers);
-                                    return Poll::Ready(Some(Ok(hyper::body::Frame::data(chunk))));
-                                }
-                                self.done = true;
-                                return Poll::Ready(Some(Ok(hyper::body::Frame::trailers(
-                                    err_trailers,
-                                ))));
-                            }
-                            if let Some(chunk) = self.out_queue.pop_front() {
-                                return Poll::Ready(Some(Ok(hyper::body::Frame::data(chunk))));
-                            }
-                        }
-                    } else {
-                        match frame.into_trailers() {
-                            Ok(trailers) => {
-                                if !self.buf.is_empty() {
-                                    self.pending_trailers = Some(trailers);
-                                    let rem = self.buf.split().freeze();
-                                    return Poll::Ready(Some(Ok(hyper::body::Frame::data(rem))));
-                                }
-                                self.done = true;
-                                return Poll::Ready(Some(Ok(hyper::body::Frame::trailers(
-                                    trailers,
-                                ))));
-                            }
-                            Err(other_frame) => {
-                                if !self.buf.is_empty() {
-                                    let rem = self.buf.split().freeze();
-                                    return Poll::Ready(Some(Ok(hyper::body::Frame::data(rem))));
-                                }
-                                return Poll::Ready(Some(Ok(other_frame)));
-                            }
-                        }
-                    }
-                }
-                Poll::Ready(None) => {
-                    self.done = true;
-                    if !self.buf.is_empty() {
-                        let rem = self.buf.split().freeze();
-                        return Poll::Ready(Some(Ok(hyper::body::Frame::data(rem))));
-                    }
-                    return Poll::Ready(None);
-                }
-                other => return other,
-            }
-        }
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.done
-            || (self.out_queue.is_empty()
-                && self.buf.is_empty()
-                && self.pending_trailers.is_none()
-                && self.inner.is_end_stream())
-    }
-}
-
-/// Echoes the client's `grpc-encoding` (`gzip`, `zstd`, `snappy`, `s2`) unconditionally on gRPC
-/// responses like Go `grpc.NewServer`, enforces bounded pre-Tonic decompression on `gzip`/`zstd`
-/// and `max_recv`/`max_send` with `Code::ResourceExhausted`, and advertises supported
-/// encodings in `grpc-accept-encoding` on unsupported-compressor errors.
-#[derive(Clone)]
-pub struct GrpcCompressionEchoService<S> {
-    inner: S,
-    max_recv: usize,
-    max_send: usize,
-}
-
-impl<S> GrpcCompressionEchoService<S> {
-    pub fn new(inner: S) -> Self {
-        Self {
-            inner,
-            max_recv: usize::MAX,
-            max_send: usize::MAX,
-        }
-    }
-
-    pub fn new_with_limits(inner: S, max_recv: usize, max_send: usize) -> Self {
-        Self {
-            inner,
-            max_recv,
-            max_send,
-        }
-    }
-
-    pub fn max_recv_msg_size(mut self, max_recv: usize) -> Self {
-        self.max_recv = max_recv;
-        self
-    }
-
-    pub fn max_send_msg_size(mut self, max_send: usize) -> Self {
-        self.max_send = max_send;
-        self
-    }
-}
-
-impl<S: tonic::server::NamedService> tonic::server::NamedService for GrpcCompressionEchoService<S> {
-    const NAME: &'static str = S::NAME;
-}
-
-impl<S> tower::Service<http::Request<tonic::body::BoxBody>> for GrpcCompressionEchoService<S>
-where
-    S: tower::Service<
-            http::Request<tonic::body::BoxBody>,
-            Response = http::Response<tonic::body::BoxBody>,
-            Error = std::convert::Infallible,
-        > + Send
-        + 'static,
-    S::Future: Send + 'static,
-{
-    type Response = http::Response<tonic::body::BoxBody>;
-    type Error = std::convert::Infallible;
-    type Future =
-        Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>;
-
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.inner.poll_ready(cx)
-    }
-
-    fn call(&mut self, mut req: http::Request<tonic::body::BoxBody>) -> Self::Future {
-        let req_enc = req
-            .headers()
-            .get("grpc-encoding")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_ascii_lowercase);
-        if let Some(ref enc) = req_enc {
-            if !matches!(enc.as_str(), "identity" | "gzip" | "zstd" | "snappy" | "s2") {
-                let mut resp = Status::unimplemented(format!(
-                    "grpc: Decompressor is not installed for grpc-encoding {enc:?}"
-                ))
-                .into_http();
-                resp.headers_mut().insert(
-                    "grpc-accept-encoding",
-                    HeaderValue::from_static(GRPC_ACCEPT_ENCODING_ALL),
-                );
-                return Box::pin(async move { Ok(resp) });
-            }
-        }
-        // grpc-go server.go:1415-1427 unconditionally echoes incoming grpc-encoding when it
-        // names a registered compressor (regardless of grpc-accept-encoding).
-        let echo_enc: Option<&'static str> = req_enc.as_deref().and_then(|enc| match enc {
-            "gzip" => Some("gzip"),
-            "zstd" => Some("zstd"),
-            "snappy" => Some("snappy"),
-            "s2" => Some("s2"),
-            _ => None,
-        });
-        let max_recv = self.max_recv;
-        let max_send = self.max_send;
-        match req_enc.as_deref() {
-            Some("gzip") => {
-                req.headers_mut().remove("grpc-encoding");
-                req.headers_mut().remove(http::header::CONTENT_LENGTH);
-                req = req.map(|b| {
-                    tonic::body::BoxBody::new(BoundedGrpcDecompressBody::new(
-                        b,
-                        BoundedDecompressAlgo::Gzip,
-                        max_recv,
-                    ))
-                });
-            }
-            Some("zstd") => {
-                req.headers_mut().remove("grpc-encoding");
-                req.headers_mut().remove(http::header::CONTENT_LENGTH);
-                req = req.map(|b| {
-                    tonic::body::BoxBody::new(BoundedGrpcDecompressBody::new(
-                        b,
-                        BoundedDecompressAlgo::Zstd,
-                        max_recv,
-                    ))
-                });
-            }
-            Some("snappy") => {
-                req.headers_mut().remove("grpc-encoding");
-                req.headers_mut().remove(http::header::CONTENT_LENGTH);
-                req = req.map(|b| {
-                    tonic::body::BoxBody::new(BoundedGrpcDecompressBody::new(
-                        b,
-                        BoundedDecompressAlgo::Snappy,
-                        max_recv,
-                    ))
-                });
-            }
-            Some("s2") => {
-                req.headers_mut().remove("grpc-encoding");
-                req.headers_mut().remove(http::header::CONTENT_LENGTH);
-                req = req.map(|b| {
-                    tonic::body::BoxBody::new(BoundedGrpcDecompressBody::new(
-                        b,
-                        BoundedDecompressAlgo::S2,
-                        max_recv,
-                    ))
-                });
-            }
-            _ => {
-                req = req.map(|b| {
-                    tonic::body::BoxBody::new(BoundedGrpcDecompressBody::new(
-                        b,
-                        BoundedDecompressAlgo::Identity,
-                        max_recv,
-                    ))
-                });
-            }
-        }
-        let fut = self.inner.call(req);
-        Box::pin(async move {
-            let mut resp = fut.await?;
-            if !resp.headers().contains_key("grpc-status") {
-                if let Some(enc) = echo_enc {
-                    if !resp.headers().contains_key("grpc-encoding") {
-                        resp.headers_mut()
-                            .insert("grpc-encoding", HeaderValue::from_static(enc));
-                        resp = resp.map(|body| {
-                            tonic::body::BoxBody::new(CompressGrpcBody::new(
-                                body,
-                                Some(enc),
-                                max_send,
-                            ))
-                        });
-                    } else if max_send < usize::MAX {
-                        resp = resp.map(|body| {
-                            tonic::body::BoxBody::new(CompressGrpcBody::new(body, None, max_send))
-                        });
-                    }
-                } else if max_send < usize::MAX {
-                    resp = resp.map(|body| {
-                        tonic::body::BoxBody::new(CompressGrpcBody::new(body, None, max_send))
-                    });
-                }
-            }
-            Ok(resp)
-        })
-    }
-}
+pub use mimir_common::grpc_compression::{
+    compress_grpc_payload_into, drive_bounded_grpc_decompress_for_test, BoundedDecompressAlgo,
+    BoundedGrpcDecompressBody, CompressGrpcBody, CustomCompressionChannel,
+    GrpcCompressionChannel, GrpcCompressionEchoService, GrpcCompressionHandled,
+};
 
 /// Canonicalizes an HTTP header key matching Go's `http.CanonicalHeaderKey`
 /// (e.g. `content-type` -> `Content-Type`, `x-scope-orgid` -> `X-Scope-Orgid`).
@@ -2162,6 +1396,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn httpgrpc_urls_longer_than_http_uri_allows_keep_their_query_like_net_http() {
+        let router = Router::new().route(
+            "/prometheus/api/v1/query",
+            get(|req: axum::extract::Request| async move {
+                let (parts, _) = req.into_parts();
+                format!(
+                    "{} {} {}",
+                    parts.uri,
+                    raw_query(&parts).map_or(0, str::len),
+                    raw_query(&parts).unwrap_or_default().starts_with("query=count%28up%7Bjob%21%3D%22xx")
+                )
+            }),
+        );
+        for len in [1_000, 65_000, 70_000, 3_000_000] {
+            let query = format!("query=count%28up%7Bjob%21%3D%22{}%22%7D%29&time=10", "x".repeat(len));
+            let resp = call_bridge(
+                router.clone(),
+                httpgrpcpb::HttpRequest {
+                    method: "GET".to_string(),
+                    url: format!("/prometheus/api/v1/query?{query}"),
+                    body: Bytes::new(),
+                    headers: Vec::new(),
+                },
+                false,
+                None,
+            )
+            .await;
+            let http_resp = decode_http_response(resp).await;
+            assert_eq!(http_resp.code, 200, "len={len}");
+            let body = String::from_utf8(http_resp.body.to_vec()).unwrap();
+            let in_uri = "/prometheus/api/v1/query".len() + 1 + query.len() < u16::MAX as usize;
+            let want_uri = if in_uri {
+                format!("/prometheus/api/v1/query?{query}")
+            } else {
+                "/prometheus/api/v1/query".to_string()
+            };
+            assert_eq!(body, format!("{want_uri} {} true", query.len()), "len={len}");
+        }
+    }
+
+    #[tokio::test]
     async fn httpgrpc_do_not_log_error_header_suppresses_server_log() {
         let router = Router::new()
             .route(
@@ -2386,9 +1661,9 @@ mod tests {
         };
         let raw_req = q_req.encode_to_vec();
 
-        for enc in ["snappy", "s2", "gzip", "zstd"] {
-            for accept_hdr in [Some(enc), Some("identity,gzip,zstd,snappy,s2"), None] {
-                let mut comp = BytesMut::new();
+        for enc in ["snappy", "s2", "gzip"] {
+            for accept_hdr in [Some(enc), Some("gzip,snappy,s2"), None] {
+                let mut comp = bytes::BytesMut::new();
                 compress_grpc_payload_into(enc, &raw_req, &mut comp).unwrap();
                 let mut framed = Vec::with_capacity(5 + comp.len());
                 framed.push(1);

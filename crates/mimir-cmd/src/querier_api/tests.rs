@@ -1,0 +1,1226 @@
+//! Regression tests for the querier HTTP API against the upstream Go behaviour.
+
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::HeaderMap;
+use mimir_config::{LimitsConfig, MimirConfig, Overrides};
+use mimir_promql::engine as classic;
+use mimir_storage::lazyquery::{Annotations, Context as LazyContext, LabelHints, Querier, Queryable, SelectHints};
+use mimir_storage::series::{new_concrete_series, ConcreteSeriesSet, Labels, SamplePair, Series, SeriesSet};
+use mimir_tsdb::matcher::LabelMatcher;
+use prost::Message;
+
+use super::*;
+use crate::targets_querier::QuerierModule;
+
+#[derive(Default)]
+struct Seen {
+    tenants: Mutex<Vec<String>>,
+}
+
+struct FakeQueryable {
+    series: Vec<(Labels, Vec<SamplePair>)>,
+    seen: Arc<Seen>,
+    select_err: Option<String>,
+}
+
+struct FakeQuerier {
+    series: Vec<(Labels, Vec<SamplePair>)>,
+    seen: Arc<Seen>,
+    select_err: Option<String>,
+}
+
+impl Queryable for FakeQueryable {
+    fn querier(&self, _mint: i64, _maxt: i64) -> Result<Box<dyn Querier>, String> {
+        Ok(Box::new(FakeQuerier {
+            series: self.series.clone(),
+            seen: Arc::clone(&self.seen),
+            select_err: self.select_err.clone(),
+        }))
+    }
+}
+
+struct ErrSet(String);
+
+impl SeriesSet for ErrSet {
+    fn next(&mut self) -> bool {
+        false
+    }
+    fn at(&mut self) -> Option<Arc<dyn Series>> {
+        None
+    }
+    fn err(&self) -> Option<String> {
+        Some(self.0.clone())
+    }
+    fn warnings(&self) -> Annotations {
+        Annotations::new()
+    }
+}
+
+impl FakeQuerier {
+    fn record(&self, ctx: &LazyContext) {
+        self.seen
+            .tenants
+            .lock()
+            .unwrap()
+            .push(ctx.tenant_id.clone().unwrap_or_default());
+    }
+
+    fn matching(&self, matchers: &[LabelMatcher]) -> Vec<(Labels, Vec<SamplePair>)> {
+        self.series
+            .iter()
+            .filter(|(labels, _)| matchers.iter().all(|m| m.matches(labels.get(&m.name))))
+            .cloned()
+            .collect()
+    }
+}
+
+impl Querier for FakeQuerier {
+    fn select(&self, ctx: &LazyContext, _sort: bool, _hints: Option<&SelectHints>, matchers: &[LabelMatcher]) -> Box<dyn SeriesSet> {
+        self.record(ctx);
+        if let Some(err) = &self.select_err {
+            return Box::new(ErrSet(err.clone()));
+        }
+        let mut series: Vec<Arc<dyn Series>> = self
+            .matching(matchers)
+            .into_iter()
+            .map(|(labels, samples)| Arc::new(new_concrete_series(labels, samples, Vec::new())) as Arc<dyn Series>)
+            .collect();
+        series.sort_by_key(|s| s.labels());
+        Box::new(ConcreteSeriesSet::from_sorted_series(series))
+    }
+
+    fn label_values(&self, ctx: &LazyContext, name: &str, _hints: Option<&LabelHints>, matchers: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+        self.record(ctx);
+        let mut values: Vec<String> = self
+            .matching(matchers)
+            .iter()
+            .map(|(labels, _)| labels.get(name).to_string())
+            .filter(|v| !v.is_empty())
+            .collect();
+        values.sort();
+        values.dedup();
+        Ok((values, Annotations::new()))
+    }
+
+    fn label_names(&self, ctx: &LazyContext, _hints: Option<&LabelHints>, matchers: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+        self.record(ctx);
+        let mut names: Vec<String> = self
+            .matching(matchers)
+            .iter()
+            .flat_map(|(labels, _)| labels.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>())
+            .collect();
+        names.sort();
+        names.dedup();
+        Ok((names, Annotations::new()))
+    }
+
+    fn close(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn series(pairs: &[&str], samples: &[(i64, f64)]) -> (Labels, Vec<SamplePair>) {
+    (
+        Labels::from_strings(pairs),
+        samples.iter().map(|(t, v)| SamplePair::new(*t, *v)).collect(),
+    )
+}
+
+struct Harness {
+    module: Arc<QuerierModule>,
+    seen: Arc<Seen>,
+    registry: prometheus::Registry,
+}
+
+fn histogram_samples(registry: &prometheus::Registry, name: &str) -> (u64, f64) {
+    let families = registry.gather();
+    let family = families.iter().find(|f| f.get_name() == name).unwrap_or_else(|| panic!("{name} not registered"));
+    let histogram = family.get_metric()[0].get_histogram();
+    (histogram.get_sample_count(), histogram.get_sample_sum())
+}
+
+fn harness_with(cfg: MimirConfig, limits: LimitsConfig, engine: &str, select_err: Option<&str>, federation: bool) -> Harness {
+    harness_full(cfg, limits, engine, select_err, federation, false)
+}
+
+fn harness_full(cfg: MimirConfig, limits: LimitsConfig, engine: &str, select_err: Option<&str>, federation: bool, lbac: bool) -> Harness {
+    let seen = Arc::new(Seen::default());
+    let fake: Arc<dyn Queryable> = Arc::new(FakeQueryable {
+        series: vec![
+            series(&["__name__", "audit_counter", "job", "demo"], &[(1_000, 13.0)]),
+            series(&["__name__", "audit_counter", "job", "other"], &[(1_000, 7.0)]),
+        ],
+        seen: Arc::clone(&seen),
+        select_err: select_err.map(str::to_string),
+    });
+    harness_from(cfg, limits, engine, fake, seen, federation, lbac)
+}
+
+fn harness_from(
+    cfg: MimirConfig,
+    limits: LimitsConfig,
+    engine: &str,
+    fake: Arc<dyn Queryable>,
+    seen: Arc<Seen>,
+    federation: bool,
+    lbac: bool,
+) -> Harness {
+    let ruler_queryable: Arc<dyn Queryable> =
+        Arc::new(mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(Arc::clone(&fake)));
+    let registry = prometheus::Registry::new();
+    let search_queryable =
+        crate::targets_querier::querier_search_queryable(fake, federation, lbac, Some(&registry)).unwrap();
+    let queryable: Arc<dyn Queryable> = Arc::new(
+        mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(Arc::clone(&search_queryable)),
+    );
+    let mut streaming_opts = mimir_streamingpromql::EngineOptions::default();
+    streaming_opts.lookback_delta_ms = 300_000;
+    let streaming_engine = Arc::new(
+        mimir_streamingpromql::Engine::new(streaming_opts, mimir_streamingpromql::QueryLimits::default()).unwrap(),
+    );
+    let mut classic_opts = classic::engine::EngineOpts::default();
+    classic_opts.lookback_delta = std::time::Duration::from_secs(300);
+    let module = QuerierModule {
+        queryable,
+        search_queryable,
+        ruler_queryable,
+        request_metrics: Arc::new(mimir_querier::dispatcher::RequestMetrics::new(Some(&prometheus::Registry::new()))),
+        classic_engine: Arc::new(classic::Engine::new(classic_opts)),
+        streaming_engine,
+        service: mimir_common::services::basic_service(None, None, None),
+        ring: None,
+        extra_services: Vec::new(),
+        engine: engine.to_string(),
+        fallback: false,
+        overrides: Overrides::new(limits),
+        distributor: None,
+        register_query_api: true,
+        register_worker_module: false,
+        register_querier_ring: false,
+        tenant_federation_enabled: federation,
+        tenant_federation_max_tenants: 0,
+        label_access_control_enabled: lbac,
+        exemplar_tenants_queried: federation.then(|| {
+            mimir_querier::tenantfederation::new_exemplar_tenants_queried_histogram(&registry, Default::default()).unwrap()
+        }),
+        config: Arc::new(cfg),
+    };
+    Harness {
+        module: Arc::new(module),
+        seen,
+        registry,
+    }
+}
+
+fn harness() -> Harness {
+    harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", None, false)
+}
+
+fn config(yaml: &str) -> MimirConfig {
+    let mut cfg = MimirConfig::default();
+    cfg.load_config_from_bytes(yaml.as_bytes(), false).unwrap();
+    cfg
+}
+
+struct Captured {
+    status: u16,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Captured {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+    fn content_type(&self) -> &str {
+        self.headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+    }
+}
+
+async fn capture(response: Response) -> Captured {
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec();
+    Captured { status, headers, body }
+}
+
+fn request(method: &str, uri: &str, org: Option<&str>, body: Option<(&str, Vec<u8>)>) -> Request {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(org) = org {
+        builder = builder.header("X-Scope-OrgID", org);
+    }
+    let body = match body {
+        Some((content_type, bytes)) => {
+            builder = builder.header("Content-Type", content_type);
+            Body::from(bytes)
+        }
+        None => Body::empty(),
+    };
+    builder.body(body).unwrap()
+}
+
+async fn worker(h: &Harness, method: &str, uri: &str, org: Option<&str>) -> Captured {
+    capture(route_query_request(Arc::clone(&h.module), request(method, uri, org, None)).await).await
+}
+
+async fn external(h: &Harness, req: Request) -> Captured {
+    use tower::ServiceExt;
+    let router = register_routes(axum::Router::new(), Arc::clone(&h.module));
+    capture(router.oneshot(req).await.unwrap()).await
+}
+
+const T: &str = "time=21";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tenant_is_validated_before_any_read_route() {
+    let h = harness();
+    let missing = worker(&h, "GET", "/prometheus/api/v1/labels", None).await;
+    assert_eq!(missing.status, 401);
+    assert_eq!(missing.text(), "no org id\n");
+    assert_eq!(missing.content_type(), "text/plain; charset=utf-8");
+
+    let multi = worker(&h, "GET", "/prometheus/api/v1/labels", Some("a|b")).await;
+    assert_eq!(multi.status, 422);
+    assert_eq!(multi.text(), "too many tenant IDs present in the request. max: 1 actual: 2\n");
+
+    let unsafe_id = worker(&h, "GET", "/prometheus/api/v1/labels", Some("..")).await;
+    assert_eq!(unsafe_id.status, 401);
+    assert_eq!(unsafe_id.text(), "tenant ID is '.' or '..'\n");
+
+    let ok = worker(&h, "GET", "/prometheus/api/v1/labels", Some("team:meta")).await;
+    assert_eq!(ok.status, 200);
+    assert_eq!(h.seen.tenants.lock().unwrap().last().unwrap(), "team");
+
+    let federated = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", None, true);
+    let resp = worker(&federated, "GET", "/prometheus/api/v1/labels", Some("b|a")).await;
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.text(), "{\"status\":\"success\",\"data\":[\"__name__\",\"__tenant_id__\",\"job\"]}");
+    assert_eq!(*federated.seen.tenants.lock().unwrap(), vec!["a".to_string(), "b".to_string()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tenant_federation_merges_series_with_tenant_label() {
+    let federated = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", None, true);
+    let resp = worker(&federated, "GET", "/prometheus/api/v1/series?match%5B%5D=audit_counter%7Bjob%3D%22demo%22%7D", Some("b|a")).await;
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    assert_eq!(
+        resp.text(),
+        "{\"status\":\"success\",\"data\":[{\"__name__\":\"audit_counter\",\"__tenant_id__\":\"a\",\"job\":\"demo\"},{\"__name__\":\"audit_counter\",\"__tenant_id__\":\"b\",\"job\":\"demo\"}]}"
+    );
+    let only_b = worker(&federated, "GET", "/prometheus/api/v1/query?query=sum(audit_counter%7B__tenant_id__%3D%22b%22%7D)&time=21", Some("b|a")).await;
+    assert_eq!(only_b.text(), "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[21,\"20\"]}]}}");
+
+    let single = worker(&federated, "GET", "/prometheus/api/v1/series?match%5B%5D=audit_counter%7Bjob%3D%22demo%22%7D", Some("a")).await;
+    assert_eq!(single.text(), "{\"status\":\"success\",\"data\":[{\"__name__\":\"audit_counter\",\"job\":\"demo\"}]}");
+    let (count, sum) = histogram_samples(&federated.registry, "cortex_querier_federation_tenants_queried");
+    assert!(count >= 3, "{count}");
+    assert!(sum >= 5.0, "{sum}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn worker_requests_longer_than_http_uri_allows_are_served_like_go() {
+    let h = harness();
+    for len in [100, 70_000, 200_000] {
+        let url = format!(
+            "/prometheus/api/v1/query?query=count%28audit_counter%7Bjob%21%3D%22{}%22%7D%29&{T}",
+            "x".repeat(len)
+        );
+        let resp = serve_query_http(
+            Arc::clone(&h.module),
+            &HttpRequest {
+                method: "GET".to_string(),
+                url,
+                headers: vec![HttpGrpcHeader {
+                    key: "X-Scope-OrgID".to_string(),
+                    values: vec!["a".to_string()],
+                }],
+                body: Default::default(),
+            },
+        )
+        .await;
+        let body = String::from_utf8_lossy(&resp.body).into_owned();
+        assert_eq!(resp.code, 200, "len={len}: {body}");
+        assert_eq!(
+            body,
+            "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[21,\"2\"]}]}}",
+            "len={len}"
+        );
+    }
+}
+
+fn lbac_header(tenant: &str, selector: &str) -> String {
+    let (matchers, result) = mimir_promql::parse::parse_metric_selector(selector);
+    result.unwrap();
+    mimir_querier::labelaccess::policy_to_header_value(
+        tenant,
+        &mimir_querier::labelaccess::LabelPolicy { selector: matchers.unwrap() },
+    )
+    .unwrap()
+}
+
+async fn worker_with_policy(h: &Harness, uri: &str, org: &str, policies: &[String]) -> Captured {
+    let mut req = request("GET", uri, Some(org), None);
+    for policy in policies {
+        req.headers_mut().append(
+            mimir_querier::labelaccess::HTTP_HEADER_KEY,
+            axum::http::HeaderValue::from_str(policy).unwrap(),
+        );
+    }
+    capture(route_query_request(Arc::clone(&h.module), req).await).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn label_access_policies_filter_series_labels_and_queries() {
+    let h = harness_full(MimirConfig::default(), LimitsConfig::default(), "mimir", None, false, true);
+    let demo = [lbac_header("t", "{job=\"demo\"}")];
+
+    let series = worker_with_policy(&h, "/prometheus/api/v1/series?match%5B%5D=audit_counter", "t", &demo).await;
+    assert_eq!(series.text(), "{\"status\":\"success\",\"data\":[{\"__name__\":\"audit_counter\",\"job\":\"demo\"}]}");
+    let values = worker_with_policy(&h, "/prometheus/api/v1/label/job/values", "t", &demo).await;
+    assert_eq!(values.text(), "{\"status\":\"success\",\"data\":[\"demo\"]}");
+    let query = worker_with_policy(&h, "/prometheus/api/v1/query?query=sum(audit_counter)&time=21", "t", &demo).await;
+    assert_eq!(query.text(), "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[21,\"13\"]}]}}");
+
+    let both = [lbac_header("t", "{job=\"demo\"}"), lbac_header("t", "{job=\"other\"}")];
+    let union = worker_with_policy(&h, "/prometheus/api/v1/query?query=sum(audit_counter)&time=21", "t", &both).await;
+    assert_eq!(union.text(), "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[21,\"20\"]}]}}");
+
+    let other_tenant = worker_with_policy(&h, "/prometheus/api/v1/label/job/values", "u", &demo).await;
+    assert_eq!(other_tenant.text(), "{\"status\":\"success\",\"data\":[\"demo\",\"other\"]}");
+    let no_header = worker_with_policy(&h, "/prometheus/api/v1/label/job/values", "t", &[]).await;
+    assert_eq!(no_header.text(), "{\"status\":\"success\",\"data\":[\"demo\",\"other\"]}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn label_access_middleware_rejects_invalid_policies_and_cardinality_endpoints() {
+    let h = harness_full(MimirConfig::default(), LimitsConfig::default(), "mimir", None, false, true);
+    let bad = worker_with_policy(&h, "/prometheus/api/v1/labels", "t", &["garbage".to_string()]).await;
+    assert_eq!(bad.status, 400);
+    assert_eq!(bad.text(), "invalid label policy header value, unable to parse tenant and selector\n");
+    assert_eq!(bad.content_type(), "text/plain; charset=utf-8");
+
+    let demo = [lbac_header("t", "{job=\"demo\"}")];
+    let cardinality = worker_with_policy(&h, "/prometheus/api/v1/cardinality/label_names", "t", &demo).await;
+    assert_eq!(cardinality.status, 400);
+    assert_eq!(
+        cardinality.text(),
+        "/prometheus/api/v1/cardinality/label_names endpoint doesn't support access policies with label-based access control\n"
+    );
+
+    let disabled = harness();
+    let ignored = worker_with_policy(&disabled, "/prometheus/api/v1/labels", "t", &["garbage".to_string()]).await;
+    assert_eq!(ignored.status, 200, "{}", ignored.text());
+}
+
+type SeenExemplarSelects = Arc<Mutex<Vec<(String, Vec<Vec<String>>)>>>;
+
+struct FakeExemplars {
+    seen: SeenExemplarSelects,
+}
+
+struct FakeExemplarQuerier {
+    tenant: String,
+    seen: SeenExemplarSelects,
+}
+
+impl query::TenantExemplarQueryable for FakeExemplars {
+    type Querier = FakeExemplarQuerier;
+    fn exemplar_querier(&self, tenant: &str) -> Result<FakeExemplarQuerier, String> {
+        Ok(FakeExemplarQuerier { tenant: tenant.to_string(), seen: Arc::clone(&self.seen) })
+    }
+}
+
+impl mimir_querier::tenantfederation::ExemplarQuerier for FakeExemplarQuerier {
+    fn select(&self, _start: i64, _end: i64, matchers: &[Vec<LabelMatcher>]) -> Result<Vec<query::ExemplarQueryResult>, String> {
+        self.seen.lock().unwrap().push((
+            self.tenant.clone(),
+            matchers.iter().map(|set| set.iter().map(ToString::to_string).collect()).collect(),
+        ));
+        Ok(["demo", "other"]
+            .iter()
+            .map(|job| query::ExemplarQueryResult {
+                series_labels: mimir_tsdb::labels::Labels::from_pairs([("__name__", "up"), ("job", *job)]),
+                exemplars: vec![mimir_querier::labelaccess::Exemplar {
+                    labels: mimir_tsdb::labels::Labels::from_pairs([("trace_id", "abc")]),
+                    value: 1.0,
+                    timestamp_ms: 1_000,
+                }],
+            })
+            .collect())
+    }
+}
+
+fn exemplar_series(results: &[query::ExemplarQueryResult]) -> Vec<String> {
+    results.iter().map(|r| r.series_labels.to_string()).collect()
+}
+
+#[test]
+fn exemplar_queryable_chain_applies_federation_and_label_access() {
+    let up = vec![vec![LabelMatcher::new(mimir_tsdb::matcher::MatchType::Equal, "__name__", "up").unwrap()]];
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let fake = || FakeExemplars { seen: Arc::clone(&seen) };
+    let background = mimir_common::propagation::Context::background();
+
+    let federated = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", None, true);
+    let results = query::select_exemplars(&federated.module, fake(), "a|b", &background, 0, 10, &up).unwrap();
+    assert_eq!(
+        exemplar_series(&results),
+        vec![
+            "{__name__=\"up\", __tenant_id__=\"a\", job=\"demo\"}",
+            "{__name__=\"up\", __tenant_id__=\"a\", job=\"other\"}",
+            "{__name__=\"up\", __tenant_id__=\"b\", job=\"demo\"}",
+            "{__name__=\"up\", __tenant_id__=\"b\", job=\"other\"}",
+        ]
+    );
+    let single = query::select_exemplars(&federated.module, fake(), "a", &background, 0, 10, &up).unwrap();
+    assert_eq!(exemplar_series(&single), vec!["{__name__=\"up\", job=\"demo\"}", "{__name__=\"up\", job=\"other\"}"]);
+    assert_eq!(histogram_samples(&federated.registry, "cortex_querier_federation_exemplar_tenants_queried"), (2, 3.0));
+
+    let lbac = harness_full(MimirConfig::default(), LimitsConfig::default(), "mimir", None, false, true);
+    let err = query::select_exemplars(&lbac.module, fake(), "t", &background, 0, 10, &up).unwrap_err();
+    assert_eq!(err, "no label matcher source");
+
+    let mut headers = HeaderMap::new();
+    headers.append(mimir_querier::labelaccess::HTTP_HEADER_KEY, lbac_header("t", "{job=\"demo\"}").parse().unwrap());
+    let one = crate::targets_querier::query_propagation_with(&headers, true);
+    seen.lock().unwrap().clear();
+    query::select_exemplars(&lbac.module, fake(), "t", &one, 0, 10, &up).unwrap();
+    assert_eq!(seen.lock().unwrap()[0].1, vec![vec!["__name__=\"up\"".to_string(), "job=\"demo\"".to_string()]]);
+
+    headers.append(mimir_querier::labelaccess::HTTP_HEADER_KEY, lbac_header("t", "{job=\"nope\"}").parse().unwrap());
+    let two = crate::targets_querier::query_propagation_with(&headers, true);
+    let filtered = query::select_exemplars(&lbac.module, fake(), "t", &two, 0, 10, &up).unwrap();
+    assert_eq!(exemplar_series(&filtered), vec!["{__name__=\"up\", job=\"demo\"}"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn routes_follow_prometheus_http_prefix_and_upstream_methods() {
+    let h = harness();
+    assert_eq!(worker(&h, "PUT", "/prometheus/api/v1/query?query=1", Some("t")).await.status, 405);
+    assert_eq!(worker(&h, "POST", "/prometheus/api/v1/label/job/values", Some("t")).await.status, 405);
+    assert_eq!(worker(&h, "GET", "/prometheus/api/v1/read", Some("t")).await.status, 405);
+    let bare = worker(&h, "GET", "/api/v1/query?query=1", Some("t")).await;
+    assert_eq!(bare.status, 404);
+    assert_eq!(bare.text(), "404 page not found\n");
+    assert_eq!(worker(&h, "GET", "/api/prom/api/v1/query?query=1", Some("t")).await.status, 404);
+
+    let custom = harness_with(config("api:\n  prometheus_http_prefix: /prom\n"), LimitsConfig::default(), "mimir", None, false);
+    assert_eq!(worker(&custom, "GET", &format!("/prom/api/v1/query?query=1&{T}"), Some("t")).await.status, 200);
+    assert_eq!(worker(&custom, "GET", &format!("/prometheus/api/v1/query?query=1&{T}"), Some("t")).await.status, 404);
+    let ext = external(&custom, request("GET", &format!("/prom/api/v1/query?query=1&{T}"), Some("t"), None)).await;
+    assert_eq!(ext.status, 200);
+    let put = external(&custom, request("PUT", "/prom/api/v1/query?query=1", Some("t"), None)).await;
+    assert_eq!(put.status, 405);
+
+    let names: Vec<String> = internal_routes(&h.module).iter().map(|r| r.template.clone()).collect();
+    for suffix in [
+        "cardinality/label_names",
+        "cardinality/label_values",
+        "cardinality/active_series",
+        "cardinality/active_native_histogram_metrics",
+        "search/metric_names",
+        "search/label_names",
+        "search/label_values",
+        "read",
+    ] {
+        assert!(names.contains(&format!("/prometheus/api/v1/{suffix}")), "{suffix}");
+    }
+    assert!(!names.iter().any(|n| n.ends_with("status/buildinfo")));
+    let ext_names: Vec<String> = external_routes(&h.module).iter().map(|r| r.template.clone()).collect();
+    assert!(ext_names.contains(&"/prometheus/api/v1/status/buildinfo".to_string()));
+    assert_eq!(user_stats_route().template, "/api/v1/user_stats");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn route_label_is_the_mux_route_name() {
+    let h = harness();
+    let routes = internal_routes(&h.module);
+    let label_values = routes.iter().find(|r| r.endpoint == Endpoint::LabelValues).unwrap();
+    assert_eq!(label_values.name, "prometheus_api_v1_label_name_values");
+    worker(&h, "GET", "/prometheus/api/v1/label/job/values", Some("t")).await;
+    worker(&h, "GET", "/prometheus/api/v1/label/instance/values", Some("t")).await;
+    let metric = h.module.request_metrics.request_duration.as_ref().unwrap();
+    assert_eq!(
+        metric
+            .with_label_values(&["GET", "prometheus_api_v1_label_name_values", "200", "false"])
+            .get_sample_count(),
+        2
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn buildinfo_reports_the_live_config() {
+    let h = harness_with(config("ingest_storage:\n  enabled: true\n  kafka:\n    address: localhost:9092\n    topic: t\n"), LimitsConfig::default(), "mimir", None, false);
+    let resp = external(&h, request("GET", "/prometheus/api/v1/status/buildinfo", None, None)).await;
+    assert_eq!(resp.status, 200);
+    assert!(resp.text().contains("\"ingest_storage\":\"true\""), "{}", resp.text());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lookback_delta_override_is_honoured_by_both_engines() {
+    for engine in ["mimir", "prometheus"] {
+        let h = harness_with(MimirConfig::default(), LimitsConfig::default(), engine, None, false);
+        let url = "/prometheus/api/v1/query?query=audit_counter%7Bjob%3D%22demo%22%7D&time=21";
+        let default = worker(&h, "GET", url, Some("t")).await;
+        assert_eq!(default.status, 200, "{engine}: {}", default.text());
+        assert!(default.text().contains("\"13\""), "{engine}: {}", default.text());
+        let short = worker(&h, "GET", &format!("{url}&lookback_delta=1s"), Some("t")).await;
+        assert_eq!(short.text(), "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[]}}", "{engine}");
+        let bad = worker(&h, "GET", &format!("{url}&lookback_delta=x"), Some("t")).await;
+        assert_eq!(bad.status, 400);
+        assert_eq!(bad.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"error parsing lookback delta duration: cannot parse \\\"x\\\" to a valid duration\"}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn limit_truncates_query_results_with_warning() {
+    let h = harness();
+    let resp = worker(&h, "GET", "/prometheus/api/v1/query?query=audit_counter&time=21&limit=1", Some("t")).await;
+    assert_eq!(
+        resp.text(),
+        "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{\"__name__\":\"audit_counter\",\"job\":\"demo\"},\"value\":[21,\"13\"]}]},\"warnings\":[\"results truncated due to limit\"]}"
+    );
+    let range = worker(&h, "GET", "/prometheus/api/v1/query_range?query=audit_counter&start=1&end=2&step=1&limit=1", Some("t")).await;
+    assert!(range.text().contains("\"warnings\":[\"results truncated due to limit\"]"), "{}", range.text());
+    let bad = worker(&h, "GET", "/prometheus/api/v1/query?query=1&limit=abc", Some("t")).await;
+    assert_eq!(bad.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"limit\\\": strconv.Atoi: parsing \\\"abc\\\": invalid syntax\"}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn form_post_bodies_are_read_with_go_precedence() {
+    let h = harness();
+    let form = |body: &str| Some(("application/x-www-form-urlencoded", body.as_bytes().to_vec()));
+    let query = capture(route_query_request(
+        Arc::clone(&h.module),
+        request("POST", "/prometheus/api/v1/query?query=2", Some("t"), form("query=1%2B1&time=21")),
+    ).await).await;
+    assert_eq!(query.text(), "{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[21,\"2\"]}}");
+    let fmt = capture(route_query_request(
+        Arc::clone(&h.module),
+        request("POST", "/prometheus/api/v1/format_query", Some("t"), form("query=sum(up)")),
+    ).await).await;
+    assert_eq!(fmt.text(), "{\"status\":\"success\",\"data\":\"sum(up)\"}");
+    let series = capture(route_query_request(
+        Arc::clone(&h.module),
+        request("POST", "/prometheus/api/v1/series", Some("t"), form("match%5B%5D=audit_counter%7Bjob%3D%22demo%22%7D")),
+    ).await).await;
+    assert_eq!(series.text(), "{\"status\":\"success\",\"data\":[{\"__name__\":\"audit_counter\",\"job\":\"demo\"}]}");
+}
+
+#[tokio::test]
+async fn storage_errors_classify_as_internal_on_current_thread_runtime() {
+    let storage = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", Some("store-gateway unavailable"), false);
+    let resp = worker(&storage, "GET", "/prometheus/api/v1/query?query=audit_counter&time=21", Some("t")).await;
+    assert_eq!(resp.status, 500, "{}", resp.text());
+    assert!(resp.text().contains("\"errorType\":\"internal\""), "{}", resp.text());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn query_errors_map_like_return_api_error() {
+    let h = harness();
+    let parse = worker(&h, "GET", "/prometheus/api/v1/query?query=1+%2B&time=21", Some("t")).await;
+    assert_eq!(parse.status, 400);
+    assert_eq!(parse.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"query\\\": 1:4: parse error: unexpected end of input\"}");
+    let unclosed = worker(&h, "GET", "/prometheus/api/v1/query?query=sum(vector(1)&time=21", Some("t")).await;
+    assert_eq!(unclosed.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"query\\\": 1:14: parse error: unclosed left parenthesis\"}");
+
+    let storage = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", Some("store-gateway unavailable"), false);
+    let resp = worker(&storage, "GET", "/prometheus/api/v1/query?query=audit_counter&time=21", Some("t")).await;
+    assert_eq!(resp.status, 500, "{}", resp.text());
+    assert!(resp.text().contains("\"errorType\":\"internal\""), "{}", resp.text());
+
+    let limit = harness_with(
+        MimirConfig::default(),
+        LimitsConfig::default(),
+        "mimir",
+        Some("the query exceeded the maximum number of series (limit: 1 series) (err-mimir-max-series-per-query)"),
+        false,
+    );
+    let resp = worker(&limit, "GET", "/prometheus/api/v1/query?query=audit_counter&time=21", Some("t")).await;
+    assert_eq!(resp.status, 422, "{}", resp.text());
+    assert!(resp.text().contains("\"errorType\":\"execution\""), "{}", resp.text());
+
+    let series = worker(&storage, "GET", "/prometheus/api/v1/series?match[]=audit_counter", Some("t")).await;
+    assert_eq!(series.status, 500, "{}", series.text());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn time_and_step_parameters_are_validated() {
+    let h = harness();
+    let no_start = worker(&h, "GET", "/prometheus/api/v1/query_range?query=up&end=1&step=60", Some("t")).await;
+    assert_eq!(no_start.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"start\\\": cannot parse \\\"\\\" to a valid timestamp\"}");
+    let no_step = worker(&h, "GET", "/prometheus/api/v1/query_range?query=up&start=0&end=1", Some("t")).await;
+    assert_eq!(no_step.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"step\\\": cannot parse \\\"\\\" to a valid duration\"}");
+    let inf = worker(&h, "GET", "/prometheus/api/v1/query_range?query=up&start=0&end=1&step=Inf", Some("t")).await;
+    assert_eq!(inf.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"step\\\": cannot parse \\\"Inf\\\" to a valid duration. It overflows int64\"}");
+    for path in ["labels", "label/job/values", "series?match[]=up&x=1", "query_exemplars?query=up&x=1"] {
+        let sep = if path.contains('?') { '&' } else { '?' };
+        let resp = worker(&h, "GET", &format!("/prometheus/api/v1/{path}{sep}start=garbage"), Some("t")).await;
+        assert_eq!(resp.status, 400, "{path}");
+        assert!(
+            resp.text().contains("invalid parameter \\\"start\\\": invalid time value for 'start': cannot parse \\\"garbage\\\" to a valid timestamp"),
+            "{path}: {}",
+            resp.text()
+        );
+    }
+    let timeout = worker(&h, "GET", "/prometheus/api/v1/query?query=1&timeout=0", Some("t")).await;
+    assert_eq!(timeout.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"timeout\\\": timeout must be positive, got 0s\"}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_matchers_are_rejected() {
+    let h = harness();
+    for path in ["series?match[]=%7Bfoo%3D%22%22%7D", "labels?match[]=%7B__name__%3D~%22.*%22%7D"] {
+        let resp = worker(&h, "GET", &format!("/prometheus/api/v1/{path}"), Some("t")).await;
+        assert_eq!(resp.status, 400, "{path}");
+        assert!(resp.text().contains("match[] must contain at least one non-empty matcher"), "{}", resp.text());
+    }
+}
+
+#[test]
+fn exemplars_use_prometheus_json_shape() {
+    let series = mimir_proto::cortexpb::TimeSeries {
+        labels: vec![mimir_proto::cortexpb::LabelPair::from_strs("__name__", "up")],
+        exemplars: vec![mimir_proto::cortexpb::Exemplar {
+            labels: vec![mimir_proto::cortexpb::LabelPair::from_strs("trace_id", "abc")],
+            value: 1.5,
+            timestamp_ms: 1_600_000_000_123,
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        query::exemplars_json(&[query::timeseries_to_exemplar_result(&series)]),
+        "[{\"seriesLabels\":{\"__name__\":\"up\"},\"exemplars\":[{\"labels\":{\"trace_id\":\"abc\"},\"value\":\"1.5\",\"timestamp\":1600000000.123}]}]"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exemplars_without_selectors_answer_no_content() {
+    let h = harness();
+    let resp = worker(&h, "GET", "/prometheus/api/v1/query_exemplars?query=1", Some("t")).await;
+    assert_eq!(resp.status, 204);
+    assert!(resp.body.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn metadata_parse_errors_use_the_metadata_error_body() {
+    let h = harness();
+    let resp = worker(&h, "GET", "/prometheus/api/v1/metadata?limit=abc", Some("t")).await;
+    assert_eq!(resp.status, 400);
+    assert_eq!(resp.text(), "{\"status\":\"error\",\"error\":\"limit must be a number\"}");
+    let resp = worker(&h, "GET", "/prometheus/api/v1/metadata?limit_per_metric=1.5", Some("t")).await;
+    assert_eq!(resp.text(), "{\"status\":\"error\",\"error\":\"limit_per_metric must be a number\"}");
+    let ok = worker(&h, "GET", "/prometheus/api/v1/metadata", Some("t")).await;
+    assert_eq!(ok.text(), "{\"status\":\"success\",\"data\":{}}");
+}
+
+#[test]
+fn native_histograms_are_encoded_like_json_codec() {
+    use mimir_tsdb::chunkenc::{FloatHistogram, HistogramSpan};
+    let h = FloatHistogram {
+        schema: 0,
+        count: 2.0,
+        sum: 1.5,
+        positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+        positive_buckets: vec![2.0],
+        ..FloatHistogram::default()
+    };
+    let mut out = String::new();
+    json::write_sample(&mut out, &Labels::from_strings(&["__name__", "h"]), 1_500, 0.0, Some(&h));
+    assert_eq!(
+        out,
+        "{\"metric\":{\"__name__\":\"h\"},\"histogram\":[1.500,{\"count\":\"2\",\"sum\":\"1.5\",\"buckets\":[[0,\"0.5\",\"1\",\"2\"]]}]}"
+    );
+    let mut matrix = String::new();
+    json::write_series(&mut matrix, &Labels::from_strings(&["a", "b"]), std::iter::empty(), [(2_000, &h)].into_iter());
+    assert!(matrix.starts_with("{\"metric\":{\"a\":\"b\"},\"histograms\":[[2,{"), "{matrix}");
+}
+
+#[test]
+fn float_strings_follow_go_formatting() {
+    assert_eq!(json::scalar(21_000, 1.2e-12).unwrap(), "[21,\"0.0000000000012\"]");
+    assert_eq!(json::scalar(21_000, 1.2e21).unwrap(), "[21,\"1200000000000000000000\"]");
+    assert_eq!(json::scalar(21_000, f64::NAN).unwrap(), "[21,\"NaN\"]");
+    let mut out = String::new();
+    json::write_marshal_float(&mut out, 1.2e-7);
+    json::write_marshal_float(&mut out, 1e21);
+    json::write_marshal_float(&mut out, 0.00001);
+    json::write_marshal_float(&mut out, f64::NEG_INFINITY);
+    assert_eq!(out, "\"1.2e-07\"\"1e+21\"\"0.00001\"\"-Inf\"");
+    let mut ts = String::new();
+    json::write_timestamp(&mut ts, -1_500);
+    assert_eq!(ts, "-1.500");
+    assert_eq!(json::string("a<b>&\u{2028}\u{1}", json::Escape::Jsoniter), "\"a\\u003cb\\u003e\\u0026\\u2028\\u0001\"");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn format_query_uses_the_mimir_function_registry() {
+    let h = harness();
+    let resp = worker(&h, "GET", "/prometheus/api/v1/format_query?query=holt_winters(up%5B5m%5D%2C0.2%2C0.4)", Some("t")).await;
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    assert_eq!(resp.text(), "{\"status\":\"success\",\"data\":\"double_exponential_smoothing(up[5m], 0.2, 0.4)\"}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cardinality_routes_check_tenant_limits_and_decode_requests() {
+    let h = harness();
+    let disabled = worker(&h, "GET", "/prometheus/api/v1/cardinality/label_names", Some("t")).await;
+    assert_eq!(disabled.status, 400);
+    assert_eq!(disabled.text(), "cardinality analysis is disabled for the tenant: t\n");
+
+    let mut limits = LimitsConfig::default();
+    limits.cardinality_analysis_enabled = true;
+    limits.cardinality_analysis_max_results = 10;
+    let enabled = harness_with(MimirConfig::default(), limits, "mimir", None, false);
+    let bad_limit = worker(&enabled, "GET", "/prometheus/api/v1/cardinality/label_names?limit=x", Some("t")).await;
+    assert_eq!(bad_limit.text(), "strconv.Atoi: parsing \"x\": invalid syntax\n");
+    let too_big = worker(&enabled, "GET", "/prometheus/api/v1/cardinality/label_names?limit=11", Some("t")).await;
+    assert_eq!(too_big.text(), "'limit' param cannot be greater than '10'\n");
+    let no_names = worker(&enabled, "POST", "/prometheus/api/v1/cardinality/label_values", Some("t")).await;
+    assert_eq!(no_names.text(), "'label_names[]' param is required\n");
+    let no_selector = worker(&enabled, "GET", "/prometheus/api/v1/cardinality/active_series", Some("t")).await;
+    assert_eq!(no_selector.text(), "missing 'selector' parameter\n");
+    let bad_count = worker(&enabled, "GET", "/prometheus/api/v1/cardinality/label_names?count_method=x", Some("t")).await;
+    assert_eq!(bad_count.text(), "invalid 'count_method' param 'x'. valid options are: [active,inmemory]\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_routes_are_feature_gated() {
+    let h = harness();
+    let disabled = worker(&h, "GET", "/prometheus/api/v1/search/label_names", Some("t")).await;
+    assert_eq!(disabled.status, 404);
+    assert_eq!(disabled.text(), "{\"status\":\"error\",\"errorType\":\"feature_not_enabled\",\"error\":\"the experimental search API is not enabled\"}\n");
+    let enabled = harness_with(config("querier:\n  experimental_search_api_enabled: true\n"), LimitsConfig::default(), "mimir", None, false);
+    let missing_label = worker(&enabled, "GET", "/prometheus/api/v1/search/label_values", Some("t")).await;
+    assert_eq!(missing_label.status, 400);
+    assert_eq!(missing_label.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"missing required parameter \\\"label\\\"\"}\n");
+    let unsupported = worker(&enabled, "GET", "/prometheus/api/v1/search/metric_names", Some("t")).await;
+    assert_eq!(unsupported.status, 500);
+    assert!(unsupported.text().contains("\"errorType\":\"internal\""), "{}", unsupported.text());
+}
+
+fn read_request(response_types: Vec<i32>) -> Vec<u8> {
+    use mimir_querier::remote_read::{Query, ReadRequest, RemoteLabelMatcher};
+    let request = ReadRequest {
+        queries: vec![Query {
+            start_timestamp_ms: 0,
+            end_timestamp_ms: 10_000,
+            matchers: vec![RemoteLabelMatcher {
+                r#type: 0,
+                name: "job".to_string(),
+                value: "demo".to_string(),
+            }],
+            hints: None,
+        }],
+        accepted_response_types: response_types,
+    };
+    snap::raw::Encoder::new().compress_vec(&request.encode_to_vec()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_read_serves_samples_and_streamed_chunks() {
+    let h = harness();
+    let empty = capture(route_query_request(
+        Arc::clone(&h.module),
+        request("POST", "/prometheus/api/v1/read", Some("t"), Some(("application/x-protobuf", vec![0]))),
+    ).await).await;
+    assert_eq!(empty.status, 200, "{}", empty.text());
+    assert_eq!(empty.content_type(), "application/x-protobuf");
+    assert_eq!(empty.headers.get("content-encoding").unwrap(), "snappy");
+    assert_eq!(empty.body, vec![0]);
+
+    let samples = capture(route_query_request(
+        Arc::clone(&h.module),
+        request("POST", "/prometheus/api/v1/read", Some("t"), Some(("application/x-protobuf", read_request(vec![0])))),
+    ).await).await;
+    assert_eq!(samples.status, 200, "{}", samples.text());
+    let decoded = snap::raw::Decoder::new().decompress_vec(&samples.body).unwrap();
+    let response = mimir_querier::remote_read::ReadResponse::decode(decoded.as_slice()).unwrap();
+    assert_eq!(response.results.len(), 1);
+    assert_eq!(response.results[0].timeseries.len(), 1);
+    assert_eq!(response.results[0].timeseries[0].samples[0].value, 13.0);
+
+    let streamed = capture(route_query_request(
+        Arc::clone(&h.module),
+        request("POST", "/prometheus/api/v1/read", Some("t"), Some(("application/x-protobuf", read_request(vec![1])))),
+    ).await).await;
+    assert_eq!(streamed.status, 200, "{}", streamed.text());
+    assert_eq!(streamed.content_type(), mimir_querier::api::CONTENT_TYPE_REMOTE_READ_STREAMED_CHUNKS);
+    let frames = mimir_querier::remote_read::read_chunked_frames(&streamed.body, 1 << 20).unwrap();
+    assert_eq!(frames.len(), 1);
+    let frame = mimir_querier::remote_read::ChunkedReadResponse::decode(frames[0].as_slice()).unwrap();
+    assert_eq!(frame.chunked_series.len(), 1);
+    assert_eq!(frame.chunked_series[0].chunks.len(), 1);
+
+    let garbage = capture(route_query_request(
+        Arc::clone(&h.module),
+        request("POST", "/prometheus/api/v1/read", Some("t"), Some(("application/x-protobuf", b"zz".to_vec()))),
+    ).await).await;
+    assert_eq!(garbage.status, 400);
+    assert_eq!(garbage.content_type(), "text/plain; charset=utf-8");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn label_values_unescape_utf8_names_and_series_rejects_delete() {
+    assert_eq!(labels::unescape_name("U__foo_2e_bar"), "foo.bar");
+    assert_eq!(labels::unescape_name("U__a__b"), "a_b");
+    assert_eq!(labels::unescape_name("U__bad_zz_"), "U__bad_zz_");
+    let h = harness();
+    let resp = worker(&h, "GET", "/prometheus/api/v1/label/U__job/values", Some("t")).await;
+    assert_eq!(resp.text(), "{\"status\":\"success\",\"data\":[\"demo\",\"other\"]}");
+    let delete = worker(&h, "DELETE", "/prometheus/api/v1/series?match[]=up", Some("t")).await;
+    assert_eq!(delete.status, 405);
+    assert_eq!(delete.text(), "Method Not Allowed\n");
+}
+
+#[test]
+fn form_values_follow_net_http_semantics() {
+    let mut headers = HeaderMap::new();
+    headers.insert("content-type", "application/x-www-form-urlencoded; charset=utf-8".parse().unwrap());
+    let form = form::Form::parse(&axum::http::Method::POST, &headers, Some("a=query&b=%zz&a=q2"), b"a=body");
+    assert_eq!(form.all("a"), vec!["body", "query", "q2"]);
+    assert_eq!(form.get("b"), "");
+    assert_eq!(form.error.as_deref(), Some("invalid URL escape \"%zz\""));
+    let get = form::Form::parse(&axum::http::Method::GET, &headers, Some("a=1"), b"a=body");
+    assert_eq!(get.get("a"), "1");
+    assert_eq!(form::parse_time("1.5").unwrap(), 1_500);
+    assert_eq!(form::parse_time("-292273086-05-16T16:47:06Z").unwrap(), form::MIN_TIME_MS);
+    assert_eq!(form::parse_duration("1m30s").unwrap(), 90_000_000_000);
+    assert_eq!(path_join(&["", "/prometheus", "/api/v1"]), "/prometheus/api/v1");
+    assert_eq!(path_join(&["/base/", "prom/", "/api/v1"]), "/base/prom/api/v1");
+}
+
+mod search_handler {
+    use std::collections::BTreeMap;
+
+    use mimir_proto::cortexpb::metric_metadata::MetricType;
+    use mimir_proto::cortexpb::MetricMetadata;
+    use mimir_storage::lazyquery::{
+        MetricMetadataFetcher, SearchHints, SearchParams, SearchQuerier, SearchResult, SearchResultSet,
+        VecSearchResultSet,
+    };
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Fixture {
+        results: Vec<SearchResult>,
+        warnings: Vec<String>,
+        err: Option<String>,
+        metadata: Option<BTreeMap<String, MetricMetadata>>,
+        last_name: Mutex<Option<String>>,
+        last_hints: Mutex<Option<SearchHints>>,
+        fetched: Mutex<Vec<Vec<String>>>,
+    }
+
+    struct SearchQueryable(Arc<Fixture>);
+
+    impl Queryable for SearchQueryable {
+        fn querier(&self, _: i64, _: i64) -> Result<Box<dyn Querier>, String> {
+            Ok(Box::new(SearchFake(Arc::clone(&self.0))))
+        }
+    }
+
+    struct SearchFake(Arc<Fixture>);
+
+    impl SearchFake {
+        fn set(&self, hints: Option<&SearchHints>) -> Box<dyn SearchResultSet> {
+            *self.0.last_hints.lock().unwrap() = hints.cloned();
+            Box::new(VecSearchResultSet::new(
+                self.0.results.clone(),
+                self.0.warnings.iter().cloned().collect(),
+                self.0.err.clone(),
+            ))
+        }
+    }
+
+    impl Querier for SearchFake {
+        fn as_search_querier(&self) -> Option<&dyn SearchQuerier> {
+            Some(self)
+        }
+        fn as_metadata_fetcher(&self) -> Option<&dyn MetricMetadataFetcher> {
+            self.0.metadata.as_ref().map(|_| self as &dyn MetricMetadataFetcher)
+        }
+        fn select(&self, _: &LazyContext, _: bool, _: Option<&SelectHints>, _: &[LabelMatcher]) -> Box<dyn SeriesSet> {
+            Box::new(ConcreteSeriesSet::from_sorted_series(Vec::new()))
+        }
+        fn label_values(&self, _: &LazyContext, _: &str, _: Option<&LabelHints>, _: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+            Ok((Vec::new(), Annotations::new()))
+        }
+        fn label_names(&self, _: &LazyContext, _: Option<&LabelHints>, _: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+            Ok((Vec::new(), Annotations::new()))
+        }
+        fn close(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    impl SearchQuerier for SearchFake {
+        fn search_label_names(&self, _: &LazyContext, _: Option<&SearchParams>, hints: Option<&SearchHints>, _: &[LabelMatcher]) -> Box<dyn SearchResultSet> {
+            self.set(hints)
+        }
+        fn search_label_values(&self, _: &LazyContext, name: &str, _: Option<&SearchParams>, hints: Option<&SearchHints>, _: &[LabelMatcher]) -> Box<dyn SearchResultSet> {
+            *self.0.last_name.lock().unwrap() = Some(name.to_string());
+            self.set(hints)
+        }
+    }
+
+    impl MetricMetadataFetcher for SearchFake {
+        fn fetch_metric_metadata(&self, _: &LazyContext, names: &[String], _: &[Vec<LabelMatcher>]) -> Result<BTreeMap<String, MetricMetadata>, String> {
+            self.0.fetched.lock().unwrap().push(names.to_vec());
+            let md = self.0.metadata.clone().unwrap_or_default();
+            Ok(names.iter().filter_map(|n| md.get(n).map(|m| (n.clone(), m.clone()))).collect())
+        }
+    }
+
+    fn sr(value: &str, score: f64) -> SearchResult {
+        SearchResult {
+            value: value.into(),
+            score,
+            metadata: None,
+        }
+    }
+
+    fn values(values: &[&str]) -> Vec<SearchResult> {
+        values.iter().map(|v| sr(v, 1.0)).collect()
+    }
+
+    fn search(fixture: &Arc<Fixture>) -> Harness {
+        let cfg = config("querier:\n  experimental_search_api_enabled: true\n");
+        harness_from(
+            cfg,
+            LimitsConfig::default(),
+            "mimir",
+            Arc::new(SearchQueryable(Arc::clone(fixture))),
+            Arc::new(Seen::default()),
+            false,
+            false,
+        )
+    }
+
+    async fn get(fixture: &Arc<Fixture>, uri: &str) -> Captured {
+        worker(&search(fixture), "GET", &format!("/prometheus/api/v1/search/{uri}"), Some("test")).await
+    }
+
+    fn lines(c: &Captured) -> Vec<serde_json::Value> {
+        c.text().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    // Upstream: pkg/querier/search_handler_test.go::TestSearchLabelNamesHandler_HappyPath
+    #[tokio::test(flavor = "multi_thread")]
+    async fn label_names_happy_path() {
+        let fixture = Arc::new(Fixture {
+            results: vec![sr("a", 1.0), sr("b", 0.9)],
+            ..Fixture::default()
+        });
+        let c = get(&fixture, "label_names").await;
+        assert_eq!(c.status, 200);
+        assert_eq!(c.content_type(), "application/x-ndjson; charset=utf-8");
+        assert_eq!(c.headers.get("X-Mimir-Stream-Grpc-Response").unwrap(), "true");
+        assert_eq!(
+            c.text(),
+            "{\"results\":[{\"name\":\"a\"},{\"name\":\"b\"}]}\n{\"status\":\"success\",\"has_more\":false,\"returned\":2}\n"
+        );
+    }
+
+    // Upstream: TestSearchLabelNamesHandler_IncludeScoreEmitsScore
+    #[tokio::test(flavor = "multi_thread")]
+    async fn label_names_include_score_emits_score() {
+        let fixture = Arc::new(Fixture {
+            results: vec![sr("a", 0.5)],
+            ..Fixture::default()
+        });
+        let c = get(&fixture, "label_names?include_score=true").await;
+        assert_eq!(lines(&c)[0]["results"][0]["score"], 0.5);
+    }
+
+    // Upstream: TestSearchLabelNamesHandler_BatchBoundaries / ReturnedCountsEveryBatch
+    #[tokio::test(flavor = "multi_thread")]
+    async fn label_names_batch_boundaries() {
+        let fixture = Arc::new(Fixture {
+            results: values(&["a", "b", "c", "d", "e"]),
+            ..Fixture::default()
+        });
+        let c = get(&fixture, "label_names?limit=10&batch_size=2").await;
+        let l = lines(&c);
+        assert_eq!(l.len(), 4);
+        for (i, want) in [2, 2, 1].into_iter().enumerate() {
+            assert_eq!(l[i]["results"].as_array().unwrap().len(), want, "batch {i}");
+        }
+        assert_eq!(l[3]["has_more"], false);
+        assert_eq!(l[3]["returned"], 5);
+    }
+
+    // Upstream: TestSearchLabelNamesHandler_HasMoreWhenLimitHit / HasMoreFalseWhenDataExactlyFillsLimit
+    #[tokio::test(flavor = "multi_thread")]
+    async fn label_names_has_more_uses_the_limit_probe() {
+        let fixture = Arc::new(Fixture {
+            results: values(&["a", "b", "c"]),
+            ..Fixture::default()
+        });
+        let c = get(&fixture, "label_names?limit=2").await;
+        let l = lines(&c);
+        assert_eq!(l[0]["results"].as_array().unwrap().len(), 2, "probe record is dropped");
+        assert_eq!(l[1]["has_more"], true);
+        assert_eq!(l[1]["returned"], 2);
+
+        let fixture = Arc::new(Fixture {
+            results: values(&["a", "b"]),
+            ..Fixture::default()
+        });
+        let c = get(&fixture, "label_names?limit=2").await;
+        assert_eq!(lines(&c)[1]["has_more"], false);
+    }
+
+    // Upstream: TestSearchLabelNamesHandler_ReturnedIsZeroForNoResults / HintsLimitIsLimitPlusOne
+    #[tokio::test(flavor = "multi_thread")]
+    async fn label_names_no_results_and_hints_limit_probe() {
+        let fixture = Arc::new(Fixture::default());
+        let c = get(&fixture, "label_names?limit=10").await;
+        assert_eq!(c.text(), "{\"status\":\"success\",\"has_more\":false,\"returned\":0}\n");
+        assert_eq!(c.content_type(), "application/x-ndjson; charset=utf-8");
+        get(&fixture, "label_names?limit=50").await;
+        assert_eq!(fixture.last_hints.lock().unwrap().as_ref().unwrap().limit, 51);
+        get(&fixture, "label_names?limit=0").await;
+        assert_eq!(fixture.last_hints.lock().unwrap().as_ref().unwrap().limit, 0);
+    }
+
+    // Upstream: TestSearchLabelNamesHandler_WarningsRideOnTrailer / HasMoreWhenClampFires / UnrelatedLimitErrorDoesNotFlipHasMore
+    #[tokio::test(flavor = "multi_thread")]
+    async fn warnings_ride_on_the_trailer_and_only_search_clamps_flip_has_more() {
+        let fixture = Arc::new(Fixture {
+            results: values(&["a"]),
+            warnings: vec!["source-warning".into()],
+            ..Fixture::default()
+        });
+        let l = lines(&get(&fixture, "label_names").await);
+        assert_eq!(l[1]["warnings"], serde_json::json!(["source-warning"]));
+        assert_eq!(l[1]["has_more"], false);
+
+        for (uri, flag) in [
+            ("label_names?limit=10000", "querier.max-label-names-limit"),
+            ("label_values?label=instance&limit=10000", "querier.max-label-values-limit"),
+        ] {
+            let fixture = Arc::new(Fixture {
+                results: values(&["a", "b", "c", "d", "e"]),
+                warnings: vec![mimir_querier::querier::new_max_limit_error(10_000, 5, flag).to_string()],
+                ..Fixture::default()
+            });
+            let l = lines(&get(&fixture, uri).await);
+            assert_eq!(l[1]["has_more"], true, "{uri}");
+            assert_eq!(l[1]["returned"], 5);
+            assert!(l[1]["warnings"][0].as_str().unwrap().contains(flag));
+        }
+
+        let fixture = Arc::new(Fixture {
+            results: values(&["a", "b", "c", "d", "e"]),
+            warnings: vec![mimir_querier::querier::new_max_limit_error(10_000, 5, "querier.max-series-query-limit").to_string()],
+            ..Fixture::default()
+        });
+        let l = lines(&get(&fixture, "label_names?limit=10000").await);
+        assert_eq!(l[1]["has_more"], false);
+    }
+
+    // Upstream: TestSearchLabelNamesHandler_MidStreamErrorRendersErrorTrailer
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mid_stream_error_renders_an_error_trailer() {
+        let fixture = Arc::new(Fixture {
+            results: values(&["a"]),
+            err: Some("midstream boom".into()),
+            ..Fixture::default()
+        });
+        let c = get(&fixture, "label_names").await;
+        assert_eq!(c.status, 200);
+        assert_eq!(
+            c.text(),
+            "{\"results\":[{\"name\":\"a\"}]}\n{\"status\":\"error\",\"errorType\":\"internal\",\"error\":\"midstream boom\"}\n"
+        );
+    }
+
+    // Upstream: TestSearchLabelNamesHandler_PreFlushErrorReturnsJSONEnvelope / PreFlushContextCanceledReturns499
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pre_flush_errors_return_a_json_envelope() {
+        let fixture = Arc::new(Fixture {
+            err: Some("pre-flush boom".into()),
+            ..Fixture::default()
+        });
+        let c = get(&fixture, "label_names").await;
+        assert_eq!(c.status, 500);
+        assert_eq!(c.content_type(), "application/json");
+        assert!(c.headers.get("X-Mimir-Stream-Grpc-Response").is_none());
+        assert_eq!(c.text(), "{\"status\":\"error\",\"errorType\":\"internal\",\"error\":\"pre-flush boom\"}\n");
+
+        let fixture = Arc::new(Fixture {
+            err: Some("context canceled".into()),
+            ..Fixture::default()
+        });
+        let c = get(&fixture, "label_names").await;
+        assert_eq!(c.status, 499);
+        assert_eq!(lines(&c)[0]["errorType"], "canceled");
+    }
+
+    // Upstream: TestSearchLabelValuesHandler_ForwardsLabel / TestSearchMetricNamesHandler_ForwardsMetricNameLabel
+    #[tokio::test(flavor = "multi_thread")]
+    async fn label_values_and_metric_names_forward_the_label() {
+        let fixture = Arc::new(Fixture {
+            results: values(&["prod"]),
+            ..Fixture::default()
+        });
+        let c = get(&fixture, "label_values?label=env").await;
+        assert_eq!(c.status, 200);
+        assert_eq!(fixture.last_name.lock().unwrap().as_deref(), Some("env"));
+        assert_eq!(lines(&c)[0]["results"][0]["value"], "prod");
+        let c = get(&fixture, "metric_names").await;
+        assert_eq!(c.status, 200);
+        assert_eq!(fixture.last_name.lock().unwrap().as_deref(), Some("__name__"));
+        assert_eq!(lines(&c)[0]["results"][0]["name"], "prod");
+    }
+
+    // Upstream: TestSearchMetricNamesHandler include_metadata enrichment, TestSearchLabelValuesHandler_NameLabelNotEnrichedWithMetadata
+    #[tokio::test(flavor = "multi_thread")]
+    async fn metric_names_include_metadata_enriches_results() {
+        let md = MetricMetadata {
+            r#type: MetricType::Histogram as i32,
+            help: "Latency <ms> & more".into(),
+            unit: "seconds".into(),
+            ..MetricMetadata::default()
+        };
+        let fixture = Arc::new(Fixture {
+            results: values(&["latency_bucket", "other"]),
+            metadata: Some(BTreeMap::from([("latency".to_string(), md)])),
+            ..Fixture::default()
+        });
+        let c = get(&fixture, "metric_names?include_metadata=true").await;
+        assert_eq!(
+            c.text(),
+            "{\"results\":[{\"name\":\"latency_bucket\",\"type\":\"histogram\",\"help\":\"Latency <ms> & more\",\"unit\":\"seconds\"},{\"name\":\"other\"}]}\n{\"status\":\"success\",\"has_more\":false,\"returned\":2}\n"
+        );
+        assert_eq!(*fixture.fetched.lock().unwrap(), vec![vec!["latency_bucket", "latency", "other"]]);
+
+        let c = get(&fixture, "metric_names").await;
+        assert!(!c.text().contains("histogram"), "metadata is only fetched with include_metadata=true");
+        let c = get(&fixture, "label_values?label=__name__&include_metadata=true").await;
+        assert!(!c.text().contains("histogram"), "label_values is never enriched");
+        assert_eq!(fixture.fetched.lock().unwrap().len(), 1);
+        let c = get(&fixture, "metric_names?include_metadata=maybe").await;
+        assert_eq!(c.status, 400);
+    }
+
+    // Upstream: searcherForRequest type-assertion failure
+    #[tokio::test(flavor = "multi_thread")]
+    async fn queryable_without_search_is_a_server_error() {
+        let h = harness_full(config("querier:\n  experimental_search_api_enabled: true\n"), LimitsConfig::default(), "mimir", None, false, true);
+        let c = worker(&h, "GET", "/prometheus/api/v1/search/label_names", Some("test")).await;
+        assert_eq!(c.status, 500);
+        assert_eq!(
+            c.text(),
+            "{\"status\":\"error\",\"errorType\":\"internal\",\"error\":\"queryable does not support search (type *labelaccess.labelAccessQuerier)\"}\n"
+        );
+    }
+}

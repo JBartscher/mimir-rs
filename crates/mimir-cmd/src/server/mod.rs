@@ -126,6 +126,7 @@ impl Server {
             cfg.throughput_latency_cutoff.0 / 1_000_000,
         )
         .context("registering server metrics")?;
+        metrics::set_process_server_metrics(metrics.clone());
 
         let http_listener =
             listener::listen(&cfg.http_listen_network, &cfg.http_listen_address, cfg.http_listen_port)?;
@@ -273,6 +274,8 @@ impl Server {
             multitenancy_enabled: false,
             no_auth_tenant: "anonymous".to_string(),
             tap_ingester: None,
+            max_recv_msg_size: usize::try_from(cfg.grpc_server_max_recv_msg_size.max(0)).unwrap_or(usize::MAX),
+            max_send_msg_size: usize::try_from(cfg.grpc_server_max_send_msg_size.max(0)).unwrap_or(usize::MAX),
         };
 
         let header_timeout = opt_duration(cfg.http_server_read_header_timeout);

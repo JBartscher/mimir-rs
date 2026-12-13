@@ -40,6 +40,12 @@ fn execute_cli_inner(prog_name: &str, args: &[String], test_mode: bool) -> CliOu
     mimir_config::limits::set_active_series_custom_trackers_validator(
         mimir_ingester::active_series::validate_custom_trackers,
     );
+    mimir_config::validate_sections::set_usage_tracker_validator(|cfg| {
+        crate::targets_usage_tracker::build_config(cfg).validate_for_usage_tracker()
+    });
+    mimir_config::validate_sections::set_alertmanager_validator(|cfg| {
+        crate::targets_alertmanager::alertmanager_config(cfg).validate()
+    });
     let res = if test_mode {
         parse_cli_and_load_config_test_mode(prog_name, args)
     } else {
@@ -343,13 +349,12 @@ fn parse_cli_value_for_yaml(kind: FieldKind, raw: &str) -> Value {
         }
         FieldKind::String => Value::String(raw.to_string()),
         FieldKind::Bytes => bytes_yaml_value(raw),
-        FieldKind::StringList => {
-            if raw.is_empty() {
-                Value::Sequence(Vec::new())
-            } else {
-                Value::Sequence(raw.split(',').map(|s| Value::String(s.to_string())).collect())
-            }
-        }
+        FieldKind::StringList => Value::Sequence(
+            mimir_config::schema::split_string_list_flag(raw)
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
         FieldKind::Other | FieldKind::Secret | FieldKind::SecretOmitEmpty => {
             Value::String(raw.to_string())
         }
