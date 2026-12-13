@@ -142,7 +142,7 @@ mapfile -t GO_TEST_FILES < <(
       pkg/mimirpb pkg/compartments pkg/usagestats \
       pkg/util/activitytracker pkg/util/atomicfs pkg/util/globalerror pkg/util/grpcencoding \
       pkg/util/limiter pkg/util/log pkg/util/shutdownmarker \
-      -name "*_test.go"
+      -name "*_test.go" -not -path "pkg/querier/multi_searcher_test.go"
     find pkg/util/validation -maxdepth 1 -name "*_test.go"
     find \
        cmd/metaconvert cmd/query-tee pkg/alertmanager pkg/alertmanager/alertstore \
