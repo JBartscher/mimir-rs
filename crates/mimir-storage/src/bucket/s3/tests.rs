@@ -37,6 +37,9 @@ struct FakeState {
     head_headers: HashMap<String, Vec<(String, String)>>,
     tags: HashMap<String, Vec<(String, String)>>,
     change_etag_after_part: Option<(u64, String)>,
+    omit_tagging_count: bool,
+    omit_etag: bool,
+    tagging_failure: Option<(u16, String)>,
 }
 
 /// A minimal path-style S3 server (enough for every operation the bucket client performs).
@@ -339,6 +342,9 @@ impl FakeS3 {
                 resp(204, "", b"")
             }
             "GET" if q.contains_key("tagging") => {
+                if let Some((status, body)) = st.tagging_failure.clone() {
+                    return resp(status, "", body.as_bytes());
+                }
                 let tags: String = st
                     .tags
                     .get(&key)
@@ -365,11 +371,17 @@ impl FakeS3 {
                     for (k, v) in st.head_headers.get(&key).into_iter().flatten() {
                         extra.push_str(&format!("{k}: {v}\r\n"));
                     }
-                    if let Some(tags) = st.tags.get(&key) {
-                        extra.push_str(&format!("x-amz-tagging-count: {}\r\n", tags.len()));
+                    if !st.omit_tagging_count {
+                        let count = st.tags.get(&key).map_or(0, Vec::len);
+                        extra.push_str(&format!("x-amz-tagging-count: {count}\r\n"));
                     }
+                    let etag_header = if st.omit_etag {
+                        String::new()
+                    } else {
+                        format!("ETag: \"{etag}\"\r\n")
+                    };
                     let mut r = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{lm}ETag: \"{etag}\"\r\n{extra}\r\n",
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{lm}{etag_header}{extra}\r\n",
                         o.len()
                     )
                     .into_bytes();
@@ -431,6 +443,18 @@ impl FakeS3 {
 
     pub fn change_etag_after_part(&self, part: u64, etag: &str) {
         self.state.lock().unwrap().change_etag_after_part = Some((part, etag.to_string()));
+    }
+
+    pub fn omit_tagging_count(&self) {
+        self.state.lock().unwrap().omit_tagging_count = true;
+    }
+
+    pub fn omit_etag(&self) {
+        self.state.lock().unwrap().omit_etag = true;
+    }
+
+    pub fn fail_tagging(&self, status: u16, body: &str) {
+        self.state.lock().unwrap().tagging_failure = Some((status, body.to_string()));
     }
 
     pub fn fail_copy_part(&self, part: u64) {
@@ -1289,6 +1313,137 @@ async fn multipart_copy_carries_user_metadata_tags_and_the_source_version() {
     for part in copy_requests(&seen) {
         assert_eq!(part.h("x-amz-copy-source"), "/test-bucket/src?versionId=v7");
     }
+}
+
+fn multipart_initiations(seen: &[Seen]) -> Vec<&Seen> {
+    seen.iter()
+        .filter(|s| s.method == "POST" && s.target.contains("uploads="))
+        .collect()
+}
+
+#[tokio::test]
+async fn server_side_copy_across_endpoints_is_refused_before_any_request() {
+    let src_fake = FakeS3::start("us-east-1").await;
+    let dst_fake = FakeS3::start("us-east-1").await;
+    let src = bucket(&s3_cfg(&src_fake.endpoint, "us-east-1"))
+        .with_default_sse(Some(ServerSideEncryption::new_ssec(&[7u8; 32]).unwrap()));
+    let dst = bucket(&s3_cfg(&dst_fake.endpoint, "us-east-1"));
+    src_fake.put_object("src", (0..25u8).collect());
+    assert!(!src.same_endpoint(&dst));
+
+    for limit in [100, 10] {
+        let err = src
+            .server_side_copy_with_limit("src", &dst, "dst", "", limit)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("same S3 endpoint"), "{err}");
+    }
+    assert!(dst_fake.seen().is_empty(), "{:?}", dst_fake.seen());
+    assert!(src_fake.seen().is_empty(), "{:?}", src_fake.seen());
+}
+
+#[tokio::test]
+async fn multipart_copy_without_version_id_or_etag_is_refused_before_initiating() {
+    let fake = FakeS3::start("us-east-1").await;
+    let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+    fake.put_object("src", (0..25u8).collect());
+    fake.omit_etag();
+    let err = b
+        .server_side_copy_with_limit("src", &b, "dst", "", 10)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("cannot be pinned"), "{err}");
+    let seen = fake.seen();
+    assert!(multipart_initiations(&seen).is_empty(), "{seen:?}");
+    assert!(copy_requests(&seen).is_empty());
+    assert!(fake.object("dst").is_none());
+}
+
+#[tokio::test]
+async fn multipart_copy_fetches_tags_when_head_omits_the_tagging_count() {
+    let fake = FakeS3::start("us-east-1").await;
+    let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+    fake.put_object("src", (0..25u8).collect());
+    fake.set_tags("src", &[("env", "prod")]);
+    fake.omit_tagging_count();
+    b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
+    let seen = fake.seen();
+    let initiations = multipart_initiations(&seen);
+    assert_eq!(initiations.len(), 1);
+    assert_eq!(initiations[0].h("x-amz-tagging"), "env=prod");
+}
+
+#[tokio::test]
+async fn multipart_copy_skips_tag_lookup_when_head_reports_zero_tags() {
+    let fake = FakeS3::start("us-east-1").await;
+    let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+    fake.put_object("src", (0..25u8).collect());
+    b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
+    assert!(!fake.seen().iter().any(|s| s.target.contains("tagging=")));
+}
+
+#[tokio::test]
+async fn multipart_copy_fails_instead_of_dropping_tags_when_tag_lookup_fails() {
+    let fake = FakeS3::start("us-east-1").await;
+    let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+    fake.put_object("src", (0..25u8).collect());
+    fake.omit_tagging_count();
+    fake.fail_tagging(
+        403,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>AccessDenied</Code><Message>denied</Message></Error>",
+    );
+    let err = b
+        .server_side_copy_with_limit("src", &b, "dst", "", 10)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "AccessDenied", "{err}");
+    let seen = fake.seen();
+    assert!(multipart_initiations(&seen).is_empty(), "{seen:?}");
+    assert!(fake.object("dst").is_none());
+}
+
+#[tokio::test]
+async fn multipart_copy_treats_a_missing_tag_set_as_no_tags() {
+    let fake = FakeS3::start("us-east-1").await;
+    let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+    fake.put_object("src", (0..25u8).collect());
+    fake.omit_tagging_count();
+    fake.fail_tagging(
+        404,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>NoSuchTagSet</Code><Message>The TagSet does not exist</Message></Error>",
+    );
+    b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
+    let seen = fake.seen();
+    assert_eq!(multipart_initiations(&seen)[0].h("x-amz-tagging"), "");
+    assert_eq!(fake.object("dst").unwrap().len(), 25);
+}
+
+#[tokio::test]
+async fn download_to_file_streams_the_object_with_one_get() {
+    let fake = FakeS3::start("us-east-1").await;
+    let client = BucketClient::from_s3(bucket(&s3_cfg(&fake.endpoint, "us-east-1")));
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    fake.put_object("obj", data.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out");
+    assert_eq!(client.download_to_file("obj", &path).await.unwrap(), data.len() as u64);
+    assert_eq!(std::fs::read(&path).unwrap(), data);
+    let seen = fake.seen();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].method, "GET");
+    assert_eq!(seen[0].h("range"), "");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no temporary file is left");
+}
+
+#[tokio::test]
+async fn download_to_file_of_a_missing_object_leaves_no_file() {
+    let fake = FakeS3::start("us-east-1").await;
+    let client = BucketClient::from_s3(bucket(&s3_cfg(&fake.endpoint, "us-east-1")));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out");
+    let err = client.download_to_file("missing", &path).await.unwrap_err();
+    assert!(err.is_not_found(), "{err}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[tokio::test]

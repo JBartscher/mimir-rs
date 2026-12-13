@@ -585,6 +585,103 @@ async fn transient_watch_reauthentication_failure_reconnects() {
     peer.check();
 }
 
+fn stale_watch(token: &'static str) -> Exchange {
+    Exchange::error(
+        WATCH,
+        WATCH_K,
+        Status::unauthenticated("etcdserver: invalid auth token"),
+    )
+    .token(token)
+}
+
+fn two_peer_auth_cfg(first: &Peer, second: &Peer) -> EtcdConfig {
+    EtcdConfig {
+        endpoints: vec![first.endpoint.clone(), second.endpoint.clone()],
+        ..first.auth_cfg()
+    }
+}
+
+#[tokio::test]
+async fn watch_fails_over_from_a_peer_that_keeps_rejecting_refreshed_tokens() {
+    let lagging = Peer::tcp(vec![
+        Exchange::unary(AUTH, CREDS, TOKEN),
+        stale_watch("one"),
+        Exchange::unary(AUTH, CREDS, b"\x12\x03two"),
+    ])
+    .await;
+    let healthy = Peer::tcp(vec![Exchange::watch(
+        WATCH_K.to_vec(),
+        vec![watch_response(5, false, vec![event("k", Some(b"ok"), 5)])],
+    )
+    .token("two")])
+    .await;
+    let kv = EtcdKv::connect(two_peer_auth_cfg(&lagging, &healthy), Arc::new(StringCodec))
+        .await
+        .unwrap();
+    assert_eq!(read_watch(&kv, "k", 1).await, ["ok"]);
+    lagging.check();
+    healthy.check();
+}
+
+#[tokio::test]
+async fn watch_keeps_sweeping_peers_after_a_refresh_when_the_first_peer_rejects_the_token() {
+    let lagging = Peer::tcp(vec![
+        Exchange::unary(AUTH, CREDS, TOKEN),
+        Exchange::error(WATCH, WATCH_K, Status::unavailable("etcdserver: no leader")).token("one"),
+        Exchange::unary(AUTH, CREDS, b"\x12\x03two"),
+        stale_watch("two"),
+    ])
+    .await;
+    let healthy = Peer::tcp(vec![
+        stale_watch("one"),
+        Exchange::watch(
+            WATCH_K.to_vec(),
+            vec![watch_response(5, false, vec![event("k", Some(b"ok"), 5)])],
+        )
+        .token("two"),
+    ])
+    .await;
+    let kv = EtcdKv::connect(two_peer_auth_cfg(&lagging, &healthy), Arc::new(StringCodec))
+        .await
+        .unwrap();
+    assert_eq!(read_watch(&kv, "k", 1).await, ["ok"]);
+    lagging.check();
+    healthy.check();
+}
+
+#[tokio::test]
+async fn watch_stops_once_every_peer_rejects_the_refreshed_token() {
+    let first = Peer::tcp(vec![
+        Exchange::unary(AUTH, CREDS, TOKEN),
+        stale_watch("one"),
+        Exchange::unary(AUTH, CREDS, b"\x12\x03two"),
+        stale_watch("two"),
+    ])
+    .await;
+    let second = Peer::tcp(vec![stale_watch("two")]).await;
+    let kv = EtcdKv::connect(two_peer_auth_cfg(&first, &second), Arc::new(StringCodec))
+        .await
+        .unwrap();
+    let delivered = Arc::new(AtomicBool::new(false));
+    let seen = delivered.clone();
+    timeout(
+        LIMIT,
+        kv.watch_key(
+            "k",
+            ServiceContext::background(),
+            Box::new(move |_| {
+                seen.store(true, Ordering::Relaxed);
+                false
+            }),
+        ),
+    )
+    .await
+    .expect("watch must give up once every peer rejected the refreshed token");
+    assert!(!delivered.load(Ordering::Relaxed));
+    first.check();
+    second.check();
+}
+
 #[tokio::test]
 async fn w22_watch_delete_parity_for_key_and_prefix() {
     let codec = Arc::new(ProtoSnappyCodec::<Desc>::new("ringDesc"));

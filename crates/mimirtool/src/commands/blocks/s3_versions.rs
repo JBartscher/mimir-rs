@@ -669,7 +669,7 @@ pub(crate) mod mock {
                 let head = match entry {
                     Some(entry) if entry.delete_marker => "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
                     Some(entry) => format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nLast-Modified: Mon, 02 Jan 2006 15:04:05 GMT\r\nETag: \"etag\"\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nLast-Modified: Mon, 02 Jan 2006 15:04:05 GMT\r\nETag: \"etag\"\r\nx-amz-tagging-count: 0\r\nConnection: close\r\n\r\n",
                         entry.body.len()
                     ),
                     None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),

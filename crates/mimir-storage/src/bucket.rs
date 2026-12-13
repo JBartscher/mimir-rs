@@ -1607,7 +1607,9 @@ impl BucketClient {
                         continue;
                     }
                     futs.push(Box::pin(async move {
-                        self.stream_download_to_file(&name, &child_dst).await
+                        self.stream_download_to_file(&name, &child_dst)
+                            .await
+                            .map(|_| ())
                     }));
                 }
                 if futs.len() >= concurrency {
@@ -1623,7 +1625,14 @@ impl BucketClient {
         })
     }
 
-    async fn stream_download_to_file(&self, name: &str, dst: &Path) -> Result<(), BucketError> {
+    /// Downloads `name` with one streaming GET into `path` (atomically renamed into place) in
+    /// bounded chunks, so a concurrent overwrite can never be spliced into the file. Returns the
+    /// number of bytes written.
+    pub async fn download_to_file(&self, name: &str, path: &Path) -> Result<u64, BucketError> {
+        self.stream_download_to_file(name, path).await
+    }
+
+    async fn stream_download_to_file(&self, name: &str, dst: &Path) -> Result<u64, BucketError> {
         use std::sync::atomic::{AtomicU64, Ordering};
         use tokio::io::AsyncWriteExt as _;
         static DL_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1636,7 +1645,7 @@ impl BucketClient {
         let tmp_path = parent.join(format!(".{file_name}.{pid}.{seq}.tmp"));
 
         let mut total_bytes = 0u64;
-        let result: Result<(), BucketError> = async {
+        let result: Result<u64, BucketError> = async {
             if self.empty_object_name(name) {
                 return Err(BucketError::InvalidPath(
                     name.to_string(),
@@ -1710,7 +1719,7 @@ impl BucketClient {
             writer.flush().await?;
             drop(writer);
             tokio::fs::rename(&tmp_path, dst).await?;
-            Ok(())
+            Ok(total_bytes)
         }
         .await;
 
@@ -1720,7 +1729,7 @@ impl BucketClient {
         if let Some(t) = timer {
             let expected =
                 self.expected_not_found && result.as_ref().is_err_and(BucketError::is_not_found);
-            t.finish_read(result.as_ref().map(|()| total_bytes).map_err(|_| ()), expected);
+            t.finish_read(result.as_ref().copied().map_err(|_| ()), expected);
         }
         result
     }

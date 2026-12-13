@@ -433,7 +433,7 @@ struct SourceHead {
     content_type: String,
     version_id: String,
     user_metadata: Vec<(HeaderName, HeaderValue)>,
-    tag_count: u32,
+    tag_count: Option<u64>,
 }
 
 /// One multipart copy: the pinned source revision and the encryption of its source.
@@ -1343,7 +1343,7 @@ impl S3Bucket {
             content_type: resp.header("content-type").to_string(),
             version_id: resp.header("x-amz-version-id").to_string(),
             user_metadata,
-            tag_count: resp.header("x-amz-tagging-count").parse().unwrap_or(0),
+            tag_count: resp.header("x-amz-tagging-count").trim().parse().ok(),
         })
     }
 
@@ -1355,7 +1355,11 @@ impl S3Bucket {
             meta.query.push(("versionId".into(), version_id.to_string()));
         }
         meta.content_sha256_hex = signer::EMPTY_SHA256_HEX.to_string();
-        let resp = self.client.execute_method("GET", meta).await?;
+        let resp = match self.client.execute_method("GET", meta).await {
+            Ok(resp) => resp,
+            Err(e) if e.code() == "NoSuchTagSet" => return Ok(String::new()),
+            Err(e) => return Err(e),
+        };
         if resp.status != 200 {
             return Err(response_error(&resp, &self.name, name));
         }
@@ -1400,6 +1404,12 @@ impl S3Bucket {
         source_version_id: &str,
         max_single_copy_size: u64,
     ) -> Result<(), S3Error> {
+        if !self.same_endpoint(dst) {
+            return Err(S3Error::Other(
+                "server-side copy needs source and destination on the same S3 endpoint and region"
+                    .to_string(),
+            ));
+        }
         self.bucket_check()?;
         dst.bucket_check()?;
         check_valid_object_name(name)?;
@@ -1425,11 +1435,16 @@ impl S3Bucket {
         } else {
             source_version_id
         };
+        if pinned_version.is_empty() && head.info.etag.is_empty() {
+            return Err(S3Error::Other(format!(
+                "refusing multipart copy of {name}: the source reports neither a version id nor an ETag, so its revision cannot be pinned"
+            )));
+        }
         let source = copy_source(&self.name, name, pinned_version);
-        let tagging = if head.tag_count > 0 {
-            self.object_tagging(name, pinned_version).await?
-        } else {
+        let tagging = if head.tag_count == Some(0) {
             String::new()
+        } else {
+            self.object_tagging(name, pinned_version).await?
         };
         let part_size = max_single_copy_size
             .max(size.div_ceil(MAX_PARTS_COUNT))

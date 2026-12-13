@@ -222,6 +222,9 @@ impl EtcdKv {
             max_retries: 0,
         });
         let mut reauthenticated = false;
+        // Stale-token rejections since the last token refresh or delivered message; the watch is
+        // only abandoned once every peer has rejected a freshly refreshed token.
+        let mut stale_streak = 0usize;
         while !cancel.is_canceled() {
             let req = WatchCreateRequest {
                 key: watch_key.clone(),
@@ -246,7 +249,11 @@ impl EtcdKv {
                         let stale = rpc.has_credentials() && rpc::stale_token(&e);
                         open_err = Some(e);
                         if stale {
-                            break;
+                            stale_streak += 1;
+                            if !reauthenticated {
+                                idx = (peer_idx + 1) % peer_count;
+                                break;
+                            }
                         }
                     }
                 }
@@ -264,6 +271,9 @@ impl EtcdKv {
                             }
                             Err(e) => {
                                 rpc.peers[peer_idx].invalidate_channel(generation);
+                                if rpc.has_credentials() && rpc::stale_token(&e) {
+                                    stale_streak += 1;
+                                }
                                 break Some(e);
                             }
                         };
@@ -292,6 +302,7 @@ impl EtcdKv {
                             break None;
                         }
                         reauthenticated = false;
+                        stale_streak = 0;
                         backoff.reset();
                         // A resumed creation acknowledges a subscription, not replay of the backlog.
                         // client/v3/watch.go uses the final event before considering a store header.
@@ -324,12 +335,18 @@ impl EtcdKv {
             if let Some(status) = status {
                 if rpc.has_credentials() && rpc::stale_token(&status) {
                     if reauthenticated {
-                        return;
+                        if stale_streak >= peer_count {
+                            return;
+                        }
+                        warn!(key, err = %status, "etcd watch token rejected by a peer");
+                        tokio::select! { _ = cancel.canceled() => return, _ = backoff.wait() => {} }
+                        continue;
                     }
                     let refresh = tokio::select! { _ = cancel.canceled() => return, r = rpc.authenticate(&token) => r };
                     match refresh {
                         Ok(()) => {
                             reauthenticated = true;
+                            stale_streak = 0;
                             continue;
                         }
                         Err(e)

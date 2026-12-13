@@ -918,8 +918,9 @@ async fn copy_single_block(
 
 const COPY_PART_SIZE: u64 = 16 * 1024 * 1024;
 
-/// Copies one object without holding it in memory: objects larger than `part_size` are read
-/// in ranges into a spool file that is then uploaded from disk (multipart on S3).
+/// Copies one object without holding it in memory: objects larger than `part_size` are
+/// streamed by one GET into a spool file (so a concurrent overwrite cannot splice two revisions)
+/// that is then uploaded from disk (multipart on S3).
 async fn copy_object(
     source: &BucketClient,
     dest: &BucketClient,
@@ -927,29 +928,21 @@ async fn copy_object(
     to: &str,
     part_size: u64,
 ) -> Result<()> {
-    use std::io::Write;
     let size = source.attributes(from).await?.size as u64;
     if size <= part_size {
         let data = source.download(from).await?;
         dest.upload(to, data).await?;
         return Ok(());
     }
-    let mut spool = tempfile::NamedTempFile::new()?;
-    let mut offset = 0u64;
-    while offset < size {
-        let length = part_size.min(size - offset);
-        let part = source.get_range(from, offset, length).await?;
-        if part.len() as u64 != length {
-            return Err(anyhow!(
-                "short read of {from} at offset {offset}: want {length} bytes, got {}",
-                part.len()
-            ));
-        }
-        spool.write_all(&part)?;
-        offset += length;
+    let spool = tempfile::tempdir()?;
+    let spool_path = spool.path().join("object");
+    let written = source.download_to_file(from, &spool_path).await?;
+    if written != size {
+        return Err(anyhow!(
+            "{from} changed while copying: expected {size} bytes, downloaded {written}"
+        ));
     }
-    spool.flush()?;
-    dest.upload_file(to, spool.path()).await?;
+    dest.upload_file(to, &spool_path).await?;
     Ok(())
 }
 
@@ -1292,6 +1285,101 @@ mod tests {
         copy_object(&source, &dest, "t/small", "u/small", 16).await.unwrap();
         assert_eq!(payload, dest.download("u/index").await.unwrap().to_vec());
         assert_eq!(b"abc".to_vec(), dest.download("u/small").await.unwrap().to_vec());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn copy_object_fetches_a_multipart_sized_object_with_one_get() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug)]
+        struct CountingStore {
+            inner: object_store::memory::InMemory,
+            gets: AtomicUsize,
+            ranged_gets: AtomicUsize,
+        }
+        impl std::fmt::Display for CountingStore {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("CountingStore")
+            }
+        }
+        #[async_trait::async_trait]
+        impl object_store::ObjectStore for CountingStore {
+            async fn put_opts(
+                &self,
+                location: &object_store::path::Path,
+                payload: object_store::PutPayload,
+                opts: object_store::PutOptions,
+            ) -> object_store::Result<object_store::PutResult> {
+                self.inner.put_opts(location, payload, opts).await
+            }
+            async fn put_multipart_opts(
+                &self,
+                location: &object_store::path::Path,
+                opts: object_store::PutMultipartOpts,
+            ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+                self.inner.put_multipart_opts(location, opts).await
+            }
+            async fn get_opts(
+                &self,
+                location: &object_store::path::Path,
+                options: object_store::GetOptions,
+            ) -> object_store::Result<object_store::GetResult> {
+                if !options.head {
+                    self.gets.fetch_add(1, Ordering::SeqCst);
+                    if options.range.is_some() {
+                        self.ranged_gets.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                self.inner.get_opts(location, options).await
+            }
+            async fn delete(&self, location: &object_store::path::Path) -> object_store::Result<()> {
+                self.inner.delete(location).await
+            }
+            fn list(
+                &self,
+                prefix: Option<&object_store::path::Path>,
+            ) -> futures::stream::BoxStream<'_, object_store::Result<object_store::ObjectMeta>> {
+                self.inner.list(prefix)
+            }
+            async fn list_with_delimiter(
+                &self,
+                prefix: Option<&object_store::path::Path>,
+            ) -> object_store::Result<object_store::ListResult> {
+                self.inner.list_with_delimiter(prefix).await
+            }
+            async fn copy(
+                &self,
+                from: &object_store::path::Path,
+                to: &object_store::path::Path,
+            ) -> object_store::Result<()> {
+                self.inner.copy(from, to).await
+            }
+            async fn copy_if_not_exists(
+                &self,
+                from: &object_store::path::Path,
+                to: &object_store::path::Path,
+            ) -> object_store::Result<()> {
+                self.inner.copy_if_not_exists(from, to).await
+            }
+        }
+
+        let store = Arc::new(CountingStore {
+            inner: object_store::memory::InMemory::new(),
+            gets: AtomicUsize::new(0),
+            ranged_gets: AtomicUsize::new(0),
+        });
+        let source = BucketClient::from_object_store(
+            Arc::clone(&store) as Arc<dyn object_store::ObjectStore>,
+            "src",
+            "INMEMORY",
+        );
+        let dest = BucketClient::new_in_memory("dst");
+        let payload: Vec<u8> = (0..100u32).map(|i| i as u8).collect();
+        source.upload("t/index", payload.clone()).await.unwrap();
+        copy_object(&source, &dest, "t/index", "u/index", 16).await.unwrap();
+        assert_eq!(payload, dest.download("u/index").await.unwrap().to_vec());
+        assert_eq!(1, store.gets.load(Ordering::SeqCst), "one GET per object, never one per part");
+        assert_eq!(0, store.ranged_gets.load(Ordering::SeqCst));
     }
 
     #[test]

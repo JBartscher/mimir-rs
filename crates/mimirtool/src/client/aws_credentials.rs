@@ -233,13 +233,24 @@ impl<'a> Chain<'a> {
     }
 
     /// `AWS_EC2_METADATA_V1_DISABLED` wins over the selected profile's `ec2_metadata_v1_disabled`.
-    fn imds_v1_disabled(&self) -> bool {
-        match (self.env)("AWS_EC2_METADATA_V1_DISABLED") {
-            Some(value) => value.eq_ignore_ascii_case("true"),
-            None => self
+    /// Like the AWS SDK, only `true` and `false` (any case) are valid; anything else is an error.
+    fn imds_v1_disabled(&self) -> Result<bool, String> {
+        let (source, value) = match (self.env)("AWS_EC2_METADATA_V1_DISABLED") {
+            Some(value) => ("AWS_EC2_METADATA_V1_DISABLED", value),
+            None => match self
                 .selected_profile()
                 .and_then(|p| p.get("ec2_metadata_v1_disabled"))
-                .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+            {
+                Some(value) => ("profile key ec2_metadata_v1_disabled", value.clone()),
+                None => return Ok(false),
+            },
+        };
+        if value.eq_ignore_ascii_case("true") {
+            Ok(true)
+        } else if value.eq_ignore_ascii_case("false") {
+            Ok(false)
+        } else {
+            Err(format!("invalid boolean value {value:?} for {source}: expected true or false"))
         }
     }
 
@@ -318,7 +329,7 @@ impl<'a> Chain<'a> {
             .unwrap_or_else(|| DEFAULT_IMDS_ENDPOINT.to_string());
         let base = base.trim_end_matches('/');
         let client = http_client(Duration::from_secs(5))?;
-        let token = imds_token(&client, base, self.imds_v1_disabled())?;
+        let token = imds_token(&client, base, self.imds_v1_disabled()?)?;
         let get = |path: &str| -> Result<String, String> {
             let (status, body) = imds_send(|| {
                 let mut request = client.get(format!("{base}{path}"));
@@ -1239,6 +1250,55 @@ mod tests {
         ]);
         let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
         assert!(err.contains("IMDSv1 is disabled"), "{err}");
+        assert!(imds.requests().iter().all(|r| r.method == "PUT"), "{:?}", imds.requests());
+    }
+
+    #[test]
+    fn invalid_imds_v1_disabled_values_are_errors_and_never_fall_back_to_imds_v1() {
+        let make = || {
+            MockServer::start(|request| match request.method.as_str() {
+                "PUT" => (403, String::new()),
+                _ => (200, "role".to_string()),
+            })
+        };
+        let home = Home::new();
+        let strict = home.write("config", "[profile strict]\nec2_metadata_v1_disabled = true\n");
+
+        let imds = make();
+        let env = env_of(&[
+            ("HOME", &home.path("")),
+            ("AWS_CONFIG_FILE", &strict),
+            ("AWS_EC2_METADATA_SERVICE_ENDPOINT", &imds.url),
+            ("AWS_PROFILE", "strict"),
+            ("AWS_EC2_METADATA_V1_DISABLED", "maybe"),
+        ]);
+        let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
+        assert!(err.contains("invalid boolean value \"maybe\""), "{err}");
+        assert!(imds.requests().iter().all(|r| r.method == "PUT"), "{:?}", imds.requests());
+
+        for invalid in ["yes", "tru", "1"] {
+            let imds = make();
+            let env = env_of(&[
+                ("HOME", &home.path("")),
+                ("AWS_CONFIG_FILE", &strict),
+                ("AWS_EC2_METADATA_SERVICE_ENDPOINT", &imds.url),
+                ("AWS_EC2_METADATA_V1_DISABLED", invalid),
+            ]);
+            let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
+            assert!(err.contains("invalid boolean value"), "{invalid}: {err}");
+            assert!(imds.requests().iter().all(|r| r.method == "PUT"), "{:?}", imds.requests());
+        }
+
+        let invalid_profile = home.write("config-invalid", "[profile bad]\nec2_metadata_v1_disabled = nope\n");
+        let imds = make();
+        let env = env_of(&[
+            ("HOME", &home.path("")),
+            ("AWS_CONFIG_FILE", &invalid_profile),
+            ("AWS_EC2_METADATA_SERVICE_ENDPOINT", &imds.url),
+            ("AWS_PROFILE", "bad"),
+        ]);
+        let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
+        assert!(err.contains("invalid boolean value \"nope\""), "{err}");
         assert!(imds.requests().iter().all(|r| r.method == "PUT"), "{:?}", imds.requests());
     }
 }

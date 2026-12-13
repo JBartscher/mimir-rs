@@ -30,6 +30,8 @@ use ulid::Ulid;
 struct GatedStore {
     inner: InMemory,
     gate: &'static str,
+    commit_before_gate: bool,
+    fail_after_commit: bool,
     reached: Arc<Notify>,
     release: Arc<tokio::sync::watch::Sender<bool>>,
 }
@@ -55,6 +57,19 @@ impl ObjectStore for GatedStore {
         opts: PutOptions,
     ) -> object_store::Result<PutResult> {
         if location.as_ref().contains(self.gate) {
+            if self.commit_before_gate {
+                let result = self.inner.put_opts(location, payload, opts).await;
+                self.reached.notify_one();
+                if self.fail_after_commit {
+                    return Err(object_store::Error::Generic {
+                        store: "GatedStore",
+                        source: "request timed out after the store accepted the object".into(),
+                    });
+                }
+                let mut rx = self.release.subscribe();
+                let _ = rx.wait_for(|open| *open).await;
+                return result;
+            }
             self.reached.notify_one();
             let mut rx = self.release.subscribe();
             let _ = rx.wait_for(|open| *open).await;
@@ -108,9 +123,15 @@ struct Gated {
 }
 
 fn gated(gate: &'static str) -> Gated {
+    gated_with(gate, false, false)
+}
+
+fn gated_with(gate: &'static str, commit_before_gate: bool, fail_after_commit: bool) -> Gated {
     let store = Arc::new(GatedStore {
         inner: InMemory::new(),
         gate,
+        commit_before_gate,
+        fail_after_commit,
         reached: Arc::new(Notify::new()),
         release: Arc::new(tokio::sync::watch::channel(false).0),
     });
@@ -221,4 +242,51 @@ async fn dropping_a_block_upload_midway_cleans_up_the_partial_block() {
     })
     .await;
     assert!(!exists(&g.bucket, &format!("{id}/meta.json")).await);
+}
+
+#[tokio::test]
+async fn dropping_a_block_upload_during_meta_publication_keeps_the_block_intact() {
+    let g = gated_with("/meta.json", true, false);
+    let work = tempfile::tempdir().unwrap();
+    let block_dir = write_block(work.path());
+    let meta = block_meta_from_tsdb_dir(&block_dir).unwrap();
+    let id = meta.ulid;
+
+    let bucket = g.bucket.clone();
+    let dir = block_dir.clone();
+    let task = tokio::spawn(async move {
+        upload_block_dir(&bucket, &dir, &meta, &ServiceContext::background()).await
+    });
+    g.store.reached.notified().await;
+    let chunk = format!("{id}/chunks/000001");
+    let index = format!("{id}/index");
+    assert!(exists(&g.bucket, &format!("{id}/meta.json")).await, "the store accepted meta.json");
+
+    task.abort();
+    let _ = task.await;
+    g.store.release.send_replace(true);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    assert!(exists(&g.bucket, &chunk).await, "chunks must survive an aborted meta.json upload");
+    assert!(exists(&g.bucket, &index).await, "index must survive an aborted meta.json upload");
+    assert!(exists(&g.bucket, &format!("{id}/meta.json")).await);
+}
+
+#[tokio::test]
+async fn an_ambiguous_meta_publication_error_keeps_the_block_intact() {
+    let g = gated_with("/meta.json", true, true);
+    let work = tempfile::tempdir().unwrap();
+    let block_dir = write_block(work.path());
+    let meta = block_meta_from_tsdb_dir(&block_dir).unwrap();
+    let id = meta.ulid;
+
+    let err = upload_block_dir(&g.bucket, &block_dir, &meta, &ServiceContext::background())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("upload meta.json"), "{err}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    assert!(exists(&g.bucket, &format!("{id}/chunks/000001")).await);
+    assert!(exists(&g.bucket, &format!("{id}/index")).await);
+    assert!(exists(&g.bucket, &format!("{id}/meta.json")).await);
 }

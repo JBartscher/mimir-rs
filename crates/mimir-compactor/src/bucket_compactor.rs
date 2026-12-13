@@ -601,11 +601,13 @@ pub async fn upload_block_dir_observed(
         cleanup.run().await;
         return Err(err);
     }
+    // Once meta.json publication starts its outcome can be ambiguous (late commit after a lease
+    // abort or a timed-out PUT); never delete chunks/index from under a possibly published block.
+    cleanup.disarm();
     bucket
         .upload(&format!("{id}/{META_FILENAME}"), Bytes::from(meta_bytes))
         .await
         .map_err(|err| CompactorError::other(format!("upload meta.json: {err}")))?;
-    cleanup.disarm();
     Ok(meta)
 }
 

@@ -40,5 +40,8 @@ tempfile = { workspace = true }
 bytes = { workspace = true }
 
 [dev-dependencies]
+async-trait = { workspace = true }
+futures = { workspace = true }
+object_store = { workspace = true }
 rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
