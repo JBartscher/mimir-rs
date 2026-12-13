@@ -2,7 +2,7 @@
 //!
 //! Ported from github.com/grafana/mimir/pkg/storage/ingest/writer_client.go
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -301,6 +301,72 @@ struct PartitionQueue {
     worker_active: bool,
 }
 
+#[derive(Default)]
+struct PartitionOrderState {
+    next_seq: u64,
+    inflight: BTreeSet<u64>,
+    retrying: BTreeSet<u64>,
+    draining_after_retry: bool,
+}
+
+/// Per-partition commit-order bookkeeping. While any batch of the partition is in flight the entry
+/// stays in `partition_orders`, so a restarted partition worker sees the same state. Once a batch
+/// hits a retriable error, new submissions wait until everything in flight has finished and the
+/// retrying batches re-produce strictly in sequence order.
+#[derive(Default)]
+struct PartitionOrder {
+    state: SyncMutex<PartitionOrderState>,
+    notify: Notify,
+}
+
+type PartitionOrders = Arc<SyncMutex<HashMap<(String, i32), Arc<PartitionOrder>>>>;
+
+struct PartitionOrderGuard {
+    orders: PartitionOrders,
+    key: (String, i32),
+    order: Arc<PartitionOrder>,
+    seq: u64,
+}
+
+impl PartitionOrderGuard {
+    fn mark_retrying(&self) {
+        let mut st = self.order.state.lock();
+        st.retrying.insert(self.seq);
+        st.draining_after_retry = true;
+    }
+
+    fn is_head(&self) -> bool {
+        self.order.state.lock().inflight.first() == Some(&self.seq)
+    }
+}
+
+impl Drop for PartitionOrderGuard {
+    fn drop(&mut self) {
+        {
+            let mut map = self.orders.lock();
+            let mut st = self.order.state.lock();
+            st.inflight.remove(&self.seq);
+            st.retrying.remove(&self.seq);
+            if st.inflight.is_empty() {
+                st.draining_after_retry = false;
+                drop(st);
+                if map
+                    .get(&self.key)
+                    .is_some_and(|o| Arc::ptr_eq(o, &self.order))
+                {
+                    map.remove(&self.key);
+                }
+            }
+        }
+        self.order.notify.notify_waiters();
+    }
+}
+
+enum GateStop {
+    TimedOut,
+    Closed,
+}
+
 /// Async Kafka writer client with batching, linger, max in-flight requests, delivery timeouts,
 /// SASL authentication, and extended Kafka client metrics.
 pub struct KafkaWriterClient {
@@ -314,6 +380,7 @@ pub struct KafkaWriterClient {
     buffered_records: Arc<AtomicI64>,
     queue: Arc<SyncMutex<VecDeque<QueuedItem>>>,
     partition_queues: Arc<SyncMutex<HashMap<(String, i32), PartitionQueue>>>,
+    partition_orders: PartitionOrders,
     inflight_sem: Arc<Semaphore>,
     notify: Arc<Notify>,
     closed: Arc<AtomicBool>,
@@ -380,6 +447,7 @@ impl KafkaWriterClient {
             buffered_records: Arc::new(AtomicI64::new(0)),
             queue: Arc::new(SyncMutex::new(VecDeque::new())),
             partition_queues: Arc::new(SyncMutex::new(HashMap::new())),
+            partition_orders: Arc::new(SyncMutex::new(HashMap::new())),
             inflight_sem: Arc::new(Semaphore::new(max_inflight)),
             notify: Arc::new(Notify::new()),
             closed: Arc::new(AtomicBool::new(false)),
@@ -451,6 +519,118 @@ impl KafkaWriterClient {
 
     fn record_buf_bytes(r: &WriterRecord) -> i64 {
         (r.key.len() + r.value.len()) as i64
+    }
+
+    /// Registers the next sequence of `key`, or hands back the order when a retrying batch holds
+    /// new submissions back.
+    fn try_begin_order(&self, key: &(String, i32)) -> Result<PartitionOrderGuard, Arc<PartitionOrder>> {
+        let mut map = self.partition_orders.lock();
+        let order = Arc::clone(map.entry(key.clone()).or_default());
+        let mut st = order.state.lock();
+        if st.draining_after_retry && !st.inflight.is_empty() {
+            drop(st);
+            return Err(order);
+        }
+        let seq = st.next_seq;
+        st.next_seq += 1;
+        st.inflight.insert(seq);
+        drop(st);
+        drop(map);
+        Ok(PartitionOrderGuard {
+            orders: Arc::clone(&self.partition_orders),
+            key: key.clone(),
+            order,
+            seq,
+        })
+    }
+
+    /// Registers the next sequence of `key`, re-resolving the partition's current order on every
+    /// iteration so a replaced `PartitionOrder` can never leave this waiter on a stale `Notify`.
+    async fn acquire_partition_order(
+        &self,
+        key: &(String, i32),
+        deadline: Instant,
+    ) -> Result<PartitionOrderGuard, GateStop> {
+        let mut close_rx = self.close_tx.subscribe();
+        loop {
+            let order = match self.try_begin_order(key) {
+                Ok(g) => return Ok(g),
+                Err(order) => order,
+            };
+            let notified = order.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            match self.try_begin_order(key) {
+                Ok(g) => return Ok(g),
+                Err(current) if !Arc::ptr_eq(&current, &order) => continue,
+                Err(_) => {}
+            }
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(GateStop::Closed);
+            }
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                    return Err(GateStop::TimedOut);
+                }
+                () = async { let _ = close_rx.wait_for(|closed| *closed).await; } => {
+                    return Err(GateStop::Closed);
+                }
+            }
+        }
+    }
+
+    async fn wait_until<T>(
+        &self,
+        order: &PartitionOrder,
+        deadline: Instant,
+        mut ready: impl FnMut() -> Option<T>,
+    ) -> Result<T, GateStop> {
+        let mut close_rx = self.close_tx.subscribe();
+        loop {
+            let notified = order.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(v) = ready() {
+                return Ok(v);
+            }
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(GateStop::Closed);
+            }
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                    return Err(GateStop::TimedOut);
+                }
+                () = async { let _ = close_rx.wait_for(|closed| *closed).await; } => {
+                    return Err(GateStop::Closed);
+                }
+            }
+        }
+    }
+
+    /// Waits until every earlier batch of the partition has finished. Returns the error that ends
+    /// the batch when the wait is cut short.
+    async fn wait_for_head(
+        &self,
+        guard: &PartitionOrderGuard,
+        topic: &str,
+        partition: i32,
+        earliest_enqueue: Instant,
+    ) -> Option<ProducerError> {
+        match self
+            .wait_until(&guard.order, earliest_enqueue + self.write_timeout, || {
+                guard.is_head().then_some(())
+            })
+            .await
+        {
+            Ok(()) => None,
+            Err(GateStop::Closed) => Some(ProducerError::Closed),
+            Err(GateStop::TimedOut) => {
+                self.drain_partition_with_err(topic, partition, ProducerError::RecordTimeout);
+                Some(ProducerError::RecordTimeout)
+            }
+        }
     }
 
     fn fail_items_with_err(&self, items: Vec<QueuedItem>, err: ProducerError) {
@@ -676,6 +856,25 @@ impl KafkaWriterClient {
                     .map(|i| i.enqueued_at)
                     .min()
                     .unwrap_or_else(Instant::now);
+                let order_key = (topic.clone(), partition);
+                let order_guard = match this.try_begin_order(&order_key) {
+                    Ok(g) => g,
+                    Err(_) => {
+                        drop(initial_permit.take());
+                        let deadline = earliest_enqueue + this.write_timeout;
+                        match this.acquire_partition_order(&order_key, deadline).await {
+                            Ok(g) => g,
+                            Err(GateStop::TimedOut) => {
+                                this.fail_items_with_err(sub_batch, ProducerError::RecordTimeout);
+                                continue;
+                            }
+                            Err(GateStop::Closed) => {
+                                this.fail_items_with_err(sub_batch, ProducerError::Closed);
+                                continue;
+                            }
+                        }
+                    }
+                };
                 let permit = match initial_permit.take() {
                     Some(p) => p,
                     None => {
@@ -725,8 +924,10 @@ impl KafkaWriterClient {
                             sub_batch,
                             earliest_enqueue,
                             submitted,
+                            &order_guard,
                         )
                         .await;
+                    drop(order_guard);
                     drop(permit);
                 });
             }
@@ -891,6 +1092,7 @@ impl KafkaWriterClient {
         mut items: Vec<QueuedItem>,
         earliest_enqueue: Instant,
         first_attempt: SubmittedProduceAttempt,
+        order_guard: &PartitionOrderGuard,
     ) {
         let mut pending_first = Some(first_attempt);
         let mut last_err;
@@ -962,11 +1164,19 @@ impl KafkaWriterClient {
                     break;
                 }
                 Ok(Err(KafkaClientError::Broker(ResponseError::UnknownTopicOrPartition))) => {
+                    order_guard.mark_retrying();
                     // During live Kafka partition expansion, broker metadata propagation can take
                     // longer than 200ms; refresh metadata and retry up to min(write_timeout, 2s).
                     last_err = Some(ProducerError::Broker(ResponseError::UnknownTopicOrPartition));
                     let unknown_limit = self.write_timeout.min(Duration::from_secs(2));
                     if earliest_enqueue.elapsed() >= unknown_limit {
+                        break;
+                    }
+                    if let Some(stop) = self
+                        .wait_for_head(order_guard, topic, partition, earliest_enqueue)
+                        .await
+                    {
+                        last_err = Some(stop);
                         break;
                     }
                     let remaining_meta = self.write_timeout.saturating_sub(earliest_enqueue.elapsed());
@@ -1002,6 +1212,14 @@ impl KafkaWriterClient {
                     };
                     last_err = Some(e.into());
                     if !retriable {
+                        break;
+                    }
+                    order_guard.mark_retrying();
+                    if let Some(stop) = self
+                        .wait_for_head(order_guard, topic, partition, earliest_enqueue)
+                        .await
+                    {
+                        last_err = Some(stop);
                         break;
                     }
                     retry_backoff = Duration::from_millis(25);
@@ -2243,6 +2461,256 @@ mod tests {
             }));
         }
         handles
+    }
+
+    /// Two-broker mock where partition 0 starts on node 0 and moves to node 1 as soon as node 0
+    /// rejects a produce with NotLeaderForPartition. Node 1 rejects the first produce of every key
+    /// in `reject_once` twice with NotLeaderForPartition, so the rejection always survives the
+    /// produce client's single internal leader retry, and commits everything else in arrival order.
+    async fn spawn_leader_move_mock(
+        brokers: Vec<TcpListener>,
+        reject_once: Vec<&'static str>,
+        committed: Arc<SyncMutex<Vec<(i64, String)>>>,
+        rejected: Arc<SyncMutex<HashMap<String, usize>>>,
+    ) -> Vec<tokio::task::JoinHandle<()>> {
+        let ports: Vec<i32> = brokers
+            .iter()
+            .map(|l| l.local_addr().unwrap().port() as i32)
+            .collect();
+        let leader = Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let next_offset = Arc::new(AtomicI64::new(0));
+        let reject_once: Arc<HashSet<String>> =
+            Arc::new(reject_once.into_iter().map(String::from).collect());
+        let mut handles = Vec::new();
+        for (node, listener) in brokers.into_iter().enumerate() {
+            let ports = ports.clone();
+            let leader = Arc::clone(&leader);
+            let next_offset = Arc::clone(&next_offset);
+            let reject_once = Arc::clone(&reject_once);
+            let committed = Arc::clone(&committed);
+            let rejected = Arc::clone(&rejected);
+            handles.push(tokio::spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let ports = ports.clone();
+                    let leader = Arc::clone(&leader);
+                    let next_offset = Arc::clone(&next_offset);
+                    let reject_once = Arc::clone(&reject_once);
+                    let committed = Arc::clone(&committed);
+                    let rejected = Arc::clone(&rejected);
+                    tokio::spawn(async move {
+                        let (mut rd, mut wr) = stream.into_split();
+                        let mut len_buf = [0u8; 4];
+                        while rd.read_exact(&mut len_buf).await.is_ok() {
+                            let sz = u32::from_be_bytes(len_buf) as usize;
+                            let mut payload = vec![0u8; sz];
+                            if rd.read_exact(&mut payload).await.is_err() {
+                                break;
+                            }
+                            let mut buf = Bytes::from(payload);
+                            let key_i16 = i16::from_be_bytes([buf[0], buf[1]]);
+                            let ver = i16::from_be_bytes([buf[2], buf[3]]);
+                            let Ok(api_key) = ApiKey::try_from(key_i16) else {
+                                break;
+                            };
+                            let hdr_ver = match api_key {
+                                ApiKey::ApiVersions => ApiVersionsRequest::header_version(ver),
+                                ApiKey::Metadata => MetadataRequest::header_version(ver),
+                                ApiKey::Produce => ProduceRequest::header_version(ver),
+                                _ => break,
+                            };
+                            let Ok(req_hdr) = RequestHeader::decode(&mut buf, hdr_ver) else {
+                                break;
+                            };
+                            let mut out = BytesMut::new();
+                            out.put_u32(0);
+                            let mut resp_hdr = ResponseHeader::default();
+                            resp_hdr.correlation_id = req_hdr.correlation_id;
+                            resp_hdr
+                                .encode(&mut out, api_key.response_header_version(ver))
+                                .unwrap();
+                            match api_key {
+                                ApiKey::ApiVersions => {
+                                    let _ = ApiVersionsRequest::decode(&mut buf, ver);
+                                    let mut resp = ApiVersionsResponse::default();
+                                    for (k, mn, mx) in [
+                                        (ApiKey::ApiVersions as i16, 0, 3),
+                                        (ApiKey::Metadata as i16, 1, 12),
+                                        (ApiKey::Produce as i16, 3, 9),
+                                    ] {
+                                        let mut av = ApiVersion::default();
+                                        av.api_key = k;
+                                        av.min_version = mn;
+                                        av.max_version = mx;
+                                        resp.api_keys.push(av);
+                                    }
+                                    resp.encode(&mut out, ver).unwrap();
+                                }
+                                ApiKey::Metadata => {
+                                    let _ = MetadataRequest::decode(&mut buf, ver);
+                                    let mut resp = MetadataResponse::default();
+                                    for (id, port) in ports.iter().enumerate() {
+                                        let mut b = MetadataResponseBroker::default();
+                                        b.node_id = BrokerId(id as i32);
+                                        b.host = StrBytes::from_static_str("127.0.0.1");
+                                        b.port = *port;
+                                        resp.brokers.push(b);
+                                    }
+                                    resp.controller_id = BrokerId(0);
+                                    let mut mt = MetadataResponseTopic::default();
+                                    mt.name = Some(TopicName(StrBytes::from_static_str("ingest")));
+                                    let mut mp = MetadataResponsePartition::default();
+                                    mp.partition_index = 0;
+                                    mp.leader_id = BrokerId(leader.load(Ordering::SeqCst));
+                                    mt.partitions.push(mp);
+                                    resp.topics.push(mt);
+                                    resp.encode(&mut out, ver).unwrap();
+                                }
+                                ApiKey::Produce => {
+                                    let req = ProduceRequest::decode(&mut buf, ver).unwrap();
+                                    let mut resp = ProduceResponse::default();
+                                    for rt in &req.topic_data {
+                                        let mut tr = TopicProduceResponse::default();
+                                        tr.name = rt.name.clone();
+                                        for rp in &rt.partition_data {
+                                            let mut rec_bytes = rp.records.clone().unwrap();
+                                            let decoded = kafka_protocol::records::RecordBatchDecoder::decode_with_custom_compression(
+                                                &mut rec_bytes,
+                                                None::<fn(&mut Bytes, kafka_protocol::records::Compression) -> anyhow::Result<Bytes>>,
+                                            )
+                                            .unwrap();
+                                            let key = String::from_utf8(
+                                                decoded[0].key.as_ref().unwrap().to_vec(),
+                                            )
+                                            .unwrap();
+                                            let reject = if node == 0 {
+                                                leader.store(1, Ordering::SeqCst);
+                                                true
+                                            } else {
+                                                reject_once.contains(&key) && {
+                                                    let mut seen = rejected.lock();
+                                                    let n = seen.entry(key.clone()).or_default();
+                                                    *n += 1;
+                                                    *n <= 2
+                                                }
+                                            };
+                                            let mut pr = PartitionProduceResponse::default();
+                                            pr.index = rp.index;
+                                            if reject {
+                                                pr.error_code = ResponseError::NotLeaderOrFollower.code();
+                                            } else {
+                                                let base = next_offset
+                                                    .fetch_add(decoded.len() as i64, Ordering::SeqCst);
+                                                committed.lock().push((base, key));
+                                                debug_assert_eq!(decoded.len(), 1);
+                                                pr.base_offset = base;
+                                            }
+                                            tr.partition_responses.push(pr);
+                                        }
+                                        resp.responses.push(tr);
+                                    }
+                                    resp.encode(&mut out, ver).unwrap();
+                                }
+                                _ => {}
+                            }
+                            let frame_len = (out.len() - 4) as u32;
+                            out[0..4].copy_from_slice(&frame_len.to_be_bytes());
+                            if wr.write_all(&out).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+            }));
+        }
+        handles
+    }
+
+    fn produce_with_result(
+        client: &Arc<KafkaWriterClient>,
+        key: &str,
+    ) -> tokio::sync::oneshot::Receiver<Result<i64, ProducerError>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        client.produce(
+            test_record(0, key.to_string()),
+            Box::new(move |_rec, res| {
+                let _ = tx.send(res);
+            }),
+        );
+        rx
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn batch_submitted_behind_a_retrying_batch_commits_after_it_on_the_new_leader() {
+        let committed = Arc::new(SyncMutex::new(Vec::new()));
+        let rejected = Arc::new(SyncMutex::new(HashMap::new()));
+        let l0 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let seed = l0.local_addr().unwrap();
+        let handles = spawn_leader_move_mock(
+            vec![l0, l1],
+            vec!["batch-a"],
+            Arc::clone(&committed),
+            Arc::clone(&rejected),
+        )
+        .await;
+        let client = cluster_test_client(seed, 10, 4);
+        client.batch_max_bytes.store(96, Ordering::Relaxed);
+
+        let a = produce_with_result(&client, "batch-a");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !rejected.lock().contains_key("batch-a") {
+            assert!(tokio::time::Instant::now() < deadline, "batch A never reached the new leader");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let b = produce_with_result(&client, "batch-b");
+
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), a).await.unwrap().unwrap().unwrap(), 0);
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), b).await.unwrap().unwrap().unwrap(), 1);
+        assert_eq!(
+            *committed.lock(),
+            vec![(0, "batch-a".to_string()), (1, "batch-b".to_string())]
+        );
+
+        client.close();
+        for h in handles {
+            h.abort();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn pipelined_batches_failing_with_not_leader_retry_in_order() {
+        let committed = Arc::new(SyncMutex::new(Vec::new()));
+        let l0 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let seed = l0.local_addr().unwrap();
+        let handles = spawn_leader_move_mock(
+            vec![l0, l1],
+            vec!["batch-a", "batch-b"],
+            Arc::clone(&committed),
+            Arc::new(SyncMutex::new(HashMap::new())),
+        )
+        .await;
+        let client = cluster_test_client(seed, 10, 4);
+        client.batch_max_bytes.store(96, Ordering::Relaxed);
+        client.ping().await.unwrap();
+
+        let a = produce_with_result(&client, "batch-a");
+        let b = produce_with_result(&client, "batch-b");
+
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), a).await.unwrap().unwrap().unwrap(), 0);
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), b).await.unwrap().unwrap().unwrap(), 1);
+        assert_eq!(
+            *committed.lock(),
+            vec![(0, "batch-a".to_string()), (1, "batch-b".to_string())]
+        );
+
+        client.close();
+        for h in handles {
+            h.abort();
+        }
     }
 
     fn cluster_test_client(seed: std::net::SocketAddr, write_timeout_secs: u64, max_inflight: usize) -> Arc<KafkaWriterClient> {
