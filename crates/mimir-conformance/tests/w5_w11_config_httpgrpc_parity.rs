@@ -619,21 +619,27 @@ async fn p1_6_p1_7_p1_8_p2_2_httpgrpc_urls_headers_compression_and_cost_attribut
     assert_eq!(r_auth.code, g_auth.code);
     assert_eq!(r_auth.body, g_auth.body);
 
-    let mut raw_client = HttpClient::new(rs_ch)
+    // Go Mimir registers gzip, snappy and s2 on gRPC — NOT zstd. Both Go and Rust must reject
+    // an unregistered zstd request compressor with Unimplemented and identical grpc-message.
+    let zstd_req = || HttpRequest {
+        method: "GET".to_string(),
+        url: "/ready".to_string(),
+        headers: Vec::new(),
+        body: Bytes::new(),
+    };
+    let go_zstd_err = HttpClient::new(go_ch)
         .send_compressed(CompressionEncoding::Zstd)
-        .accept_compressed(CompressionEncoding::Zstd);
-    let zstd_resp = raw_client
-        .handle(with_org(HttpRequest {
-            method: "GET".to_string(),
-            url: "/ready".to_string(),
-            headers: Vec::new(),
-            body: Bytes::new(),
-        }))
+        .accept_compressed(CompressionEncoding::Zstd)
+        .handle(with_org(zstd_req()))
         .await
-        .unwrap();
-    assert_eq!(
-        zstd_resp.metadata().get("grpc-encoding").map(|v| v.to_str().unwrap()),
-        Some("zstd")
-    );
-    assert_eq!(zstd_resp.into_inner().code, 200);
+        .expect_err("Go Mimir does not register zstd gRPC compressor");
+    let rs_zstd_err = HttpClient::new(rs_ch)
+        .send_compressed(CompressionEncoding::Zstd)
+        .accept_compressed(CompressionEncoding::Zstd)
+        .handle(with_org(zstd_req()))
+        .await
+        .expect_err("Rust Mimir must match Go by rejecting unregistered zstd gRPC compressor");
+    assert_eq!(rs_zstd_err.code(), tonic::Code::Unimplemented);
+    assert_eq!(rs_zstd_err.code(), go_zstd_err.code());
+    assert_eq!(rs_zstd_err.message(), go_zstd_err.message());
 }
