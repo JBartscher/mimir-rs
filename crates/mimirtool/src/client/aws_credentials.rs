@@ -37,14 +37,15 @@ struct Chain<'a> {
 
 pub(crate) fn resolve_default_chain(config: &SigV4Config, env: &Env) -> Result<Credentials, String> {
     if !config.profile.is_empty() {
-        return Chain::load(config, env).resolve_profile(&config.profile, &mut Vec::new());
+        return Chain::load(config, env).resolve_profile(&config.profile, &mut Vec::new(), false);
     }
     if let Some(credentials) = environment_credentials(env) {
         return Ok(credentials);
     }
-    if let (Some(token_file), Some(role_arn)) =
-        (env("AWS_WEB_IDENTITY_TOKEN_FILE"), env("AWS_ROLE_ARN"))
-    {
+    if let Some(token_file) = env("AWS_WEB_IDENTITY_TOKEN_FILE") {
+        let role_arn = env("AWS_ROLE_ARN").ok_or_else(|| {
+            "AWS_WEB_IDENTITY_TOKEN_FILE is set but AWS_ROLE_ARN is missing".to_string()
+        })?;
         return Chain::load(config, env).web_identity(
             &token_file,
             &role_arn,
@@ -52,10 +53,10 @@ pub(crate) fn resolve_default_chain(config: &SigV4Config, env: &Env) -> Result<C
         );
     }
     let chain = Chain::load(config, env);
-    match env("AWS_PROFILE") {
-        Some(profile) => chain.resolve_profile(&profile, &mut Vec::new()),
+    match env("AWS_PROFILE").or_else(|| env("AWS_DEFAULT_PROFILE")) {
+        Some(profile) => chain.resolve_profile(&profile, &mut Vec::new(), false),
         None if chain.profiles.contains_key("default") => {
-            chain.resolve_profile("default", &mut Vec::new())
+            chain.resolve_profile("default", &mut Vec::new(), false)
         }
         None => chain.ambient_credentials(),
     }
@@ -132,7 +133,14 @@ impl<'a> Chain<'a> {
             .unwrap_or_else(|| DEFAULT_REGION.to_string())
     }
 
-    fn resolve_profile(&self, name: &str, stack: &mut Vec<String>) -> Result<Credentials, String> {
+    /// `linked` marks a profile reached through `source_profile`: it must carry credentials
+    /// of its own and never falls back to the ambient providers.
+    fn resolve_profile(
+        &self,
+        name: &str,
+        stack: &mut Vec<String>,
+        linked: bool,
+    ) -> Result<Credentials, String> {
         if stack.iter().any(|visited| visited == name) {
             return Err(format!(
                 "source_profile cycle: {} -> {name}",
@@ -164,8 +172,19 @@ impl<'a> Chain<'a> {
                 "shared config profile {name} sets both source_profile and credential_source"
             ));
         }
+        if role_arn.is_none() && (source_profile.is_some() || credential_source.is_some()) {
+            return Err(format!(
+                "shared config profile {name} sets source_profile or credential_source without role_arn"
+            ));
+        }
         let base = if let (Some(_), Some(source)) = (role_arn, source_profile) {
-            self.resolve_profile(source, stack)?
+            if source == name {
+                static_profile_credentials(profile).ok_or_else(|| {
+                    format!("source_profile cycle: {} -> {name}", stack.join(" -> "))
+                })?
+            } else {
+                self.resolve_profile(source, stack, true)?
+            }
         } else if let Some(credentials) = static_profile_credentials(profile) {
             credentials
         } else if let Some(source) = credential_source {
@@ -176,6 +195,10 @@ impl<'a> Chain<'a> {
             ));
         } else if get("sso_session").is_some() || get("sso_start_url").is_some() {
             return Err(format!("shared config profile {name} uses SSO, which is not supported"));
+        } else if linked {
+            return Err(format!(
+                "source profile {name} has no credentials and cannot fall back to ambient providers"
+            ));
         } else {
             self.ambient_credentials()?
         };
@@ -196,6 +219,28 @@ impl<'a> Chain<'a> {
             &params,
         )
         .map_err(|err| format!("failed to assume role {role_arn} of profile {name}: {err}"))
+    }
+
+    fn selected_profile(&self) -> Option<&Profile> {
+        let name = if !self.config.profile.is_empty() {
+            self.config.profile.clone()
+        } else {
+            (self.env)("AWS_PROFILE")
+                .or_else(|| (self.env)("AWS_DEFAULT_PROFILE"))
+                .unwrap_or_else(|| "default".to_string())
+        };
+        self.profiles.get(&name)
+    }
+
+    /// `AWS_EC2_METADATA_V1_DISABLED` wins over the selected profile's `ec2_metadata_v1_disabled`.
+    fn imds_v1_disabled(&self) -> bool {
+        match (self.env)("AWS_EC2_METADATA_V1_DISABLED") {
+            Some(value) => value.eq_ignore_ascii_case("true"),
+            None => self
+                .selected_profile()
+                .and_then(|p| p.get("ec2_metadata_v1_disabled"))
+                .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+        }
     }
 
     fn credential_source(&self, source: &str) -> Result<Credentials, String> {
@@ -273,7 +318,7 @@ impl<'a> Chain<'a> {
             .unwrap_or_else(|| DEFAULT_IMDS_ENDPOINT.to_string());
         let base = base.trim_end_matches('/');
         let client = http_client(Duration::from_secs(5))?;
-        let token = imds_token(&client, base)?;
+        let token = imds_token(&client, base, self.imds_v1_disabled())?;
         let get = |path: &str| -> Result<String, String> {
             let (status, body) = imds_send(|| {
                 let mut request = client.get(format!("{base}{path}"));
@@ -370,7 +415,11 @@ fn imds_send(
 }
 
 /// IMDSv2 session token; `None` falls back to IMDSv1 when the token endpoint is not offered.
-fn imds_token(client: &reqwest::blocking::Client, base: &str) -> Result<Option<String>, String> {
+fn imds_token(
+    client: &reqwest::blocking::Client,
+    base: &str,
+    v1_disabled: bool,
+) -> Result<Option<String>, String> {
     let (status, body) = imds_send(|| {
         client
             .put(format!("{base}/latest/api/token"))
@@ -379,6 +428,9 @@ fn imds_token(client: &reqwest::blocking::Client, base: &str) -> Result<Option<S
     .map_err(|err| format!("failed to get an EC2 metadata token: {err}"))?;
     match status {
         200 => Ok(Some(body.trim().to_string())),
+        403..=405 if v1_disabled => Err(format!(
+            "failed to get an EC2 metadata token: HTTP status {status} and IMDSv1 is disabled"
+        )),
         403..=405 => Ok(None),
         other => Err(format!("failed to get an EC2 metadata token: HTTP status {other}")),
     }
@@ -1064,5 +1116,129 @@ mod tests {
             let err = resolve_default_chain(&cfg, &env).unwrap_err();
             assert!(err.contains(needle), "{profile}: {err}");
         }
+    }
+
+    #[test]
+    fn web_identity_token_file_without_role_arn_is_an_error_not_a_fallthrough() {
+        let home = Home::new();
+        let credentials_file = home.write(
+            "credentials",
+            "[default]\naws_access_key_id = DEFKEY\naws_secret_access_key = s\n",
+        );
+        let token_file = home.write("jwt", "jwt");
+        let env = env_of(&[
+            ("AWS_SHARED_CREDENTIALS_FILE", &credentials_file),
+            ("AWS_CONFIG_FILE", "/nonexistent"),
+            ("AWS_WEB_IDENTITY_TOKEN_FILE", &token_file),
+        ]);
+        let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
+        assert!(err.contains("AWS_ROLE_ARN is missing"), "{err}");
+    }
+
+    #[test]
+    fn aws_default_profile_is_honored_after_aws_profile() {
+        let home = Home::new();
+        let credentials_file = home.write(
+            "credentials",
+            "[default]\naws_access_key_id = DEFKEY\naws_secret_access_key = s\n[team]\naws_access_key_id = TEAMKEY\naws_secret_access_key = s\n[other]\naws_access_key_id = OTHERKEY\naws_secret_access_key = s\n",
+        );
+        let base = [
+            ("AWS_SHARED_CREDENTIALS_FILE", credentials_file.as_str()),
+            ("AWS_CONFIG_FILE", "/nonexistent"),
+        ];
+        let cfg = config("us-east-1");
+        let mut pairs = base.to_vec();
+        pairs.push(("AWS_DEFAULT_PROFILE", "team"));
+        assert_eq!("TEAMKEY", resolve_default_chain(&cfg, &env_of(&pairs)).unwrap().access_key_id);
+        pairs.push(("AWS_PROFILE", "other"));
+        assert_eq!("OTHERKEY", resolve_default_chain(&cfg, &env_of(&pairs)).unwrap().access_key_id);
+    }
+
+    #[test]
+    fn self_linked_source_profile_terminates_on_its_own_static_keys() {
+        let sts = MockServer::start(|_| (200, sts_body("ASIASELF")));
+        let home = Home::new();
+        let credentials_file = home.write(
+            "credentials",
+            "[work]\naws_access_key_id = WORKKEY\naws_secret_access_key = s\n",
+        );
+        let config_file = home.write(
+            "config",
+            "[profile work]\nrole_arn = arn:aws:iam::1:role/w\nsource_profile = work\n[profile bare]\nrole_arn = arn:aws:iam::1:role/b\nsource_profile = bare\n",
+        );
+        let env = env_of(&[
+            ("AWS_SHARED_CREDENTIALS_FILE", &credentials_file),
+            ("AWS_CONFIG_FILE", &config_file),
+            ("AWS_ENDPOINT_URL_STS", &sts.url),
+        ]);
+        let mut cfg = config("us-east-1");
+        cfg.profile = "work".to_string();
+        assert_eq!("ASIASELF", resolve_default_chain(&cfg, &env).unwrap().access_key_id);
+        let authorization = sts.requests()[0].headers.get("authorization").cloned().unwrap();
+        assert!(authorization.contains("Credential=WORKKEY/"), "{authorization}");
+        cfg.profile = "bare".to_string();
+        let err = resolve_default_chain(&cfg, &env).unwrap_err();
+        assert!(err.contains("source_profile cycle"), "{err}");
+        assert_eq!(1, sts.requests().len());
+    }
+
+    #[test]
+    fn invalid_role_and_source_combinations_never_fall_back_to_ambient() {
+        let imds = imds_server();
+        let home = Home::new();
+        let config_file = home.write(
+            "config",
+            "[profile no-role-src]\nsource_profile = base\n[profile no-role-cs]\ncredential_source = Environment\n[profile base]\naws_access_key_id = K\naws_secret_access_key = s\n[profile empty]\nregion = us-west-2\n[profile to-empty]\nrole_arn = arn:aws:iam::1:role/x\nsource_profile = empty\n",
+        );
+        let env = env_of(&[
+            ("HOME", &home.path("")),
+            ("AWS_CONFIG_FILE", &config_file),
+            ("AWS_EC2_METADATA_SERVICE_ENDPOINT", &imds.url),
+        ]);
+        for (profile, needle) in [
+            ("no-role-src", "without role_arn"),
+            ("no-role-cs", "without role_arn"),
+            ("to-empty", "has no credentials"),
+        ] {
+            let mut cfg = config("us-east-1");
+            cfg.profile = profile.to_string();
+            let err = resolve_default_chain(&cfg, &env).unwrap_err();
+            assert!(err.contains(needle), "{profile}: {err}");
+        }
+        assert!(imds.requests().is_empty(), "{:?}", imds.requests());
+    }
+
+    #[test]
+    fn imds_v1_disabled_turns_a_token_failure_into_an_error_without_a_tokenless_get() {
+        let make = || {
+            MockServer::start(|request| match request.method.as_str() {
+                "PUT" => (403, String::new()),
+                _ => (200, "role".to_string()),
+            })
+        };
+        let home = Home::new();
+        let config_file = home.write("config", "[profile strict]\nec2_metadata_v1_disabled = true\n");
+
+        let imds = make();
+        let env = env_of(&[
+            ("HOME", &home.path("")),
+            ("AWS_CONFIG_FILE", &config_file),
+            ("AWS_EC2_METADATA_SERVICE_ENDPOINT", &imds.url),
+            ("AWS_EC2_METADATA_V1_DISABLED", "true"),
+        ]);
+        let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
+        assert!(err.contains("IMDSv1 is disabled"), "{err}");
+        assert!(imds.requests().iter().all(|r| r.method == "PUT"), "{:?}", imds.requests());
+
+        let imds = make();
+        let env = env_of(&[
+            ("HOME", &home.path("")),
+            ("AWS_CONFIG_FILE", &config_file),
+            ("AWS_EC2_METADATA_SERVICE_ENDPOINT", &imds.url),
+            ("AWS_PROFILE", "strict"),
+        ]);
+        let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
+        assert!(err.contains("IMDSv1 is disabled"), "{err}");
+        assert!(imds.requests().iter().all(|r| r.method == "PUT"), "{:?}", imds.requests());
     }
 }
