@@ -632,25 +632,22 @@ pub(crate) fn plan_commit(
     }
     .write_tree(&root_items);
 
-    // The freelist lists every page outside the new tree. Where the span lands decides both the final high-water mark and the id count, so grow
-    // the span until the page that the allocator actually selects fits its ids.
+    // The freelist lists every page outside the new tree. Where the span lands decides both the
+    // final high-water mark and the id count, so size the span from the ids the page the
+    // allocator actually selects has to hold, until it fits.
+    let taken_pages = alloc.taken.iter().filter(|taken| **taken).count();
     let mut list_span = 1usize;
     loop {
         let start = alloc.find(list_span);
         let hwm = alloc.hwm.max((start + list_span) as u64) as usize;
-        let free_ids = (2..hwm)
-            .filter(|id| {
-                !(start..start + list_span).contains(id)
-                    && !alloc.taken.get(*id).copied().unwrap_or(false)
-            })
-            .count();
+        let free_ids = hwm - 2 - taken_pages - list_span;
         let needed = (PAGE_HEADER_SIZE + 8 * (free_ids + 1))
             .div_ceil(page_size)
             .max(1);
         if needed <= list_span {
             break;
         }
-        list_span += 1;
+        list_span = needed;
     }
     let list_id = alloc.alloc(list_span);
     let free: Vec<u64> = (2..alloc.hwm)
@@ -907,6 +904,16 @@ mod tests {
             count > 510,
             "expected a freelist beyond one page, got {count}"
         );
+        let (listed, ids_at) = if count == 0xFFFF {
+            (le_u64(&file, list_at + PAGE_HEADER_SIZE) as usize, list_at + PAGE_HEADER_SIZE + 8)
+        } else {
+            (count, list_at + PAGE_HEADER_SIZE)
+        };
+        let serialized: Vec<u64> = (0..listed).map(|i| le_u64(&file, ids_at + i * 8)).collect();
+        let live_complement: Vec<u64> = (2..reloaded.meta.pgid)
+            .filter(|id| !reloaded.used[*id as usize])
+            .collect();
+        assert_eq!(serialized, live_complement, "freelist must list exactly the pages outside the live tree");
 
         let back = plan_commit(page_size, &reloaded.meta, &reloaded.used, &big);
         apply(&mut file, &back, page_size, true);
