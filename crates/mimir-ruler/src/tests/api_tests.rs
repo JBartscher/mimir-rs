@@ -1,0 +1,239 @@
+//! Ported from github.com/grafana/mimir/pkg/ruler/api_test.go.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::api::{handle_request, API};
+use crate::config::Config;
+use crate::manager::DefaultMultiTenantManager;
+use crate::query::NoopRuleQueryStats;
+use crate::ruler::Ruler;
+use crate::test_support::{MemoryRuleStore, ScriptedQueryable, TestLimits};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use mimir_proto::rulespb::{RuleDesc, RuleGroupDesc};
+
+fn test_api(store: Arc<MemoryRuleStore>, limits: Arc<TestLimits>) -> Arc<API> {
+    test_api_with_queryable(store, limits, Arc::new(ScriptedQueryable::new(Vec::new())))
+}
+
+fn test_api_with_queryable(
+    store: Arc<MemoryRuleStore>,
+    limits: Arc<TestLimits>,
+    queryable: Arc<ScriptedQueryable>,
+) -> Arc<API> {
+    let cfg = Config {
+        rule_path: std::env::temp_dir()
+            .join(format!("ruler-test-{}", uuid::Uuid::new_v4()))
+            .to_string_lossy()
+            .into_owned(),
+        ..Config::default()
+    };
+    let manager = Arc::new(DefaultMultiTenantManager::new(
+        cfg.clone(),
+        limits.clone(),
+        queryable,
+        None,
+        Arc::new(NoopRuleQueryStats),
+        None,
+    ));
+    let ruler = Arc::new(Ruler::new(cfg, manager, store.clone(), limits.clone()));
+    Arc::new(API::new(ruler, store, limits))
+}
+
+fn headers(user: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "X-Scope-OrgID",
+        HeaderValue::from_str(user).unwrap_or_else(|_| HeaderValue::from_static("")),
+    );
+    headers
+}
+
+async fn request(
+    api: Arc<API>,
+    method: Method,
+    path: &str,
+    user: &str,
+    body: &str,
+) -> (StatusCode, String) {
+    let response = handle_request(api, &method, path, &headers(user), body).await;
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap_or_default();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn chr_status_success() -> &'static str {
+    "\"status\":\"success\""
+}
+
+fn rule(record: &str, alert: &str, expr: &str) -> RuleDesc {
+    RuleDesc {
+        record: record.into(),
+        alert: alert.into(),
+        expr: expr.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn api_create_rule_group_with_valid_payload_returns_202() {
+    let store = Arc::new(MemoryRuleStore::new());
+    let api = test_api(store, Arc::new(TestLimits::new()));
+    let (status, body) = futures::executor::block_on(request(
+        api,
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace",
+        "user1",
+        "name: group1
+interval: 15s
+rules:
+- record: up_rule
+  expr: up
+",
+    ));
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert!(body.contains(chr_status_success()));
+}
+
+#[test]
+fn api_create_rule_group_with_empty_payload_returns_400() {
+    let store = Arc::new(MemoryRuleStore::new());
+    let api = test_api(store, Arc::new(TestLimits::new()));
+    let (status, body) = futures::executor::block_on(request(
+        api,
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace",
+        "user1",
+        "",
+    ));
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("rule group name must not be empty"));
+}
+
+#[test]
+fn api_create_rule_group_with_no_rules_returns_400() {
+    let store = Arc::new(MemoryRuleStore::new());
+    let api = test_api(store, Arc::new(TestLimits::new()));
+    let (status, body) = futures::executor::block_on(request(
+        api,
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace",
+        "user1",
+        "name: rg_name
+interval: 15s
+",
+    ));
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("has no rules"));
+}
+
+#[test]
+fn api_federated_rules_rejected_when_disabled() {
+    let store = Arc::new(MemoryRuleStore::new());
+    let api = test_api(store, Arc::new(TestLimits::new()));
+    let (status, body) = futures::executor::block_on(request(
+        api,
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace",
+        "user1",
+        "name: test
+source_tenants: [t1, t2]
+rules:
+- record: up_rule
+  expr: up{}
+",
+    ));
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("rules federation is disabled"));
+}
+
+#[test]
+fn api_rejects_invalid_tenant_id() {
+    let store = Arc::new(MemoryRuleStore::new());
+    let api = test_api(store, Arc::new(TestLimits::new()));
+    let response = futures::executor::block_on(handle_request(
+        api,
+        &Method::GET,
+        "/prometheus/api/v1/rules",
+        &HeaderMap::new(),
+        "",
+    ));
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[test]
+fn api_get_rule_group_returns_yaml() {
+    let mut groups = HashMap::new();
+    let mut group = RuleGroupDesc {
+        name: "group1".into(),
+        namespace: "namespace1".into(),
+        user: "user1".into(),
+        rules: vec![rule("UP_RULE", "", "up")],
+        ..Default::default()
+    };
+    group.interval.0 = 60_000_000_000;
+    groups.insert("user1".into(), vec![group]);
+    let store = Arc::new(MemoryRuleStore::with_groups(groups));
+    let api = test_api(store, Arc::new(TestLimits::new()));
+    let (status, body) = futures::executor::block_on(request(
+        api,
+        Method::GET,
+        "/prometheus/config/v1/rules/namespace1/group1",
+        "user1",
+        "",
+    ));
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("name: group1"));
+    assert!(body.contains("record: UP_RULE"));
+}
+
+#[test]
+fn api_rules_per_group_limit() {
+    let store = Arc::new(MemoryRuleStore::new());
+    let mut limits = TestLimits::new();
+    limits.defaults.max_rules = 1;
+    let api = test_api(store, Arc::new(limits));
+    let payload = "name: test
+interval: 15s
+rules:
+- record: up_rule
+  expr: up{}
+- alert: up_alert
+  expr: up{} > 1
+";
+    let (status, body) = futures::executor::block_on(request(
+        api,
+        Method::POST,
+        "/prometheus/config/v1/rules/ns",
+        "user1",
+        payload,
+    ));
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("per-user rules per rule group limit"));
+}
+
+#[test]
+fn api_gcs_rate_limit_error_returns_429() {
+    let store = Arc::new(MemoryRuleStore::new());
+    *store.fail_set_rule_group.lock() = Some(
+        "429: The object /rules/user1/test-namespace/test-group exceeded the rate limit for object mutation operations"
+            .into(),
+    );
+    let api = test_api(store, Arc::new(TestLimits::new()));
+    let payload = "name: test-group
+rules:
+- record: up_rule
+  expr: up
+";
+    let (status, body) = futures::executor::block_on(request(
+        api,
+        Method::POST,
+        "/prometheus/config/v1/rules/test-namespace",
+        "user1",
+        payload,
+    ));
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(body.contains("per-rule group rate limit exceeded"));
+}

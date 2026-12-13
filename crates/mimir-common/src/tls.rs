@@ -414,7 +414,15 @@ impl ClientConfig {
                 let verifier = WebPkiServerVerifier::builder_with_provider(roots, Arc::clone(&provider))
                     .build()
                     .map_err(|e| TlsConfigError::Rustls(e.to_string()))?;
-                builder.with_webpki_verifier(verifier)
+                match &server_name {
+                    Some(override_name) => builder.dangerous().with_custom_certificate_verifier(
+                        Arc::new(ServerNameOverrideVerifier {
+                            inner: verifier,
+                            server_name: override_name.clone(),
+                        }),
+                    ),
+                    None => builder.with_webpki_verifier(verifier),
+                }
             }
         };
 
@@ -833,6 +841,56 @@ impl ResolvesClientCert for CachedReloadingCert {
 
     fn has_certs(&self) -> bool {
         true
+    }
+}
+
+/// Wraps `WebPkiServerVerifier` so `tls_server_name` overrides the verified certificate name
+/// even when callers (such as `reqwest::ClientBuilder::use_preconfigured_tls`) derive the
+/// connection's `ServerName` from the URL host instead of `ResolvedClientConfig::server_name`.
+#[derive(Debug)]
+struct ServerNameOverrideVerifier {
+    inner: Arc<WebPkiServerVerifier>,
+    server_name: ServerName<'static>,
+}
+
+impl ServerCertVerifier for ServerNameOverrideVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            &self.server_name,
+            ocsp_response,
+            now,
+        )
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
     }
 }
 

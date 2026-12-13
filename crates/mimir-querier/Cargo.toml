@@ -1,0 +1,48 @@
+[package]
+name = "mimir-querier"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mimir-common = { path = "../mimir-common" }
+mimir-proto = { path = "../mimir-proto" }
+mimir-promql = { path = "../mimir-promql" }
+mimir-streamingpromql = { path = "../mimir-streamingpromql" }
+mimir-tsdb = { path = "../mimir-tsdb" }
+mimir-storage = { path = "../mimir-storage" }
+mimir-ring = { path = "../mimir-ring" }
+mimir-cache = { path = "../mimir-cache" }
+mimir-config = { path = "../mimir-config" }
+mimir-storegateway = { path = "../mimir-storegateway" }
+mimir-distributor = { path = "../mimir-distributor" }
+mimir-scheduler = { path = "../mimir-scheduler" }
+mimir-frontend = { path = "../mimir-frontend" }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+crc32c = { workspace = true }
+futures = { workspace = true }
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+tower = { workspace = true }
+parking_lot = { workspace = true }
+prometheus = { workspace = true }
+prost = { workspace = true }
+rand = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+snap = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+tonic = { workspace = true, features = ["tls-native-roots"] }
+tracing = { workspace = true }
+ulid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

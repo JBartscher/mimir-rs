@@ -1,0 +1,290 @@
+//! Worker execution context and logging helpers.
+//!
+//! Ported from github.com/grafana/mimir/pkg/querier/worker/util.go.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use mimir_common::logging::{LogLevel, Logger};
+use parking_lot::{Condvar, Mutex};
+use tokio::sync::Notify;
+
+use crate::stats::SafeStats;
+
+#[derive(Clone, Default)]
+struct ContextValues {
+    org_id: Option<String>,
+    root_query_id: Option<String>,
+    stats: Option<Arc<SafeStats>>,
+}
+
+struct CancelState {
+    canceled: AtomicBool,
+    cause: Mutex<Option<String>>,
+    condvar: Condvar,
+    lock: Mutex<()>,
+    notify: Arc<Notify>,
+    children: Mutex<Vec<std::sync::Weak<CancelState>>>,
+}
+
+impl CancelState {
+    fn new() -> Self {
+        Self {
+            canceled: AtomicBool::new(false),
+            cause: Mutex::new(None),
+            condvar: Condvar::new(),
+            lock: Mutex::new(()),
+            notify: Arc::new(Notify::new()),
+            children: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// context.WithCancelCause + propagateCancel: canceling a context cancels its children
+    /// with the same cause, so their waiters wake up too.
+    fn cancel(&self, cause: String) {
+        if !self.canceled.swap(true, Ordering::AcqRel) {
+            *self.cause.lock() = Some(cause.clone());
+            {
+                let _guard = self.lock.lock();
+                self.condvar.notify_all();
+            }
+            self.notify.notify_waiters();
+            let children = std::mem::take(&mut *self.children.lock());
+            for child in children.iter().filter_map(std::sync::Weak::upgrade) {
+                child.cancel(cause.clone());
+            }
+        } else {
+            self.notify.notify_waiters();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct WorkerContext {
+    state: Arc<CancelState>,
+    parents: Arc<Vec<Arc<CancelState>>>,
+    values: Arc<ContextValues>,
+}
+
+impl Default for WorkerContext {
+    fn default() -> Self {
+        Self::background()
+    }
+}
+impl WorkerContext {
+    pub fn background() -> Self {
+        Self {
+            state: Arc::new(CancelState::new()),
+            parents: Arc::new(Vec::new()),
+            values: Arc::new(ContextValues::default()),
+        }
+    }
+
+    pub fn child(&self) -> Self {
+        let mut parents = (*self.parents).clone();
+        parents.push(self.state.clone());
+        let state = Arc::new(CancelState::new());
+        {
+            let mut children = self.state.children.lock();
+            children.retain(|child| child.strong_count() > 0);
+            children.push(Arc::downgrade(&state));
+        }
+        if self.is_canceled() {
+            state.cancel(
+                self.cause()
+                    .unwrap_or_else(|| "context canceled".to_string()),
+            );
+        }
+        Self {
+            state,
+            parents: Arc::new(parents),
+            values: self.values.clone(),
+        }
+    }
+
+    pub fn without_cancel(&self) -> Self {
+        Self {
+            state: Arc::new(CancelState::new()),
+            parents: Arc::new(Vec::new()),
+            values: self.values.clone(),
+        }
+    }
+
+    pub fn with_org_id(&self, org_id: impl Into<String>) -> Self {
+        let mut next = self.clone();
+        let mut values = (*self.values).clone();
+        values.org_id = Some(org_id.into());
+        next.values = Arc::new(values);
+        next
+    }
+
+    pub fn with_root_query_id(&self, id: impl Into<String>) -> Self {
+        let mut next = self.clone();
+        let mut values = (*self.values).clone();
+        values.root_query_id = Some(id.into());
+        next.values = Arc::new(values);
+        next
+    }
+
+    pub fn with_stats(&self, stats: Arc<SafeStats>) -> Self {
+        let mut next = self.clone();
+        let mut values = (*self.values).clone();
+        values.stats = Some(stats);
+        next.values = Arc::new(values);
+        next
+    }
+
+    pub fn org_id(&self) -> Option<&str> {
+        self.values.org_id.as_deref()
+    }
+    pub fn root_query_id(&self) -> Option<&str> {
+        self.values.root_query_id.as_deref()
+    }
+    pub fn stats(&self) -> Option<Arc<SafeStats>> {
+        self.values.stats.clone()
+    }
+
+    pub fn cancel(&self, cause: impl Into<String>) {
+        self.state.cancel(cause.into());
+    }
+    pub fn is_canceled(&self) -> bool {
+        self.state.canceled.load(Ordering::Acquire)
+            || self
+                .parents
+                .iter()
+                .any(|p| p.canceled.load(Ordering::Acquire))
+    }
+    pub fn cause(&self) -> Option<String> {
+        if let Some(cause) = self.state.cause.lock().clone() {
+            return Some(cause);
+        }
+        self.parents.iter().find_map(|p| p.cause.lock().clone())
+    }
+    pub fn err(&self) -> Option<String> {
+        self.is_canceled().then(|| {
+            self.cause()
+                .unwrap_or_else(|| "context canceled".to_string())
+        })
+    }
+    pub fn wait_canceled_blocking(&self) {
+        if self.is_canceled() {
+            return;
+        }
+        let mut guard = self.state.lock.lock();
+        while !self.is_canceled() {
+            self.state.condvar.wait(&mut guard);
+        }
+    }
+    pub async fn canceled(&self) {
+        loop {
+            let notified = self.state.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_canceled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+    pub fn canceled_within(&self, timeout: Duration) -> bool {
+        if self.is_canceled() {
+            return true;
+        }
+        let deadline = Instant::now() + timeout;
+        let mut guard = self.state.lock.lock();
+        while !self.is_canceled() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            self.state.condvar.wait_for(&mut guard, remaining);
+        }
+        self.is_canceled()
+    }
+}
+
+pub struct NopLogger;
+impl Logger for NopLogger {
+    fn log(&self, _level: LogLevel, _kvs: &[(&str, &str)]) {}
+}
+pub fn nop_logger() -> Arc<dyn Logger> {
+    Arc::new(NopLogger)
+}
+
+pub fn log_kv(logger: &Arc<dyn Logger>, level: LogLevel, kvs: &[(&str, &str)]) {
+    logger.log(level, kvs);
+}
+pub fn log_debug(logger: &Arc<dyn Logger>, kvs: &[(&str, &str)]) {
+    log_kv(logger, LogLevel::Debug, kvs);
+}
+pub fn log_info(logger: &Arc<dyn Logger>, kvs: &[(&str, &str)]) {
+    log_kv(logger, LogLevel::Info, kvs);
+}
+pub fn log_warn(logger: &Arc<dyn Logger>, kvs: &[(&str, &str)]) {
+    log_kv(logger, LogLevel::Warn, kvs);
+}
+pub fn log_error(logger: &Arc<dyn Logger>, kvs: &[(&str, &str)]) {
+    log_kv(logger, LogLevel::Error, kvs);
+}
+
+struct FieldLogger {
+    inner: Arc<dyn Logger>,
+    fields: Vec<(String, String)>,
+}
+impl Logger for FieldLogger {
+    fn log(&self, level: LogLevel, kvs: &[(&str, &str)]) {
+        let mut all: Vec<(String, String)> = self.fields.clone();
+        all.extend(
+            kvs.iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string())),
+        );
+        let refs: Vec<(&str, &str)> = all.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        self.inner.log(level, &refs);
+    }
+}
+
+pub fn logger_with_fields(logger: &Arc<dyn Logger>, fields: &[(&str, &str)]) -> Arc<dyn Logger> {
+    Arc::new(FieldLogger {
+        inner: logger.clone(),
+        fields: fields
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn canceling_a_parent_wakes_waiters_on_descendants() {
+        let parent = WorkerContext::background();
+        let child = parent.child();
+        let grandchild = child.child();
+        let waiter = tokio::spawn({
+            let grandchild = grandchild.clone();
+            async move { grandchild.canceled().await }
+        });
+        let blocking = std::thread::spawn({
+            let child = child.clone();
+            move || child.wait_canceled_blocking()
+        });
+        tokio::task::yield_now().await;
+        parent.cancel("stopping");
+        tokio::time::timeout(Duration::from_secs(5), waiter).await.unwrap().unwrap();
+        blocking.join().unwrap();
+        assert_eq!(grandchild.cause().as_deref(), Some("stopping"));
+        assert!(child.canceled_within(Duration::ZERO));
+    }
+
+    #[test]
+    fn child_of_canceled_context_starts_canceled() {
+        let parent = WorkerContext::background();
+        parent.cancel("gone");
+        let child = parent.child();
+        assert!(child.is_canceled());
+        assert_eq!(child.cause().as_deref(), Some("gone"));
+    }
+}
