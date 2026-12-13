@@ -33,6 +33,10 @@ struct FakeState {
     next_upload: u64,
     fail_next: Vec<(u16, String)>,
     fail_copy_part: Option<u64>,
+    etags: HashMap<String, String>,
+    head_headers: HashMap<String, Vec<(String, String)>>,
+    tags: HashMap<String, Vec<(String, String)>>,
+    change_etag_after_part: Option<(u64, String)>,
 }
 
 /// A minimal path-style S3 server (enough for every operation the bucket client performs).
@@ -245,6 +249,16 @@ impl FakeS3 {
                 let source = headers["x-amz-copy-source"].trim_start_matches('/');
                 let source = source.split('?').next().unwrap();
                 let source_key = super::query_unescape(source.split_once('/').unwrap().1).unwrap();
+                if let Some(want) = headers.get("x-amz-copy-source-if-match") {
+                    let have = st.etags.get(&source_key).cloned().unwrap_or_else(|| "x".into());
+                    if want.trim_matches('"') != have {
+                        return resp(
+                            412,
+                            "",
+                            b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>PreconditionFailed</Code><Message>At least one of the pre-conditions you specified did not hold</Message></Error>",
+                        );
+                    }
+                }
                 let Some(object) = st.objects.get(&source_key).cloned() else {
                     return resp(
                         404,
@@ -270,6 +284,11 @@ impl FakeS3 {
                             );
                         }
                         st.uploads.get_mut(&q["uploadId"]).unwrap().insert(n, data);
+                        if let Some((after, etag)) = st.change_etag_after_part.clone() {
+                            if after == n {
+                                st.etags.insert(source_key.clone(), etag);
+                            }
+                        }
                         resp(
                             200,
                             "",
@@ -319,10 +338,38 @@ impl FakeS3 {
                 st.objects.remove(&key);
                 resp(204, "", b"")
             }
+            "GET" if q.contains_key("tagging") => {
+                let tags: String = st
+                    .tags
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, v)| {
+                        format!(
+                            "<Tag><Key>{}</Key><Value>{}</Value></Tag>",
+                            super::xml_escape(k),
+                            super::xml_escape(v)
+                        )
+                    })
+                    .collect();
+                resp(
+                    200,
+                    "",
+                    format!("<Tagging><TagSet>{tags}</TagSet></Tagging>").as_bytes(),
+                )
+            }
             "HEAD" => match st.objects.get(&key) {
                 Some(o) => {
+                    let etag = st.etags.get(&key).cloned().unwrap_or_else(|| "x".into());
+                    let mut extra = String::new();
+                    for (k, v) in st.head_headers.get(&key).into_iter().flatten() {
+                        extra.push_str(&format!("{k}: {v}\r\n"));
+                    }
+                    if let Some(tags) = st.tags.get(&key) {
+                        extra.push_str(&format!("x-amz-tagging-count: {}\r\n", tags.len()));
+                    }
                     let mut r = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{lm}ETag: \"x\"\r\n\r\n",
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{lm}ETag: \"{etag}\"\r\n{extra}\r\n",
                         o.len()
                     )
                     .into_bytes();
@@ -366,6 +413,24 @@ impl FakeS3 {
 
     pub fn put_object(&self, key: &str, data: Vec<u8>) {
         self.state.lock().unwrap().objects.insert(key.to_string(), data);
+    }
+
+    pub fn set_head_headers(&self, key: &str, headers: &[(&str, &str)]) {
+        self.state.lock().unwrap().head_headers.insert(
+            key.to_string(),
+            headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        );
+    }
+
+    pub fn set_tags(&self, key: &str, tags: &[(&str, &str)]) {
+        self.state.lock().unwrap().tags.insert(
+            key.to_string(),
+            tags.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        );
+    }
+
+    pub fn change_etag_after_part(&self, part: u64, etag: &str) {
+        self.state.lock().unwrap().change_etag_after_part = Some((part, etag.to_string()));
     }
 
     pub fn fail_copy_part(&self, part: u64) {
@@ -1136,4 +1201,117 @@ async fn bucket_client_server_side_copy_applies_each_sides_prefix() {
         .await
         .unwrap();
     assert_eq!(fake.object("p2/dst").unwrap(), b"hello");
+}
+
+#[tokio::test]
+async fn multipart_copy_pins_every_part_to_the_source_etag_and_aborts_when_it_changes() {
+    let fake = FakeS3::start("us-east-1").await;
+    let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+    fake.put_object("src", (0..25u8).collect());
+    fake.change_etag_after_part(1, "changed");
+    let err = b
+        .server_side_copy_with_limit("src", &b, "dst", "", 10)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "PreconditionFailed", "{err}");
+    assert_eq!(fake.open_uploads(), 0, "the upload must be aborted");
+    assert!(fake.object("dst").is_none());
+    let seen = fake.seen();
+    let copies = copy_requests(&seen);
+    assert_eq!(copies.len(), 2, "the copy stops at the first rejected part");
+    assert!(copies.iter().all(|c| c.h("x-amz-copy-source-if-match") == "x"));
+    assert!(seen.iter().any(|s| s.method == "DELETE" && s.target.contains("uploadId=")));
+}
+
+#[tokio::test]
+async fn server_side_copy_sends_destination_and_source_sse_headers() {
+    let fake = FakeS3::start("us-east-1").await;
+    let ssec = ServerSideEncryption::new_ssec(&[7u8; 32]).unwrap();
+    let src = bucket(&s3_cfg(&fake.endpoint, "us-east-1")).with_default_sse(Some(ssec));
+    let dst = bucket(&s3_cfg(&fake.endpoint, "us-east-1")).with_default_sse(Some(ServerSideEncryption::S3));
+    fake.put_object("src", (0..25u8).collect());
+
+    src.server_side_copy_with_limit("src", &dst, "single", "", 100).await.unwrap();
+    let seen = fake.seen();
+    let copy = copy_requests(&seen)[0].clone();
+    assert_eq!(copy.h("x-amz-server-side-encryption"), "AES256");
+    assert_eq!(copy.h("x-amz-copy-source-server-side-encryption-customer-algorithm"), "AES256");
+    assert!(!copy.h("x-amz-copy-source-server-side-encryption-customer-key").is_empty());
+    assert!(!copy.h("x-amz-copy-source-server-side-encryption-customer-key-md5").is_empty());
+    assert_eq!(copy.h("x-amz-server-side-encryption-customer-key"), "");
+
+    fake.clear_seen();
+    src.server_side_copy_with_limit("src", &dst, "multi", "", 10).await.unwrap();
+    let seen = fake.seen();
+    let initiate = seen.iter().find(|s| s.target.contains("uploads=")).unwrap();
+    assert_eq!(initiate.h("x-amz-server-side-encryption"), "AES256");
+    for part in copy_requests(&seen) {
+        assert_eq!(part.h("x-amz-copy-source-server-side-encryption-customer-algorithm"), "AES256");
+        assert!(!part.h("x-amz-copy-source-server-side-encryption-customer-key").is_empty());
+    }
+
+    fake.clear_seen();
+    let dst_c = bucket(&s3_cfg(&fake.endpoint, "us-east-1"))
+        .with_default_sse(Some(ServerSideEncryption::new_ssec(&[9u8; 32]).unwrap()));
+    dst.server_side_copy_with_limit("src", &dst_c, "multi-c", "", 10).await.unwrap();
+    let seen = fake.seen();
+    let parts = copy_requests(&seen);
+    assert_eq!(parts.len(), 3);
+    for part in parts {
+        assert_eq!(part.h("x-amz-server-side-encryption-customer-algorithm"), "AES256");
+        assert!(!part.h("x-amz-server-side-encryption-customer-key").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn multipart_copy_carries_user_metadata_tags_and_the_source_version() {
+    let fake = FakeS3::start("us-east-1").await;
+    let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
+    fake.put_object("src", (0..25u8).collect());
+    fake.set_head_headers(
+        "src",
+        &[
+            ("x-amz-meta-owner", "alice"),
+            ("x-amz-meta-team", "storage"),
+            ("x-amz-version-id", "v7"),
+            ("Content-Type", "application/x-chunk"),
+        ],
+    );
+    fake.set_tags("src", &[("env", "prod"), ("cost center", "a&b")]);
+    b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
+    let seen = fake.seen();
+    let initiate = seen.iter().find(|s| s.target.contains("uploads=")).unwrap();
+    assert_eq!(initiate.h("x-amz-meta-owner"), "alice");
+    assert_eq!(initiate.h("x-amz-meta-team"), "storage");
+    assert_eq!(initiate.h("x-amz-tagging"), "env=prod&cost%20center=a%26b");
+    assert_eq!(initiate.h("content-type"), "application/x-chunk");
+    assert!(seen.iter().any(|s| s.method == "GET" && s.target.contains("tagging=")));
+    for part in copy_requests(&seen) {
+        assert_eq!(part.h("x-amz-copy-source"), "/test-bucket/src?versionId=v7");
+    }
+}
+
+#[tokio::test]
+async fn content_md5_of_file_uploads_is_streamed_from_the_file() {
+    let fake = FakeS3::start("us-east-1").await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blob");
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i % 253) as u8).collect();
+    std::fs::write(&path, &data).unwrap();
+    let md5_of = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(Md5::digest(bytes));
+
+    let section = client::Body::File { path: path.clone(), offset: 70_000, len: 100_001 };
+    assert_eq!(section.md5_base64().await.unwrap(), md5_of(&data[70_000..170_001]));
+    let past_end = client::Body::File { path: path.clone(), offset: 150_000, len: 100_000 };
+    assert!(past_end.md5_base64().await.is_err());
+
+    let mut cfg = s3_cfg(&fake.endpoint, "us-east-1");
+    cfg.send_content_md5 = true;
+    let b = bucket(&cfg);
+    b.upload("blob", UploadSource::File { path, len: data.len() as u64 }, None)
+        .await
+        .unwrap();
+    assert_eq!(fake.object("blob").unwrap(), data);
+    let put = fake.seen().into_iter().find(|s| s.method == "PUT").unwrap();
+    assert_eq!(put.h("content-md5"), md5_of(&data));
 }
