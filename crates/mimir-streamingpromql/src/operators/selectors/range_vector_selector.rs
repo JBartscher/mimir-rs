@@ -243,7 +243,7 @@ impl RangeVectorOperator for RangeVectorSelector {
 
         let fill_buffer_required = !((self.floats.count() > 0
             && self.floats.last().t >= range_end)
-            || (self.histograms.count() > 0 && self.histograms.last().t >= range_end));
+            || (self.histograms.count() > 0 && self.histograms.last_t() >= range_end));
         if fill_buffer_required {
             self.fill_buffer(range_start, range_end)?;
         }

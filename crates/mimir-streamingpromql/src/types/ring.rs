@@ -578,9 +578,14 @@ impl HPointRingBuffer {
         &self.storage.points
     }
 
-    fn point_at_internal(&self, position: usize) -> HPoint {
+    #[inline]
+    fn point_ref_internal(&self, position: usize) -> &HPoint {
         let points = self.points_vec();
-        points[(self.first_index + position) & (points.len() - 1)].clone()
+        &points[(self.first_index + position) & (points.len() - 1)]
+    }
+
+    fn point_at_internal(&self, position: usize) -> HPoint {
+        self.point_ref_internal(position).clone()
     }
 
     pub fn discard_points_at_or_before(&mut self, t: i64) {
@@ -640,7 +645,7 @@ impl HPointRingBuffer {
         _existing: Option<HPointRingBufferView>,
     ) -> HPointRingBufferView {
         let mut size = 0;
-        while size < self.size && self.point_at_internal(size).t <= max_t {
+        while size < self.size && self.point_ref_internal(size).t <= max_t {
             size += 1;
         }
         self.make_view(0, size, self.generation)
@@ -657,7 +662,7 @@ impl HPointRingBuffer {
     ) -> HPointRingBufferView {
         let mut next_position_to_check = self.size as isize - 1;
         while next_position_to_check >= 0
-            && self.point_at_internal(next_position_to_check as usize).t > max_t
+            && self.point_ref_internal(next_position_to_check as usize).t > max_t
         {
             next_position_to_check -= 1;
         }
@@ -670,15 +675,15 @@ impl HPointRingBuffer {
         max_t: i64,
         _existing: Option<HPointRingBufferView>,
     ) -> HPointRingBufferView {
-        if self.size == 0 || self.last().t < min_t {
+        if self.size == 0 || self.last_t() < min_t {
             return self.make_view(0, 0, self.generation);
         }
         let mut start = self.size as isize - 1;
-        while start >= 0 && self.point_at_internal(start as usize).t > min_t {
+        while start >= 0 && self.point_ref_internal(start as usize).t > min_t {
             start -= 1;
         }
         let mut end = self.size as isize - 1;
-        while end >= 0 && self.point_at_internal(end as usize).t > max_t {
+        while end >= 0 && self.point_ref_internal(end as usize).t > max_t {
             end -= 1;
         }
         self.make_view(
@@ -694,6 +699,11 @@ impl HPointRingBuffer {
 
     pub fn last(&self) -> HPoint {
         self.point_at_internal(self.size - 1)
+    }
+
+    #[inline]
+    pub fn last_t(&self) -> i64 {
+        self.point_ref_internal(self.size - 1).t
     }
 
     pub fn count(&self) -> usize {
@@ -768,7 +778,7 @@ impl HPointRingBuffer {
 
     pub fn count_until(&self, max_t: i64) -> usize {
         let mut count = self.size;
-        while count > 0 && self.point_at_internal(count - 1).t > max_t {
+        while count > 0 && self.point_ref_internal(count - 1).t > max_t {
             count -= 1;
         }
         count
@@ -778,7 +788,7 @@ impl HPointRingBuffer {
         let count_to_max_t = self.count_until(max_t);
         let mut count_at_or_before_min_t = 0;
         while count_at_or_before_min_t < count_to_max_t
-            && self.point_at_internal(count_at_or_before_min_t).t <= min_t
+            && self.point_ref_internal(count_at_or_before_min_t).t <= min_t
         {
             count_at_or_before_min_t += 1;
         }
@@ -825,7 +835,7 @@ impl HPointRingBuffer {
     pub fn equivalent_float_sample_count_until(&self, max_t: i64) -> i64 {
         let mut count = 0;
         for i in 0..self.size {
-            let point = self.point_at_internal(i);
+            let point = self.point_ref_internal(i);
             if point.t > max_t {
                 break;
             }
@@ -837,7 +847,7 @@ impl HPointRingBuffer {
     pub fn equivalent_float_sample_count_between(&self, min_t: i64, max_t: i64) -> i64 {
         let mut count = 0;
         for i in 0..self.size {
-            let point = self.point_at_internal(i);
+            let point = self.point_ref_internal(i);
             if point.t > max_t {
                 break;
             } else if point.t <= min_t {

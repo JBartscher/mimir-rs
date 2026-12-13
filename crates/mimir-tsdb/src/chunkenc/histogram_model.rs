@@ -3025,6 +3025,26 @@ impl FloatHistogram {
         if self.zero_count < prev_zero_count {
             return true;
         }
+        if self.schema == previous.schema
+            && self.zero_threshold == previous.zero_threshold
+            && self.positive_spans == previous.positive_spans
+            && self.negative_spans == previous.negative_spans
+            && self.positive_buckets.len() == previous.positive_buckets.len()
+            && self.negative_buckets.len() == previous.negative_buckets.len()
+            && spans_all_above_threshold(&self.positive_spans, self.schema, self.zero_threshold)
+            && spans_all_above_threshold(&self.negative_spans, self.schema, self.zero_threshold)
+        {
+            return self
+                .positive_buckets
+                .iter()
+                .zip(previous.positive_buckets.iter())
+                .any(|(&c, &p)| c < p)
+                || self
+                    .negative_buckets
+                    .iter()
+                    .zip(previous.negative_buckets.iter())
+                    .any(|(&c, &p)| c < p);
+        }
         let mut curr_it = self.float_bucket_iter(true, self.zero_threshold, self.schema);
         let mut prev_it = previous.float_bucket_iter(true, self.zero_threshold, self.schema);
         if detect_reset_iter(&mut curr_it, &mut prev_it) {
@@ -3279,6 +3299,16 @@ fn detect_reset_iter(curr_it: &mut FloatBucketIter<'_>, prev_it: &mut FloatBucke
     }
 }
 
+#[inline]
+fn spans_all_above_threshold(spans: &[HistogramSpan], schema: i32, threshold: f64) -> bool {
+    if spans.is_empty() || !is_exponential_schema(schema) || threshold < 0.0 {
+        return true;
+    }
+    spans[0].length > 0
+        && spans[1..].iter().all(|s| s.offset >= 0)
+        && get_bound_exponential(spans[0].offset, schema) > threshold
+}
+
 fn add_buckets(
     schema: i32,
     threshold: f64,
@@ -3288,6 +3318,24 @@ fn add_buckets(
     spans_b: &[HistogramSpan],
     buckets_b: &[f64],
 ) {
+    if spans_b.is_empty() {
+        return;
+    }
+    if spans_a.as_slice() == spans_b
+        && buckets_a.len() == buckets_b.len()
+        && spans_all_above_threshold(spans_b, schema, threshold)
+    {
+        if negative {
+            for (a, &b) in buckets_a.iter_mut().zip(buckets_b.iter()) {
+                *a += -b;
+            }
+        } else {
+            for (a, &b) in buckets_a.iter_mut().zip(buckets_b.iter()) {
+                *a += b;
+            }
+        }
+        return;
+    }
     let mut i_span: isize = -1;
     let mut i_bucket: isize = -1;
     let mut i_in_span = 0i32;

@@ -199,14 +199,15 @@ fn delta_step() -> Arc<RangeVectorStepFunction> {
                 }
             } else {
                 let (head, tail) = view.points();
-                let first = head[0].clone();
+                let first = &head[0];
                 let last = if tail.is_empty() {
-                    head[head.len() - 1].clone()
+                    &head[head.len() - 1]
                 } else {
-                    tail[tail.len() - 1].clone()
+                    &tail[tail.len() - 1]
                 };
-                let first_h = first.h.as_deref().cloned().unwrap_or_default();
-                let last_h = last.h.as_deref().cloned().unwrap_or_default();
+                let empty_hist = FloatHistogram::default();
+                let first_h = first.h.as_deref().unwrap_or(&empty_hist);
+                let last_h = last.h.as_deref().unwrap_or(&empty_hist);
                 if first_h.uses_custom_buckets() != last_h.uses_custom_buckets() {
                     emit_metric_annotation(
                         emit,
@@ -215,7 +216,7 @@ fn delta_step() -> Arc<RangeVectorStepFunction> {
                     return Ok(Default::default());
                 }
                 let mut delta_h = last_h.clone();
-                let (_collision, reconciled) = match delta_h.sub(&first_h) {
+                let (_collision, reconciled) = match delta_h.sub(first_h) {
                     Ok(v) => v,
                     Err(err) => {
                         handle_native_histogram_error(err.into(), emit)?;
@@ -236,8 +237,8 @@ fn delta_step() -> Arc<RangeVectorStepFunction> {
                     step.range_start,
                     step.range_end,
                     range_seconds,
-                    &first,
-                    &last,
+                    first,
+                    last,
                     delta_h,
                     h_count,
                     first_h.count,
@@ -320,6 +321,7 @@ pub fn calculate_histogram_delta(
     tail: &[HPoint],
     emit: &super::common::EmitAnnotation,
 ) -> Result<(HPoint, HPoint, FloatHistogram, f64), Error> {
+    let empty_hist = FloatHistogram::default();
     let mut first = head[0].clone();
     let rest = &head[1..];
     if first
@@ -329,15 +331,11 @@ pub fn calculate_histogram_delta(
     {
         emit_metric_annotation(emit, new_native_histogram_not_counter_warning);
     }
-    let second = if !rest.is_empty() {
-        rest[0].clone()
-    } else {
-        tail[0].clone()
-    };
-    let first_h = first.h.as_deref().cloned().unwrap_or_default();
-    let fp_count = first_h.count;
-    let second_h = second.h.clone().unwrap_or_default();
-    if second_h.detect_reset(&first_h) {
+    let second = if !rest.is_empty() { &rest[0] } else { &tail[0] };
+    let orig_first_h = first.h.as_deref().unwrap_or(&empty_hist);
+    let fp_count = orig_first_h.count;
+    let second_h = second.h.as_deref().unwrap_or(&empty_hist);
+    if second_h.detect_reset(orig_first_h) {
         first.h = Some(Arc::new(FloatHistogram {
             schema: second_h.schema,
             custom_values: second_h.custom_values.clone(),
@@ -349,11 +347,11 @@ pub fn calculate_histogram_delta(
     } else {
         rest[rest.len() - 1].clone()
     };
-    let last_h = last.h.as_deref().cloned().unwrap_or_default();
+    let last_h = last.h.as_deref().unwrap_or(&empty_hist);
     if last_h.counter_reset_hint == CounterResetHint::GaugeType {
         emit_metric_annotation(emit, new_native_histogram_not_counter_warning);
     }
-    let first_h = first.h.as_deref().cloned().unwrap_or_default();
+    let first_h = first.h.as_deref().unwrap_or(&empty_hist);
     let mut desired_schema = first_h.schema.min(last_h.schema);
     let using_custom = first_h.uses_custom_buckets();
     if last_h.uses_custom_buckets() != using_custom {
@@ -367,15 +365,15 @@ pub fn calculate_histogram_delta(
         .into());
     }
     let mut delta = last_h.copy_to_schema(desired_schema)?;
-    let (_collision, reconciled) = delta.sub(&first_h)?;
+    let (_collision, reconciled) = delta.sub(first_h)?;
     if reconciled {
         super::range_vectors::emit_sub_mismatched(emit);
     }
-    let mut previous = first_h;
+    let mut previous: &FloatHistogram = first_h;
     for p in rest.iter().chain(tail) {
-        let h = p.h.clone().unwrap_or_default();
-        if h.detect_reset(&previous) {
-            let (_c, rec) = delta.add(&previous)?;
+        let h = p.h.as_deref().unwrap_or(&empty_hist);
+        if h.detect_reset(previous) {
+            let (_c, rec) = delta.add(previous)?;
             if rec {
                 super::range_vectors::emit_add_mismatched(emit);
             }
@@ -394,7 +392,7 @@ pub fn calculate_histogram_delta(
         if h.counter_reset_hint == CounterResetHint::GaugeType {
             emit_metric_annotation(emit, new_native_histogram_not_counter_warning);
         }
-        previous = h.as_ref().clone();
+        previous = h;
     }
     if delta.schema != desired_schema {
         delta = delta.copy_to_schema(desired_schema)?;
