@@ -4,13 +4,16 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use super::limits::Limits;
 use super::roundtrip::{Context, MiddlewareError, RoundTripper};
 use super::shard_active_series_response_decoder::ShardActiveSeriesResponseDecoder;
 use super::shard_by_series_base::{
-    ShardBySeriesBase, ShardStats, CONTENT_TYPE_ACTIVE_SERIES_FRAMED, TOTAL_SHARDS_CONTROL_HEADER,
+    dispatch_sharded_requests, ShardBySeriesBase, ShardStats, CONTENT_TYPE_ACTIVE_SERIES_FRAMED,
+    TOTAL_SHARDS_CONTROL_HEADER,
 };
 
 pub const ENCODING_TYPE_SNAPPY_FRAMED: &str = "x-snappy-framed";
@@ -110,12 +113,37 @@ impl ShardActiveSeriesMiddleware {
     ) -> ActiveSeriesResponseStream {
         ActiveSeriesResponseStream {
             upstream: self.base.upstream.clone(),
-            reqs: reqs.into_iter(),
+            reqs: Some(reqs),
+            max_concurrency: self.base.max_concurrency,
+            results: None,
+            stop: Arc::new(AtomicBool::new(false)),
             ctx: ctx.clone(),
             state: StreamState::Start,
             buffer: Vec::new(),
             offset: 0,
         }
+    }
+}
+
+type ShardResult = Result<Vec<Vec<u8>>, String>;
+
+fn round_trip_shard(upstream: &dyn RoundTripper, req: &mut http::Request<Vec<u8>>) -> ShardResult {
+    let stats = ShardStats::start(req);
+    match upstream.round_trip(req) {
+        Ok(response) if response.status() == http::StatusCode::OK => {
+            let chunks = decode_partial(&response)?;
+            stats.merge();
+            Ok(chunks)
+        }
+        Ok(response) if response.status() == http::StatusCode::PAYLOAD_TOO_LARGE => {
+            Err(super::shard_by_series_base::SHARD_COUNT_TOO_LOW.to_string())
+        }
+        Ok(response) => Err(format!(
+            "received unexpected response from upstream: status {}, body: {}",
+            response.status().as_u16(),
+            String::from_utf8_lossy(response.body())
+        )),
+        Err(err) => Err(err.to_string()),
     }
 }
 
@@ -127,7 +155,10 @@ enum StreamState {
 
 pub struct ActiveSeriesResponseStream {
     upstream: Arc<dyn RoundTripper>,
-    reqs: std::vec::IntoIter<http::Request<Vec<u8>>>,
+    reqs: Option<Vec<http::Request<Vec<u8>>>>,
+    max_concurrency: usize,
+    results: Option<Receiver<ShardResult>>,
+    stop: Arc<AtomicBool>,
     ctx: Context,
     state: StreamState,
     buffer: Vec<u8>,
@@ -144,47 +175,36 @@ impl ActiveSeriesResponseStream {
                 }
                 StreamState::Data { mut first_item } => {
                     if let Some(cause) = self.ctx.cancel_cause() {
+                        self.stop.store(true, Ordering::Release);
                         return Ok(error_suffix(&format!("context canceled: {cause}")));
                     }
-                    let Some(mut req) = self.reqs.next() else {
-                        return Ok(b"]}".to_vec());
-                    };
-                    let stats = ShardStats::start(&mut req);
-                    let mut chunk = Vec::new();
-                    match self.upstream.round_trip(&req) {
-                        Ok(response) if response.status() == http::StatusCode::OK => {
-                            match decode_partial(&response) {
-                                Ok(chunks) => {
-                                    for raw in chunks {
-                                        if first_item {
-                                            first_item = false;
-                                        } else {
-                                            chunk.push(b',');
-                                        }
-                                        chunk.extend_from_slice(&raw);
-                                    }
-                                }
-                                Err(err) => return Ok(error_suffix(&err)),
-                            }
-                        }
-                        Ok(response)
-                            if response.status() == http::StatusCode::PAYLOAD_TOO_LARGE =>
-                        {
-                            return Ok(error_suffix(
-                                super::shard_by_series_base::SHARD_COUNT_TOO_LOW,
-                            ));
-                        }
-                        Ok(response) => {
-                            let err = format!(
-                                "received unexpected response from upstream: status {}, body: {}",
-                                response.status().as_u16(),
-                                String::from_utf8_lossy(response.body())
-                            );
+                    if let Some(reqs) = self.reqs.take() {
+                        self.results = Some(dispatch_sharded_requests(
+                            self.upstream.clone(),
+                            reqs,
+                            self.max_concurrency,
+                            self.stop.clone(),
+                            round_trip_shard,
+                        ));
+                    }
+                    let next = self.results.as_ref().and_then(|rx| rx.recv().ok());
+                    let chunks = match next {
+                        None => return Ok(b"]}".to_vec()),
+                        Some(Ok(chunks)) => chunks,
+                        Some(Err(err)) => {
+                            self.stop.store(true, Ordering::Release);
                             return Ok(error_suffix(&err));
                         }
-                        Err(err) => return Ok(error_suffix(&err.to_string())),
+                    };
+                    let mut chunk = Vec::new();
+                    for raw in chunks {
+                        if first_item {
+                            first_item = false;
+                        } else {
+                            chunk.push(b',');
+                        }
+                        chunk.extend_from_slice(&raw);
                     }
-                    stats.merge();
                     self.state = StreamState::Data { first_item };
                     if !chunk.is_empty() {
                         return Ok(chunk);
@@ -193,6 +213,12 @@ impl ActiveSeriesResponseStream {
                 StreamState::Done => return Ok(Vec::new()),
             }
         }
+    }
+}
+
+impl Drop for ActiveSeriesResponseStream {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
     }
 }
 

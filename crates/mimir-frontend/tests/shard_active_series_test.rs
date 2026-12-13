@@ -482,6 +482,53 @@ fn test_shard_active_series_middleware_round_trip_max_concurrency() {
     assert_eq!(decoded["data"].as_array().map(Vec::len), Some(shard_count));
 }
 
+// Upstream: pkg/frontend/querymiddleware/shard_active_series_test.go::Test_shardActiveSeriesMiddleware_RoundTrip_maxConcurrency
+// (limiter admits exactly min(maxConcurrency, remaining) sub-requests at once).
+#[test]
+fn test_shard_active_series_middleware_dispatches_shards_concurrently_up_to_the_limit() {
+    for (max_concurrency, shard_count, want_peak) in [(4usize, 16usize, 4usize), (0, 8, 8)] {
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let upstream: Arc<dyn RoundTripper> = Arc::new({
+            let (in_flight, peak) = (in_flight.clone(), peak.clone());
+            move |_req: &http::Request<Vec<u8>>| {
+                let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                response(200, r#"{"data":[{"__name__":"metric"}]}"#)
+            }
+        });
+        let middleware = ShardActiveSeriesMiddleware::new(
+            upstream,
+            max_concurrency,
+            false,
+            Arc::new(MockLimits {
+                total_shards: shard_count,
+                max_sharded_queries: shard_count,
+                ..Default::default()
+            }),
+        );
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/api/v1/cardinality/active_series")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(br#"selector={__name__="metric"}"#.to_vec())
+            .unwrap_or_else(|_| http::Request::new(Vec::new()));
+        let start = std::time::Instant::now();
+        let response = middleware.round_trip(&ctx(), &request).expect("round trip");
+        let elapsed = start.elapsed();
+        let decoded: serde_json::Value = serde_json::from_slice(response.body()).expect("json");
+        assert_eq!(decoded["data"].as_array().map(Vec::len), Some(shard_count));
+        assert_eq!(peak.load(Ordering::SeqCst), want_peak, "max_concurrency={max_concurrency}");
+        let rounds = shard_count.div_ceil(want_peak) as u32;
+        assert!(
+            elapsed < std::time::Duration::from_millis(100) * (rounds + 3),
+            "max_concurrency={max_concurrency}: {elapsed:?} for {rounds} rounds"
+        );
+    }
+}
+
 fn run_framed_round_trip(
     framed_shards: &[bool],
     request_framed_responses: bool,
@@ -536,7 +583,11 @@ fn run_framed_round_trip(
     let response = middleware.round_trip(&ctx(), &request).expect("round trip");
     assert_eq!(response.status(), 200);
     let decoded: ActiveSeriesResponse = serde_json::from_slice(response.body()).expect("json");
-    assert_eq!(decoded.data, expected);
+    // Shards are merged in completion order (Go: ElementsMatch).
+    let (mut got, mut want) = (decoded.data.clone(), expected);
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
     (decoded, saw_accept_framed.load(Ordering::SeqCst))
 }
 
@@ -611,7 +662,10 @@ fn test_shard_active_series_middleware_framed_matches_json() {
             .body(br#"selector={__name__=~"metric.*"}"#.to_vec())
             .unwrap_or_else(|_| http::Request::new(Vec::new()));
         let response = middleware.round_trip(&ctx(), &request).expect("round trip");
-        serde_json::from_slice(response.body()).expect("json")
+        let mut decoded: ActiveSeriesResponse =
+            serde_json::from_slice(response.body()).expect("json");
+        decoded.data.sort();
+        decoded
     };
     assert_eq!(run(false), run(true));
 }

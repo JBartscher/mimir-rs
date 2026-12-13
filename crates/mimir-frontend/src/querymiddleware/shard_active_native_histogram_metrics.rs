@@ -3,13 +3,16 @@
 //! Ported from github.com/grafana/mimir/pkg/frontend/querymiddleware/shard_active_native_histogram_metrics.go.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::limits::Limits;
 use super::roundtrip::{APIError, APIErrorType, Context, MiddlewareError, RoundTripper};
-use super::shard_by_series_base::{ShardBySeriesBase, ShardStats, SHARD_COUNT_TOO_LOW};
+use super::shard_by_series_base::{
+    dispatch_sharded_requests, ShardBySeriesBase, ShardStats, SHARD_COUNT_TOO_LOW,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActiveMetricWithBucketCount {
@@ -96,15 +99,34 @@ impl ShardActiveNativeHistogramMetricsMiddleware {
     ) -> Result<http::Response<Vec<u8>>, MiddlewareError> {
         let mut merged: BTreeMap<String, ActiveMetricWithBucketCount> = BTreeMap::new();
         let mut error = String::new();
-        for mut req in reqs {
+        struct StopOnDrop(Arc<AtomicBool>);
+        impl Drop for StopOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let stop = StopOnDrop(Arc::new(AtomicBool::new(false)));
+        let results = dispatch_sharded_requests(
+            self.base.upstream.clone(),
+            reqs,
+            self.base.max_concurrency,
+            stop.0.clone(),
+            |upstream, req| {
+                let stats = ShardStats::start(req);
+                (stats, upstream.round_trip(req))
+            },
+        );
+        loop {
             if let Some(cause) = ctx.cancel_cause() {
                 error = format!(
                     "error merging partial responses: aborted streaming because context was cancelled: {cause}"
                 );
                 break;
             }
-            let stats = ShardStats::start(&mut req);
-            let response = self.base.upstream.round_trip(&req)?;
+            let Ok((stats, response)) = results.recv() else {
+                break;
+            };
+            let response = response?;
             if response.status() == http::StatusCode::PAYLOAD_TOO_LARGE {
                 return Err(APIError::new(
                     APIErrorType::TooLargeEntry,
