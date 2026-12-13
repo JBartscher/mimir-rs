@@ -536,7 +536,7 @@ impl MimirClient {
             None => self.request(method.clone(), path, None)?,
             Some(RequestBody::Bytes(bytes)) => self.request(method.clone(), path, Some(bytes))?,
             Some(RequestBody::Stream(reader, len)) => {
-                if self.sigv4.is_configured() {
+                if self.signer.is_some() {
                     let mut bytes = Vec::new();
                     let mut reader = reader;
                     reader
@@ -544,8 +544,7 @@ impl MimirClient {
                         .map_err(|err| err.to_string())?;
                     self.request(method.clone(), path, Some(bytes))?
                 } else {
-                    let client = reqwest::blocking::Client::new();
-                    let mut request = client.request(method.clone(), url.clone());
+                    let mut request = self.http_client.request(method.clone(), url.clone());
                     if !self.user.is_empty() {
                         request = request.basic_auth(&self.user, Some(&self.key));
                     } else if !self.key.is_empty() {

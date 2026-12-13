@@ -38,4 +38,6 @@ indexmap = { version = "2", features = ["serde"] }
 prometheus = { workspace = true }
 
 [dev-dependencies]
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
 tempfile = { workspace = true }

@@ -53,7 +53,7 @@ pub struct MimirClient {
     pub api_path: String,
     pub auth_token: String,
     pub extra_headers: BTreeMap<String, String>,
-    pub(crate) sigv4: crate::client::sigv4::SigV4Config,
+    pub(crate) signer: Option<std::sync::Arc<crate::client::sigv4::SigV4Signer>>,
     pub(crate) http_client: reqwest::blocking::Client,
     pub(crate) logger: crate::log::Logger,
 }
@@ -216,7 +216,7 @@ pub fn validate_auth_config(
 fn http_client(config: &Config) -> Result<reqwest::blocking::Client, String> {
     let mut builder = reqwest::blocking::Client::builder();
     if let Some(tls) = config.tls.get_tls_config().map_err(|err| err.to_string())? {
-        builder = builder.use_preconfigured_tls(tls.config);
+        builder = builder.use_preconfigured_tls((*tls.config).clone());
     }
     builder.build().map_err(|err| err.to_string())
 }
@@ -253,6 +253,21 @@ impl MimirClient {
             }
         };
 
+        let signer = if config.sigv4.is_configured() {
+            match crate::client::sigv4::SigV4Signer::new(&config.sigv4) {
+                Ok(signer) => Some(std::sync::Arc::new(signer)),
+                Err(err) => {
+                    logger.error(
+                        "error configuring SigV4 for Mimir client",
+                        &[("err", err.clone())],
+                    );
+                    return Err(err);
+                }
+            }
+        } else {
+            None
+        };
+
         let api_path = if config.use_legacy_routes {
             join_url_path(&config.mimir_http_prefix, LEGACY_API_PATH)
         } else {
@@ -266,7 +281,7 @@ impl MimirClient {
             api_path,
             auth_token: config.auth_token,
             extra_headers: config.extra_headers,
-            sigv4: config.sigv4,
+            signer,
             http_client,
             logger,
         })
@@ -307,10 +322,11 @@ impl MimirClient {
                 ("method", method.as_str().to_string()),
             ],
         );
-        if self.sigv4.is_configured() {
-            request = crate::client::sigv4::sign_request(request, &self.sigv4)?;
+        let mut request = request.build().map_err(|err| err.to_string())?;
+        if let Some(signer) = &self.signer {
+            signer.sign_request(&mut request)?;
         }
-        match request.send() {
+        match self.http_client.execute(request) {
             Ok(response) => Ok(response),
             Err(err) => {
                 let err = logging::go_transport_error(method.as_str(), url.as_str(), &err);
