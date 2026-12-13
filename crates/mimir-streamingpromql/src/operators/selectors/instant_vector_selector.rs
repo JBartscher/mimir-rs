@@ -182,7 +182,11 @@ impl InstantVectorOperator for InstantVectorSelector {
             let mut histogram_interpolated = false;
 
             match value_type {
-                ValueType::None => {}
+                ValueType::None => {
+                    if let Some(err) = memoized.err() {
+                        return Err(err);
+                    }
+                }
                 ValueType::Float => {
                     let (sample_t, sample_f) = memoized.at();
                     t = sample_t;

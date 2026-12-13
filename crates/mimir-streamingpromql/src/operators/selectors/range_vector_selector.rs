@@ -88,7 +88,12 @@ impl RangeVectorSelector {
         };
         loop {
             match iterator.next() {
-                ValueType::None => return Ok(()),
+                ValueType::None => {
+                    if let Some(err) = iterator.err() {
+                        return Err(err);
+                    }
+                    return Ok(());
+                }
                 ValueType::Float => {
                     let (t, f) = iterator.at();
                     if f.to_bits() == mimir_tsdb::chunkenc::STALE_NAN_BITS || t <= range_start {

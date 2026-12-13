@@ -340,6 +340,20 @@ impl SeriesIterator for BlockQuerierSeriesIterator {
         }
     }
 
+    fn at_tsdb_float_histogram(&self) -> (i64, mimir_tsdb::chunkenc::FloatHistogram) {
+        match &self.current {
+            Some(MergedValue::FloatHistogram {
+                timestamp,
+                histogram,
+            }) => (*timestamp, histogram.clone()),
+            Some(MergedValue::Histogram {
+                timestamp,
+                histogram,
+            }) => (*timestamp, histogram.to_float()),
+            _ => (0, Default::default()),
+        }
+    }
+
     fn at_t(&self) -> i64 {
         self.current.as_ref().map_or(0, MergedValue::timestamp)
     }
@@ -357,7 +371,7 @@ pub fn new_block_querier_series_iterator(
 ) -> Box<dyn SeriesIterator> {
     let _ = reuse;
     match adapt_store_chunks(&lbls, &chunks) {
-        Ok(adapted) => crate::batch::new_chunk_merge_iterator(lbls, &adapted),
+        Ok(adapted) => crate::batch::new_chunk_merge_iterator_owned(lbls, adapted),
         Err(err) => mimir_storage::series::new_err_iterator(err.to_string()),
     }
 }
@@ -377,7 +391,7 @@ pub fn new_block_querier_series_iterator_from_chunks(
                 .map(|data| crate::batch::ChunkSlice::new(chunk.from, chunk.through, data))
         })
         .collect();
-    crate::batch::new_chunk_merge_iterator(lbls, &adapted)
+    crate::batch::new_chunk_merge_iterator_owned(lbls, adapted)
 }
 
 pub fn merged_values_are_ordered(values: &[(i64, f64)]) -> bool {

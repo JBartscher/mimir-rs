@@ -71,49 +71,50 @@ impl From<TsdbChunkError> for ChunkError {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum DecodedValue {
-    Float {
-        timestamp: i64,
-        value: f64,
-        st: i64,
-    },
-    Histogram {
-        timestamp: i64,
-        histogram: Histogram,
-        st: i64,
-    },
-    FloatHistogram {
-        timestamp: i64,
-        histogram: FloatHistogram,
-        st: i64,
-    },
+enum DecodedValues {
+    Float(Vec<(i64, f64)>),
+    FloatSt(Vec<(i64, f64, i64)>),
+    Histogram(Vec<(i64, i64, Box<Histogram>)>),
+    FloatHistogram(Vec<(i64, i64, Box<FloatHistogram>)>),
 }
 
-impl DecodedValue {
+impl DecodedValues {
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Float(v) => v.len(),
+            Self::FloatSt(v) => v.len(),
+            Self::Histogram(v) => v.len(),
+            Self::FloatHistogram(v) => v.len(),
+        }
+    }
+
     #[inline]
     fn value_type(&self) -> ValueType {
         match self {
-            Self::Float { .. } => ValueType::Float,
-            Self::Histogram { .. } => ValueType::Histogram,
-            Self::FloatHistogram { .. } => ValueType::FloatHistogram,
+            Self::Float(_) | Self::FloatSt(_) => ValueType::Float,
+            Self::Histogram(_) => ValueType::Histogram,
+            Self::FloatHistogram(_) => ValueType::FloatHistogram,
         }
     }
 
     #[inline]
-    fn timestamp(&self) -> i64 {
+    fn timestamp(&self, idx: usize) -> i64 {
         match self {
-            Self::Float { timestamp, .. }
-            | Self::Histogram { timestamp, .. }
-            | Self::FloatHistogram { timestamp, .. } => *timestamp,
+            Self::Float(v) => v[idx].0,
+            Self::FloatSt(v) => v[idx].0,
+            Self::Histogram(v) => v[idx].0,
+            Self::FloatHistogram(v) => v[idx].0,
         }
     }
 
     #[inline]
-    fn start_timestamp(&self) -> i64 {
+    fn start_timestamp(&self, idx: usize) -> i64 {
         match self {
-            Self::Float { st, .. }
-            | Self::Histogram { st, .. }
-            | Self::FloatHistogram { st, .. } => *st,
+            Self::Float(_) => 0,
+            Self::FloatSt(v) => v[idx].2,
+            Self::Histogram(v) => v[idx].1,
+            Self::FloatHistogram(v) => v[idx].1,
         }
     }
 }
@@ -249,12 +250,18 @@ impl Clone for Box<dyn EncodedChunk> {
 }
 
 /// Shared iterator interface (Go `chunk.Iterator`).
-pub trait Iterator: std::fmt::Debug {
+pub trait Iterator: std::fmt::Debug + Send {
     fn scan(&mut self) -> ValueType;
     fn find_at_or_after(&mut self, time: i64) -> ValueType;
     fn value(&self) -> SamplePair;
     fn at_histogram(&mut self) -> (i64, Histogram);
     fn at_float_histogram(&mut self) -> (i64, FloatHistogram);
+    fn at_histogram_ref(&self) -> Option<(i64, &Histogram)> {
+        None
+    }
+    fn at_float_histogram_ref(&self) -> Option<(i64, &FloatHistogram)> {
+        None
+    }
     fn timestamp(&self) -> i64;
     fn at_st(&self) -> i64;
     fn batch(&mut self, size: usize, value_type: ValueType) -> Batch;
@@ -264,14 +271,14 @@ pub trait Iterator: std::fmt::Debug {
 /// Decoded iterator shared by all six Prometheus chunk wrappers.
 #[derive(Clone, Debug)]
 pub struct DecodedChunkIterator {
-    values: Vec<DecodedValue>,
+    values: DecodedValues,
     next_index: usize,
     current: Option<usize>,
     err: Option<ChunkError>,
 }
 
 impl DecodedChunkIterator {
-    fn new(values: Vec<DecodedValue>, _value_type: ValueType, err: Option<ChunkError>) -> Self {
+    fn new(values: DecodedValues, _value_type: ValueType, err: Option<ChunkError>) -> Self {
         Self {
             values,
             next_index: 0,
@@ -282,15 +289,16 @@ impl DecodedChunkIterator {
 
     fn error(err: ChunkError) -> Self {
         Self {
-            values: Vec::new(),
+            values: DecodedValues::Float(Vec::new()),
             next_index: 0,
             current: None,
             err: Some(err),
         }
     }
 
-    fn current_value(&self) -> Option<&DecodedValue> {
-        self.current.and_then(|i| self.values.get(i))
+    #[inline]
+    fn current_index(&self) -> Option<usize> {
+        self.current.filter(|&i| i < self.values.len())
     }
 }
 
@@ -299,10 +307,9 @@ impl Iterator for DecodedChunkIterator {
         if self.err.is_some() || self.next_index >= self.values.len() {
             return ValueType::None;
         }
-        let value = &self.values[self.next_index];
         self.current = Some(self.next_index);
         self.next_index += 1;
-        value.value_type()
+        self.values.value_type()
     }
 
     fn find_at_or_after(&mut self, time: i64) -> ValueType {
@@ -310,11 +317,12 @@ impl Iterator for DecodedChunkIterator {
             return ValueType::None;
         }
 
-        if let Some(current) = self.current_value() {
-            if current.timestamp() == time {
-                return current.value_type();
+        if let Some(idx) = self.current_index() {
+            let cur_t = self.values.timestamp(idx);
+            if cur_t == time {
+                return self.values.value_type();
             }
-            if current.timestamp() > time {
+            if cur_t > time {
                 // Go's wrapper resets to a fresh iterator in this case so
                 // FindAtOrAfter always returns the OLDEST value at or after
                 // the requested time.
@@ -323,69 +331,102 @@ impl Iterator for DecodedChunkIterator {
             }
         }
 
-        while self.next_index < self.values.len() {
-            let value = &self.values[self.next_index];
-            self.current = Some(self.next_index);
-            self.next_index += 1;
-            if value.timestamp() >= time {
-                return value.value_type();
-            }
+        let len = self.values.len();
+        if self.next_index >= len {
+            return ValueType::None;
         }
-        ValueType::None
+        let found = match &self.values {
+            DecodedValues::Float(v) => {
+                self.next_index + v[self.next_index..].partition_point(|&(t, _)| t < time)
+            }
+            DecodedValues::FloatSt(v) => {
+                self.next_index + v[self.next_index..].partition_point(|&(t, _, _)| t < time)
+            }
+            DecodedValues::Histogram(v) => {
+                self.next_index + v[self.next_index..].partition_point(|(t, _, _)| *t < time)
+            }
+            DecodedValues::FloatHistogram(v) => {
+                self.next_index + v[self.next_index..].partition_point(|(t, _, _)| *t < time)
+            }
+        };
+        if found < len {
+            self.current = Some(found);
+            self.next_index = found + 1;
+            self.values.value_type()
+        } else {
+            self.current = Some(len - 1);
+            self.next_index = len;
+            ValueType::None
+        }
     }
 
     fn value(&self) -> SamplePair {
-        match self.current_value() {
-            Some(DecodedValue::Float {
-                timestamp, value, ..
-            }) => SamplePair {
-                timestamp: *timestamp,
-                value: *value,
-            },
-            Some(_) => panic!("no float value"),
-            None => SamplePair {
+        let Some(idx) = self.current_index() else {
+            return SamplePair {
                 timestamp: 0,
                 value: 0.0,
+            };
+        };
+        match &self.values {
+            DecodedValues::Float(v) => SamplePair {
+                timestamp: v[idx].0,
+                value: v[idx].1,
             },
+            DecodedValues::FloatSt(v) => SamplePair {
+                timestamp: v[idx].0,
+                value: v[idx].1,
+            },
+            _ => panic!("no float value"),
         }
     }
 
     fn at_histogram(&mut self) -> (i64, Histogram) {
-        match self.current_value() {
-            Some(DecodedValue::Histogram {
-                timestamp,
-                histogram,
-                ..
-            }) => (*timestamp, histogram.clone()),
+        let Some(idx) = self.current_index() else {
+            panic!("cannot call xorIterator.AtHistogram");
+        };
+        match &self.values {
+            DecodedValues::Histogram(v) => (v[idx].0, (*v[idx].2).clone()),
             _ => panic!("cannot call xorIterator.AtHistogram"),
         }
     }
 
     fn at_float_histogram(&mut self) -> (i64, FloatHistogram) {
-        match self.current_value() {
-            Some(DecodedValue::FloatHistogram {
-                timestamp,
-                histogram,
-                ..
-            }) => (*timestamp, histogram.clone()),
+        let Some(idx) = self.current_index() else {
+            panic!("no float histogram");
+        };
+        match &self.values {
+            DecodedValues::FloatHistogram(v) => (v[idx].0, (*v[idx].2).clone()),
             // The integer histogram iterator in Prometheus also supports
             // AtFloatHistogram by converting the integer histogram.
-            Some(DecodedValue::Histogram {
-                timestamp,
-                histogram,
-                ..
-            }) => (*timestamp, histogram.to_float()),
+            DecodedValues::Histogram(v) => (v[idx].0, v[idx].2.to_float()),
             _ => panic!("no float histogram"),
         }
     }
 
+    fn at_histogram_ref(&self) -> Option<(i64, &Histogram)> {
+        let idx = self.current_index()?;
+        match &self.values {
+            DecodedValues::Histogram(v) => Some((v[idx].0, v[idx].2.as_ref())),
+            _ => None,
+        }
+    }
+
+    fn at_float_histogram_ref(&self) -> Option<(i64, &FloatHistogram)> {
+        let idx = self.current_index()?;
+        match &self.values {
+            DecodedValues::FloatHistogram(v) => Some((v[idx].0, v[idx].2.as_ref())),
+            _ => None,
+        }
+    }
+
     fn timestamp(&self) -> i64 {
-        self.current_value().map_or(0, DecodedValue::timestamp)
+        self.current_index()
+            .map_or(0, |idx| self.values.timestamp(idx))
     }
 
     fn at_st(&self) -> i64 {
-        self.current_value()
-            .map_or(0, DecodedValue::start_timestamp)
+        self.current_index()
+            .map_or(0, |idx| self.values.start_timestamp(idx))
     }
 
     fn batch(&mut self, size: usize, value_type: ValueType) -> Batch {
@@ -408,52 +449,35 @@ impl Iterator for DecodedChunkIterator {
         let Some(mut current) = self.current else {
             return batch;
         };
+        let len = self.values.len();
         let limit = size;
-        while batch.length < limit {
-            let Some(value) = self.values.get(current) else {
-                break;
-            };
-            match (value_type, value) {
-                (
-                    ValueType::Float,
-                    DecodedValue::Float {
-                        timestamp, value, ..
-                    },
-                ) => {
-                    batch.timestamps[batch.length] = *timestamp;
-                    batch.values[batch.length] = *value;
+        while batch.length < limit && current < len {
+            match (value_type, &self.values) {
+                (ValueType::Float, DecodedValues::Float(v)) => {
+                    batch.timestamps[batch.length] = v[current].0;
+                    batch.values[batch.length] = v[current].1;
                 }
-                (
-                    ValueType::Histogram,
-                    DecodedValue::Histogram {
-                        timestamp,
-                        histogram,
-                        ..
-                    },
-                ) => {
-                    batch.timestamps[batch.length] = *timestamp;
-                    batch.histogram_values.push(histogram.clone());
+                (ValueType::Float, DecodedValues::FloatSt(v)) => {
+                    batch.timestamps[batch.length] = v[current].0;
+                    batch.values[batch.length] = v[current].1;
                 }
-                (
-                    ValueType::FloatHistogram,
-                    DecodedValue::FloatHistogram {
-                        timestamp,
-                        histogram,
-                        ..
-                    },
-                ) => {
-                    batch.timestamps[batch.length] = *timestamp;
-                    batch.float_histogram_values.push(histogram.clone());
+                (ValueType::Histogram, DecodedValues::Histogram(v)) => {
+                    batch.timestamps[batch.length] = v[current].0;
+                    batch.histogram_values.push((*v[current].2).clone());
+                }
+                (ValueType::FloatHistogram, DecodedValues::FloatHistogram(v)) => {
+                    batch.timestamps[batch.length] = v[current].0;
+                    batch.float_histogram_values.push((*v[current].2).clone());
                 }
                 _ => panic!(
                     "chunk encoding expected to be consistent in chunk start {:?} now {:?}",
                     value_type,
-                    value.value_type()
+                    self.values.value_type()
                 ),
             }
             batch.length += 1;
 
-            if batch.length >= limit || current + 1 >= self.values.len() {
+            if batch.length >= limit || current + 1 >= len {
                 self.current = Some(current);
                 self.next_index = current + 1;
                 break;
@@ -520,78 +544,59 @@ fn decode_error(err: TsdbChunkError) -> Box<dyn Iterator> {
 
 fn decode_chunk(
     chunk: &chunkenc::EncodedChunk,
-) -> Result<(Vec<DecodedValue>, ValueType), TsdbChunkError> {
+) -> Result<(DecodedValues, ValueType), TsdbChunkError> {
     use chunkenc::EncodedChunk as C;
-    let mut values = Vec::new();
-    let value_type = match chunk {
+    let cap = chunk.num_samples();
+    match chunk {
         C::Xor(c) => {
+            let mut values = Vec::with_capacity(cap);
             let mut it = c.iter();
             while let Some((timestamp, value)) = it.next_sample()? {
-                values.push(DecodedValue::Float {
-                    timestamp,
-                    value,
-                    st: 0,
-                });
+                values.push((timestamp, value));
             }
-            ValueType::Float
+            Ok((DecodedValues::Float(values), ValueType::Float))
         }
         C::Xor2(c) => {
+            let mut values = Vec::with_capacity(cap);
             let mut it = c.iter();
             while let Some((timestamp, value)) = it.next_sample()? {
-                values.push(DecodedValue::Float {
-                    timestamp,
-                    value,
-                    st: it.at_st(),
-                });
+                values.push((timestamp, value, it.at_st()));
             }
-            ValueType::Float
+            Ok((DecodedValues::FloatSt(values), ValueType::Float))
         }
         C::Histogram(c) => {
+            let mut values = Vec::with_capacity(cap);
             let mut it = c.iter();
             while let Some((timestamp, histogram)) = it.next_histogram()? {
-                values.push(DecodedValue::Histogram {
-                    timestamp,
-                    histogram,
-                    st: 0,
-                });
+                values.push((timestamp, 0, Box::new(histogram)));
             }
-            ValueType::Histogram
+            Ok((DecodedValues::Histogram(values), ValueType::Histogram))
         }
         C::HistogramSt(c) => {
+            let mut values = Vec::with_capacity(cap);
             let mut it = c.iter();
             while let Some((timestamp, histogram)) = it.next_histogram()? {
-                values.push(DecodedValue::Histogram {
-                    timestamp,
-                    histogram,
-                    st: it.at_st(),
-                });
+                values.push((timestamp, it.at_st(), Box::new(histogram)));
             }
-            ValueType::Histogram
+            Ok((DecodedValues::Histogram(values), ValueType::Histogram))
         }
         C::FloatHistogram(c) => {
+            let mut values = Vec::with_capacity(cap);
             let mut it = c.iter();
             while let Some((timestamp, histogram)) = it.next_float_histogram()? {
-                values.push(DecodedValue::FloatHistogram {
-                    timestamp,
-                    histogram,
-                    st: 0,
-                });
+                values.push((timestamp, 0, Box::new(histogram)));
             }
-            ValueType::FloatHistogram
+            Ok((DecodedValues::FloatHistogram(values), ValueType::FloatHistogram))
         }
         C::FloatHistogramSt(c) => {
+            let mut values = Vec::with_capacity(cap);
             let mut it = c.iter();
             while let Some((timestamp, histogram)) = it.next_float_histogram()? {
-                values.push(DecodedValue::FloatHistogram {
-                    timestamp,
-                    histogram,
-                    st: it.at_st(),
-                });
+                values.push((timestamp, it.at_st(), Box::new(histogram)));
             }
-            ValueType::FloatHistogram
+            Ok((DecodedValues::FloatHistogram(values), ValueType::FloatHistogram))
         }
-    };
-    Ok((values, value_type))
+    }
 }
 
 pub(crate) fn decoded_iterator(chunk: &chunkenc::EncodedChunk) -> Box<dyn Iterator> {

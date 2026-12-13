@@ -699,6 +699,10 @@ impl SeriesIterator for ErrorTranslateSeriesIterator {
         self.inner.at_float_histogram()
     }
 
+    fn at_tsdb_float_histogram(&self) -> (i64, mimir_tsdb::chunkenc::FloatHistogram) {
+        self.inner.at_tsdb_float_histogram()
+    }
+
     fn at_t(&self) -> i64 {
         self.inner.at_t()
     }
