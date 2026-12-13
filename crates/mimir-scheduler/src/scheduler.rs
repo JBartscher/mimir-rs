@@ -2,7 +2,6 @@
 //!
 //! Ported from github.com/grafana/mimir/pkg/scheduler/scheduler.go
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -14,14 +13,16 @@ use mimir_common::services::{
     ManagedBasicService, Service, ServiceContext, ServiceError, ServiceManager, State,
 };
 use mimir_proto::schedulerpb::{FrontendToScheduler, SchedulerToFrontend};
-use parking_lot::Mutex;
+use hashbrown::HashMap;
+use parking_lot::{Mutex, RwLock};
 use prometheus::Registry;
 use tonic::Status;
 
 use crate::active_users::ActiveUsersCleanupService;
 use crate::metrics::SchedulerMetrics;
 use crate::scheduler_queue::{Limits, SchedulerQueue};
-use crate::scheduler_request::{RequestContext, RequestKey, SchedulerRequest};
+use crate::query_component_utilization::{InflightKey, KeyRef};
+use crate::scheduler_request::{RequestContext, RequestKey, RequestMeta, SchedulerRequest};
 use crate::schedulerdiscovery::config::Config as DiscoveryConfig;
 use crate::schedulerdiscovery::MODE_RING;
 
@@ -194,8 +195,44 @@ impl Config {
 }
 
 pub(crate) struct ConnectedFrontend {
+    addr: Arc<str>,
     connections: usize,
     ctx: RequestContext,
+}
+
+pub(crate) enum PendingEntry {
+    Shared(Arc<RequestMeta>),
+    Owned(Box<SchedulerRequest>),
+}
+
+impl PendingEntry {
+    fn is_dispatched(&self) -> bool {
+        match self {
+            Self::Shared(meta) => meta.is_dispatched(),
+            Self::Owned(req) => req.is_dispatched(),
+        }
+    }
+
+    fn ctx(&self) -> &RequestContext {
+        match self {
+            Self::Shared(meta) => &meta.ctx,
+            Self::Owned(req) => &req.ctx,
+        }
+    }
+
+    fn enqueue_time(&self) -> SystemTime {
+        match self {
+            Self::Shared(meta) => meta.enqueue_time,
+            Self::Owned(req) => req.enqueue_time,
+        }
+    }
+
+    fn to_request(&self) -> SchedulerRequest {
+        match self {
+            Self::Shared(meta) => meta.to_pending_scheduler_request(),
+            Self::Owned(req) => (**req).clone(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -210,11 +247,11 @@ pub(crate) struct SchedulerInner {
     tracing: Option<mimir_common::tracing::TracingRuntime>,
     pub(crate) cfg: Config,
     pub(crate) log: Arc<dyn Logger>,
-    pub(crate) connected_frontends: Mutex<HashMap<String, ConnectedFrontend>>,
+    pub(crate) connected_frontends: Mutex<HashMap<Arc<str>, ConnectedFrontend>>,
     pub(crate) frontend_lifecycle: Arc<tokio::sync::Mutex<()>>,
     pub(crate) queue: Arc<SchedulerQueue>,
-    pub(crate) active_users: Mutex<Arc<ActiveUsersCleanupService>>,
-    pub(crate) inflight_requests: Mutex<HashMap<RequestKey, SchedulerRequest>>,
+    pub(crate) active_users: RwLock<Arc<ActiveUsersCleanupService>>,
+    pub(crate) inflight_requests: Mutex<HashMap<InflightKey, PendingEntry>>,
     pub(crate) inflight_request_count: AtomicI64,
     pub(crate) scheduler_lifecycler: Option<Arc<mimir_ring::lifecycler::BasicLifecycler>>,
     pub(crate) ring_http: Option<crate::http::SchedulerRingHttp>,
@@ -280,14 +317,16 @@ impl Scheduler {
         let active_users = active_users.unwrap_or_else(|| {
             ActiveUsersCleanupService::new_with_default_values(Arc::new({
                 let metrics = metrics.clone();
-                move |user| metrics.cleanup_for_inactive_user(&user)
+                let queue = queue.clone();
+                move |user| {
+                    queue.invalidate_tenant_metrics(&user);
+                    metrics.cleanup_for_inactive_user(&user)
+                }
             }))
         });
 
-        let active_users = Mutex::new(active_users);
         let reaper_logger = log.clone();
-        let mut subservices: Vec<Arc<dyn Service>> =
-            vec![queue.clone(), active_users.lock().clone()];
+        let mut subservices: Vec<Arc<dyn Service>> = vec![queue.clone(), active_users.clone()];
         if cfg.queue_reservation_enabled {
             let reaper = mimir_common::services::timer_service(
                 Duration::from_millis(250),
@@ -295,7 +334,7 @@ impl Scheduler {
                 {
                     let queue = queue.clone();
                     let metrics = metrics.clone();
-                    let active_users = active_users.lock().clone();
+                    let active_users = active_users.clone();
                     let timeout = cfg.queue_reservation_timeout;
                     move |_ctx| {
                         let queue = queue.clone();
@@ -362,7 +401,7 @@ impl Scheduler {
                 connected_frontends: Mutex::new(HashMap::new()),
                 frontend_lifecycle: Arc::default(),
                 queue,
-                active_users,
+                active_users: RwLock::new(active_users),
                 inflight_requests: Mutex::new(HashMap::new()),
                 inflight_request_count: AtomicI64::new(0),
                 scheduler_lifecycler,
@@ -517,11 +556,11 @@ impl Scheduler {
     }
 
     pub fn active_users(&self) -> Arc<ActiveUsersCleanupService> {
-        self.inner.active_users.lock().clone()
+        self.inner.active_users.read().clone()
     }
 
     pub fn set_active_users(&self, active_users: Arc<ActiveUsersCleanupService>) {
-        *self.inner.active_users.lock() = active_users;
+        *self.inner.active_users.write() = active_users;
     }
 
     pub fn scheduler_lifecycler(&self) -> Option<&Arc<mimir_ring::lifecycler::BasicLifecycler>> {
@@ -553,7 +592,7 @@ impl Scheduler {
             .inflight_requests
             .lock()
             .values()
-            .cloned()
+            .map(PendingEntry::to_request)
             .collect()
     }
 
@@ -574,19 +613,34 @@ impl Scheduler {
         &self,
         msg: &FrontendToScheduler,
     ) -> Result<(String, RequestContext), Status> {
-        self.frontend_connected(msg).await
+        let (addr, ctx) = self.frontend_connected(msg).await?;
+        Ok((addr.to_string(), ctx))
     }
 
     pub fn add_request_to_pending(&self, req: SchedulerRequest) {
+        let key = InflightKey(Arc::from(req.frontend_addr.as_str()), req.query_id);
         let mut inflight = self.inner.inflight_requests.lock();
-        inflight.insert(req.key(), req);
+        inflight.insert(key, PendingEntry::Owned(Box::new(req)));
+        self.inner
+            .inflight_request_count
+            .store(inflight.len() as i64, Ordering::Release);
+    }
+
+    pub(crate) fn add_meta_to_pending(&self, meta: &Arc<RequestMeta>) {
+        let key = InflightKey(Arc::clone(&meta.frontend_addr), meta.query_id);
+        let mut inflight = self.inner.inflight_requests.lock();
+        inflight.insert(key, PendingEntry::Shared(Arc::clone(meta)));
         self.inner
             .inflight_request_count
             .store(inflight.len() as i64, Ordering::Release);
     }
 
     pub fn pending_request(&self, key: &RequestKey) -> Option<SchedulerRequest> {
-        self.inner.inflight_requests.lock().get(key).cloned()
+        self.inner
+            .inflight_requests
+            .lock()
+            .get(&KeyRef(&key.frontend_addr, key.query_id))
+            .map(PendingEntry::to_request)
     }
 
     pub fn pending_request_count(&self) -> usize {
@@ -594,7 +648,21 @@ impl Scheduler {
     }
 
     pub fn is_pending(&self, key: &RequestKey) -> bool {
-        self.inner.inflight_requests.lock().contains_key(key)
+        self.inner
+            .inflight_requests
+            .lock()
+            .contains_key(&KeyRef(&key.frontend_addr, key.query_id))
+    }
+
+    pub(crate) fn remove_pending(&self, frontend_addr: &str, query_id: u64) -> Option<PendingEntry> {
+        let mut inflight = self.inner.inflight_requests.lock();
+        let entry = inflight.remove(&KeyRef(frontend_addr, query_id));
+        if entry.is_some() {
+            self.inner
+                .inflight_request_count
+                .store(inflight.len() as i64, Ordering::Release);
+        }
+        entry
     }
 
     pub fn cancel_request_and_remove_from_pending(
@@ -602,18 +670,13 @@ impl Scheduler {
         key: &RequestKey,
         reason: &str,
     ) -> Option<SchedulerRequest> {
-        let mut inflight = self.inner.inflight_requests.lock();
-        let req = inflight.remove(key);
-        if let Some(req) = &req {
-            req.ctx.cancel(reason.to_string());
-        }
-        self.inner
-            .inflight_request_count
-            .store(inflight.len() as i64, Ordering::Release);
-        req
+        let entry = self.remove_pending(&key.frontend_addr, key.query_id)?;
+        entry.ctx().cancel(reason.to_string());
+        Some(entry.to_request())
     }
 
     pub fn cleanup_metrics_for_inactive_user(&self, user: &str) {
+        self.inner.queue.invalidate_tenant_metrics(user);
         self.inner.metrics.cleanup_for_inactive_user(user);
     }
 
@@ -631,11 +694,12 @@ impl Scheduler {
             if req.is_dispatched() {
                 continue;
             }
-            if req.ctx.is_cancelled() {
+            if req.ctx().is_cancelled() {
                 continue;
             }
-            if oldest.is_none_or(|current| req.enqueue_time < current) {
-                oldest = Some(req.enqueue_time);
+            let enqueue_time = req.enqueue_time();
+            if oldest.is_none_or(|current| enqueue_time < current) {
+                oldest = Some(enqueue_time);
             }
         }
         match oldest {
@@ -651,7 +715,7 @@ impl Scheduler {
     }
 
     pub async fn reap_reservations_at(&self, now: SystemTime) {
-        let active_users = self.inner.active_users.lock().clone();
+        let active_users = self.inner.active_users.read().clone();
         crate::scheduler_helpers::reap_reservations_at(
             &self.inner.queue,
             &self.inner.metrics,

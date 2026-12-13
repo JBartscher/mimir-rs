@@ -4,7 +4,7 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use mimir_common::queue::Reservation;
@@ -62,7 +62,7 @@ struct RequestContextInner {
     cancelled: AtomicBool,
     cause: Mutex<Option<CancelCause>>,
     notify: tokio::sync::Notify,
-    children: Mutex<Vec<Weak<RequestContextInner>>>,
+    parent: Option<Arc<RequestContextInner>>,
 }
 
 /// Cancellation context with Go's context.WithCancelCause semantics for the
@@ -74,49 +74,36 @@ pub struct RequestContext {
 
 impl RequestContext {
     pub fn new() -> Self {
+        Self::with_parent(None)
+    }
+
+    fn with_parent(parent: Option<Arc<RequestContextInner>>) -> Self {
         Self {
             inner: Arc::new(RequestContextInner {
                 cancelled: AtomicBool::new(false),
                 cause: Mutex::new(None),
                 notify: tokio::sync::Notify::new(),
-                children: Mutex::new(Vec::new()),
+                parent,
             }),
         }
     }
 
     pub fn child(&self) -> Self {
-        let child = Self::new();
-        if let Some(cause) = self.cause() {
-            child.cancel_with_cause(cause);
-            return child;
-        }
-        self.inner
-            .children
-            .lock()
-            .push(Arc::downgrade(&child.inner));
-        if let Some(cause) = self.cause() {
-            child.cancel_with_cause(cause);
-        }
-        child
+        Self::with_parent(Some(Arc::clone(&self.inner)))
     }
 
     fn cancel_with_cause(&self, cause: CancelCause) -> bool {
-        if self.inner.cancelled.swap(true, Ordering::AcqRel) {
+        if self.is_cancelled() {
             return false;
         }
-        *self.inner.cause.lock() = Some(cause.clone());
-        self.inner.notify.notify_waiters();
-        let children: Vec<_> = self
-            .inner
-            .children
-            .lock()
-            .drain(..)
-            .filter_map(|child| child.upgrade())
-            .collect();
-        for child in children {
-            let child = Self { inner: child };
-            child.cancel_with_cause(cause.clone());
+        let mut guard = self.inner.cause.lock();
+        if self.is_cancelled() {
+            return false;
         }
+        *guard = Some(cause);
+        self.inner.cancelled.store(true, Ordering::Release);
+        drop(guard);
+        self.inner.notify.notify_waiters();
         true
     }
 
@@ -132,12 +119,28 @@ impl RequestContext {
         self.cancel_with_cause(cause);
     }
 
+    pub(crate) fn cancel_request_complete(&self) {
+        if Arc::strong_count(&self.inner) == 1 {
+            return;
+        }
+        self.cancel("request complete");
+    }
+
     pub fn cancel_frontend_disconnected(&self) {
         self.cancel_with_cause(CancelCause::FrontendDisconnected);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.inner.cancelled.load(Ordering::Acquire)
+        let mut node = &self.inner;
+        loop {
+            if node.cancelled.load(Ordering::Acquire) {
+                return true;
+            }
+            match &node.parent {
+                Some(parent) => node = parent,
+                None => return false,
+            }
+        }
     }
 
     pub fn err(&self) -> Option<String> {
@@ -145,7 +148,13 @@ impl RequestContext {
     }
 
     pub fn cause(&self) -> Option<CancelCause> {
-        self.inner.cause.lock().clone()
+        let mut node = &self.inner;
+        loop {
+            if node.cancelled.load(Ordering::Acquire) {
+                return node.cause.lock().clone();
+            }
+            node = node.parent.as_ref()?;
+        }
     }
 
     pub fn cause_string(&self) -> Option<String> {
@@ -157,11 +166,46 @@ impl RequestContext {
             if self.is_cancelled() {
                 return;
             }
-            let notified = self.inner.notify.notified();
-            if self.is_cancelled() {
-                return;
+            match &self.inner.parent {
+                None => {
+                    let own = self.inner.notify.notified();
+                    tokio::pin!(own);
+                    own.as_mut().enable();
+                    if self.is_cancelled() {
+                        return;
+                    }
+                    own.await;
+                }
+                Some(parent) if parent.parent.is_none() => {
+                    let own = self.inner.notify.notified();
+                    let parent_notified = parent.notify.notified();
+                    tokio::pin!(own);
+                    tokio::pin!(parent_notified);
+                    own.as_mut().enable();
+                    parent_notified.as_mut().enable();
+                    if self.is_cancelled() {
+                        return;
+                    }
+                    tokio::select! {
+                        _ = &mut own => {}
+                        _ = &mut parent_notified => {}
+                    }
+                }
+                Some(_) => {
+                    let mut waits = Vec::new();
+                    let mut node = Some(&self.inner);
+                    while let Some(n) = node {
+                        let mut wait = Box::pin(n.notify.notified());
+                        wait.as_mut().enable();
+                        waits.push(wait);
+                        node = n.parent.as_ref();
+                    }
+                    if self.is_cancelled() {
+                        return;
+                    }
+                    futures::future::select_all(waits).await;
+                }
             }
-            notified.await;
         }
     }
 }
@@ -271,6 +315,13 @@ impl SchedulerRequest {
             .unwrap_or_else(|| mimir_common::queue::UnknownDimension.to_string())
     }
 
+    pub(crate) fn expected_query_component_str(&self) -> &str {
+        self.additional_queue_dimensions
+            .first()
+            .map(String::as_str)
+            .unwrap_or(mimir_common::queue::UnknownDimension)
+    }
+
     pub fn set_reservation(&self, reservation: Arc<Reservation>) {
         *self.reservation.lock() = Some(reservation);
     }
@@ -291,6 +342,81 @@ impl SchedulerRequest {
 
     pub fn is_dispatched(&self) -> bool {
         self.dispatched.load(Ordering::Acquire)
+    }
+}
+
+/// Per-request state shared between the queue item and the pending-request map.
+pub(crate) struct RequestMeta {
+    pub(crate) frontend_addr: Arc<str>,
+    pub(crate) user_id: String,
+    pub(crate) query_id: u64,
+    pub(crate) root_query_id: String,
+    pub(crate) stats_enabled: bool,
+    pub(crate) additional_queue_dimensions: Vec<String>,
+    pub(crate) enqueue_time: SystemTime,
+    pub(crate) dispatched: AtomicBool,
+    pub(crate) admitted: AtomicBool,
+    pub(crate) ctx: RequestContext,
+    pub(crate) queue_span: Mutex<Option<QueueSpan>>,
+    pub(crate) parent_span_context: TraceContext,
+    pub(crate) reservation: Mutex<Option<Arc<Reservation>>>,
+    pub(crate) is_http: bool,
+}
+
+impl RequestMeta {
+    pub(crate) fn expected_query_component_str(&self) -> &str {
+        self.additional_queue_dimensions
+            .first()
+            .map(String::as_str)
+            .unwrap_or(mimir_common::queue::UnknownDimension)
+    }
+
+    pub(crate) fn mark_dispatched(&self) {
+        self.dispatched.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_dispatched(&self) -> bool {
+        self.dispatched.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_reservation(&self, reservation: Arc<Reservation>) {
+        *self.reservation.lock() = Some(reservation);
+    }
+
+    pub(crate) fn finish_reserved_sub_request(&self) {
+        if let Some(reservation) = self.reservation.lock().take() {
+            reservation.item_finished(SystemTime::now());
+        }
+    }
+
+    pub(crate) fn to_scheduler_request(
+        &self,
+        http_request: Option<HttpRequest>,
+        protobuf_request: Option<ProtobufRequest>,
+    ) -> SchedulerRequest {
+        SchedulerRequest {
+            frontend_addr: self.frontend_addr.to_string(),
+            user_id: self.user_id.clone(),
+            query_id: self.query_id,
+            root_query_id: self.root_query_id.clone(),
+            http_request,
+            protobuf_request,
+            stats_enabled: self.stats_enabled,
+            additional_queue_dimensions: self.additional_queue_dimensions.clone(),
+            enqueue_time: self.enqueue_time,
+            dispatched: Arc::new(AtomicBool::new(self.is_dispatched())),
+            ctx: self.ctx.clone(),
+            queue_span: Arc::new(Mutex::new(self.queue_span.lock().clone())),
+            parent_span_context: self.parent_span_context.clone(),
+            reservation: Arc::new(Mutex::new(self.reservation.lock().clone())),
+        }
+    }
+
+    pub(crate) fn to_pending_scheduler_request(&self) -> SchedulerRequest {
+        self.to_scheduler_request(
+            self.is_http.then(Default::default),
+            (!self.is_http).then(Default::default),
+        )
     }
 }
 
