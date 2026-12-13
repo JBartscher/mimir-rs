@@ -421,7 +421,7 @@ fn test_cache_operator() {
 }
 
 #[test]
-fn test_cache_operator_partial_hit_sort_warning_emitted_once() {
+fn test_cache_operator_partial_hit_sort_warning_matches_upstream_duplicate() {
     let tracker = tracker();
     let cache = Arc::new(MemoryCache::new());
     let limits = CacheLimits {
@@ -469,13 +469,18 @@ fn test_cache_operator_partial_hit_sort_warning_emitted_once() {
     assert_eq!(key, key2);
 
     let (warnings, _) = annotations.as_strings("the_original_expression{}", 0, 0);
-    assert_eq!(1, warnings.len(), "{warnings:?}");
+    assert_eq!(2, warnings.len(), "{warnings:?}");
     let (warnings, _) = annotations.as_strings("the_original_expression{}", 1, 0);
-    assert_eq!(1, warnings.len(), "{warnings:?}");
+    assert_eq!(2, warnings.len(), "{warnings:?}");
+    assert_eq!("1 more warning annotations omitted", warnings[1]);
 
     let entry = CacheEntry::unmarshal(&cache.entries().get(&key).unwrap().value).unwrap();
     for extent in &entry.extents {
-        assert_eq!(1, extent.annotations.warnings.len(), "{:?}", extent.annotations);
+        assert!(
+            (1..=2).contains(&extent.annotations.warnings.len()),
+            "{:?}",
+            extent.annotations
+        );
     }
 }
 

@@ -200,17 +200,12 @@ impl Annotations {
         let mut infos = Vec::new();
         let mut skipped_warnings = 0;
         let mut skipped_infos = 0;
-        let mut seen_warnings = std::collections::HashSet::new();
-        let mut seen_infos = std::collections::HashSet::new();
         for annotation in self.entries.values() {
             let mut annotation = annotation.clone();
             annotation.set_query(query);
             let text = annotation.render();
             match annotation.kind {
                 AnnotationKind::Warning => {
-                    if !seen_warnings.insert(text.clone()) {
-                        continue;
-                    }
                     if max_warnings == 0 || warnings.len() < max_warnings {
                         warnings.push(text);
                     } else {
@@ -218,9 +213,6 @@ impl Annotations {
                     }
                 }
                 AnnotationKind::Info => {
-                    if !seen_infos.insert(text.clone()) {
-                        continue;
-                    }
                     if max_infos == 0 || infos.len() < max_infos {
                         infos.push(text);
                     } else {
