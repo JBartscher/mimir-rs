@@ -10,17 +10,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use tokio::sync::Notify;
-use tokio::task::JoinHandle;
+use tokio::sync::{watch, Notify};
+use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::engine::stale_nan;
 use crate::manager::{current_unix_millis, DefaultMultiTenantManager};
 use crate::notifier::AlertNotifier;
 use crate::query::{RuleSample, RuleWrite, TenantRulePusher, TenantRuleQueryable};
 
+struct ScheduledGroup {
+    generation: u64,
+    cancel: watch::Sender<bool>,
+    handle: JoinHandle<()>,
+}
+
 #[derive(Default)]
 pub struct Scheduler {
-    tasks: Mutex<HashMap<(String, String), JoinHandle<()>>>,
+    tasks: Mutex<HashMap<(String, String), ScheduledGroup>>,
     supervisor: Mutex<Option<JoinHandle<()>>>,
     wake: Notify,
 }
@@ -32,10 +38,18 @@ fn now_ns() -> i64 {
         .unwrap_or(0)
 }
 
-async fn sleep_until_ns(target_ns: i64) {
+/// Sleeps until `target_ns` or returns `false` immediately if cancelled.
+async fn sleep_until_ns_or_cancel(target_ns: i64, cancel_rx: &mut watch::Receiver<bool>) -> bool {
+    if *cancel_rx.borrow() {
+        return false;
+    }
     let wait = target_ns - now_ns();
-    if wait > 0 {
-        tokio::time::sleep(Duration::from_nanos(wait as u64)).await;
+    if wait <= 0 {
+        return true;
+    }
+    tokio::select! {
+        _ = tokio::time::sleep(Duration::from_nanos(wait as u64)) => !*cancel_rx.borrow(),
+        _ = cancel_rx.changed() => !*cancel_rx.borrow(),
     }
 }
 
@@ -74,31 +88,93 @@ impl Scheduler {
             sup.abort();
         }
         for (_, task) in self.tasks.lock().drain() {
-            task.abort();
+            let _ = task.cancel.send(true);
+            task.handle.abort();
+        }
+    }
+
+    /// Gracefully stops the scheduler: cancels sleeping group tasks immediately
+    /// while giving any in-flight evaluation (and its notification enqueue) up
+    /// to `timeout` to finish before aborting remaining tasks.
+    pub async fn shutdown(&self, timeout: Duration) {
+        let sup = self.supervisor.lock().take();
+        if let Some(sup) = sup {
+            sup.abort();
+            let _ = sup.await;
+        }
+        let drained: Vec<ScheduledGroup> = self.tasks.lock().drain().map(|(_, t)| t).collect();
+        let mut handles = Vec::with_capacity(drained.len());
+        let mut abort_handles: Vec<AbortHandle> = Vec::with_capacity(drained.len());
+        for task in drained {
+            let _ = task.cancel.send(true);
+            abort_handles.push(task.handle.abort_handle());
+            handles.push(task.handle);
+        }
+        if handles.is_empty() {
+            return;
+        }
+        if tokio::time::timeout(timeout, futures::future::join_all(handles))
+            .await
+            .is_err()
+        {
+            for abort_handle in abort_handles {
+                abort_handle.abort();
+            }
         }
     }
 
     pub fn running_groups(&self) -> usize {
-        self.tasks.lock().values().filter(|t| !t.is_finished()).count()
+        self.tasks
+            .lock()
+            .values()
+            .filter(|t| !t.handle.is_finished())
+            .count()
     }
 
     fn reconcile(&self, manager: &Arc<DefaultMultiTenantManager>, notifier: Option<Arc<dyn AlertNotifier>>) {
-        let wanted: Vec<(String, String)> = manager
+        let wanted: HashMap<(String, String), u64> = manager
             .user_managers
             .read()
             .iter()
-            .flat_map(|(user, m)| m.groups.iter().map(move |g| (user.clone(), g.key())))
+            .flat_map(|(user, m)| {
+                m.groups
+                    .iter()
+                    .map(move |g| ((user.clone(), g.key()), g.generation))
+            })
             .collect();
         let mut tasks = self.tasks.lock();
-        tasks.retain(|_, t| !t.is_finished());
-        for key in wanted {
+        let to_remove: Vec<(String, String)> = tasks
+            .iter()
+            .filter_map(|(key, scheduled)| {
+                let keep = !scheduled.handle.is_finished()
+                    && wanted
+                        .get(key)
+                        .is_some_and(|&gen| gen == scheduled.generation);
+                (!keep).then(|| key.clone())
+            })
+            .collect();
+        for key in to_remove {
+            if let Some(scheduled) = tasks.remove(&key) {
+                let _ = scheduled.cancel.send(true);
+            }
+        }
+        for (key, generation) in wanted {
             if tasks.contains_key(&key) {
                 continue;
             }
             let m = Arc::clone(manager);
             let n = notifier.clone();
             let (user, group_key) = key.clone();
-            tasks.insert(key, tokio::spawn(run_group(m, n, user, group_key)));
+            let (cancel_tx, cancel_rx) = watch::channel(false);
+            let handle = tokio::spawn(run_group(m, n, user, group_key, generation, cancel_rx));
+            tasks.insert(
+                key,
+                ScheduledGroup {
+                    generation,
+                    cancel: cancel_tx,
+                    handle,
+                },
+            );
         }
     }
 }
@@ -109,10 +185,15 @@ fn group_schedule(
     manager: &DefaultMultiTenantManager,
     user: &str,
     key: &str,
+    expected_generation: u64,
     start_ns: i64,
 ) -> Option<(Duration, i64)> {
     let managers = manager.user_managers.read();
-    let group = managers.get(user)?.groups.iter().find(|g| g.key() == key)?;
+    let group = managers
+        .get(user)?
+        .groups
+        .iter()
+        .find(|g| g.key() == key && g.generation == expected_generation)?;
     let interval = group.effective_interval(manager.evaluation_interval);
     let first = group.eval_timestamp_ns(start_ns, interval) + interval.as_nanos() as i64;
     Some((interval, first))
@@ -124,25 +205,39 @@ async fn run_group(
     notifier: Option<Arc<dyn AlertNotifier>>,
     user: String,
     key: String,
+    expected_generation: u64,
+    mut cancel_rx: watch::Receiver<bool>,
 ) {
-    let Some((_, mut eval_ts_ns)) = group_schedule(&manager, &user, &key, now_ns()) else {
+    let Some((_, mut eval_ts_ns)) =
+        group_schedule(&manager, &user, &key, expected_generation, now_ns())
+    else {
         return;
     };
-    sleep_until_ns(eval_ts_ns).await;
+    if !sleep_until_ns_or_cancel(eval_ts_ns, &mut cancel_rx).await {
+        return;
+    }
     let mut first = true;
     loop {
         if !first {
-            let Some((interval, _)) = group_schedule(&manager, &user, &key, eval_ts_ns) else {
+            let Some((interval, _)) =
+                group_schedule(&manager, &user, &key, expected_generation, eval_ts_ns)
+            else {
                 return;
             };
             let interval_ns = (interval.as_nanos() as i64).max(1);
-            sleep_until_ns(eval_ts_ns + interval_ns).await;
+            if !sleep_until_ns_or_cancel(eval_ts_ns + interval_ns, &mut cancel_rx).await {
+                return;
+            }
             let missed = (now_ns() - eval_ts_ns) / interval_ns - 1;
             if missed > 0 {
                 let mut managers = manager.user_managers.write();
                 if let Some(g) = managers
                     .get_mut(&user)
-                    .and_then(|m| m.groups.iter_mut().find(|g| g.key() == key))
+                    .and_then(|m| {
+                        m.groups
+                            .iter_mut()
+                            .find(|g| g.key() == key && g.generation == expected_generation)
+                    })
                 {
                     g.stats.iterations_missed += missed as u64;
                     g.stats.iterations_scheduled += missed as u64;
@@ -151,7 +246,19 @@ async fn run_group(
             eval_ts_ns += (missed.max(0) + 1) * interval_ns;
         }
         first = false;
-        if !evaluate_group(&manager, notifier.as_deref(), &user, &key, eval_ts_ns).await {
+        if !evaluate_group(
+            &manager,
+            notifier.as_deref(),
+            &user,
+            &key,
+            expected_generation,
+            eval_ts_ns,
+        )
+        .await
+        {
+            return;
+        }
+        if *cancel_rx.borrow() {
             return;
         }
     }
@@ -159,20 +266,22 @@ async fn run_group(
 
 /// Checks the group out (leaving a snapshot visible to the API), evaluates
 /// it without holding the manager lock, and checks it back in. Returns false
-/// once the group no longer exists.
+/// once the group no longer exists or has been replaced by a newer generation.
 async fn evaluate_group(
     manager: &Arc<DefaultMultiTenantManager>,
     notifier: Option<&dyn AlertNotifier>,
     user: &str,
     key: &str,
+    expected_generation: u64,
     eval_ts_ns: i64,
 ) -> bool {
     let mut group = {
         let mut managers = manager.user_managers.write();
-        let Some(slot) = managers
-            .get_mut(user)
-            .and_then(|m| m.groups.iter_mut().find(|g| g.key() == key))
-        else {
+        let Some(slot) = managers.get_mut(user).and_then(|m| {
+            m.groups
+                .iter_mut()
+                .find(|g| g.key() == key && g.generation == expected_generation)
+        }) else {
             return false;
         };
         let snapshot = slot.snapshot();

@@ -90,6 +90,7 @@ fn decode_json_result(
                     labels: metric,
                     value,
                     histogram: None,
+                    int_histogram: None,
                     timestamp_ms: timestamp,
                 });
             }
@@ -209,6 +210,7 @@ fn decode_scalar(scalar: &ScalarData) -> Vec<RuleSample> {
         labels: Labels::empty(),
         value: scalar.value,
         histogram: None,
+        int_histogram: None,
         timestamp_ms: scalar.timestamp_ms,
     }]
 }
@@ -220,6 +222,7 @@ pub fn decode_vector(vector: &VectorData) -> Result<Vec<RuleSample>, String> {
             labels: metric_to_labels(&sample.metric)?,
             value: sample.value,
             histogram: None,
+            int_histogram: None,
             timestamp_ms: sample.timestamp_ms,
         });
     }
@@ -232,6 +235,7 @@ pub fn decode_vector(vector: &VectorData) -> Result<Vec<RuleSample>, String> {
             labels: metric_to_labels(&vector_histogram.metric)?,
             value: 0.0,
             histogram: Some(prometheus_histogram(histogram)),
+            int_histogram: None,
             timestamp_ms: vector_histogram.timestamp_ms,
         });
     }

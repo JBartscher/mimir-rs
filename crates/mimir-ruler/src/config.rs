@@ -35,6 +35,8 @@ pub struct Config {
     pub ring: RingConfig,
     pub query_frontend: QueryFrontendConfig,
     pub distributor: DistributorConfig,
+    #[serde(default)]
+    pub ruler_client: GrpcClientConfig,
 }
 
 impl Default for Config {
@@ -66,6 +68,7 @@ impl Default for Config {
             ring: RingConfig::default(),
             query_frontend: QueryFrontendConfig::default(),
             distributor: DistributorConfig::default(),
+            ruler_client: GrpcClientConfig::default(),
         }
     }
 }
@@ -126,12 +129,54 @@ impl Default for RingConfig {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrpcClientConfig {
+    #[serde(default)]
+    pub tls_enabled: bool,
+    #[serde(default)]
+    pub tls_cert_path: String,
+    #[serde(default)]
+    pub tls_key_path: String,
+    #[serde(default)]
+    pub tls_ca_path: String,
+    #[serde(default)]
+    pub tls_server_name: String,
+    #[serde(default)]
+    pub tls_insecure_skip_verify: bool,
+    #[serde(default)]
+    pub tls_cipher_suites: String,
+    #[serde(default)]
+    pub tls_min_version: String,
+}
+
+impl GrpcClientConfig {
+    pub fn to_grpc_client_settings(&self) -> mimir_common::grpc::GrpcClientSettings {
+        mimir_common::grpc::GrpcClientSettings {
+            tls_enabled: self.tls_enabled,
+            tls_cert_path: self.tls_cert_path.clone(),
+            tls_key_path: self.tls_key_path.clone(),
+            tls_ca_path: self.tls_ca_path.clone(),
+            tls_server_name: self.tls_server_name.clone(),
+            tls_insecure_skip_verify: self.tls_insecure_skip_verify,
+            tls_cipher_suites: self.tls_cipher_suites.clone(),
+            tls_min_version: self.tls_min_version.clone(),
+            ..Default::default()
+        }
+    }
+
+    pub fn build_endpoint(&self, address: &str) -> Result<tonic::transport::Endpoint, String> {
+        self.to_grpc_client_settings().connect(address)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QueryFrontendConfig {
     pub address: String,
     pub query_result_response_format: String,
     pub max_retries_rate: f64,
     pub enable_rule_detail_headers: bool,
+    #[serde(default)]
+    pub grpc_client_config: GrpcClientConfig,
 }
 
 impl Default for QueryFrontendConfig {
@@ -141,6 +186,7 @@ impl Default for QueryFrontendConfig {
             query_result_response_format: "protobuf".into(),
             max_retries_rate: 170.0,
             enable_rule_detail_headers: false,
+            grpc_client_config: GrpcClientConfig::default(),
         }
     }
 }

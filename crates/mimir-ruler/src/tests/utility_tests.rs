@@ -115,7 +115,7 @@ fn test_compressed_payload_size_upper_bound() {
 // Upstream: pkg/ruler/distributor_client_test.go::TestDistributorGRPCClient
 #[test]
 fn test_distributor_grpc_client() {
-    let pusher = DistributorRulePusher::new("user-1", |_request| async move { Ok(()) });
+    let pusher = DistributorRulePusher::new("user-1", |_user_id, _request| async move { Ok(()) });
     assert_eq!(pusher.user(), "user-1");
     let result = futures::executor::block_on(pusher.push(RuleWrite::default())).unwrap();
     assert_eq!(result.accepted_samples, 0);
@@ -125,7 +125,7 @@ fn test_distributor_grpc_client() {
 // Upstream: pkg/ruler/distributor_client_test.go::TestDistributorGRPCClient_ClientMetadata
 #[test]
 fn test_distributor_grpc_client_client_metadata() {
-    let pusher = DistributorRulePusher::new("tenant-a", |_request| async move { Ok(()) });
+    let pusher = DistributorRulePusher::new("tenant-a", |_user_id, _request| async move { Ok(()) });
     assert_eq!(pusher.user(), "tenant-a");
     let mut limits = TestLimits::new();
     limits.defaults.max_results = 100;

@@ -6,15 +6,17 @@
 //! github.com/prometheus/prometheus/notifier (Manager, sendLoop, alertsToOpenAPIAlerts)
 //! plus rules.SendAlerts.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
-use tokio::sync::Notify;
+use tokio::sync::{watch, Notify};
+use tokio::task::{AbortHandle, JoinHandle};
 
-use super::notifier_config::AlertmanagerClientConfig;
+use super::notifier_config::{AlertmanagerClientConfig, Config as NotifierConfig, OAuth2Config};
 use crate::engine::{table_link_for_expression, Alert};
 
 pub const ERR_SIMULTANEOUS_BASIC_AUTH_AND_OAUTH: &str =
@@ -24,6 +26,10 @@ pub const ERR_SIMULTANEOUS_BASIC_AUTH_AND_OAUTH: &str =
 #[async_trait]
 pub trait AlertNotifier: Send + Sync {
     async fn send(&self, user: &str, expr: &str, alerts: &[Alert]);
+
+    /// Drains queued alert notifications and joins background sender tasks
+    /// bounded by `timeout`.
+    async fn shutdown(&self, _timeout: Duration) {}
 }
 
 /// notifier.Alert as built by rules.SendAlerts.
@@ -268,31 +274,318 @@ impl NotifierMetrics {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoopStop {
+    Running,
+    Drain,
+    Cancel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct HttpClientCacheKey {
+    tls_enabled: bool,
+    cert_path: String,
+    key_path: String,
+    ca_path: String,
+    server_name: String,
+    insecure_skip_verify: bool,
+    proxy_url: String,
+}
+
+impl HttpClientCacheKey {
+    fn from_config(cfg: &NotifierConfig) -> Self {
+        Self {
+            tls_enabled: cfg.tls_enabled,
+            cert_path: cfg.tls.cert_path.clone(),
+            key_path: cfg.tls.key_path.clone(),
+            ca_path: cfg.tls.ca_path.clone(),
+            server_name: cfg.tls.server_name.clone(),
+            insecure_skip_verify: cfg.tls.insecure_skip_verify,
+            proxy_url: cfg.proxy_url.clone(),
+        }
+    }
+}
+
+struct CachedOAuth2Token {
+    access_token: String,
+    expires_at: Option<Instant>,
+}
+
+struct OAuth2TokenManager {
+    cfg: OAuth2Config,
+    cached: tokio::sync::Mutex<Option<CachedOAuth2Token>>,
+}
+
+impl OAuth2TokenManager {
+    fn new(cfg: OAuth2Config) -> Self {
+        Self {
+            cfg,
+            cached: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    async fn access_token(
+        &self,
+        client: &reqwest::Client,
+        timeout: Duration,
+    ) -> Result<String, String> {
+        let mut guard = self.cached.lock().await;
+        if let Some(ref cached) = *guard {
+            let valid = cached
+                .expires_at
+                .is_none_or(|exp| Instant::now() + Duration::from_secs(10) < exp);
+            if valid {
+                return Ok(cached.access_token.clone());
+            }
+        }
+        let mut form: Vec<(String, String)> = vec![("grant_type".into(), "client_credentials".into())];
+        if !self.cfg.scopes.is_empty() {
+            form.push(("scope".into(), self.cfg.scopes.join(" ")));
+        }
+        for (k, v) in &self.cfg.endpoint_params.0 {
+            form.push((k.clone(), v.clone()));
+        }
+        let mut req = client.post(&self.cfg.token_url).timeout(timeout);
+        if self.cfg.client_secret.is_empty() {
+            form.push(("client_id".into(), self.cfg.client_id.clone()));
+        } else {
+            req = req.basic_auth(&self.cfg.client_id, Some(&self.cfg.client_secret));
+        }
+        let resp = req
+            .form(&form)
+            .send()
+            .await
+            .map_err(|e| format!("oauth2 token request failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "oauth2 token endpoint returned status {}",
+                resp.status()
+            ));
+        }
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("failed to parse oauth2 token response: {e}"))?;
+        let token = body
+            .get("access_token")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "oauth2 token response missing access_token".to_string())?
+            .to_string();
+        let expires_at = body
+            .get("expires_in")
+            .and_then(|v| v.as_u64())
+            .filter(|&secs| secs > 0)
+            .map(|secs| Instant::now() + Duration::from_secs(secs));
+        *guard = Some(CachedOAuth2Token {
+            access_token: token.clone(),
+            expires_at,
+        });
+        Ok(token)
+    }
+}
+
+struct ActiveLoopGuard(Arc<AtomicUsize>);
+
+impl ActiveLoopGuard {
+    fn new(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self(counter)
+    }
+}
+
+impl Drop for ActiveLoopGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 struct SendLoop {
     user: String,
     url: String,
     queue: Mutex<VecDeque<NotifierAlert>>,
     has_work: Notify,
+    stop_tx: watch::Sender<LoopStop>,
+    handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl SendLoop {
+    fn cancel(&self) {
+        let _ = self.stop_tx.send(LoopStop::Cancel);
+        self.has_work.notify_one();
+    }
+}
+
+struct SendLoopWorker {
+    client: reqwest::Client,
+    opts: NotifierOptions,
+    metrics: NotifierMetrics,
+    auth: Option<(String, String)>,
+    oauth2: Option<Arc<OAuth2TokenManager>>,
+}
+
+impl SendLoopWorker {
+    async fn send_all(&self, l: &SendLoop, alerts: &[NotifierAlert]) -> bool {
+        let begin = Instant::now();
+        let mut req = self
+            .client
+            .post(&l.url)
+            .timeout(self.opts.timeout)
+            .header("User-Agent", &self.opts.user_agent)
+            .header("Content-Type", "application/json")
+            .header("X-Scope-OrgID", &l.user)
+            .body(encode_postable_alerts(alerts));
+        if let Some(ref oauth2) = self.oauth2 {
+            match oauth2.access_token(&self.client, self.opts.timeout).await {
+                Ok(token) => {
+                    req = req.bearer_auth(token);
+                }
+                Err(err) => {
+                    tracing::error!(user = %l.user, alertmanager = %l.url, count = alerts.len(), %err, "Error acquiring OAuth2 token for Alertmanager");
+                    self.metrics
+                        .errors
+                        .with_label_values(&[&l.user, &l.url])
+                        .inc_by(alerts.len() as f64);
+                    return false;
+                }
+            }
+        } else if let Some((user, pass)) = self.auth.as_ref() {
+            req = req.basic_auth(user, Some(pass));
+        }
+        let result = match req.send().await {
+            Ok(resp) if resp.status().is_success() => Ok(()),
+            Ok(resp) => Err(format!("bad response status {}", resp.status())),
+            Err(e) => Err(e.to_string()),
+        };
+        match result {
+            Ok(()) => {
+                self.metrics
+                    .latency_histogram
+                    .with_label_values(&[&l.user, &l.url])
+                    .observe(begin.elapsed().as_secs_f64());
+                self.metrics
+                    .sent
+                    .with_label_values(&[&l.user, &l.url])
+                    .inc_by(alerts.len() as f64);
+                true
+            }
+            Err(err) => {
+                tracing::error!(user = %l.user, alertmanager = %l.url, count = alerts.len(), %err, "Error sending alerts");
+                self.metrics
+                    .errors
+                    .with_label_values(&[&l.user, &l.url])
+                    .inc_by(alerts.len() as f64);
+                false
+            }
+        }
+    }
+}
+
+async fn wait_for_cancel(stop_rx: &mut watch::Receiver<LoopStop>) {
+    loop {
+        if *stop_rx.borrow() == LoopStop::Cancel {
+            return;
+        }
+        if stop_rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn run_send_loop(
+    worker: SendLoopWorker,
+    l: Arc<SendLoop>,
+    mut stop_rx: watch::Receiver<LoopStop>,
+    active_loops: Arc<AtomicUsize>,
+) {
+    let _guard = ActiveLoopGuard::new(active_loops);
+    loop {
+        loop {
+            if *stop_rx.borrow() == LoopStop::Cancel {
+                return;
+            }
+            let batch: Vec<NotifierAlert> = {
+                let mut q = l.queue.lock();
+                let n = q.len().min(worker.opts.max_batch_size.max(1));
+                let batch = q.drain(..n).collect();
+                worker
+                    .metrics
+                    .queue_length
+                    .with_label_values(&[&l.user, &l.url])
+                    .set(q.len() as f64);
+                batch
+            };
+            if batch.is_empty() {
+                break;
+            }
+            let sent = tokio::select! {
+                ok = worker.send_all(&l, &batch) => ok,
+                _ = wait_for_cancel(&mut stop_rx) => return,
+            };
+            if !sent {
+                worker
+                    .metrics
+                    .dropped
+                    .with_label_values(&[&l.user, &l.url])
+                    .inc_by(batch.len() as f64);
+            }
+        }
+        match *stop_rx.borrow() {
+            LoopStop::Running => {}
+            LoopStop::Drain | LoopStop::Cancel => return,
+        }
+        tokio::select! {
+            _ = l.has_work.notified() => {}
+            changed = stop_rx.changed() => {
+                if changed.is_err() || *stop_rx.borrow() == LoopStop::Cancel {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 struct TenantNotifier {
+    cfg: AlertmanagerClientConfig,
+    client: reqwest::Client,
     targets: Vec<AlertmanagerTarget>,
     basic_auth: Option<(String, String)>,
+    oauth2: Option<Arc<OAuth2TokenManager>>,
     resolved: Mutex<HashMap<usize, (Instant, Vec<String>)>>,
     loops: Mutex<HashMap<String, Arc<SendLoop>>>,
 }
 
+impl TenantNotifier {
+    fn cancel_all_loops(&self) {
+        for (_, l) in self.loops.lock().drain() {
+            l.cancel();
+        }
+    }
+}
+
 pub type ClientConfigProvider = Arc<dyn Fn(&str) -> AlertmanagerClientConfig + Send + Sync>;
+
+pub type DnsResolveFn = Arc<dyn Fn(&str, &str) -> Result<Vec<String>, String> + Send + Sync>;
 
 /// The ruler's per-tenant notifier manager.
 pub struct AlertmanagerNotifier {
-    client: reqwest::Client,
     opts: NotifierOptions,
     configs: ClientConfigProvider,
     external_url: String,
     metrics: NotifierMetrics,
+    clients: Mutex<HashMap<HttpClientCacheKey, reqwest::Client>>,
     tenants: Mutex<HashMap<String, Arc<TenantNotifier>>>,
     dns: Arc<mimir_ring::dns::Provider>,
+    dns_override: Option<DnsResolveFn>,
+    active_loops: Arc<AtomicUsize>,
+}
+
+impl Drop for AlertmanagerNotifier {
+    fn drop(&mut self) {
+        for (_, tenant) in self.tenants.lock().drain() {
+            tenant.cancel_all_loops();
+        }
+    }
 }
 
 impl AlertmanagerNotifier {
@@ -302,10 +595,6 @@ impl AlertmanagerNotifier {
         configs: ClientConfigProvider,
         registry: Option<&prometheus::Registry>,
     ) -> Result<Self, String> {
-        let client = reqwest::Client::builder()
-            .timeout(opts.timeout)
-            .build()
-            .map_err(|e| e.to_string())?;
         let dns = mimir_ring::dns::Provider::new(
             &mimir_ring::dns::ResolverType("golang".into()),
             0,
@@ -315,25 +604,80 @@ impl AlertmanagerNotifier {
         )
         .map_err(|e| e.to_string())?;
         Ok(Self {
-            client,
             opts,
             configs,
             external_url,
             metrics: NotifierMetrics::new(registry),
+            clients: Mutex::new(HashMap::new()),
             tenants: Mutex::new(HashMap::new()),
             dns: Arc::new(dns),
+            dns_override: None,
+            active_loops: Arc::new(AtomicUsize::new(0)),
         })
+    }
+
+    pub fn with_dns_resolver(mut self, resolver: DnsResolveFn) -> Self {
+        self.dns_override = Some(resolver);
+        self
     }
 
     pub fn metrics(&self) -> &NotifierMetrics {
         &self.metrics
     }
 
-    fn tenant(&self, user: &str) -> Result<Arc<TenantNotifier>, String> {
-        if let Some(t) = self.tenants.lock().get(user) {
-            return Ok(Arc::clone(t));
+    /// Number of currently running background alert `send_loop` tasks.
+    pub fn active_send_loops(&self) -> usize {
+        self.active_loops.load(Ordering::Relaxed)
+    }
+
+    /// Number of cached HTTP clients (one per distinct TLS/proxy configuration).
+    pub fn cached_client_count(&self) -> usize {
+        self.clients.lock().len()
+    }
+
+    fn http_client_for(&self, cfg: &NotifierConfig) -> Result<reqwest::Client, String> {
+        let key = HttpClientCacheKey::from_config(cfg);
+        if let Some(existing) = self.clients.lock().get(&key) {
+            return Ok(existing.clone());
         }
+        let mut builder = reqwest::Client::builder().timeout(self.opts.timeout);
+        if !cfg.proxy_url.is_empty() {
+            let proxy = reqwest::Proxy::all(&cfg.proxy_url)
+                .map_err(|e| format!("invalid proxy_url {:?}: {e}", cfg.proxy_url))?;
+            builder = builder.proxy(proxy);
+        }
+        if cfg.tls_enabled {
+            let has_custom_tls = !cfg.tls.ca_path.is_empty()
+                || !cfg.tls.cert_path.is_empty()
+                || !cfg.tls.key_path.is_empty()
+                || cfg.tls.insecure_skip_verify
+                || !cfg.tls.server_name.is_empty();
+            if has_custom_tls {
+                let tls_cfg = mimir_common::tls::ClientConfig {
+                    cert_path: cfg.tls.cert_path.clone(),
+                    key_path: cfg.tls.key_path.clone(),
+                    ca_path: cfg.tls.ca_path.clone(),
+                    server_name: cfg.tls.server_name.clone(),
+                    insecure_skip_verify: cfg.tls.insecure_skip_verify,
+                    cipher_suites: String::new(),
+                    min_version: String::new(),
+                };
+                let resolved = tls_cfg.get_tls_config().map_err(|e| e.to_string())?;
+                builder = builder.use_preconfigured_tls((*resolved.config).clone());
+            }
+        }
+        let client = builder.build().map_err(|e| e.to_string())?;
+        self.clients.lock().insert(key, client.clone());
+        Ok(client)
+    }
+
+    fn tenant(&self, user: &str) -> Result<Arc<TenantNotifier>, String> {
         let cfg = (self.configs)(user);
+        if let Some(existing) = self.tenants.lock().get(user) {
+            if existing.cfg == cfg {
+                return Ok(Arc::clone(existing));
+            }
+        }
         let targets = parse_alertmanager_urls(&cfg.alertmanager_url)?;
         let n = &cfg.notifier;
         let basic_auth = if !n.basic_auth.username.is_empty() || !n.basic_auth.password.is_empty() {
@@ -341,23 +685,39 @@ impl AlertmanagerNotifier {
         } else {
             None
         };
-        if !n.oauth2.client_id.is_empty() {
+        let oauth2_enabled = !n.oauth2.client_id.is_empty() || !n.oauth2.token_url.is_empty();
+        let oauth2 = if oauth2_enabled {
             if basic_auth.is_some() || targets.iter().any(|t| t.username.is_some()) {
                 return Err(ERR_SIMULTANEOUS_BASIC_AUTH_AND_OAUTH.into());
             }
-            return Err("OAuth2 Alertmanager client authentication is not supported by mimir-rs yet".into());
-        }
+            if n.oauth2.client_id.is_empty() || n.oauth2.token_url.is_empty() {
+                return Err("OAuth2 configuration requires both client_id and token_url".into());
+            }
+            Some(Arc::new(OAuth2TokenManager::new(n.oauth2.clone())))
+        } else {
+            None
+        };
+        let client = self.http_client_for(n)?;
         self.metrics
             .queue_capacity
             .with_label_values(&[user])
             .set(self.opts.queue_capacity as f64);
         let tenant = Arc::new(TenantNotifier {
+            cfg,
+            client,
             targets,
             basic_auth,
+            oauth2,
             resolved: Mutex::new(HashMap::new()),
             loops: Mutex::new(HashMap::new()),
         });
-        self.tenants.lock().insert(user.to_string(), Arc::clone(&tenant));
+        let previous = self
+            .tenants
+            .lock()
+            .insert(user.to_string(), Arc::clone(&tenant));
+        if let Some(previous) = previous {
+            previous.cancel_all_loops();
+        }
         Ok(tenant)
     }
 
@@ -377,12 +737,22 @@ impl AlertmanagerNotifier {
             let hosts = match fresh {
                 Some(hosts) => hosts,
                 None => {
-                    let name = format!("{}+{}", target.qtype, target.host);
-                    let dns = mimir_ring::dns::Provider::clone_provider(&self.dns);
-                    match dns.resolve(&[name]).await {
-                        Ok(()) => {
-                            let hosts = dns.addresses();
-                            tenant.resolved.lock().insert(i, (Instant::now(), hosts.clone()));
+                    let resolved = if let Some(ref resolver) = self.dns_override {
+                        resolver(&target.qtype, &target.host)
+                    } else {
+                        let name = format!("{}+{}", target.qtype, target.host);
+                        let dns = mimir_ring::dns::Provider::clone_provider(&self.dns);
+                        dns.resolve(&[name])
+                            .await
+                            .map(|()| dns.addresses())
+                            .map_err(|e| e.to_string())
+                    };
+                    match resolved {
+                        Ok(hosts) => {
+                            tenant
+                                .resolved
+                                .lock()
+                                .insert(i, (Instant::now(), hosts.clone()));
                             hosts
                         }
                         Err(err) => {
@@ -404,84 +774,72 @@ impl AlertmanagerNotifier {
         out
     }
 
-    fn send_loop(self: &Arc<Self>, user: &str, tenant: &Arc<TenantNotifier>, idx: usize, url: &str) -> Arc<SendLoop> {
+    fn prune_stale_loops(&self, tenant: &TenantNotifier, active_urls: &HashSet<&str>) {
+        let mut loops = tenant.loops.lock();
+        let stale: Vec<String> = loops
+            .keys()
+            .filter(|url| !active_urls.contains(url.as_str()))
+            .cloned()
+            .collect();
+        for url in stale {
+            if let Some(l) = loops.remove(&url) {
+                l.cancel();
+            }
+        }
+    }
+
+    fn send_loop(
+        &self,
+        user: &str,
+        tenant: &Arc<TenantNotifier>,
+        idx: usize,
+        url: &str,
+    ) -> Arc<SendLoop> {
         if let Some(l) = tenant.loops.lock().get(url) {
             return Arc::clone(l);
         }
+        let (stop_tx, stop_rx) = watch::channel(LoopStop::Running);
         let send_loop = Arc::new(SendLoop {
             user: user.to_string(),
             url: url.to_string(),
             queue: Mutex::new(VecDeque::new()),
             has_work: Notify::new(),
+            stop_tx,
+            handle: Mutex::new(None),
         });
-        tenant.loops.lock().insert(url.to_string(), Arc::clone(&send_loop));
-        self.metrics.queue_length.with_label_values(&[user, url]).set(0.0);
+        tenant
+            .loops
+            .lock()
+            .insert(url.to_string(), Arc::clone(&send_loop));
+        self.metrics
+            .queue_length
+            .with_label_values(&[user, url])
+            .set(0.0);
         self.metrics.sent.with_label_values(&[user, url]);
         self.metrics.errors.with_label_values(&[user, url]);
         self.metrics.dropped.with_label_values(&[user, url]);
         let target = tenant.targets[idx].clone();
-        let auth = tenant
-            .basic_auth
-            .clone()
-            .or_else(|| target.username.clone().map(|u| (u, target.password.clone().unwrap_or_default())));
-        let this = Arc::clone(self);
-        let l = Arc::clone(&send_loop);
-        tokio::spawn(async move {
-            loop {
-                l.has_work.notified().await;
-                loop {
-                    let batch: Vec<NotifierAlert> = {
-                        let mut q = l.queue.lock();
-                        let n = q.len().min(this.opts.max_batch_size.max(1));
-                        let batch = q.drain(..n).collect();
-                        this.metrics.queue_length.with_label_values(&[&l.user, &l.url]).set(q.len() as f64);
-                        batch
-                    };
-                    if batch.is_empty() {
-                        break;
-                    }
-                    if !this.send_all(&l, &batch, auth.as_ref()).await {
-                        this.metrics.dropped.with_label_values(&[&l.user, &l.url]).inc_by(batch.len() as f64);
-                    }
-                }
-            }
+        let auth = tenant.basic_auth.clone().or_else(|| {
+            target
+                .username
+                .clone()
+                .map(|u| (u, target.password.clone().unwrap_or_default()))
         });
-        send_loop
-    }
-
-    async fn send_all(&self, l: &SendLoop, alerts: &[NotifierAlert], auth: Option<&(String, String)>) -> bool {
-        let begin = Instant::now();
-        let mut req = self
-            .client
-            .post(&l.url)
-            .timeout(self.opts.timeout)
-            .header("User-Agent", &self.opts.user_agent)
-            .header("Content-Type", "application/json")
-            .header("X-Scope-OrgID", &l.user)
-            .body(encode_postable_alerts(alerts));
-        if let Some((user, pass)) = auth {
-            req = req.basic_auth(user, Some(pass));
-        }
-        let result = match req.send().await {
-            Ok(resp) if resp.status().is_success() => Ok(()),
-            Ok(resp) => Err(format!("bad response status {}", resp.status())),
-            Err(e) => Err(e.to_string()),
+        let worker = SendLoopWorker {
+            client: tenant.client.clone(),
+            opts: self.opts.clone(),
+            metrics: self.metrics.clone(),
+            auth,
+            oauth2: tenant.oauth2.clone(),
         };
-        match result {
-            Ok(()) => {
-                self.metrics
-                    .latency_histogram
-                    .with_label_values(&[&l.user, &l.url])
-                    .observe(begin.elapsed().as_secs_f64());
-                self.metrics.sent.with_label_values(&[&l.user, &l.url]).inc_by(alerts.len() as f64);
-                true
-            }
-            Err(err) => {
-                tracing::error!(user = %l.user, alertmanager = %l.url, count = alerts.len(), %err, "Error sending alerts");
-                self.metrics.errors.with_label_values(&[&l.user, &l.url]).inc_by(alerts.len() as f64);
-                false
-            }
-        }
+        let handle = tokio::spawn(run_send_loop(
+            worker,
+            Arc::clone(&send_loop),
+            stop_rx,
+            Arc::clone(&self.active_loops),
+        ));
+        *send_loop.handle.lock() = Some(handle);
+        send_loop
     }
 
     /// notifier.Manager.Send for one tenant.
@@ -497,6 +855,8 @@ impl AlertmanagerNotifier {
             }
         };
         let urls = self.urls(&tenant).await;
+        let active_urls: HashSet<&str> = urls.iter().map(|(_, u)| u.as_str()).collect();
+        self.prune_stale_loops(&tenant, &active_urls);
         self.metrics
             .alertmanagers_discovered
             .with_label_values(&[user])
@@ -518,19 +878,64 @@ impl AlertmanagerNotifier {
                     q.drain(..over);
                 }
                 q.extend(batch);
-                self.metrics.queue_length.with_label_values(&[user, &url]).set(q.len() as f64);
+                self.metrics
+                    .queue_length
+                    .with_label_values(&[user, &url])
+                    .set(q.len() as f64);
             }
             if dropped > 0 {
                 tracing::warn!(user, count = dropped, "Alert notification queue full, dropping alerts");
-                self.metrics.dropped.with_label_values(&[user, &url]).inc_by(dropped as f64);
+                self.metrics
+                    .dropped
+                    .with_label_values(&[user, &url])
+                    .inc_by(dropped as f64);
             }
             l.has_work.notify_one();
         }
     }
 
-    /// Drops the tenant's notifier (removeUsersIf / user manager stop).
+    /// Drops the tenant's notifier and cancels its background send loops.
     pub fn remove_tenant(&self, user: &str) {
-        self.tenants.lock().remove(user);
+        if let Some(tenant) = self.tenants.lock().remove(user) {
+            tenant.cancel_all_loops();
+        }
+    }
+
+    /// Gracefully drains all queued alert notifications and joins every
+    /// background `send_loop` task, bounded by `timeout`.
+    pub async fn shutdown(&self, timeout: Duration) {
+        let tenants: Vec<Arc<TenantNotifier>> =
+            self.tenants.lock().drain().map(|(_, t)| t).collect();
+        let mut handles = Vec::new();
+        let mut stop_txs = Vec::new();
+        let mut abort_handles: Vec<AbortHandle> = Vec::new();
+        for tenant in tenants {
+            let loops: Vec<Arc<SendLoop>> =
+                tenant.loops.lock().drain().map(|(_, l)| l).collect();
+            for l in loops {
+                let _ = l.stop_tx.send(LoopStop::Drain);
+                l.has_work.notify_one();
+                stop_txs.push(l.stop_tx.clone());
+                if let Some(handle) = l.handle.lock().take() {
+                    abort_handles.push(handle.abort_handle());
+                    handles.push(handle);
+                }
+            }
+        }
+        if handles.is_empty() {
+            return;
+        }
+        if tokio::time::timeout(timeout, futures::future::join_all(handles))
+            .await
+            .is_err()
+        {
+            for tx in stop_txs {
+                let _ = tx.send(LoopStop::Cancel);
+            }
+            for abort_handle in abort_handles {
+                abort_handle.abort();
+            }
+        }
     }
 }
 
@@ -545,5 +950,9 @@ impl AlertNotifier for SharedNotifier {
             .map(|a| NotifierAlert::from_rule_alert(a, &self.0.external_url, expr))
             .collect();
         self.0.send_notifier_alerts(user, converted).await;
+    }
+
+    async fn shutdown(&self, timeout: Duration) {
+        self.0.shutdown(timeout).await;
     }
 }

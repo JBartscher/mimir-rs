@@ -8,10 +8,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use mimir_proto::cortexpb::{
-    Histogram as ProtoHistogram, LabelPair, Sample, TimeSeries, WriteRequest,
+use mimir_proto::compat::{
+    from_float_histogram_to_histogram_proto, from_histogram_to_histogram_proto, PromFloatHistogram,
+    PromHistogram, PromSpan,
 };
-use mimir_tsdb::chunkenc::FloatHistogram;
+use mimir_proto::cortexpb::{LabelPair, Sample, TimeSeries, WriteRequest};
+use mimir_tsdb::chunkenc::{FloatHistogram, Histogram, HistogramSpan};
 use mimir_tsdb::labels::Labels;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -26,6 +28,7 @@ pub struct RuleSample {
     pub labels: Labels,
     pub value: f64,
     pub histogram: Option<FloatHistogram>,
+    pub int_histogram: Option<Histogram>,
     pub timestamp_ms: i64,
 }
 
@@ -35,6 +38,27 @@ impl RuleSample {
             labels,
             value,
             histogram: None,
+            int_histogram: None,
+            timestamp_ms,
+        }
+    }
+
+    pub fn float_histogram(labels: Labels, histogram: FloatHistogram, timestamp_ms: i64) -> Self {
+        Self {
+            labels,
+            value: 0.0,
+            histogram: Some(histogram),
+            int_histogram: None,
+            timestamp_ms,
+        }
+    }
+
+    pub fn int_histogram(labels: Labels, histogram: Histogram, timestamp_ms: i64) -> Self {
+        Self {
+            labels,
+            value: 0.0,
+            histogram: None,
+            int_histogram: Some(histogram),
             timestamp_ms,
         }
     }
@@ -120,6 +144,17 @@ pub trait RuleQueryable: Send + Sync {
         Err("this queryable does not support selecting series".into())
     }
 
+    /// Tenant-scoped `select_series` used by `TenantRuleQueryable` so
+    /// `ALERTS_FOR_STATE` restoration always carries tenant identity.
+    async fn select_series_for_tenant(
+        &self,
+        _tenant: &str,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<RuleSeries>, String> {
+        self.select_series(query, timestamp_ms).await
+    }
+
     async fn instant_query_for_tenant(
         &self,
         _tenant: &str,
@@ -162,7 +197,25 @@ impl RuleQueryable for TenantRuleQueryable {
     }
 
     async fn select_series(&self, query: &str, timestamp_ms: i64) -> Result<Vec<RuleSeries>, String> {
-        self.inner.select_series(query, timestamp_ms).await
+        self.inner
+            .select_series_for_tenant(&self.tenant, query, timestamp_ms)
+            .await
+    }
+
+    async fn select_series_for_tenant(
+        &self,
+        tenant: &str,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<RuleSeries>, String> {
+        let effective_tenant = if tenant.is_empty() {
+            self.tenant.as_str()
+        } else {
+            tenant
+        };
+        self.inner
+            .select_series_for_tenant(effective_tenant, query, timestamp_ms)
+            .await
     }
 }
 
@@ -176,11 +229,31 @@ pub struct TenantRulePusher {
 #[async_trait]
 impl RulePusher for TenantRulePusher {
     async fn push(&self, write: RuleWrite) -> Result<RuleWriteResponse, String> {
-        let Some(metrics) = &self.metrics else {
-            return self.inner.push_for_tenant(&self.tenant, write).await;
+        self.push_for_tenant(&self.tenant, write).await
+    }
+
+    async fn push_for_tenant(
+        &self,
+        tenant: &str,
+        write: RuleWrite,
+    ) -> Result<RuleWriteResponse, String> {
+        let effective_tenant = if tenant.is_empty() {
+            self.tenant.as_str()
+        } else {
+            tenant
         };
-        metrics.total_writes.with_label_values(&[&self.tenant]).inc();
-        match self.inner.push_for_tenant_classified(&self.tenant, write).await {
+        let Some(metrics) = &self.metrics else {
+            return self.inner.push_for_tenant(effective_tenant, write).await;
+        };
+        metrics
+            .total_writes
+            .with_label_values(&[effective_tenant])
+            .inc();
+        match self
+            .inner
+            .push_for_tenant_classified(effective_tenant, write)
+            .await
+        {
             Ok(resp) => Ok(resp),
             Err((err, client_error)) => {
                 let reason = if client_error {
@@ -190,7 +263,7 @@ impl RulePusher for TenantRulePusher {
                 };
                 metrics
                     .failed_writes
-                    .with_label_values(&[&self.tenant, reason])
+                    .with_label_values(&[effective_tenant, reason])
                     .inc();
                 Err(err)
             }
@@ -214,11 +287,9 @@ pub trait RulePusher: Send + Sync {
 
     async fn push_for_tenant(
         &self,
-        _tenant: &str,
+        tenant: &str,
         write: RuleWrite,
-    ) -> Result<RuleWriteResponse, String> {
-        self.push(write).await
-    }
+    ) -> Result<RuleWriteResponse, String>;
 
     /// Like push_for_tenant; a failure also reports whether it is a tenant (client) rejection
     /// (isRulerClientPushError).
@@ -320,6 +391,7 @@ impl RuleQueryable for ClassicRuleQueryable {
                     labels: s.metric,
                     value: s.f,
                     histogram: s.h,
+                    int_histogram: None,
                     timestamp_ms: s.t,
                 })
                 .collect(),
@@ -412,6 +484,7 @@ impl RuleQueryable for StreamingRuleQueryable {
                     labels: s.metric,
                     value: s.f,
                     histogram: s.h.map(|h| (*h).clone()),
+                    int_histogram: None,
                     timestamp_ms: s.t,
                 })
                 .collect(),
@@ -462,6 +535,16 @@ impl RuleQueryable for StreamingRuleQueryable {
     }
 }
 
+fn to_prom_spans(spans: &[HistogramSpan]) -> Vec<PromSpan> {
+    spans
+        .iter()
+        .map(|s| PromSpan {
+            offset: s.offset,
+            length: s.length,
+        })
+        .collect()
+}
+
 pub struct DistributorRulePusher<F> {
     user: String,
     push_fn: F,
@@ -469,7 +552,7 @@ pub struct DistributorRulePusher<F> {
 
 impl<F, Fut> DistributorRulePusher<F>
 where
-    F: Fn(WriteRequest) -> Fut + Send + Sync,
+    F: Fn(String, WriteRequest) -> Fut + Send + Sync,
     Fut: std::future::Future<Output = Result<(), String>> + Send,
 {
     pub fn new(user: impl Into<String>, push_fn: F) -> Self {
@@ -482,15 +565,8 @@ where
     pub fn user(&self) -> &str {
         &self.user
     }
-}
 
-#[async_trait]
-impl<F, Fut> RulePusher for DistributorRulePusher<F>
-where
-    F: Fn(WriteRequest) -> Fut + Send + Sync,
-    Fut: std::future::Future<Output = Result<(), String>> + Send,
-{
-    async fn push(&self, write: RuleWrite) -> Result<RuleWriteResponse, String> {
+    fn build_write_request(write: RuleWrite) -> (WriteRequest, u64) {
         let mut series = Vec::with_capacity(write.samples.len());
         for sample in write.samples {
             let mut labels = Vec::new();
@@ -501,22 +577,45 @@ where
                 labels,
                 ..Default::default()
             };
-            match sample.histogram {
-                Some(h) => ts.histograms.push(ProtoHistogram {
-                    sum: h.sum,
+            if let Some(h) = sample.int_histogram {
+                let prom_h = PromHistogram {
+                    counter_reset_hint: h.counter_reset_hint as i32,
                     schema: h.schema,
                     zero_threshold: h.zero_threshold,
-                    zero_count: Some(mimir_proto::cortexpb::histogram::ZeroCount::ZeroCountFloat(
-                        h.zero_count,
-                    )),
-                    count: Some(mimir_proto::cortexpb::histogram::Count::CountFloat(h.count)),
-                    timestamp: sample.timestamp_ms,
-                    ..Default::default()
-                }),
-                None => ts.samples.push(Sample {
+                    zero_count: h.zero_count,
+                    count: h.count,
+                    sum: h.sum,
+                    positive_spans: to_prom_spans(&h.positive_spans),
+                    negative_spans: to_prom_spans(&h.negative_spans),
+                    positive_buckets: h.positive_buckets,
+                    negative_buckets: h.negative_buckets,
+                    custom_values: h.custom_values,
+                };
+                ts.histograms
+                    .push(from_histogram_to_histogram_proto(sample.timestamp_ms, &prom_h));
+            } else if let Some(fh) = sample.histogram {
+                let prom_fh = PromFloatHistogram {
+                    counter_reset_hint: fh.counter_reset_hint as i32,
+                    schema: fh.schema,
+                    zero_threshold: fh.zero_threshold,
+                    zero_count: fh.zero_count,
+                    count: fh.count,
+                    sum: fh.sum,
+                    positive_spans: to_prom_spans(&fh.positive_spans),
+                    negative_spans: to_prom_spans(&fh.negative_spans),
+                    positive_buckets: fh.positive_buckets,
+                    negative_buckets: fh.negative_buckets,
+                    custom_values: fh.custom_values,
+                };
+                ts.histograms.push(from_float_histogram_to_histogram_proto(
+                    sample.timestamp_ms,
+                    &prom_fh,
+                ));
+            } else {
+                ts.samples.push(Sample {
                     value: sample.value,
                     timestamp_ms: sample.timestamp_ms,
-                }),
+                });
             }
             series.push(ts);
         }
@@ -526,7 +625,32 @@ where
             source: mimir_proto::cortexpb::write_request::SourceEnum::Rule as i32,
             ..Default::default()
         };
-        (self.push_fn)(req).await?;
+        (req, len)
+    }
+}
+
+#[async_trait]
+impl<F, Fut> RulePusher for DistributorRulePusher<F>
+where
+    F: Fn(String, WriteRequest) -> Fut + Send + Sync,
+    Fut: std::future::Future<Output = Result<(), String>> + Send,
+{
+    async fn push(&self, write: RuleWrite) -> Result<RuleWriteResponse, String> {
+        self.push_for_tenant(&self.user, write).await
+    }
+
+    async fn push_for_tenant(
+        &self,
+        tenant: &str,
+        write: RuleWrite,
+    ) -> Result<RuleWriteResponse, String> {
+        let user_id = if tenant.is_empty() {
+            self.user.clone()
+        } else {
+            tenant.to_string()
+        };
+        let (req, len) = Self::build_write_request(write);
+        (self.push_fn)(user_id, req).await?;
         Ok(RuleWriteResponse {
             accepted_samples: len,
         })

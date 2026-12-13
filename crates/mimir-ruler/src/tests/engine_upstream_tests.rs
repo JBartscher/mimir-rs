@@ -28,12 +28,7 @@ fn labels(pairs: &[(&str, &str)]) -> Labels {
 }
 
 fn sample(pairs: &[(&str, &str)], value: f64, timestamp_ms: i64) -> RuleSample {
-    RuleSample {
-        labels: labels(pairs),
-        value,
-        histogram: None,
-        timestamp_ms,
-    }
+    RuleSample::float(labels(pairs), value, timestamp_ms)
 }
 
 fn ctx<'a>(
@@ -71,7 +66,7 @@ fn alert_rule(name: &str, expr: &str, hold_secs: u64) -> AlertingRule {
 fn test_pusher_appendable() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen_by = seen.clone();
-    let pusher = DistributorRulePusher::new("user-1", move |request: WriteRequest| {
+    let pusher = DistributorRulePusher::new("user-1", move |_user_id: String, request: WriteRequest| {
         let seen = seen_by.clone();
         async move {
             seen.lock().unwrap().push(request);
@@ -93,7 +88,7 @@ fn test_pusher_appendable() {
 // Upstream: pkg/ruler/compat_test.go::TestPusherErrors
 #[test]
 fn test_pusher_errors() {
-    let pusher = DistributorRulePusher::new("user-1", |_request: WriteRequest| async move {
+    let pusher = DistributorRulePusher::new("user-1", |_user_id: String, _request: WriteRequest| async move {
         Err("push failed".to_string())
     });
     let error = futures::executor::block_on(pusher.push(RuleWrite {

@@ -389,21 +389,27 @@ impl RuleGroup {
         let start = std::time::Instant::now();
         let tolerance_ms = self.outage_tolerance.as_millis() as i64;
         let grace = self.for_grace_period;
+        let mut all_restored = true;
         for rule in &mut self.rules {
             let Some(alerting) = rule.as_alerting_mut() else {
                 continue;
             };
+            if alerting.restored() {
+                continue;
+            }
             let query = format!("{}[{}ms]", alerting.for_state_selector(), tolerance_ms.max(1));
             match queryable.select_series(&query, ts_ms).await {
                 Ok(series) => alerting.restore_for_state(&series, ts_ms, grace),
                 Err(err) => {
                     tracing::error!(%err, alertname = alerting.name(), stage = "Select", "Failed to restore 'for' state");
-                    alerting.set_restored(true);
+                    all_restored = false;
                 }
             }
         }
-        self.should_restore = false;
-        self.restored = true;
+        if all_restored {
+            self.should_restore = false;
+            self.restored = true;
+        }
         self.stats.last_restore_duration_ms = start.elapsed().as_millis() as i64;
     }
 

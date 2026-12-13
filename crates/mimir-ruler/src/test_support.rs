@@ -300,16 +300,26 @@ impl RuleQueryable for ScriptedQueryable {
 #[derive(Clone, Default)]
 pub struct RecordingPusher {
     pub writes: Arc<Mutex<Vec<RuleWrite>>>,
+    pub tenant_writes: Arc<Mutex<Vec<(String, RuleWrite)>>>,
     pub error: Arc<Mutex<Option<String>>>,
 }
 
 #[async_trait]
 impl RulePusher for RecordingPusher {
     async fn push(&self, write: RuleWrite) -> Result<RuleWriteResponse, String> {
+        self.push_for_tenant("", write).await
+    }
+
+    async fn push_for_tenant(
+        &self,
+        tenant: &str,
+        write: RuleWrite,
+    ) -> Result<RuleWriteResponse, String> {
         if let Some(error) = self.error.lock().clone() {
             return Err(error);
         }
         let count = write.samples.len() as u64;
+        self.tenant_writes.lock().push((tenant.to_string(), write.clone()));
         self.writes.lock().push(write);
         Ok(RuleWriteResponse {
             accepted_samples: count,

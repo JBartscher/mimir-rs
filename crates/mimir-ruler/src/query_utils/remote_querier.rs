@@ -125,6 +125,14 @@ pub struct HttpResponse {
 
 pub trait HttpRoundTripper: Send + Sync {
     fn round_trip(&self, request: HttpRequest) -> Result<HttpResponse, String>;
+
+    fn round_trip_with_timeout(
+        &self,
+        request: HttpRequest,
+        _timeout: Duration,
+    ) -> Result<HttpResponse, String> {
+        self.round_trip(request)
+    }
 }
 
 pub type Middleware = Box<dyn Fn(&mut HttpRequest) -> Result<(), String> + Send + Sync>;
@@ -135,6 +143,7 @@ pub struct QueryFrontendConfig {
     pub query_result_response_format: String,
     pub max_retries_rate: f64,
     pub enable_rule_detail_headers: bool,
+    pub grpc_client_config: crate::config::GrpcClientConfig,
 }
 
 impl Default for QueryFrontendConfig {
@@ -144,6 +153,7 @@ impl Default for QueryFrontendConfig {
             query_result_response_format: FORMAT_PROTOBUF.into(),
             max_retries_rate: 170.0,
             enable_rule_detail_headers: false,
+            grpc_client_config: crate::config::GrpcClientConfig::default(),
         }
     }
 }
@@ -317,8 +327,12 @@ impl<T: HttpRoundTripper> RemoteQuerier<T> {
         let mut retries = 0usize;
         let mut delay = self.min_backoff;
         loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("context deadline exceeded".into());
+            }
             let request = self.create_request_for(query, timestamp_ms, org_id)?;
-            let err = match self.client.round_trip(request) {
+            let err = match self.client.round_trip_with_timeout(request, remaining) {
                 Ok(resp) if resp.status / 100 == 4 => {
                     return Err(format!(
                         "rpc error: code = Code({}) desc = {}",
@@ -331,6 +345,11 @@ impl<T: HttpRoundTripper> RemoteQuerier<T> {
             };
             if err.contains("message larger than max") || error_status_code(&err) / 100 == 4 {
                 return Err(err);
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "context deadline exceeded while executing request, last error was: {err}"
+                ));
             }
             if retries >= MAX_REQUEST_RETRIES {
                 return Err(err);
@@ -388,7 +407,10 @@ impl<T: HttpRoundTripper> RemoteQuerier<T> {
         for middleware in &self.middlewares {
             middleware(&mut request)?;
         }
-        let response = self.client.round_trip(request)?;
+        if self.timeout.is_zero() {
+            return Err("context deadline exceeded".into());
+        }
+        let response = self.client.round_trip_with_timeout(request, self.timeout)?;
         if !(200..300).contains(&response.status) {
             return Err(format!(
                 "unexpected response status code {}: {}",
@@ -463,16 +485,20 @@ pub struct HttpGrpcRoundTripper {
 
 impl HttpGrpcRoundTripper {
     pub fn new(address: &str, handle: tokio::runtime::Handle) -> Result<Self, String> {
+        Self::new_with_config(address, &crate::config::GrpcClientConfig::default(), handle)
+    }
+
+    pub fn new_with_config(
+        address: &str,
+        grpc_config: &crate::config::GrpcClientConfig,
+        handle: tokio::runtime::Handle,
+    ) -> Result<Self, String> {
         let address = address.strip_prefix("dns:///").unwrap_or(address);
-        let channel = tonic::transport::Endpoint::from_shared(format!("http://{address}"))
-            .map_err(|e| e.to_string())?
-            .connect_lazy();
+        let channel = grpc_config.build_endpoint(address)?.connect_lazy();
         Ok(Self { channel, handle })
     }
-}
 
-impl HttpRoundTripper for HttpGrpcRoundTripper {
-    fn round_trip(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+    fn execute(&self, request: HttpRequest, timeout: Option<Duration>) -> Result<HttpResponse, String> {
         let org = header_value(&request.headers, "X-Scope-OrgID");
         let req = mimir_proto::httpgrpcpb::HttpRequest {
             method: request.method,
@@ -486,29 +512,58 @@ impl HttpRoundTripper for HttpGrpcRoundTripper {
         };
         let channel = self.channel.clone();
         self.handle.block_on(async move {
-            let mut client = mimir_proto::httpgrpcpb::http_client::HttpClient::new(channel);
-            let mut req = tonic::Request::new(req);
-            if let Some(org) = org {
-                if let Ok(v) = tonic::metadata::MetadataValue::try_from(org.as_str()) {
-                    req.metadata_mut().insert("x-scope-orgid", v);
+            let rpc = async move {
+                let mut client = mimir_proto::httpgrpcpb::http_client::HttpClient::new(channel);
+                let mut req = tonic::Request::new(req);
+                if let Some(t) = timeout {
+                    req.set_timeout(t);
                 }
-            }
-            match client.handle(req).await {
-                Ok(resp) => {
-                    let resp = resp.into_inner();
-                    Ok(HttpResponse {
-                        status: resp.code as u16,
-                        headers: resp
-                            .headers
-                            .into_iter()
-                            .map(|h| (h.key, h.values.join(",")))
-                            .collect(),
-                        body: resp.body.to_vec(),
-                    })
+                if let Some(org) = org {
+                    if let Ok(v) = tonic::metadata::MetadataValue::try_from(org.as_str()) {
+                        req.metadata_mut().insert("x-scope-orgid", v);
+                    }
                 }
-                Err(status) => Err(format!("rpc error: code = {:?} desc = {}", status.code(), status.message())),
+                match client.handle(req).await {
+                    Ok(resp) => {
+                        let resp = resp.into_inner();
+                        Ok(HttpResponse {
+                            status: resp.code as u16,
+                            headers: resp
+                                .headers
+                                .into_iter()
+                                .map(|h| (h.key, h.values.join(",")))
+                                .collect(),
+                            body: resp.body.to_vec(),
+                        })
+                    }
+                    Err(status) => Err(format!(
+                        "rpc error: code = {:?} desc = {}",
+                        status.code(),
+                        status.message()
+                    )),
+                }
+            };
+            match timeout {
+                Some(t) => tokio::time::timeout(t, rpc)
+                    .await
+                    .map_err(|_| "context deadline exceeded".to_string())?,
+                None => rpc.await,
             }
         })
+    }
+}
+
+impl HttpRoundTripper for HttpGrpcRoundTripper {
+    fn round_trip(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        self.execute(request, None)
+    }
+
+    fn round_trip_with_timeout(
+        &self,
+        request: HttpRequest,
+        timeout: Duration,
+    ) -> Result<HttpResponse, String> {
+        self.execute(request, Some(timeout))
     }
 }
 
@@ -525,33 +580,65 @@ impl HttpRoundTripperClient {
             handle,
         }
     }
+
+    fn execute(&self, request: HttpRequest, timeout: Option<Duration>) -> Result<HttpResponse, String> {
+        let client = self.client.clone();
+        self.handle.block_on(async move {
+            let fut = async move {
+                let method =
+                    reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|e| e.to_string())?;
+                let mut req = client.request(method, &request.url).body(request.body);
+                if let Some(t) = timeout {
+                    req = req.timeout(t);
+                }
+                for (k, v) in &request.headers {
+                    req = req.header(k, v);
+                }
+                let resp = req.send().await.map_err(|e| e.to_string())?;
+                let status = resp.status().as_u16();
+                let headers = resp
+                    .headers()
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or_default().to_string()))
+                    .collect();
+                let body = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+                Ok(HttpResponse { status, headers, body })
+            };
+            match timeout {
+                Some(t) => tokio::time::timeout(t, fut)
+                    .await
+                    .map_err(|_| "context deadline exceeded".to_string())?,
+                None => fut.await,
+            }
+        })
+    }
 }
 
 impl HttpRoundTripper for HttpRoundTripperClient {
     fn round_trip(&self, request: HttpRequest) -> Result<HttpResponse, String> {
-        let client = self.client.clone();
-        self.handle.block_on(async move {
-            let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|e| e.to_string())?;
-            let mut req = client.request(method, &request.url).body(request.body);
-            for (k, v) in &request.headers {
-                req = req.header(k, v);
-            }
-            let resp = req.send().await.map_err(|e| e.to_string())?;
-            let status = resp.status().as_u16();
-            let headers = resp
-                .headers()
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or_default().to_string()))
-                .collect();
-            let body = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
-            Ok(HttpResponse { status, headers, body })
-        })
+        self.execute(request, None)
+    }
+
+    fn round_trip_with_timeout(
+        &self,
+        request: HttpRequest,
+        timeout: Duration,
+    ) -> Result<HttpResponse, String> {
+        self.execute(request, Some(timeout))
     }
 }
 
 impl HttpRoundTripper for Box<dyn HttpRoundTripper> {
     fn round_trip(&self, request: HttpRequest) -> Result<HttpResponse, String> {
         (**self).round_trip(request)
+    }
+
+    fn round_trip_with_timeout(
+        &self,
+        request: HttpRequest,
+        timeout: Duration,
+    ) -> Result<HttpResponse, String> {
+        (**self).round_trip_with_timeout(request, timeout)
     }
 }
 
@@ -567,9 +654,54 @@ pub fn dial_query_frontend(
         return Ok((Box::new(HttpRoundTripperClient::new(handle)), cfg.address.clone()));
     }
     Ok((
-        Box::new(HttpGrpcRoundTripper::new(&cfg.address, handle)?),
+        Box::new(HttpGrpcRoundTripper::new_with_config(
+            &cfg.address,
+            &cfg.grpc_client_config,
+            handle,
+        )?),
         prometheus_http_prefix.to_string(),
     ))
+}
+
+fn selector_to_prompb_query(query: &str, timestamp_ms: i64) -> Result<prompb::Query, String> {
+    let (expr, err) = mimir_promql::parse_expr(query);
+    if let Err(err) = err {
+        return Err(format!("invalid series selector {query:?}: {err}"));
+    }
+    let (vector_selector, range_ms) = match expr {
+        Some(mimir_promql::ast::Expr::MatrixSelector(ms)) => {
+            let range_ms = ms.range_ns.div_euclid(1_000_000).max(0);
+            match *ms.vector_selector {
+                mimir_promql::ast::Expr::VectorSelector(vs) => (vs, range_ms),
+                _ => return Err(format!("expected vector selector inside matrix selector: {query:?}")),
+            }
+        }
+        Some(mimir_promql::ast::Expr::VectorSelector(vs)) => (vs, 0),
+        _ => return Err(format!("expected matrix or vector selector: {query:?}")),
+    };
+    let matchers = vector_selector
+        .label_matchers
+        .into_iter()
+        .map(|m| {
+            let r#type = match m.match_type {
+                mimir_tsdb::matcher::MatchType::Equal => 0,
+                mimir_tsdb::matcher::MatchType::NotEqual => 1,
+                mimir_tsdb::matcher::MatchType::RegexMatch => 2,
+                mimir_tsdb::matcher::MatchType::RegexNotMatch => 3,
+            };
+            prompb::LabelMatcher {
+                r#type,
+                name: m.name,
+                value: m.value,
+            }
+        })
+        .collect();
+    Ok(prompb::Query {
+        start_timestamp_ms: timestamp_ms - range_ms,
+        end_timestamp_ms: timestamp_ms,
+        matchers,
+        hints: None,
+    })
 }
 
 /// The ruler's queryable in remote-evaluation mode: every query goes to the
@@ -601,12 +733,17 @@ impl<T: HttpRoundTripper + 'static> RuleQueryable for RemoteRuleQueryable<T> {
             ids.join("|")
         };
         let querier = Arc::clone(&self.querier);
+        let timeout = querier.timeout;
         let query = query.to_string();
         let start = Instant::now();
-        let samples = tokio::task::spawn_blocking(move || {
-            querier.query_for(&query, timestamp_ms, (!org.is_empty()).then_some(org.as_str()))
-        })
+        let samples = tokio::time::timeout(
+            timeout,
+            tokio::task::spawn_blocking(move || {
+                querier.query_for(&query, timestamp_ms, (!org.is_empty()).then_some(org.as_str()))
+            }),
+        )
         .await
+        .map_err(|_| "context deadline exceeded".to_string())?
         .map_err(|e| e.to_string())??;
         Ok(QueryResult {
             stats: crate::query::RuleQueryStats {
@@ -617,6 +754,36 @@ impl<T: HttpRoundTripper + 'static> RuleQueryable for RemoteRuleQueryable<T> {
             samples,
             warnings: Vec::new(),
         })
+    }
+
+    async fn select_series(&self, query: &str, timestamp_ms: i64) -> Result<Vec<RuleSeries>, String> {
+        self.select_series_for_tenant("", query, timestamp_ms).await
+    }
+
+    async fn select_series_for_tenant(
+        &self,
+        tenant: &str,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<RuleSeries>, String> {
+        let prompb_query = selector_to_prompb_query(query, timestamp_ms)?;
+        let querier = Arc::clone(&self.querier);
+        let timeout = querier.timeout;
+        let org = tenant.to_string();
+        let result = tokio::time::timeout(
+            timeout,
+            tokio::task::spawn_blocking(move || {
+                querier.read_for(
+                    &prompb_query,
+                    true,
+                    (!org.is_empty()).then_some(org.as_str()),
+                )
+            }),
+        )
+        .await
+        .map_err(|_| "context deadline exceeded".to_string())?
+        .map_err(|e| e.to_string())??;
+        Ok(result.series)
     }
 }
 

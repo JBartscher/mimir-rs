@@ -18,12 +18,7 @@ fn labels(pairs: &[(&str, &str)]) -> Labels {
 }
 
 fn sample(pairs: &[(&str, &str)], value: f64, timestamp_ms: i64) -> RuleSample {
-    RuleSample {
-        labels: labels(pairs),
-        value,
-        histogram: None,
-        timestamp_ms,
-    }
+    RuleSample::float(labels(pairs), value, timestamp_ms)
 }
 
 fn ctx<'a>(

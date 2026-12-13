@@ -331,17 +331,27 @@ impl DefaultMultiTenantManager {
             remove_federated_rule_groups(&mut cloned);
         }
         self.sync_rules_to_manager(&cloned);
-        let mut managers = self.user_managers.write();
-        let users: Vec<String> = managers.keys().cloned().collect();
-        for user in users {
-            if !cloned.contains_key(&user) {
-                self.stop_user_manager(&user);
+        let removed_managers: Vec<(String, TenantManager)> = {
+            let mut managers = self.user_managers.write();
+            let users_to_remove: Vec<String> = managers
+                .keys()
+                .filter(|user| !cloned.contains_key(*user))
+                .cloned()
+                .collect();
+            let mut removed = Vec::with_capacity(users_to_remove.len());
+            for user in users_to_remove {
+                if let Some(manager) = managers.remove(&user) {
+                    removed.push((user, manager));
+                }
             }
+            self.manager_metrics
+                .managers_total
+                .set(managers.len() as f64);
+            removed
+        };
+        for (user, manager) in removed_managers {
+            self.finish_stop_user_manager(&user, Some(manager));
         }
-        managers.retain(|user, _| cloned.contains_key(user));
-        self.manager_metrics
-            .managers_total
-            .set(managers.len() as f64);
     }
 
     pub fn sync_partial_rule_groups(&self, rule_groups: &RuleGroupsByUser) {
@@ -351,14 +361,21 @@ impl DefaultMultiTenantManager {
         }
         let (filtered, removed) = filter_rule_groups_by_not_empty_users(&cloned);
         self.sync_rules_to_manager(&filtered);
-        let mut managers = self.user_managers.write();
-        for user in removed {
-            self.stop_user_manager(&user);
-            managers.remove(&user);
+        let removed_managers: Vec<(String, Option<TenantManager>)> = {
+            let mut managers = self.user_managers.write();
+            let mut out = Vec::with_capacity(removed.len());
+            for user in removed {
+                let manager = managers.remove(&user);
+                out.push((user, manager));
+            }
+            self.manager_metrics
+                .managers_total
+                .set(managers.len() as f64);
+            out
+        };
+        for (user, manager) in removed_managers {
+            self.finish_stop_user_manager(&user, manager);
         }
-        self.manager_metrics
-            .managers_total
-            .set(managers.len() as f64);
     }
 
     fn sync_rules_to_manager(&self, rule_groups: &RuleGroupsByUser) {
@@ -466,8 +483,8 @@ impl DefaultMultiTenantManager {
         }
     }
 
-    fn stop_user_manager(&self, user: &str) {
-        if let Some(manager) = self.user_managers.write().remove(user) {
+    fn finish_stop_user_manager(&self, user: &str, manager: Option<TenantManager>) {
+        if let Some(manager) = manager {
             if let Some(task) = manager.task {
                 task.abort();
             }
@@ -503,11 +520,15 @@ impl DefaultMultiTenantManager {
 
     pub fn stop(&self) {
         *self.running.write() = false;
-        let users: Vec<String> = self.user_managers.read().keys().cloned().collect();
-        for user in users {
-            self.stop_user_manager(&user);
+        let removed_managers: Vec<(String, TenantManager)> = {
+            let mut managers = self.user_managers.write();
+            let drained: Vec<(String, TenantManager)> = managers.drain().collect();
+            self.manager_metrics.managers_total.set(0.0);
+            drained
+        };
+        for (user, manager) in removed_managers {
+            self.finish_stop_user_manager(&user, Some(manager));
         }
-        self.user_managers.write().clear();
         self.mapper.cleanup();
         self.notifiers.write().clear();
     }
@@ -517,23 +538,30 @@ impl DefaultMultiTenantManager {
         let Some(manager) = managers.get(user) else {
             return Vec::new();
         };
-        manager
+        let mut groups: Vec<RuleGroup> = manager
             .groups
             .iter()
             .map(|group| {
-                let desc = RuleGroupDesc {
-                    name: group.name.clone(),
-                    namespace: group.namespace.clone(),
-                    interval: mimir_proto::well_known::GoDuration(
-                        group.effective_interval(self.evaluation_interval).as_nanos() as i64,
-                    ),
-                    user: group.user.clone(),
-                    source_tenants: group.source_tenants.clone(),
-                    ..Default::default()
-                };
-                RuleGroup::from_desc(&desc, group.file.clone(), group.restored)
+                let mut snap = group.snapshot();
+                let effective_interval = group.effective_interval(self.evaluation_interval);
+                snap.interval = effective_interval;
+                snap.desc.interval = mimir_proto::well_known::GoDuration(
+                    effective_interval.as_nanos() as i64,
+                );
+                if snap.desc.user.is_empty() {
+                    snap.desc.user = user.to_string();
+                }
+                snap.desc.rules = snap
+                    .state_desc()
+                    .rules
+                    .into_iter()
+                    .filter_map(|r| r.rule)
+                    .collect();
+                snap
             })
-            .collect()
+            .collect();
+        groups.sort_by(|a, b| (&a.file, &a.name).cmp(&(&b.file, &b.name)));
+        groups
     }
 
     pub fn validate_rule_group(
@@ -565,17 +593,23 @@ impl DefaultMultiTenantManager {
         groups
             .into_iter()
             .map(|group| {
+                let mut state = group.state_desc();
                 let desc = RuleGroupDesc {
                     name: group.name.clone(),
                     namespace: group.namespace.clone(),
                     interval: mimir_proto::well_known::GoDuration(
                         group.effective_interval(self.evaluation_interval).as_nanos() as i64,
                     ),
+                    rules: state.rules.iter().filter_map(|r| r.rule.clone()).collect(),
                     user: user.to_string(),
                     source_tenants: group.source_tenants.clone(),
+                    labels: group.desc.labels.clone(),
+                    limit: group.limit as i32,
+                    query_offset: group.desc.query_offset,
+                    evaluation_delay: group.desc.evaluation_delay,
+                    align_evaluation_time_on_interval: group.align_evaluation_time_on_interval,
                     ..Default::default()
                 };
-                let mut state = group.state_desc();
                 state.group = Some(desc);
                 state
             })

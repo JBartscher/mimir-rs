@@ -193,9 +193,10 @@ pub trait RulerClientPool: Send + Sync {
     async fn sync_rules(&self, addr: &str, user_ids: Vec<String>) -> Result<(), String>;
 }
 
-/// Plaintext tonic implementation of [`RulerClientPool`].
+/// Tonic implementation of [`RulerClientPool`] honoring configured gRPC TLS/mTLS settings.
 #[derive(Default)]
 pub struct GrpcRulerClientPool {
+    grpc_config: crate::config::GrpcClientConfig,
     channels: Mutex<HashMap<String, tonic::transport::Channel>>,
     request_duration: Option<prometheus::HistogramVec>,
 }
@@ -205,18 +206,32 @@ impl GrpcRulerClientPool {
     /// (dskit grpcclient.Instrument).
     pub fn with_request_duration(request_duration: prometheus::HistogramVec) -> Self {
         Self {
+            grpc_config: crate::config::GrpcClientConfig::default(),
             channels: Mutex::new(HashMap::new()),
             request_duration: Some(request_duration),
         }
+    }
+
+    pub fn with_config(
+        grpc_config: crate::config::GrpcClientConfig,
+        request_duration: Option<prometheus::HistogramVec>,
+    ) -> Self {
+        Self {
+            grpc_config,
+            channels: Mutex::new(HashMap::new()),
+            request_duration,
+        }
+    }
+
+    pub fn endpoint(&self, addr: &str) -> Result<tonic::transport::Endpoint, String> {
+        self.grpc_config.build_endpoint(addr)
     }
 
     fn channel(&self, addr: &str) -> Result<tonic::transport::Channel, String> {
         if let Some(c) = self.channels.lock().get(addr) {
             return Ok(c.clone());
         }
-        let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
-            .map_err(|e| e.to_string())?
-            .connect_lazy();
+        let channel = self.endpoint(addr)?.connect_lazy();
         self.channels.lock().insert(addr.to_string(), channel.clone());
         Ok(channel)
     }
@@ -289,8 +304,10 @@ pub struct Ruler {
     pub tasks: Mutex<Vec<JoinHandle<()>>>,
     pub running: Mutex<bool>,
     pub scheduler: Arc<crate::scheduler::Scheduler>,
+    pub sync_backoff: mimir_common::backoff::BackoffConfig,
     membership: parking_lot::RwLock<Option<RulerRingMembership>>,
     clients: parking_lot::RwLock<Option<Arc<dyn RulerClientPool>>>,
+    notifier: parking_lot::RwLock<Option<Arc<dyn crate::notifier::AlertNotifier>>>,
 }
 
 impl Ruler {
@@ -311,8 +328,14 @@ impl Ruler {
             tasks: Mutex::new(Vec::new()),
             running: Mutex::new(false),
             scheduler: Arc::new(crate::scheduler::Scheduler::default()),
+            sync_backoff: mimir_common::backoff::BackoffConfig {
+                min_backoff: Duration::from_secs(3),
+                max_backoff: Duration::from_secs(15),
+                max_retries: 3,
+            },
             membership: parking_lot::RwLock::new(None),
             clients: parking_lot::RwLock::new(None),
+            notifier: parking_lot::RwLock::new(None),
         }
     }
 
@@ -384,26 +407,106 @@ impl Ruler {
     /// Starts per-group evaluation (Group.run for every loaded group) with
     /// notifications delivered through `notifier`.
     pub fn start_evaluations(&self, notifier: Option<Arc<dyn crate::notifier::AlertNotifier>>) {
+        *self.notifier.write() = notifier.clone();
         self.scheduler.start(Arc::clone(&self.manager), notifier);
     }
 
+    pub fn set_notifier(&self, notifier: Option<Arc<dyn crate::notifier::AlertNotifier>>) {
+        *self.notifier.write() = notifier;
+    }
+
+    /// Gracefully stops the ruler, draining in-flight rule evaluations and
+    /// waiting for notification senders to flush queued alerts within `timeout`.
+    pub async fn shutdown(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        *self.running.lock() = false;
+        for task in self.tasks.lock().drain(..) {
+            task.abort();
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        self.scheduler.shutdown(remaining).await;
+        self.manager.stop();
+        let notifier = self.notifier.write().take();
+        if let Some(notifier) = notifier {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            notifier.shutdown(remaining).await;
+        }
+    }
+
     pub fn stop(&self) {
+        let timeout = self.cfg.notification_timeout;
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+                tokio::task::block_in_place(|| handle.block_on(self.shutdown(timeout)));
+                return;
+            }
+            *self.running.lock() = false;
+            for task in self.tasks.lock().drain(..) {
+                task.abort();
+            }
+            self.scheduler.stop();
+            self.manager.stop();
+            if let Some(notifier) = self.notifier.write().take() {
+                handle.spawn(async move {
+                    notifier.shutdown(timeout).await;
+                });
+            }
+            return;
+        }
         *self.running.lock() = false;
         for task in self.tasks.lock().drain(..) {
             task.abort();
         }
         self.scheduler.stop();
         self.manager.stop();
+        if let Some(notifier) = self.notifier.write().take() {
+            futures::executor::block_on(notifier.shutdown(timeout));
+        }
     }
 
-    /// Ruler.run: initial sync, then periodic sync with jitter, ring-change
-    /// sync (with optional debounce), inbound API-change syncs and outbound
-    /// SyncRules fan-out. Runs until the task is aborted.
-    pub async fn run(self: Arc<Self>) {
-        if let Err(err) = self.sync_rules(&[], RuleSyncReason::Initial, true).await {
-            tracing::warn!(%err, "unable to do initial sync");
+    /// Ruler.initialSync: retries initial rule synchronization with exponential
+    /// backoff and fails startup if all attempts fail.
+    pub async fn initial_sync(&self) -> Result<(), String> {
+        let mut boff = mimir_common::backoff::Backoff::new(self.sync_backoff);
+        let mut last_err: Option<String> = None;
+        while boff.ongoing() {
+            if let Some(ref err) = last_err {
+                tracing::warn!(
+                    %err,
+                    num_retries = boff.num_retries(),
+                    "unable to do initial sync; will retry"
+                );
+            }
+            match self.sync_rules(&[], RuleSyncReason::Initial, true).await {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    last_err = Some(err);
+                    let delay = boff.next_delay();
+                    if boff.ongoing() && !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+            }
         }
+        match last_err {
+            Some(err) => Err(format!("unable to do initial sync: {err}")),
+            None => Err(format!(
+                "unable to do initial sync: {}",
+                boff.err()
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "backoff terminated".into())
+            )),
+        }
+    }
+
+    /// Ruler.run: initial sync (with retry; fails startup if retries are
+    /// exhausted), then periodic sync with jitter, ring-change sync (with
+    /// optional debounce), inbound API-change syncs and outbound SyncRules
+    /// fan-out.
+    pub async fn run(self: Arc<Self>) -> Result<(), String> {
+        self.initial_sync().await?;
         self.run_loop().await;
+        Ok(())
     }
 
     /// The part of Ruler.run after the initial sync (done in starting()).
