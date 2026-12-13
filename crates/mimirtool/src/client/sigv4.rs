@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use mimir_storage::ingest::util::sha256;
 
+use super::aws_credentials;
+
 const HMAC_SHA256_BLOCK_LEN: usize = 64;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,10 +153,27 @@ fn resolve_credentials(config: &SigV4Config, env: &Env) -> Result<Credentials, S
     if config.assume_role_arn.is_empty() {
         return Ok(base);
     }
-    assume_role(config, env, &base)
-        .map_err(|err| format!("could not get SigV4 credentials: failed to assume role {}: {err}", config.assume_role_arn))
+    aws_credentials::assume_role(
+        &config.region,
+        config.use_fips_sts_endpoint,
+        env,
+        &base,
+        &aws_credentials::AssumeRoleParams {
+            role_arn: &config.assume_role_arn,
+            session_name: None,
+            external_id: &config.external_id,
+            duration_seconds: None,
+        },
+    )
+    .map_err(|err| {
+        format!(
+            "could not get SigV4 credentials: failed to assume role {}: {err}",
+            config.assume_role_arn
+        )
+    })
 }
 
+/// Static config keys, else the AWS default credential chain (see [`aws_credentials`]).
 pub(crate) fn resolve_base_credentials(config: &SigV4Config, env: &Env) -> Result<Credentials, String> {
     if !config.access_key.is_empty() && !config.secret_key.is_empty() {
         return Ok(Credentials {
@@ -164,171 +183,7 @@ pub(crate) fn resolve_base_credentials(config: &SigV4Config, env: &Env) -> Resul
             expires_at: None,
         });
     }
-    let profile = if config.profile.is_empty() {
-        env("AWS_PROFILE").unwrap_or_default()
-    } else {
-        config.profile.clone()
-    };
-    if !profile.is_empty() {
-        return shared_profile_credentials(&profile, env);
-    }
-    let access_key_id = env("AWS_ACCESS_KEY_ID").or_else(|| env("AWS_ACCESS_KEY"));
-    let secret_access_key = env("AWS_SECRET_ACCESS_KEY").or_else(|| env("AWS_SECRET_KEY"));
-    if let (Some(access_key_id), Some(secret_access_key)) = (access_key_id, secret_access_key) {
-        return Ok(Credentials {
-            access_key_id,
-            secret_access_key,
-            session_token: env("AWS_SESSION_TOKEN").unwrap_or_default(),
-            expires_at: None,
-        });
-    }
-    shared_profile_credentials("default", env).map_err(|err| {
-        format!(
-            "no AWS credentials found in the SigV4 config, the AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY environment variables or the shared credentials files ({err}); container and instance metadata credentials are not supported"
-        )
-    })
-}
-
-fn parse_ini(content: &str) -> std::collections::HashMap<String, std::collections::HashMap<String, String>> {
-    let mut sections: std::collections::HashMap<String, std::collections::HashMap<String, String>> =
-        std::collections::HashMap::new();
-    let mut current: Option<String> = None;
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if let Some(name) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
-            let name = name.trim();
-            let name = name.strip_prefix("profile ").map(str::trim).unwrap_or(name);
-            sections.entry(name.to_string()).or_default();
-            current = Some(name.to_string());
-            continue;
-        }
-        if let (Some(section), Some((key, value))) = (&current, line.split_once('=')) {
-            sections
-                .entry(section.clone())
-                .or_default()
-                .insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
-        }
-    }
-    sections
-}
-
-fn shared_profile_credentials(profile: &str, env: &Env) -> Result<Credentials, String> {
-    let home = env("HOME").or_else(|| env("USERPROFILE")).unwrap_or_default();
-    let credentials_file = env("AWS_SHARED_CREDENTIALS_FILE")
-        .unwrap_or_else(|| format!("{home}/.aws/credentials"));
-    let config_file = env("AWS_CONFIG_FILE").unwrap_or_else(|| format!("{home}/.aws/config"));
-    let mut found = false;
-    let mut values = std::collections::HashMap::new();
-    for file in [&config_file, &credentials_file] {
-        let Ok(content) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        if let Some(section) = parse_ini(&content).remove(profile) {
-            found = true;
-            values.extend(section);
-        }
-    }
-    if !found {
-        return Err(format!(
-            "failed to get shared config profile, {profile}: not found in {credentials_file} or {config_file}"
-        ));
-    }
-    let access_key_id = values.get("aws_access_key_id").cloned().unwrap_or_default();
-    let secret_access_key = values
-        .get("aws_secret_access_key")
-        .cloned()
-        .unwrap_or_default();
-    if access_key_id.is_empty() || secret_access_key.is_empty() {
-        return Err(format!(
-            "shared config profile {profile} has no static aws_access_key_id/aws_secret_access_key (credential_process, SSO, web identity and role_arn profiles are not supported)"
-        ));
-    }
-    Ok(Credentials {
-        access_key_id,
-        secret_access_key,
-        session_token: values.get("aws_session_token").cloned().unwrap_or_default(),
-        expires_at: None,
-    })
-}
-
-fn sts_endpoint(config: &SigV4Config, env: &Env) -> String {
-    if let Some(endpoint) = env("AWS_ENDPOINT_URL_STS").or_else(|| env("AWS_ENDPOINT_URL")) {
-        return endpoint;
-    }
-    let suffix = if config.region.starts_with("cn-") {
-        "amazonaws.com.cn"
-    } else {
-        "amazonaws.com"
-    };
-    let host = if config.use_fips_sts_endpoint {
-        "sts-fips"
-    } else {
-        "sts"
-    };
-    format!("https://{host}.{}.{suffix}/", config.region)
-}
-
-fn assume_role(
-    config: &SigV4Config,
-    env: &Env,
-    base: &Credentials,
-) -> Result<Credentials, String> {
-    let session_name = format!(
-        "aws-go-sdk-{}",
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-    );
-    let mut form = url::form_urlencoded::Serializer::new(String::new());
-    form.append_pair("Action", "AssumeRole")
-        .append_pair("Version", "2011-06-15")
-        .append_pair("RoleArn", &config.assume_role_arn)
-        .append_pair("RoleSessionName", &session_name);
-    if !config.external_id.is_empty() {
-        form.append_pair("ExternalId", &config.external_id);
-    }
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|err| err.to_string())?;
-    let mut request = client
-        .post(sts_endpoint(config, env))
-        .header(
-            "Content-Type",
-            "application/x-www-form-urlencoded; charset=utf-8",
-        )
-        .body(form.finish())
-        .build()
-        .map_err(|err| err.to_string())?;
-    sign_at(&mut request, base, &config.region, "sts", chrono::Utc::now())?;
-    let response = client.execute(request).map_err(|err| err.to_string())?;
-    let status = response.status();
-    let body = response.text().map_err(|err| err.to_string())?;
-    if !status.is_success() {
-        return Err(format!("STS returned HTTP status {status}: {body}"));
-    }
-    let field = |name: &str| -> Result<String, String> {
-        let open = format!("<{name}>");
-        let close = format!("</{name}>");
-        let start = body
-            .find(&open)
-            .ok_or_else(|| format!("STS response is missing {name}"))?
-            + open.len();
-        let end = body[start..]
-            .find(&close)
-            .ok_or_else(|| format!("STS response is missing {name}"))?;
-        Ok(body[start..start + end].trim().to_string())
-    };
-    let expires_at = chrono::DateTime::parse_from_rfc3339(&field("Expiration")?)
-        .map_err(|err| format!("invalid STS Expiration: {err}"))?
-        .with_timezone(&chrono::Utc);
-    Ok(Credentials {
-        access_key_id: field("AccessKeyId")?,
-        secret_access_key: field("SecretAccessKey")?,
-        session_token: field("SessionToken")?,
-        expires_at: Some(expires_at),
-    })
+    aws_credentials::resolve_default_chain(config, env)
 }
 
 pub(crate) fn sign_at(
@@ -664,7 +519,10 @@ mod tests {
     #[test]
     fn credentials_without_any_source_are_an_explicit_error() {
         let home = tempfile::tempdir().unwrap();
-        let env = map_env(&[("HOME", home.path().to_str().unwrap())]);
+        let env = map_env(&[
+            ("HOME", home.path().to_str().unwrap()),
+            ("AWS_EC2_METADATA_DISABLED", "true"),
+        ]);
         let err = SigV4Signer::with_env(&config("us-east-1"), env).unwrap_err();
         assert!(err.starts_with("could not get SigV4 credentials: no AWS credentials found"), "{err}");
     }
