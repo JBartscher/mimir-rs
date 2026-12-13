@@ -22,21 +22,20 @@ fn repo_root() -> PathBuf {
         .expect("repo root")
 }
 
-fn rust_bin_dir() -> PathBuf {
+fn rust_bin_path(name: &str) -> PathBuf {
     if let Some(dir) = std::env::var_os("MIMIR_CONFORMANCE_RUST_BIN_DIR").filter(|v| !v.is_empty())
     {
-        return PathBuf::from(dir);
+        return PathBuf::from(dir).join(name);
     }
     let root = repo_root();
-    let all = ["mimir", "query-tee", "metaconvert", "mimirtool"];
-    for profile in ["debug", "release"] {
-        let dir = root.join("target").join(profile);
-        if all.iter().all(|b| dir.join(b).exists()) {
-            return dir;
+    for profile in ["release", "debug"] {
+        let candidate = root.join("target").join(profile).join(name);
+        if candidate.exists() {
+            return candidate;
         }
     }
     panic!(
-        "Rust binaries not found; run `cargo build --bin mimir --bin query-tee --bin metaconvert --bin mimirtool` or set MIMIR_CONFORMANCE_RUST_BIN_DIR"
+        "Rust binary `{name}` not found in target/{{release,debug}}; run `cargo build --bin {name}` or set MIMIR_CONFORMANCE_RUST_BIN_DIR"
     );
 }
 
@@ -58,7 +57,7 @@ impl Twin {
     fn new(name: &str) -> Self {
         let go_src = repo_root().join(format!("target/go-{name}"));
         assert!(go_src.exists(), "missing Go reference binary {}", go_src.display());
-        let rust_src = rust_bin_dir().join(name);
+        let rust_src = rust_bin_path(name);
         assert!(rust_src.exists(), "missing Rust binary {}", rust_src.display());
         let dirs = tempfile::tempdir().expect("tempdir");
         let (go_dir, rust_dir, work) =

@@ -360,34 +360,23 @@ fn w9_help_and_version_parity() {
 }
 
 #[test]
-fn w9_target_all_is_rejected_explicitly() {
+fn w9_unknown_target_is_rejected_explicitly() {
     let (go_bin, cand_bin) = ensure_binaries();
-    if candidate_is_go(&cand_bin) {
-        eprintln!("candidate is Go Mimir, which implements every target: nothing to check");
-        return;
-    }
-    let _ = go_bin;
     let tmp = tempfile::tempdir().unwrap();
-    for target in ["all", "ingester,distributor"] {
-        let inst = Instance::new(tmp.path(), &format!("t-{}", target.replace(',', "-")));
-        let cfg = inst.write_config("", "");
-        let mut p = Proc::spawn(
-            "candidate",
-            &cand_bin,
-            &[format!("-config.file={}", cfg.display()), format!("-target={target}")],
-            &inst.dir,
-        );
-        let code = p.wait_exit(Duration::from_secs(20));
-        let module = target.split(',').next_back().unwrap_or(target);
-        assert_eq!(code, Some(1), "-target={target} must fail startup:\n{}", p.stderr());
-        // Plain or logfmt-escaped (`err="target module \"all\" ..."`).
-        let stderr = p.stderr().replace("\\\"", "\"");
-        assert!(
-            stderr.contains(&format!("target module \"{module}\" is not yet implemented in mimir-rs")),
-            "-target={target}: {stderr}"
-        );
-        // It must never have served HTTP.
-        assert_eq!(curl(&[&format!("http://127.0.0.1:{}/ready", inst.http_port)]).status, 0);
+    for target in ["nonexistent-target", "ingester,nonexistent-target"] {
+        for (label, bin) in [("go", &go_bin), ("candidate", &cand_bin)] {
+            let inst = Instance::new(tmp.path(), &format!("{label}-{}", target.replace(',', "-")));
+            let cfg = inst.write_config("", "");
+            let mut p = Proc::spawn(
+                label,
+                bin,
+                &[format!("-config.file={}", cfg.display()), format!("-target={target}")],
+                &inst.dir,
+            );
+            let code = p.wait_exit(Duration::from_secs(20));
+            assert_eq!(code, Some(1), "{label} -target={target} must fail startup:\n{}", p.stderr());
+            assert_eq!(curl(&[&format!("http://127.0.0.1:{}/ready", inst.http_port)]).status, 0);
+        }
     }
 }
 
