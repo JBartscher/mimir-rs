@@ -99,11 +99,90 @@ fn test_subquery_spin_off_long_range_query() {
 // Upstream: pkg/frontend/querymiddleware/spin_off_subqueries_test.go::TestSubquerySpinOff_ShouldReturnErrorOnDownstreamHandlerFailure
 #[test]
 fn test_subquery_spin_off_should_return_error_on_downstream_handler_failure() {
-    let (mapped, metrics) = run_mapping("vector(1)");
-    assert!(mapped.is_none());
-    assert_eq!(metrics.spin_off_attempts.get(), 1.0);
-    assert_eq!(metrics.spin_off_successes.get(), 0.0);
-    assert_eq!(metrics.skipped_count(SKIPPED_REASON_NO_SUBQUERIES), 1.0);
+    use mimir_frontend::querymiddleware::{
+        limits::MockLimits,
+        model_extra::PrometheusInstantQueryRequest,
+        roundtrip::{Context, MetricsQueryRequest, MiddlewareError},
+        spin_off_subqueries::new_middleware,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    const DOWNSTREAM_ERR: &str = "some err";
+    // A query without subqueries goes straight downstream; a spun-off subquery is evaluated by a
+    // child request. Either way the downstream failure must reach the caller.
+    for query in ["vector(1)", "max_over_time(sum(up)[2h:1m])"] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let middleware = new_middleware(
+            Arc::new(MockLimits {
+                subquery_spin_off_enabled: true,
+                ..Default::default()
+            }),
+            None,
+            Options::default(),
+            Metrics::new(None),
+        );
+        let handler = middleware.wrap(Arc::new(move |_: &Context, _: &MetricsQueryRequest| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Err(MiddlewareError::internal(DOWNSTREAM_ERR))
+        }));
+        let req = PrometheusInstantQueryRequest::new(
+            "/query".into(),
+            vec![],
+            7_200_000,
+            Duration::from_secs(300),
+            Some(parse(query)),
+            Default::default(),
+            None,
+            String::new(),
+            vec![],
+        );
+
+        let result = handler.do_req(&Context::background().with_tenant("test"), &req.into());
+
+        let err = result.expect_err(&format!("{query}: the downstream error must not be swallowed"));
+        assert!(err.to_string().contains(DOWNSTREAM_ERR), "{query}: {err}");
+        assert!(calls.load(Ordering::SeqCst) >= 1, "{query}: the downstream handler must have been called");
+    }
+}
+
+#[test]
+fn spun_off_subquery_without_downstream_error_succeeds() {
+    use mimir_frontend::querymiddleware::{
+        limits::MockLimits,
+        model_extra::PrometheusInstantQueryRequest,
+        roundtrip::{new_empty_prometheus_response, Context, MetricsQueryRequest},
+        spin_off_subqueries::new_middleware,
+    };
+    use std::sync::Arc;
+
+    let middleware = new_middleware(
+        Arc::new(MockLimits {
+            subquery_spin_off_enabled: true,
+            ..Default::default()
+        }),
+        None,
+        Options::default(),
+        Metrics::new(None),
+    );
+    let handler = middleware.wrap(Arc::new(|_: &Context, _: &MetricsQueryRequest| {
+        Ok(new_empty_prometheus_response())
+    }));
+    let req = PrometheusInstantQueryRequest::new(
+        "/query".into(),
+        vec![],
+        7_200_000,
+        Duration::from_secs(300),
+        Some(parse("vector(1)")),
+        Default::default(),
+        None,
+        String::new(),
+        vec![],
+    );
+    assert!(handler
+        .do_req(&Context::background().with_tenant("test"), &req.into())
+        .is_ok());
 }
 
 // Upstream: pkg/frontend/querymiddleware/spin_off_subqueries_test.go::TestSpinOffSubqueries_ShouldNotPanicOnNilQueryExpression

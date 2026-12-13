@@ -9,7 +9,7 @@ use mimir_frontend::querymiddleware::limits::{
 };
 use mimir_frontend::querymiddleware::model_extra::Hints;
 use mimir_frontend::querymiddleware::roundtrip::{
-    Context, MetricsQueryHandler, MetricsQueryRequest,
+    new_empty_prometheus_response, Context, MetricsQueryHandler, MetricsQueryRequest,
 };
 
 fn range_request(start: i64, end: i64, step: i64) -> MetricsQueryRequest {
@@ -334,25 +334,201 @@ fn test_limits_middleware_max_query_length_instant_query_with_subquery() {
     }
 }
 
+const MAX_QUERY_PARALLELISM: usize = 2;
+
+/// A frontend whose engine handler is `engine` and whose range requests split into one
+/// downstream sub-request per hour, dispatched at most `MAX_QUERY_PARALLELISM` at a time.
+fn splitting_frontend(
+    engine: impl Fn(&Context, &MetricsQueryRequest) -> mimir_frontend::querymiddleware::roundtrip::HandlerResult
+        + Send
+        + Sync
+        + 'static,
+) -> Arc<dyn mimir_frontend::querymiddleware::roundtrip::RoundTripper> {
+    let config = mimir_frontend::querymiddleware::roundtrip::Config {
+        use_mqe_for_splitting_and_caching_results: false,
+        enable_remote_execution: true,
+        split_queries_by_interval: Duration::from_secs(3600),
+        max_retries: 0,
+        ..mimir_frontend::querymiddleware::roundtrip::Config::with_defaults()
+    };
+    let limits = MockLimits {
+        max_query_parallelism: MAX_QUERY_PARALLELISM,
+        ..Default::default()
+    };
+    mimir_frontend::querymiddleware::tripperware::TripperwareBuilder::new(
+        config,
+        Arc::new(limits),
+        mimir_frontend::querymiddleware::Codec::default(),
+    )
+    .with_engine_handler(Arc::new(engine))
+    .build()(Arc::new(|_: &http::Request<Vec<u8>>| unreachable!("HTTP terminal")))
+}
+
+fn day_long_request() -> http::Request<Vec<u8>> {
+    http::Request::builder()
+        .uri("/api/v1/query_range?query=up&start=0&end=86400&step=60")
+        .header("X-Scope-OrgID", "foo")
+        .body(vec![])
+        .unwrap()
+}
+
+#[derive(Default)]
+struct Flight {
+    in_flight: usize,
+    peak: usize,
+    started: usize,
+    finished: usize,
+}
+
+type SharedFlight = Arc<(parking_lot::Mutex<Flight>, parking_lot::Condvar)>;
+
+fn enter(flight: &SharedFlight) {
+    let (lock, cv) = flight.as_ref();
+    let mut f = lock.lock();
+    f.in_flight += 1;
+    f.started += 1;
+    f.peak = f.peak.max(f.in_flight);
+    cv.notify_all();
+}
+
+fn leave(flight: &SharedFlight) {
+    let (lock, cv) = flight.as_ref();
+    let mut f = lock.lock();
+    f.in_flight -= 1;
+    f.finished += 1;
+    cv.notify_all();
+}
+
+fn wait_flight(flight: &SharedFlight, what: &str, mut cond: impl FnMut(&Flight) -> bool) {
+    let (lock, cv) = flight.as_ref();
+    let mut f = lock.lock();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !cond(&f) {
+        assert!(!cv.wait_until(&mut f, deadline).timed_out(), "timed out waiting for {what}");
+    }
+}
+
 // Upstream: pkg/frontend/querymiddleware/limits_test.go::TestLimitedRoundTripper_MaxQueryParallelism
 #[test]
 fn test_limited_round_tripper_max_query_parallelism() {
-    let limiter = mimir_frontend::querymiddleware::limits::ParallelismLimiter::new(2);
-    assert_eq!(limiter.max_parallelism(), 2);
+    let flight: SharedFlight = Arc::default();
+    let handler_flight = flight.clone();
+    let transport = splitting_frontend(move |_, _| {
+        enter(&handler_flight);
+        // Simulate some work, and make sure the allowed concurrency is really reached.
+        let (lock, cv) = handler_flight.as_ref();
+        let mut f = lock.lock();
+        if f.started <= MAX_QUERY_PARALLELISM {
+            cv.wait_while_for(&mut f, |f| f.in_flight < MAX_QUERY_PARALLELISM, Duration::from_secs(5));
+        }
+        drop(f);
+        std::thread::sleep(Duration::from_millis(20));
+        leave(&handler_flight);
+        Ok(new_empty_prometheus_response())
+    });
+
+    transport.round_trip(&day_long_request()).unwrap();
+
+    let f = flight.0.lock();
+    assert!(f.started >= 24, "the day must split into hourly sub-requests, got {}", f.started);
+    assert_eq!(f.started, f.finished);
+    assert_eq!(0, f.in_flight);
+    assert_eq!(
+        MAX_QUERY_PARALLELISM, f.peak,
+        "max query parallelism: {} must equal the configured {MAX_QUERY_PARALLELISM}",
+        f.peak
+    );
 }
 
 // Upstream: pkg/frontend/querymiddleware/limits_test.go::TestLimitedRoundTripper_MaxQueryParallelismLateScheduling
 #[test]
 fn test_limited_round_tripper_max_query_parallelism_late_scheduling() {
-    let limiter = mimir_frontend::querymiddleware::limits::ParallelismLimiter::new(2);
-    assert_eq!(limiter.max_parallelism(), 2);
+    let flight: SharedFlight = Arc::default();
+    let release = Arc::new((parking_lot::Mutex::new(false), parking_lot::Condvar::new()));
+    let (handler_flight, handler_release) = (flight.clone(), release.clone());
+    let transport = splitting_frontend(move |_, _| {
+        enter(&handler_flight);
+        let (lock, cv) = handler_release.as_ref();
+        let mut released = lock.lock();
+        if handler_flight.0.lock().started <= MAX_QUERY_PARALLELISM {
+            cv.wait_while_for(&mut released, |r| !*r, Duration::from_secs(10));
+        }
+        drop(released);
+        leave(&handler_flight);
+        Ok(new_empty_prometheus_response())
+    });
+    let round_trip = std::thread::spawn(move || transport.round_trip(&day_long_request()).map(|_| ()));
+
+    // The first sub-requests occupy every slot; the others must be held back, not dropped.
+    wait_flight(&flight, "all slots to be busy", |f| f.in_flight == MAX_QUERY_PARALLELISM);
+    std::thread::sleep(Duration::from_millis(150));
+    {
+        let f = flight.0.lock();
+        assert_eq!(MAX_QUERY_PARALLELISM, f.started, "work beyond the limit must wait for a slot");
+        assert_eq!(MAX_QUERY_PARALLELISM, f.peak);
+    }
+    {
+        let (lock, cv) = release.as_ref();
+        *lock.lock() = true;
+        cv.notify_all();
+    }
+
+    // Late scheduled sub-requests then get their turn and the whole request completes.
+    round_trip.join().unwrap().unwrap();
+    let f = flight.0.lock();
+    assert!(f.started >= 24);
+    assert_eq!(f.started, f.finished);
+    assert_eq!(MAX_QUERY_PARALLELISM, f.peak);
 }
 
 // Upstream: pkg/frontend/querymiddleware/limits_test.go::TestLimitedRoundTripper_OriginalRequestContextCancellation
 #[test]
 fn test_limited_round_tripper_original_request_context_cancellation() {
-    let limiter = mimir_frontend::querymiddleware::limits::ParallelismLimiter::new(2);
-    assert_eq!(limiter.max_parallelism(), 2);
+    let flight: SharedFlight = Arc::default();
+    let handler_flight = flight.clone();
+    let transport = splitting_frontend(move |ctx, _| {
+        enter(&handler_flight);
+        // Sleep for a long time or until the request context is canceled.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let canceled = loop {
+            if ctx.cancellation.as_ref().is_some_and(|c| c.is_cancelled()) {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        leave(&handler_flight);
+        assert!(canceled, "the sub-request was never canceled");
+        Ok(new_empty_prometheus_response())
+    });
+    let parent = mimir_frontend::querymiddleware::roundtrip::Cancellation::new();
+    let mut request = day_long_request();
+    request.extensions_mut().insert(parent.clone());
+    let round_trip = std::thread::spawn(move || transport.round_trip(&request).map(|_| ()));
+
+    // Each sub-request is either blocked in the handler or waiting for a slot.
+    wait_flight(&flight, "all slots to be busy", |f| f.in_flight == MAX_QUERY_PARALLELISM);
+    std::thread::sleep(Duration::from_millis(100));
+
+    let canceled_at = std::time::Instant::now();
+    parent.cancel("context canceled");
+    let result = round_trip.join().unwrap();
+
+    assert!(
+        canceled_at.elapsed() < Duration::from_secs(1),
+        "all sub-requests must cancel asap, took {:?}",
+        canceled_at.elapsed()
+    );
+    let err = result.expect_err("a canceled request must not succeed");
+    assert!(err.to_string().contains("context canceled"), "{err}");
+    let f = flight.0.lock();
+    assert_eq!(0, f.in_flight, "no sub-request may keep running after the parent was canceled");
+    assert_eq!(
+        MAX_QUERY_PARALLELISM, f.started,
+        "sub-requests waiting for a slot must not start once the parent is canceled"
+    );
 }
 
 // Upstream: pkg/frontend/querymiddleware/limits_test.go::TestLimitedRoundTripper_ProtobufRequestWithQueryCost
