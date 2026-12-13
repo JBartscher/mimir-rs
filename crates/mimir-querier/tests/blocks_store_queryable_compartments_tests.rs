@@ -291,6 +291,7 @@ fn test_blocks_store_querier_compartments_label_names() {
             closed: false,
             closed_atomic: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             stream_readers: Arc::new(std::sync::Mutex::new(Vec::new())),
+            cancel: mimir_querier::block_streaming::StreamContext::background(),
         };
         let mut q = q;
         let (_, _) = q
@@ -532,6 +533,7 @@ fn test_blocks_store_querier_compartments_label_values() {
             closed: false,
             closed_atomic: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             stream_readers: Arc::new(std::sync::Mutex::new(Vec::new())),
+            cancel: mimir_querier::block_streaming::StreamContext::background(),
         };
         let (_, _) = q
             .label_values(

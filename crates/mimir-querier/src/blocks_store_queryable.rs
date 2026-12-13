@@ -222,10 +222,10 @@ fn store_gateway_request_context(
     tenant_id: &str,
     index_meta: Option<&Metadata>,
 ) -> crate::store_gateway_client::StoreGatewayRequestContext {
-    let _ = ctx;
     crate::store_gateway_client::StoreGatewayRequestContext {
         tenant_id: Some(tenant_id.to_string()),
         bucket_index_updated_at: index_meta.map(|metadata| metadata.updated_at),
+        cancellation: Some(ctx.cancellation.clone()),
     }
 }
 
@@ -613,8 +613,27 @@ pub trait BlocksFinder: Send + Sync {
     ) -> Result<(Blocks, Option<Metadata>), QueryError>;
 }
 
+fn cancelled_query_error(ctx: &crate::block_streaming::StreamContext) -> QueryError {
+    QueryError::from_context_cause(
+        ctx.cause()
+            .unwrap_or_else(|| "context canceled".to_string()),
+        QueryErrorKind::Canceled,
+    )
+}
+
 pub trait SeriesStream: Send {
     fn recv(&mut self) -> Result<Option<SeriesResponse>, QueryError>;
+    /// Like `recv`, but implementations should return promptly once `ctx` is cancelled.
+    /// The default only checks for cancellation before blocking in `recv`.
+    fn recv_with_cancel(
+        &mut self,
+        ctx: &crate::block_streaming::StreamContext,
+    ) -> Result<Option<SeriesResponse>, QueryError> {
+        if ctx.is_cancelled() {
+            return Err(cancelled_query_error(ctx));
+        }
+        self.recv()
+    }
     fn close(&mut self) -> Result<(), QueryError> {
         Ok(())
     }
@@ -622,6 +641,17 @@ pub trait SeriesStream: Send {
 
 pub trait SearchStream: Send {
     fn recv(&mut self) -> Result<Option<SearchResultBatch>, QueryError>;
+    /// Like `recv`, but implementations should return promptly once `ctx` is cancelled.
+    /// The default only checks for cancellation before blocking in `recv`.
+    fn recv_with_cancel(
+        &mut self,
+        ctx: &crate::block_streaming::StreamContext,
+    ) -> Result<Option<SearchResultBatch>, QueryError> {
+        if ctx.is_cancelled() {
+            return Err(cancelled_query_error(ctx));
+        }
+        self.recv()
+    }
     fn close(&mut self) -> Result<(), QueryError> {
         Ok(())
     }
@@ -785,6 +815,7 @@ impl BlocksStoreQueryable {
             closed: false,
             closed_atomic: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             stream_readers: Arc::new(Mutex::new(Vec::new())),
+            cancel: crate::block_streaming::StreamContext::background(),
         })
     }
 }
@@ -803,6 +834,14 @@ pub struct BlocksStoreQuerier {
     pub closed: bool,
     pub closed_atomic: Arc<std::sync::atomic::AtomicBool>,
     pub stream_readers: Arc<Mutex<Vec<Arc<StoreGatewayStreamReader>>>>,
+    /// Cancelled when the querier is closed or dropped; aborts in-flight store-gateway streams.
+    pub cancel: crate::block_streaming::StreamContext,
+}
+
+impl Drop for BlocksStoreQuerier {
+    fn drop(&mut self) {
+        self.close_shared();
+    }
 }
 
 fn tsdb_labels_from_adapters(adapters: &[mimir_proto::compat::LabelAdapter]) -> Labels {
@@ -875,9 +914,26 @@ pub fn create_label_values_request(
 }
 
 impl BlocksStoreQuerier {
-    fn search_query_context(ctx: &mimir_storage::lazyquery::Context) -> BlocksStoreQueryContext {
+    /// Cancelled when the request's propagated cancellation fires or this querier is closed.
+    fn query_cancellation(
+        &self,
+        ctx: &mimir_storage::lazyquery::Context,
+    ) -> crate::block_streaming::StreamContext {
+        match crate::query_context::query_cancellation(&ctx.propagation) {
+            Some(request) => {
+                crate::block_streaming::StreamContext::linked(&request, &self.cancel)
+            }
+            None => self.cancel.child(),
+        }
+    }
+
+    fn search_query_context(
+        &self,
+        ctx: &mimir_storage::lazyquery::Context,
+    ) -> BlocksStoreQueryContext {
         let mut query_ctx = BlocksStoreQueryContext {
             tenant_id: ctx.tenant_id.clone(),
+            cancellation: self.query_cancellation(ctx),
             ..BlocksStoreQueryContext::default()
         };
         query_ctx.query_limiter =
@@ -894,7 +950,7 @@ impl mimir_storage::lazyquery::SearchQuerier for BlocksStoreQuerier {
         hints: Option<&SearchHints>,
         matchers: &[TsdbMatcher],
     ) -> Box<dyn SearchResultSet> {
-        self.search_label_names(&Self::search_query_context(ctx), params, hints, matchers)
+        self.search_label_names(&self.search_query_context(ctx), params, hints, matchers)
     }
 
     fn search_label_values(
@@ -905,7 +961,7 @@ impl mimir_storage::lazyquery::SearchQuerier for BlocksStoreQuerier {
         hints: Option<&SearchHints>,
         matchers: &[TsdbMatcher],
     ) -> Box<dyn SearchResultSet> {
-        self.search_label_values(&Self::search_query_context(ctx), name, params, hints, matchers)
+        self.search_label_values(&self.search_query_context(ctx), name, params, hints, matchers)
     }
 }
 
@@ -923,6 +979,7 @@ impl mimir_storage::lazyquery::Querier for BlocksStoreQuerier {
     ) -> Box<dyn SeriesSet> {
         let mut query_ctx = BlocksStoreQueryContext {
             tenant_id: ctx.tenant_id.clone(),
+            cancellation: self.query_cancellation(ctx),
             ..BlocksStoreQueryContext::default()
         };
         if let Ok(tracker) =
@@ -949,6 +1006,7 @@ impl mimir_storage::lazyquery::Querier for BlocksStoreQuerier {
     ) -> Result<(Vec<String>, Annotations), String> {
         let mut query_ctx = BlocksStoreQueryContext {
             tenant_id: ctx.tenant_id.clone(),
+            cancellation: self.query_cancellation(ctx),
             ..BlocksStoreQueryContext::default()
         };
         query_ctx.query_limiter =
@@ -970,6 +1028,7 @@ impl mimir_storage::lazyquery::Querier for BlocksStoreQuerier {
     ) -> Result<(Vec<String>, Annotations), String> {
         let mut query_ctx = BlocksStoreQueryContext {
             tenant_id: ctx.tenant_id.clone(),
+            cancellation: self.query_cancellation(ctx),
             ..BlocksStoreQueryContext::default()
         };
         query_ctx.query_limiter =
@@ -1212,10 +1271,13 @@ impl BlocksStoreQuerier {
     fn close_shared(&self) {
         self.closed_atomic
             .store(true, std::sync::atomic::Ordering::Release);
-        if let Ok(mut readers) = self.stream_readers.lock() {
-            for reader in readers.drain(..) {
-                reader.abort();
-            }
+        self.cancel.cancel();
+        let readers = match self.stream_readers.lock() {
+            Ok(mut readers) => std::mem::take(&mut *readers),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        };
+        for reader in readers {
+            reader.abort();
         }
     }
 
@@ -1817,6 +1879,7 @@ struct SearchSourceResult {
 
 struct SearchStreamResult {
     stream: Mutex<Box<dyn SearchStream>>,
+    cancel: crate::block_streaming::StreamContext,
     header_warnings: Vec<String>,
     state: Mutex<SearchStreamState>,
 }
@@ -1831,9 +1894,14 @@ struct SearchStreamState {
 }
 
 impl SearchStreamResult {
-    fn new(stream: Box<dyn SearchStream>, header_warnings: Vec<String>) -> Box<Self> {
+    fn new(
+        stream: Box<dyn SearchStream>,
+        header_warnings: Vec<String>,
+        cancel: crate::block_streaming::StreamContext,
+    ) -> Box<Self> {
         Box::new(Self {
             stream: Mutex::new(stream),
+            cancel,
             header_warnings,
             state: Mutex::new(SearchStreamState::default()),
         })
@@ -1853,7 +1921,7 @@ impl SearchResultSet for SearchStreamResult {
         loop {
             let batch = {
                 let mut stream = self.stream.lock().unwrap_or_else(|e| e.into_inner());
-                match stream.recv() {
+                match stream.recv_with_cancel(&self.cancel) {
                     Ok(Some(batch)) => batch,
                     Ok(None) => {
                         state.done = true;
@@ -1907,7 +1975,14 @@ impl SearchResultSet for SearchStreamResult {
     }
 
     fn close(&self) -> Result<(), String> {
-        Ok(())
+        let mut stream = self.stream.lock().unwrap_or_else(|e| e.into_inner());
+        stream.close().map_err(|err| err.to_string())
+    }
+}
+
+impl Drop for SearchStreamResult {
+    fn drop(&mut self) {
+        let _ = self.close();
     }
 }
 
@@ -2318,7 +2393,8 @@ impl BlocksStoreQuerier {
                     Err(err) => return Err(err),
                 };
                 let header =
-                    read_search_header(stream.recv()?.as_ref()).map_err(QueryError::new)?;
+                    read_search_header(stream.recv_with_cancel(&ctx.cancellation)?.as_ref())
+                        .map_err(QueryError::new)?;
                 result.queried_blocks.extend(
                     header
                         .queried_blocks
@@ -2327,7 +2403,11 @@ impl BlocksStoreQuerier {
                 );
                 result
                     .sources
-                    .push(SearchStreamResult::new(stream, header.warnings));
+                    .push(SearchStreamResult::new(
+                        stream,
+                        header.warnings,
+                        ctx.cancellation.clone(),
+                    ));
             }
         }
         Ok(result)
@@ -2372,7 +2452,8 @@ impl BlocksStoreQuerier {
                     Err(err) => return Err(err),
                 };
                 let header =
-                    read_search_header(stream.recv()?.as_ref()).map_err(QueryError::new)?;
+                    read_search_header(stream.recv_with_cancel(&ctx.cancellation)?.as_ref())
+                        .map_err(QueryError::new)?;
                 result.queried_blocks.extend(
                     header
                         .queried_blocks
@@ -2381,7 +2462,11 @@ impl BlocksStoreQuerier {
                 );
                 result
                     .sources
-                    .push(SearchStreamResult::new(stream, header.warnings));
+                    .push(SearchStreamResult::new(
+                        stream,
+                        header.warnings,
+                        ctx.cancellation.clone(),
+                    ));
             }
         }
         Ok(result)
@@ -2510,6 +2595,30 @@ impl BlocksStoreQuerier {
             chunks_received: 0,
             chunks_received_at_error: 0,
         };
+        let outcome = self.fetch_series_from_stores_into(
+            &mut result, ctx, hints, clients, min_t, max_t, tenant_id, matchers, index_meta,
+        );
+        if let Err(err) = outcome {
+            for reader in &result.stream_readers {
+                reader.abort();
+            }
+            return Err(err);
+        }
+        Ok(result)
+    }
+
+    fn fetch_series_from_stores_into(
+        &self,
+        result: &mut SeriesResult,
+        ctx: &BlocksStoreQueryContext,
+        hints: Option<&SelectHints>,
+        clients: &[(Arc<dyn BlocksStoreClient>, Vec<Vec<Ulid>>)],
+        min_t: i64,
+        max_t: i64,
+        tenant_id: &str,
+        matchers: &[LabelMatcher],
+        index_meta: Option<&Metadata>,
+    ) -> Result<(), QueryError> {
         let skip_chunks = hints.is_some_and(|hints| hints.func == "series");
         for (client, partitions) in clients {
             for block_ids in partitions {
@@ -2564,21 +2673,32 @@ impl BlocksStoreQuerier {
                 }
             }
         }
-        Ok(result)
+        Ok(())
     }
 }
 
 struct SeriesStreamClientAdapter(Box<dyn SeriesStream>);
 
+fn stream_error_from_query_error(err: QueryError) -> crate::block_streaming::StreamError {
+    if err.is_canceled() {
+        crate::block_streaming::StreamError::canceled(err.to_string())
+    } else {
+        crate::block_streaming::StreamError::new(err.to_string())
+    }
+}
+
 impl crate::block_streaming::StoreGatewayStreamClient for SeriesStreamClientAdapter {
     fn recv(&mut self) -> Result<Option<SeriesResponse>, crate::block_streaming::StreamError> {
-        self.0.recv().map_err(|err| {
-            if err.is_canceled() {
-                crate::block_streaming::StreamError::canceled(err.to_string())
-            } else {
-                crate::block_streaming::StreamError::new(err.to_string())
-            }
-        })
+        self.0.recv().map_err(stream_error_from_query_error)
+    }
+
+    fn recv_with_cancel(
+        &mut self,
+        ctx: &crate::block_streaming::StreamContext,
+    ) -> Result<Option<SeriesResponse>, crate::block_streaming::StreamError> {
+        self.0
+            .recv_with_cancel(ctx)
+            .map_err(stream_error_from_query_error)
     }
 
     fn close_send(&mut self) -> Result<(), crate::block_streaming::StreamError> {
@@ -2619,7 +2739,9 @@ fn receive_series(
                 QueryErrorKind::Canceled,
             ));
         }
-        let Some(message) = stream.recv()? else { break };
+        let Some(message) = stream.recv_with_cancel(&ctx.cancellation)? else {
+            break;
+        };
         match message.result {
             Some(mimir_proto::storepb::series_response::Result::Warning(warning)) => {
                 if !warning.is_empty() {
@@ -2687,7 +2809,7 @@ fn receive_series(
     ctx.stats.add_fetched_series(series.len() as u64);
     if eos && !skip_chunks && !series.is_empty() {
         let reader = StoreGatewayStreamReader::new(
-            ctx.cancellation.clone(),
+            ctx.cancellation.child(),
             Box::new(SeriesStreamClientAdapter(stream)),
             series.len(),
             Arc::clone(&ctx.query_limiter),

@@ -9,7 +9,9 @@ use bytes::Bytes;
 use mimir_distributor::query::{CombinedQueryStreamResponse, QueryError, StreamingSeriesSource};
 use mimir_proto::client::compat::{PromLabelMatcher, PromMatchType};
 use mimir_proto::client::mimir_util::accumulate_chunks;
-use mimir_proto::client::streaming::{QueryMetrics, SeriesChunksStreamReader};
+use mimir_proto::client::streaming::{
+    QueryMetrics, SeriesChunksStreamCancelHandle, SeriesChunksStreamReader,
+};
 use mimir_proto::compat::PromLabels;
 use mimir_proto::ingesterpb::Chunk;
 use mimir_storage::chunk::new_for_encoding_id;
@@ -191,6 +193,7 @@ impl<D> DistributorQueryable<D> {
 struct QuerierState {
     closed: bool,
     stream_readers: Vec<Arc<AsyncMutex<SeriesChunksStreamReader>>>,
+    cancel_handles: Vec<SeriesChunksStreamCancelHandle>,
 }
 
 fn empty_series_set() -> Box<dyn SeriesSet> {
@@ -433,14 +436,35 @@ impl<D: Distributor + Send + Sync + 'static> Querier for DistributorQuerier<D> {
     }
 
     fn close(&self) -> Result<(), String> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.closed = true;
-        for reader in &state.stream_readers {
+        self.close_shared();
+        Ok(())
+    }
+}
+
+impl<D> DistributorQuerier<D> {
+    fn close_shared(&self) {
+        let (handles, readers) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.closed = true;
+            (
+                std::mem::take(&mut state.cancel_handles),
+                std::mem::take(&mut state.stream_readers),
+            )
+        };
+        for handle in &handles {
+            handle.cancel();
+        }
+        for reader in &readers {
             if let Ok(mut reader) = reader.try_lock() {
-                reader.free_buffer();
+                reader.abort();
             }
         }
-        Ok(())
+    }
+}
+
+impl<D> Drop for DistributorQuerier<D> {
+    fn drop(&mut self) {
+        self.close_shared();
     }
 }
 
@@ -700,12 +724,17 @@ impl<D> DistributorQuerier<D> {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.closed {
                 drop(state);
-                for reader in result.stream_readers {
+                for reader in &result.stream_readers {
                     if let Ok(mut reader) = reader.try_lock() {
-                        reader.free_buffer();
+                        reader.abort();
                     }
                 }
                 return err_series_set(ERR_ALREADY_CLOSED);
+            }
+            for reader in &result.stream_readers {
+                if let Ok(reader) = reader.try_lock() {
+                    state.cancel_handles.push(reader.cancel_handle());
+                }
             }
             state
                 .stream_readers

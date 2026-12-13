@@ -1321,7 +1321,7 @@ impl DistributorQuery {
             |res: IngesterQueryResult| {
                 if let Some(reader) = res.streaming_series.stream_reader {
                     if let Ok(mut r) = reader.try_lock() {
-                        r.close();
+                        r.abort();
                     }
                 }
             },
@@ -2175,12 +2175,24 @@ async fn query_one_ingester_stream(
         memory_tracker,
         deduplicator,
     } = args;
-    let mut stream = client.query_stream(&ctx, &user_id, &req).await?;
+    let mut stream = tokio::select! {
+        biased;
+        res = client.query_stream(&ctx, &user_id, &req) => res?,
+        _ = ctx.done() => return Err(QueryError::canceled()),
+    };
     let mut streaming_series_batches: Vec<Vec<PromLabels>> = Vec::new();
     let mut streaming_series_count = 0usize;
 
     loop {
-        let resp = match stream.recv().await {
+        let recv = tokio::select! {
+            biased;
+            _ = ctx.done() => {
+                drop(stream);
+                return Err(QueryError::canceled());
+            }
+            res = stream.recv() => res,
+        };
+        let resp = match recv {
             Ok(Some(resp)) => resp,
             Ok(None) => {
                 return Ok(IngesterQueryResult {
@@ -2232,8 +2244,12 @@ async fn query_one_ingester_stream(
             let (cancel_tx, cancel_rx) = watch::channel(false);
             let ctx_for_cancel = ctx.clone();
             tokio::spawn(async move {
-                ctx_for_cancel.done().await;
-                let _ = cancel_tx.send(true);
+                tokio::select! {
+                    _ = ctx_for_cancel.done() => {
+                        let _ = cancel_tx.send(true);
+                    }
+                    _ = cancel_tx.closed() => {}
+                }
             });
             let cleanup_cancel = cancel.clone();
             let cleanup: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -2799,4 +2815,217 @@ fn to_label_values_cardinality_request(
         matchers: to_label_matchers(matchers).map_err(QueryError::message)?,
         count_method: to_ingester_count_method(count_method)? as i32,
     })
+}
+
+#[cfg(test)]
+mod stream_lifecycle_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+    use mimir_proto::client::streaming::SeriesDeduplicatorMetrics;
+
+    struct StalledStream {
+        dropped: Arc<AtomicBool>,
+    }
+
+    #[mimir_proto::tonic::async_trait]
+    impl QueryStreamClient for StalledStream {
+        async fn recv(&mut self) -> Result<Option<ingesterpb::QueryStreamResponse>, StreamError> {
+            std::future::pending().await
+        }
+        fn close_send(&mut self) {}
+    }
+
+    impl Drop for StalledStream {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    struct EmptyStream;
+
+    #[mimir_proto::tonic::async_trait]
+    impl QueryStreamClient for EmptyStream {
+        async fn recv(&mut self) -> Result<Option<ingesterpb::QueryStreamResponse>, StreamError> {
+            Ok(None)
+        }
+        fn close_send(&mut self) {}
+    }
+
+    struct TestClient {
+        stalled_dropped: Option<Arc<AtomicBool>>,
+    }
+
+    macro_rules! unsupported {
+        ($name:ident, $req:ty, $resp:ty) => {
+            fn $name<'a>(
+                &'a self,
+                _ctx: &'a RingContext,
+                _user_id: &'a str,
+                _req: &'a $req,
+            ) -> BoxFuture<'a, Result<$resp, QueryError>> {
+                async { Err(QueryError::message("unsupported in test")) }.boxed()
+            }
+        };
+    }
+
+    impl IngesterQueryClient for TestClient {
+        fn query_stream<'a>(
+            &'a self,
+            _ctx: &'a RingContext,
+            _user_id: &'a str,
+            _req: &'a QueryRequest,
+        ) -> BoxFuture<'a, Result<Box<dyn QueryStreamClient>, QueryError>> {
+            let stream: Box<dyn QueryStreamClient> = match &self.stalled_dropped {
+                Some(dropped) => Box::new(StalledStream {
+                    dropped: Arc::clone(dropped),
+                }),
+                None => Box::new(EmptyStream),
+            };
+            async move { Ok(stream) }.boxed()
+        }
+
+        unsupported!(query_exemplars, ingesterpb::ExemplarQueryRequest, ExemplarQueryResponse);
+        unsupported!(label_values, LabelValuesRequest, LabelValuesResponse);
+        unsupported!(label_names, LabelNamesRequest, LabelNamesResponse);
+        unsupported!(
+            metrics_for_label_matchers,
+            MetricsForLabelMatchersRequest,
+            MetricsForLabelMatchersResponse
+        );
+        unsupported!(metrics_metadata, MetricsMetadataRequest, MetricsMetadataResponse);
+        unsupported!(
+            label_names_and_values,
+            LabelNamesAndValuesRequest,
+            Box<dyn ResponseStream<LabelNamesAndValuesResponse>>
+        );
+        unsupported!(
+            label_values_cardinality,
+            LabelValuesCardinalityRequest,
+            Box<dyn ResponseStream<LabelValuesCardinalityResponse>>
+        );
+        unsupported!(
+            active_series,
+            ActiveSeriesRequest,
+            Box<dyn ResponseStream<ActiveSeriesResponse>>
+        );
+        unsupported!(
+            search_label_names,
+            ingesterpb::SearchLabelNamesRequest,
+            Box<dyn ResponseStream<ingesterpb::SearchResultBatch>>
+        );
+        unsupported!(
+            search_label_values,
+            ingesterpb::SearchLabelValuesRequest,
+            Box<dyn ResponseStream<ingesterpb::SearchResultBatch>>
+        );
+        unsupported!(user_stats, UserStatsRequest, UserStatsResponse);
+        unsupported!(all_user_stats, UserStatsRequest, UsersStatsResponse);
+    }
+
+    fn instance(id: &str) -> InstanceDesc {
+        InstanceDesc {
+            id: id.to_string(),
+            addr: format!("{id}:9095"),
+            state: InstanceState::Active as i32,
+            ..Default::default()
+        }
+    }
+
+    async fn wait_for(flag: &AtomicBool, max: Duration) -> bool {
+        let start = tokio::time::Instant::now();
+        while start.elapsed() < max {
+            if flag.load(Ordering::SeqCst) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        flag.load(Ordering::SeqCst)
+    }
+
+    fn args(
+        ctx: RingContext,
+        ing: InstanceDesc,
+        cancel: CancelCauseFunc,
+        client: Arc<dyn IngesterQueryClient>,
+    ) -> QueryOneIngesterStreamArgs {
+        QueryOneIngesterStreamArgs {
+            ctx,
+            user_id: Arc::from("user"),
+            ing,
+            cancel,
+            req: Arc::new(QueryRequest::default()),
+            client,
+            query_limiter: Arc::new(QueryLimiter::new(0, 0, 0, 0)),
+            memory_tracker: Arc::new(MemoryConsumptionTracker::unlimited()),
+            deduplicator: Arc::new(SeriesLabelsDeduplicator::new(SeriesDeduplicatorMetrics::new(
+                None,
+            ))),
+        }
+    }
+
+    #[tokio::test]
+    async fn stalled_stream_is_dropped_when_ingester_context_is_cancelled() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let (ctx, cancel) = RingContext::background().with_cancel_cause();
+        let client: Arc<dyn IngesterQueryClient> = Arc::new(TestClient {
+            stalled_dropped: Some(Arc::clone(&dropped)),
+        });
+        let task = tokio::spawn(query_one_ingester_stream(args(
+            ctx,
+            instance("ing-0"),
+            cancel.clone(),
+            client,
+        )));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        cancel.cancel(None);
+
+        assert!(wait_for(&dropped, Duration::from_millis(200)).await, "stream not dropped");
+        let res = task.await.unwrap();
+        assert!(matches!(res, Err(ref e) if e.is_canceled()));
+    }
+
+    #[tokio::test]
+    async fn stalled_third_ingester_stream_is_dropped_once_quorum_is_reached() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let stalled_dropped = Arc::clone(&dropped);
+        let set = ReplicationSet {
+            instances: vec![instance("ing-0"), instance("ing-1"), instance("ing-2")],
+            max_errors: 1,
+            ..Default::default()
+        };
+
+        let f = move |rctx: RingContext,
+                      ing: InstanceDesc,
+                      cancel: CancelCauseFunc|
+              -> BoxFuture<'static, Result<IngesterQueryResult, BoxDynError>> {
+            let client: Arc<dyn IngesterQueryClient> = Arc::new(TestClient {
+                stalled_dropped: (ing.id == "ing-2").then(|| Arc::clone(&stalled_dropped)),
+            });
+            async move {
+                query_one_ingester_stream(args(rctx, ing, cancel, client))
+                    .await
+                    .map_err(|e| Arc::new(e) as BoxDynError)
+            }
+            .boxed()
+        };
+
+        let start = tokio::time::Instant::now();
+        let results = do_multi_until_quorum_without_successful_context_cancellation(
+            &RingContext::background(),
+            std::slice::from_ref(&set),
+            &DoUntilQuorumConfig::default(),
+            f,
+            |_res: IngesterQueryResult| {},
+        )
+        .await
+        .map_err(QueryError::from_boxed)
+        .expect("quorum must be reached");
+
+        assert_eq!(results.len(), 2);
+        assert!(wait_for(&dropped, Duration::from_millis(200)).await, "stalled stream not dropped");
+        assert!(start.elapsed() < Duration::from_millis(400));
+    }
 }

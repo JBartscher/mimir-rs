@@ -269,6 +269,7 @@ async fn test_store_gateway_client_sends_cluster_validation_label_on_label_names
             StoreGatewayRequestContext {
                 tenant_id: Some("tenant-a".to_string()),
                 bucket_index_updated_at: None,
+                cancellation: None,
             },
         )
         .await
@@ -279,6 +280,7 @@ async fn test_store_gateway_client_sends_cluster_validation_label_on_label_names
             StoreGatewayRequestContext {
                 tenant_id: Some("tenant-a".to_string()),
                 bucket_index_updated_at: None,
+                cancellation: None,
             },
         )
         .await

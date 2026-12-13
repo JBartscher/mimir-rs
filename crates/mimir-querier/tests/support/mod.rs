@@ -507,6 +507,7 @@ pub fn single_querier_with(
         closed: false,
         closed_atomic: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         stream_readers: Arc::new(Mutex::new(Vec::new())),
+        cancel: mimir_querier::block_streaming::StreamContext::background(),
     }
 }
 
@@ -580,6 +581,7 @@ pub fn querier_with_compartments(
         closed: false,
         closed_atomic: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         stream_readers: Arc::new(Mutex::new(Vec::new())),
+        cancel: mimir_querier::block_streaming::StreamContext::background(),
     }
 }
 

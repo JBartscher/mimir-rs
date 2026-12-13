@@ -581,6 +581,12 @@ pub struct ErrorTranslateQuerier {
     pub translate: Arc<ErrTranslateFn>,
 }
 
+impl Drop for ErrorTranslateQuerier {
+    fn drop(&mut self) {
+        let _ = self.inner.close();
+    }
+}
+
 impl Querier for ErrorTranslateQuerier {
     fn select(
         &self,

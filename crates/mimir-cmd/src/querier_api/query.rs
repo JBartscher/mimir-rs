@@ -111,7 +111,39 @@ struct Evaluated {
     infos: Vec<String>,
 }
 
-pub(crate) fn handle_query(module: &Arc<QuerierModule>, tenant: &str, request: &ApiRequest, range: bool) -> Response {
+/// Evaluates the query on the blocking pool so cancellation and the `timeout` parameter are
+/// observed while it runs; either one cancels `cancel`, which aborts the query's ingester and
+/// store-gateway streams.
+pub(crate) async fn handle_query(
+    module: &Arc<QuerierModule>,
+    tenant: &str,
+    request: Arc<ApiRequest>,
+    range: bool,
+    cancel: &mimir_querier::block_streaming::StreamContext,
+) -> Response {
+    // An invalid `timeout` is reported by `evaluate` in Prometheus' parameter order.
+    let timeout = query_timeout(&request).ok().filter(|timeout| *timeout > 0);
+    let module = Arc::clone(module);
+    let tenant = tenant.to_string();
+    let work = tokio::task::spawn_blocking(move || handle_query_blocking(&module, &tenant, &request, range));
+    let joined = match timeout {
+        Some(nanos) => match tokio::time::timeout(std::time::Duration::from_nanos(nanos as u64), work).await {
+            Ok(joined) => joined,
+            Err(_) => {
+                cancel.cancel_with("query timed out");
+                return ApiError::new(ErrorType::Timeout, "query timed out in query execution").response();
+            }
+        },
+        None => work.await,
+    };
+    match joined {
+        Ok(response) => response,
+        Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+        Err(_) => ApiError::new(ErrorType::Canceled, "query was canceled in query execution").response(),
+    }
+}
+
+fn handle_query_blocking(module: &Arc<QuerierModule>, tenant: &str, request: &ApiRequest, range: bool) -> Response {
     let protobuf = negotiates_protobuf(request);
     match evaluate(module, tenant, request, range, protobuf) {
         Ok(Evaluated {

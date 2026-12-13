@@ -212,6 +212,12 @@ pub struct LabelAccessStorageQuerier {
     upstream: Box<dyn mimir_storage::lazyquery::Querier>,
 }
 
+impl Drop for LabelAccessStorageQuerier {
+    fn drop(&mut self) {
+        let _ = self.upstream.close();
+    }
+}
+
 impl LabelAccessStorageQuerier {
     pub fn new(upstream: Box<dyn mimir_storage::lazyquery::Querier>) -> Self {
         Self { upstream }
