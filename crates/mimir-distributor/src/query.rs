@@ -1645,9 +1645,12 @@ impl DistributorQuery {
         })
         .await?;
 
-        let merger = Arc::try_unwrap(merger)
-            .map_err(|_| QueryError::message("label names and values merger still shared"))?
-            .into_inner();
+        // Quorum can return while straggler ingester streams still hold the merger, so take it
+        // under the lock like upstream toLabelNamesAndValuesResponses.
+        let merger = std::mem::replace(
+            &mut *merger.lock().await,
+            LabelNamesAndValuesResponseMerger::new(size_limit),
+        );
         Ok(merger.into_response())
     }
 
@@ -1829,9 +1832,11 @@ impl DistributorQuery {
         })
         .await?;
 
-        Arc::try_unwrap(res)
-            .map(|mutex| mutex.into_inner())
-            .map_err(|_| QueryError::message("active series response still shared"))
+        let merged = std::mem::replace(
+            &mut *res.lock().await,
+            ActiveSeriesMerger::new(max_response_size, !native_histograms),
+        );
+        Ok(merged)
     }
 
     // ------------------------------------------------------------------
