@@ -894,9 +894,9 @@ mod tests {
         assert_eq!(
             vec![
                 "POST t/b/chunks/000001  initiate".to_string(),
-                format!("PUT t/b/chunks/000001  part=1 range=bytes=0-9"),
-                format!("PUT t/b/chunks/000001  part=2 range=bytes=10-19"),
-                format!("PUT t/b/chunks/000001  part=3 range=bytes=20-24"),
+                "PUT t/b/chunks/000001  part=1 range=bytes=0-9".to_string(),
+                "PUT t/b/chunks/000001  part=2 range=bytes=10-19".to_string(),
+                "PUT t/b/chunks/000001  part=3 range=bytes=20-24".to_string(),
                 "POST t/b/chunks/000001  complete".to_string(),
             ],
             mutations,

@@ -379,7 +379,7 @@ fn imds_token(client: &reqwest::blocking::Client, base: &str) -> Result<Option<S
     .map_err(|err| format!("failed to get an EC2 metadata token: {err}"))?;
     match status {
         200 => Ok(Some(body.trim().to_string())),
-        403 | 404 | 405 => Ok(None),
+        403..=405 => Ok(None),
         other => Err(format!("failed to get an EC2 metadata token: HTTP status {other}")),
     }
 }
