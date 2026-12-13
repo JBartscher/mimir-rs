@@ -784,6 +784,50 @@ fn test_handler_stop() {
     stop.join().unwrap();
 }
 
+// Regression: stopping from the async runtime must not block it while in-flight requests still
+// need it to complete (a single-threaded runtime makes a blocking stop deadlock).
+#[test]
+fn test_handler_stop_async_does_not_block_the_runtime_draining_inflight_requests() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let rt = RoundTripperFunc(move |_| {
+        started_tx.send(()).unwrap();
+        release_rx.lock().unwrap().recv().unwrap();
+        Ok(ok_response())
+    });
+    let handler = Arc::new(Handler::new(
+        HandlerConfig::default(),
+        Arc::new(rt),
+        Arc::new(TestLogger::default()),
+        None,
+    ));
+    let inflight = {
+        let handler = handler.clone();
+        std::thread::spawn(move || {
+            let req = with_tenant(request("GET", "/api/v1/query?query=up"), "12345");
+            handler.serve_http(req).status().as_u16()
+        })
+    };
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    runtime.block_on(async {
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            release_tx.send(()).unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(5), handler.clone().stop_async())
+            .await
+            .expect("stop must finish once the in-flight request completes");
+    });
+    assert_eq!(200, inflight.join().unwrap());
+    let response = handler.serve_http(with_tenant(request("GET", "/api/v1/query"), "12345"));
+    assert_eq!(503, response.status().as_u16());
+}
+
 // Upstream: pkg/frontend/transport/handler_test.go::TestHandlerMaxInflightMetricsDisabledByDefault
 #[test]
 fn test_handler_max_inflight_metrics_disabled_by_default() {

@@ -2039,7 +2039,7 @@ fn build_service(frontend: Arc<Frontend>, handler: Arc<Handler>) -> Arc<dyn Serv
             let handler = stopping_handler.clone();
             Box::pin(async move {
                 if let Some(handler) = handler.upgrade() {
-                    handler.stop();
+                    handler.stop_async().await;
                 }
                 frontend.stop_and_await_terminated().await;
                 Ok(())
