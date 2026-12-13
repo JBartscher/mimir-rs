@@ -1931,3 +1931,1290 @@ async fn finding14_manager_get_rules_populates_rules_metadata_and_stats() {
     assert_eq!(r1.active_alerts().len(), 1);
     assert_eq!(r1.active_alerts()[0].annotations.get("summary"), "value=42");
 }
+
+// ============================================================================
+// Round-2 Regression Tests (Bugs 1-6)
+// ============================================================================
+
+const TEST_SNI_CA_CRT: &str = "-----BEGIN CERTIFICATE-----
+MIIBXjCCAQWgAwIBAgIBATAKBggqhkjOPQQDAjAWMRQwEgYDVQQDDAtUZXN0IFNO
+SSBDQTAgFw0yMDAxMDEwMDAwMDBaGA8yMTIwMDEwMTAwMDAwMFowFjEUMBIGA1UE
+AwwLVGVzdCBTTkkgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARKGCedq4qF
+QqN8dLY0P/BCq2+HtGSPRb/dv0GN1w4NIFQTrITWjF0sKAHARgYpadR8AxYNTZ0M
+uu2uQu+54c4do0IwQDAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAd
+BgNVHQ4EFgQUYLNaSOtit3/53aKfPqIuWa3S+N0wCgYIKoZIzj0EAwIDRwAwRAIg
+dmTQU5/oGZPbMO/KkTsmZFcL4bBE9t6Oq6n+tg0Z/4gCIHnBiJUQ2Z5Ddt8RgAXN
+2ajj/WbDcO3cZR3eh9cbfEav
+-----END CERTIFICATE-----
+";
+
+const TEST_SNI_SERVER_CRT: &str = "-----BEGIN CERTIFICATE-----
+MIIBpDCCAUqgAwIBAgIBAjAKBggqhkjOPQQDAjAWMRQwEgYDVQQDDAtUZXN0IFNO
+SSBDQTAgFw0yMDAxMDEwMDAwMDBaGA8yMTIwMDEwMTAwMDAwMFowIjEgMB4GA1UE
+AwwXYWxlcnRtYW5hZ2VyLm1pbWlyLnRlc3QwWTATBgcqhkjOPQIBBggqhkjOPQMB
+BwNCAATMjRONOiJ+YT72VDpGtyeibKb6++cu5YeXTrS07nNR+uNKoWm5Ck0x2F/Z
+bvejHIkAR+czFbnTvA/HBzx6gB6/o3sweTAiBgNVHREEGzAZghdhbGVydG1hbmFn
+ZXIubWltaXIudGVzdDATBgNVHSUEDDAKBggrBgEFBQcDATAdBgNVHQ4EFgQU3WeL
+qIbw3iSzNc2OLShZ/F/Nf1EwHwYDVR0jBBgwFoAUYLNaSOtit3/53aKfPqIuWa3S
++N0wCgYIKoZIzj0EAwIDSAAwRQIhAOidkPIAggVcDJI/5pSDPXCUTn2C6SlRuQ0C
+sEfON7kCAiAdLqsYgAISS0qqeqe/CKmZNSSvJGuirEsBoCA5h/wS/g==
+-----END CERTIFICATE-----
+";
+
+const TEST_SNI_SERVER_KEY: &str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgZsEEuj5RMd4Cfx+6
+PBTBuZ8QW9rY882mntLvrmjiab2hRANCAATMjRONOiJ+YT72VDpGtyeibKb6++cu
+5YeXTrS07nNR+uNKoWm5Ck0x2F/ZbvejHIkAR+czFbnTvA/HBzx6gB6/
+-----END PRIVATE KEY-----
+";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn alertmanager_concurrent_send_loop_does_not_overwrite_or_leak() {
+    let delivered = Arc::new(AtomicUsize::new(0));
+    let del = Arc::clone(&delivered);
+    let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+        let del = Arc::clone(&del);
+        async move {
+            let body = axum::body::to_bytes(req.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let arr: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap_or_default();
+            del.fetch_add(arr.len(), Ordering::Relaxed);
+            StatusCode::OK
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let url = format!("http://{addr}");
+    let notifier = Arc::new(
+        AlertmanagerNotifier::new(
+            NotifierOptions {
+                max_batch_size: 4,
+                ..NotifierOptions::default()
+            },
+            "http://ruler.example".into(),
+            Arc::new(move |_| AlertmanagerClientConfig {
+                alertmanager_url: url.clone(),
+                notifier: NotifierConfig::default(),
+            }),
+            None,
+        )
+        .unwrap(),
+    );
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(24));
+    let mut handles = Vec::new();
+    for i in 0..24 {
+        let n = Arc::clone(&notifier);
+        let b = Arc::clone(&barrier);
+        handles.push(tokio::spawn(async move {
+            b.wait().await;
+            n.send_notifier_alerts(
+                "concurrent-tenant",
+                vec![NotifierAlert {
+                    labels: BTreeMap::from([("alertname".into(), format!("Race{i}"))]),
+                    annotations: BTreeMap::new(),
+                    starts_at_ms: 1_000,
+                    ends_at_ms: 2_000,
+                    generator_url: "http://r".into(),
+                }],
+            )
+            .await;
+        }));
+    }
+    futures::future::join_all(handles).await;
+
+    for _ in 0..200 {
+        if delivered.load(Ordering::Relaxed) == 24 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        delivered.load(Ordering::Relaxed),
+        24,
+        "all 24 concurrent alerts must be delivered without overwriting a send_loop"
+    );
+    assert_eq!(
+        notifier.active_send_loops(),
+        1,
+        "concurrent sends to the same tenant+url must share exactly one send_loop"
+    );
+
+    notifier.shutdown(Duration::from_secs(5)).await;
+    assert_eq!(notifier.active_send_loops(), 0);
+    srv.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn alertmanager_dns_race_does_not_spawn_loop_after_remove_or_shutdown() {
+    let delivered = Arc::new(AtomicUsize::new(0));
+    let del = Arc::clone(&delivered);
+    let app = axum::Router::new().fallback(move || {
+        let del = Arc::clone(&del);
+        async move {
+            del.fetch_add(1, Ordering::Relaxed);
+            StatusCode::OK
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    // Subcase A: remove_tenant while send is paused inside DNS resolution.
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let addr_str = addr.to_string();
+
+    let notifier = Arc::new(
+        AlertmanagerNotifier::new(
+            NotifierOptions {
+                refresh_interval: Duration::ZERO,
+                ..NotifierOptions::default()
+            },
+            "http://ruler.example".into(),
+            Arc::new(|_| AlertmanagerClientConfig {
+                alertmanager_url: "dns+http://am.service.local:9093".into(),
+                notifier: NotifierConfig::default(),
+            }),
+            None,
+        )
+        .unwrap()
+        .with_dns_resolver(Arc::new(move |_qtype, _host| {
+            if let Some(tx) = entered_tx.lock().take() {
+                let _ = tx.send(());
+            }
+            let _ = release_rx.lock().recv();
+            Ok(vec![addr_str.clone()])
+        })),
+    );
+
+    let alert = NotifierAlert {
+        labels: BTreeMap::from([("alertname".into(), "DnsRace".into())]),
+        annotations: BTreeMap::new(),
+        starts_at_ms: 1_000,
+        ends_at_ms: 2_000,
+        generator_url: "http://r".into(),
+    };
+
+    let n_send = Arc::clone(&notifier);
+    let a_send = alert.clone();
+    let send_handle = tokio::spawn(async move {
+        n_send.send_notifier_alerts("tenant-dns", vec![a_send]).await;
+    });
+
+    tokio::task::spawn_blocking(move || entered_rx.recv().unwrap())
+        .await
+        .unwrap();
+    notifier.remove_tenant("tenant-dns");
+    let _ = release_tx.send(());
+    send_handle.await.unwrap();
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        notifier.active_send_loops(),
+        0,
+        "send resumed after remove_tenant must not spawn a leaked send_loop"
+    );
+    assert_eq!(delivered.load(Ordering::Relaxed), 0);
+
+    // Subcase B: shutdown while send is paused inside DNS resolution.
+    let (entered_tx2, entered_rx2) = std::sync::mpsc::channel::<()>();
+    let (release_tx2, release_rx2) = std::sync::mpsc::channel::<()>();
+    let entered_tx2 = Arc::new(Mutex::new(Some(entered_tx2)));
+    let release_rx2 = Arc::new(Mutex::new(release_rx2));
+    let addr_str2 = addr.to_string();
+
+    let notifier2 = Arc::new(
+        AlertmanagerNotifier::new(
+            NotifierOptions {
+                refresh_interval: Duration::ZERO,
+                ..NotifierOptions::default()
+            },
+            "http://ruler.example".into(),
+            Arc::new(|_| AlertmanagerClientConfig {
+                alertmanager_url: "dns+http://am.service.local:9093".into(),
+                notifier: NotifierConfig::default(),
+            }),
+            None,
+        )
+        .unwrap()
+        .with_dns_resolver(Arc::new(move |_qtype, _host| {
+            if let Some(tx) = entered_tx2.lock().take() {
+                let _ = tx.send(());
+            }
+            let _ = release_rx2.lock().recv();
+            Ok(vec![addr_str2.clone()])
+        })),
+    );
+
+    let n_send2 = Arc::clone(&notifier2);
+    let send_handle2 = tokio::spawn(async move {
+        n_send2.send_notifier_alerts("tenant-dns-2", vec![alert]).await;
+    });
+
+    tokio::task::spawn_blocking(move || entered_rx2.recv().unwrap())
+        .await
+        .unwrap();
+    notifier2.shutdown(Duration::from_secs(2)).await;
+    let _ = release_tx2.send(());
+    send_handle2.await.unwrap();
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        notifier2.active_send_loops(),
+        0,
+        "send resumed after shutdown must not spawn a leaked send_loop"
+    );
+    assert_eq!(delivered.load(Ordering::Relaxed), 0);
+    srv.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn alertmanager_evicts_unused_http_clients_on_removal_and_config_change() {
+    let app = axum::Router::new().fallback(|| async { StatusCode::OK });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let proxy_for_c = Arc::new(Mutex::new("http://127.0.0.1:18080".to_string()));
+    let p_ref = Arc::clone(&proxy_for_c);
+    let url = format!("http://{addr}");
+
+    let notifier = Arc::new(
+        AlertmanagerNotifier::new(
+            NotifierOptions::default(),
+            "http://ruler.example".into(),
+            Arc::new(move |user: &str| match user {
+                "tenant-a" | "tenant-b" => AlertmanagerClientConfig {
+                    alertmanager_url: url.clone(),
+                    notifier: NotifierConfig {
+                        tls_enabled: true,
+                        tls: TlsClientConfig {
+                            insecure_skip_verify: true,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                },
+                "tenant-c" => AlertmanagerClientConfig {
+                    alertmanager_url: url.clone(),
+                    notifier: NotifierConfig {
+                        proxy_url: p_ref.lock().clone(),
+                        ..Default::default()
+                    },
+                },
+                _ => AlertmanagerClientConfig::default(),
+            }),
+            None,
+        )
+        .unwrap(),
+    );
+
+    let alert = NotifierAlert {
+        labels: BTreeMap::from([("alertname".into(), "CacheEvict".into())]),
+        annotations: BTreeMap::new(),
+        starts_at_ms: 1_000,
+        ends_at_ms: 2_000,
+        generator_url: "http://r".into(),
+    };
+
+    notifier.send_notifier_alerts("tenant-a", vec![alert.clone()]).await;
+    notifier.send_notifier_alerts("tenant-b", vec![alert.clone()]).await;
+    assert_eq!(notifier.cached_client_count(), 1);
+
+    notifier.send_notifier_alerts("tenant-c", vec![alert.clone()]).await;
+    assert_eq!(notifier.cached_client_count(), 2);
+
+    // Rotate tenant-c's proxy URL -> old proxy client must be evicted immediately.
+    *proxy_for_c.lock() = "http://127.0.0.1:18081".into();
+    notifier.send_notifier_alerts("tenant-c", vec![alert]).await;
+    assert_eq!(
+        notifier.cached_client_count(),
+        2,
+        "old client for replaced tenant config must be evicted"
+    );
+
+    // Removing tenant-a keeps shared client alive for tenant-b.
+    notifier.remove_tenant("tenant-a");
+    assert_eq!(notifier.cached_client_count(), 2);
+
+    // Removing tenant-b drops the last owner of the shared TLS client.
+    notifier.remove_tenant("tenant-b");
+    assert_eq!(notifier.cached_client_count(), 1);
+
+    // Removing tenant-c evicts the last client.
+    notifier.remove_tenant("tenant-c");
+    assert_eq!(notifier.cached_client_count(), 0);
+    srv.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn alertmanager_oauth2_client_secret_post_fallback_and_rfc6749_encoding() {
+    use base64::Engine as _;
+
+    // Part A: RFC 6749 §2.3.1 URL-form encoding before Basic base64 encoding.
+    let captured_basic: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let cb = Arc::clone(&captured_basic);
+    let app_basic = axum::Router::new()
+        .route(
+            "/oauth/token",
+            axum::routing::post(move |req: axum::extract::Request| {
+                let cb = Arc::clone(&cb);
+                async move {
+                    let auth = req
+                        .headers()
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    cb.lock().push(auth);
+                    axum::Json(serde_json::json!({
+                        "access_token": "tok-basic-encoded",
+                        "token_type": "Bearer",
+                        "expires_in": 3600
+                    }))
+                }
+            }),
+        )
+        .route("/api/v2/alerts", axum::routing::post(|| async { StatusCode::OK }));
+    let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr1 = l1.local_addr().unwrap();
+    let srv1 = tokio::spawn(async move { axum::serve(l1, app_basic).await.unwrap() });
+
+    let am1 = format!("http://{addr1}");
+    let tok1 = format!("http://{addr1}/oauth/token");
+    let notifier1 = Arc::new(
+        AlertmanagerNotifier::new(
+            NotifierOptions::default(),
+            "http://ruler.example".into(),
+            Arc::new(move |_| AlertmanagerClientConfig {
+                alertmanager_url: am1.clone(),
+                notifier: NotifierConfig {
+                    oauth2: OAuth2Config {
+                        client_id: "id:with/special+chars=1".into(),
+                        client_secret: "sec:ret&val%20!".into(),
+                        token_url: tok1.clone(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            }),
+            None,
+        )
+        .unwrap(),
+    );
+
+    let alert = NotifierAlert {
+        labels: BTreeMap::from([("alertname".into(), "OAuthRFC".into())]),
+        annotations: BTreeMap::new(),
+        starts_at_ms: 1_000,
+        ends_at_ms: 2_000,
+        generator_url: "http://r".into(),
+    };
+    notifier1.send_notifier_alerts("t-enc", vec![alert.clone()]).await;
+    notifier1.shutdown(Duration::from_secs(5)).await;
+
+    {
+        let auths = captured_basic.lock();
+        assert_eq!(auths.len(), 1);
+        let b64 = auths[0].strip_prefix("Basic ").expect("expected Basic auth");
+        let decoded = String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            decoded,
+            "id%3Awith%2Fspecial%2Bchars%3D1:sec%3Aret%26val%2520%21",
+            "client_id and client_secret must be URL-form-encoded before Base64 Basic encoding"
+        );
+    }
+    srv1.abort();
+
+    // Part B: client_secret_post fallback on HTTP 401 and HTTP 400.
+    for reject_status in [StatusCode::UNAUTHORIZED, StatusCode::BAD_REQUEST] {
+        let token_requests: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let alert_auths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let tr = Arc::clone(&token_requests);
+        let aa = Arc::clone(&alert_auths);
+        let app_post = axum::Router::new()
+            .route(
+                "/oauth/token",
+                axum::routing::post(move |req: axum::extract::Request| {
+                    let tr = Arc::clone(&tr);
+                    async move {
+                        let auth = req
+                            .headers()
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        let body = axum::body::to_bytes(req.into_body(), usize::MAX)
+                            .await
+                            .unwrap();
+                        let body_str = String::from_utf8_lossy(&body).into_owned();
+                        tr.lock().push((auth.clone(), body_str.clone()));
+                        if !auth.is_empty() {
+                            return (reject_status, "basic auth not accepted").into_response();
+                        }
+                        if body_str.contains("client_id=post-client")
+                            && body_str.contains("client_secret=post%3Asecret")
+                        {
+                            return axum::Json(serde_json::json!({
+                                "access_token": "tok-post-body",
+                                "token_type": "Bearer",
+                                "expires_in": 3600
+                            }))
+                            .into_response();
+                        }
+                        (StatusCode::UNAUTHORIZED, "missing form creds").into_response()
+                    }
+                }),
+            )
+            .route(
+                "/api/v2/alerts",
+                axum::routing::post(move |req: axum::extract::Request| {
+                    let aa = Arc::clone(&aa);
+                    async move {
+                        let auth = req
+                            .headers()
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        aa.lock().push(auth);
+                        StatusCode::OK
+                    }
+                }),
+            );
+        use axum::response::IntoResponse as _;
+        let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = l2.local_addr().unwrap();
+        let srv2 = tokio::spawn(async move { axum::serve(l2, app_post).await.unwrap() });
+
+        let am2 = format!("http://{addr2}");
+        let tok2 = format!("http://{addr2}/oauth/token");
+        let notifier2 = Arc::new(
+            AlertmanagerNotifier::new(
+                NotifierOptions::default(),
+                "http://ruler.example".into(),
+                Arc::new(move |_| AlertmanagerClientConfig {
+                    alertmanager_url: am2.clone(),
+                    notifier: NotifierConfig {
+                        oauth2: OAuth2Config {
+                            client_id: "post-client".into(),
+                            client_secret: "post:secret".into(),
+                            token_url: tok2.clone(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                }),
+                None,
+            )
+            .unwrap(),
+        );
+
+        notifier2
+            .send_notifier_alerts("t-post", vec![alert.clone()])
+            .await;
+        notifier2.shutdown(Duration::from_secs(5)).await;
+
+        let reqs = token_requests.lock();
+        assert_eq!(
+            reqs.len(),
+            2,
+            "expected Basic probe followed by client_secret_post retry for {reject_status}"
+        );
+        assert!(reqs[0].0.starts_with("Basic "));
+        assert!(reqs[1].0.is_empty());
+        assert!(reqs[1].1.contains("client_id=post-client"));
+        assert!(reqs[1].1.contains("client_secret=post%3Asecret"));
+        assert_eq!(*alert_auths.lock(), vec!["Bearer tok-post-body".to_string()]);
+        srv2.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn alertmanager_tls_server_name_validates_ip_target_against_dns_cert() {
+    let dir = tempfile::tempdir().unwrap();
+    let sni_ca_path = dir.path().join("sni-ca.crt");
+    std::fs::write(&sni_ca_path, TEST_SNI_CA_CRT).unwrap();
+    let sni_ca_str = sni_ca_path.to_string_lossy().into_owned();
+
+    // Server uses a cert valid ONLY for DNS:alertmanager.mimir.test (NO 127.0.0.1 IP SAN).
+    let hits = Arc::new(AtomicUsize::new(0));
+    let svc = MockAlertmanagerHttpsService {
+        hits: Arc::clone(&hits),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+    let server_tls = tonic::transport::ServerTlsConfig::new().identity(
+        tonic::transport::Identity::from_pem(TEST_SNI_SERVER_CRT, TEST_SNI_SERVER_KEY),
+    );
+    let srv = tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .tls_config(server_tls)
+            .unwrap()
+            .accept_http1(true)
+            .add_service(svc)
+            .serve_with_incoming(incoming)
+            .await
+            .unwrap();
+    });
+
+    let ip_url = format!("https://127.0.0.1:{}", addr.port());
+    let ca_for_cb = sni_ca_str.clone();
+    let url_for_cb = ip_url.clone();
+    let notifier = Arc::new(
+        AlertmanagerNotifier::new(
+            NotifierOptions::default(),
+            "http://ruler.example".into(),
+            Arc::new(move |user: &str| {
+                let server_name = match user {
+                    "sni-ok" => "alertmanager.mimir.test".into(),
+                    "sni-wrong" => "wrong.mimir.test".into(),
+                    _ => String::new(),
+                };
+                AlertmanagerClientConfig {
+                    alertmanager_url: url_for_cb.clone(),
+                    notifier: NotifierConfig {
+                        tls_enabled: true,
+                        tls: TlsClientConfig {
+                            ca_path: ca_for_cb.clone(),
+                            server_name,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                }
+            }),
+            None,
+        )
+        .unwrap(),
+    );
+
+    let alert = NotifierAlert {
+        labels: BTreeMap::from([("alertname".into(), "SniTest".into())]),
+        annotations: BTreeMap::new(),
+        starts_at_ms: 1_000,
+        ends_at_ms: 2_000,
+        generator_url: "http://r".into(),
+    };
+
+    notifier
+        .send_notifier_alerts("no-sni", vec![alert.clone()])
+        .await;
+    notifier
+        .send_notifier_alerts("sni-wrong", vec![alert.clone()])
+        .await;
+    notifier
+        .send_notifier_alerts("sni-ok", vec![alert])
+        .await;
+    notifier.shutdown(Duration::from_secs(5)).await;
+
+    assert_eq!(
+        hits.load(Ordering::Relaxed),
+        1,
+        "only the tenant with matching tls.server_name should pass cert validation on IP target"
+    );
+    let expected_url = format!("{ip_url}/api/v2/alerts");
+    assert_eq!(
+        notifier
+            .metrics()
+            .sent
+            .with_label_values(&["sni-ok", &expected_url])
+            .get(),
+        1.0
+    );
+    assert_eq!(
+        notifier
+            .metrics()
+            .errors
+            .with_label_values(&["no-sni", &expected_url])
+            .get(),
+        1.0
+    );
+    assert_eq!(
+        notifier
+            .metrics()
+            .errors
+            .with_label_values(&["sni-wrong", &expected_url])
+            .get(),
+        1.0
+    );
+    srv.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manager_and_ruler_remove_tenant_notifier_when_last_group_removed() {
+    let app = axum::Router::new().fallback(|| async { StatusCode::OK });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        rule_path: dir.path().to_string_lossy().into_owned(),
+        ..Config::default()
+    };
+    let limits = Arc::new(TestLimits::new());
+    let manager = Arc::new(DefaultMultiTenantManager::new(
+        cfg.clone(),
+        Arc::clone(&limits) as Arc<dyn crate::manager::RulesLimits>,
+        Arc::new(StaticQueryable::default()),
+        None,
+        Arc::new(NoopRuleQueryStats),
+        None,
+    ));
+    let ruler = Ruler::new(
+        cfg,
+        Arc::clone(&manager),
+        Arc::new(MemoryRuleStore::new()),
+        limits,
+    );
+
+    let url = format!("http://{addr}");
+    let notifier = Arc::new(
+        AlertmanagerNotifier::new(
+            NotifierOptions::default(),
+            "http://ruler.example".into(),
+            Arc::new(move |_| AlertmanagerClientConfig {
+                alertmanager_url: url.clone(),
+                notifier: NotifierConfig::default(),
+            }),
+            None,
+        )
+        .unwrap(),
+    );
+    let shared: Arc<dyn AlertNotifier> = Arc::new(SharedNotifier(Arc::clone(&notifier)));
+    ruler.start_evaluations(Some(Arc::clone(&shared)));
+
+    let g_a = rule_group("tenant-a", "ns", "g1", vec![record_rule("r1", "vector(1)")]);
+    let g_b = rule_group("tenant-b", "ns", "g1", vec![record_rule("r1", "vector(1)")]);
+    manager.sync_full_rule_groups(&by_user(vec![g_a, g_b]));
+
+    let alert = Alert {
+        state: AlertState::Firing,
+        labels: labels(&[("alertname", "TenantCleanup")]),
+        fired_at_ms: 1_000,
+        valid_until_ms: 2_000,
+        ..Default::default()
+    };
+    shared.send("tenant-a", "up == 0", std::slice::from_ref(&alert)).await;
+    shared.send("tenant-b", "up == 0", std::slice::from_ref(&alert)).await;
+    assert!(notifier.has_tenant("tenant-a"));
+    assert!(notifier.has_tenant("tenant-b"));
+    assert_eq!(notifier.active_send_loops(), 2);
+
+    // Partial sync removing tenant-a's last group -> cancels & removes tenant-a notifier.
+    let mut partial = RuleGroupsByUser::new();
+    partial.insert("tenant-a".into(), Vec::new());
+    manager.sync_partial_rule_groups(&partial);
+    for _ in 0..100 {
+        if notifier.active_send_loops() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!notifier.has_tenant("tenant-a"));
+    assert!(notifier.has_tenant("tenant-b"));
+    assert_eq!(notifier.active_send_loops(), 1);
+
+    // Full sync omitting tenant-b -> cancels & removes tenant-b notifier.
+    manager.sync_full_rule_groups(&RuleGroupsByUser::new());
+    for _ in 0..100 {
+        if notifier.active_send_loops() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!notifier.has_tenant("tenant-b"));
+    assert_eq!(notifier.active_send_loops(), 0);
+
+    // Direct stop_user_manager also removes tenant notifier.
+    let g_c = rule_group("tenant-c", "ns", "g1", vec![record_rule("r1", "vector(1)")]);
+    manager.sync_full_rule_groups(&by_user(vec![g_c]));
+    shared.send("tenant-c", "up == 0", std::slice::from_ref(&alert)).await;
+    assert!(notifier.has_tenant("tenant-c"));
+    manager.stop_user_manager("tenant-c");
+    for _ in 0..100 {
+        if notifier.active_send_loops() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!notifier.has_tenant("tenant-c"));
+    assert_eq!(notifier.active_send_loops(), 0);
+
+    ruler.shutdown(Duration::from_secs(2)).await;
+    srv.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scheduler_replaced_generation_does_not_clobber_new_generation_state_or_emit_stale_alerts() {
+    struct GatedGenerationQueryable {
+        gen1_started: Arc<tokio::sync::Notify>,
+        gen1_release: Arc<tokio::sync::Notify>,
+        gen1_called: Arc<AtomicUsize>,
+        gen2_called: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl RuleQueryable for GatedGenerationQueryable {
+        async fn instant_query(&self, query: &str, timestamp_ms: i64) -> Result<QueryResult, String> {
+            match query {
+                "slow_gen1_expr" => {
+                    self.gen1_called.fetch_add(1, Ordering::SeqCst);
+                    self.gen1_started.notify_waiters();
+                    self.gen1_release.notified().await;
+                    Ok(QueryResult {
+                        samples: vec![RuleSample::float(
+                            labels(&[("gen", "1")]),
+                            1.0,
+                            timestamp_ms,
+                        )],
+                        ..Default::default()
+                    })
+                }
+                "fast_gen2_expr" => {
+                    self.gen2_called.fetch_add(1, Ordering::SeqCst);
+                    Ok(QueryResult {
+                        samples: vec![RuleSample::float(
+                            labels(&[("gen", "2")]),
+                            2.0,
+                            timestamp_ms,
+                        )],
+                        ..Default::default()
+                    })
+                }
+                _ => Ok(QueryResult::default()),
+            }
+        }
+    }
+
+    type SentBatch = (String, Vec<String>);
+
+    struct RecordingNotifier {
+        sent: Arc<Mutex<Vec<SentBatch>>>,
+    }
+
+    #[async_trait]
+    impl AlertNotifier for RecordingNotifier {
+        async fn send(&self, _user: &str, expr: &str, alerts: &[Alert]) {
+            let gens: Vec<String> = alerts
+                .iter()
+                .map(|a| a.labels.get("gen").to_string())
+                .collect();
+            self.sent.lock().push((expr.to_string(), gens));
+        }
+    }
+
+    let gen1_started = Arc::new(tokio::sync::Notify::new());
+    let gen1_release = Arc::new(tokio::sync::Notify::new());
+    let gen1_called = Arc::new(AtomicUsize::new(0));
+    let gen2_called = Arc::new(AtomicUsize::new(0));
+    let queryable = Arc::new(GatedGenerationQueryable {
+        gen1_started: Arc::clone(&gen1_started),
+        gen1_release: Arc::clone(&gen1_release),
+        gen1_called: Arc::clone(&gen1_called),
+        gen2_called: Arc::clone(&gen2_called),
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        rule_path: dir.path().to_string_lossy().into_owned(),
+        evaluation_interval: Duration::from_millis(30),
+        resend_delay: Duration::from_secs(60),
+        ..Config::default()
+    };
+    let manager = Arc::new(DefaultMultiTenantManager::new(
+        cfg,
+        Arc::new(TestLimits::new()),
+        queryable,
+        None,
+        Arc::new(NoopRuleQueryStats),
+        None,
+    ));
+
+    let mut g1 = rule_group(
+        "tenant-1",
+        "ns",
+        "overlap",
+        vec![alert_rule("OverlapAlert", "slow_gen1_expr", 0)],
+    );
+    g1.interval = GoDuration(30_000_000);
+    manager.sync_full_rule_groups(&by_user(vec![g1]));
+
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let notifier: Arc<dyn AlertNotifier> = Arc::new(RecordingNotifier {
+        sent: Arc::clone(&sent),
+    });
+    let scheduler = Arc::new(Scheduler::default());
+    scheduler.start(Arc::clone(&manager), Some(notifier));
+
+    // Wait until generation 1 is mid-evaluation inside slow_gen1_expr.
+    tokio::time::timeout(Duration::from_secs(5), gen1_started.notified())
+        .await
+        .expect("gen 1 must start evaluating");
+
+    // Replace group with generation 2 (different expression) BEFORE gen 1 completes.
+    let mut g2 = rule_group(
+        "tenant-1",
+        "ns",
+        "overlap",
+        vec![alert_rule("OverlapAlert", "fast_gen2_expr", 0)],
+    );
+    g2.interval = GoDuration(30_000_000);
+    manager.sync_full_rule_groups(&by_user(vec![g2]));
+    scheduler.notify_sync();
+
+    // Release gen 1 as well in case it hasn't observed cancellation yet.
+    gen1_release.notify_waiters();
+
+    for _ in 0..200 {
+        if gen2_called.load(Ordering::SeqCst) >= 1 && !sent.lock().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        gen2_called.load(Ordering::SeqCst) >= 1,
+        "gen 2 must evaluate after replacing gen 1"
+    );
+
+    scheduler.shutdown(Duration::from_secs(2)).await;
+
+    let groups = manager.get_rules("tenant-1");
+    assert_eq!(groups.len(), 1);
+    let active = groups[0].rules[0].active_alerts();
+    assert_eq!(active.len(), 1);
+    assert_eq!(
+        active[0].labels.get("gen"),
+        "2",
+        "stale gen-1 evaluation must never overwrite gen-2 active alert state"
+    );
+
+    let recorded = sent.lock();
+    assert!(!recorded.is_empty());
+    assert!(
+        recorded.iter().all(|(expr, gens)| expr == "fast_gen2_expr" && gens == &vec!["2".to_string()]),
+        "stale gen-1 evaluation must never emit notifications after replacement: {recorded:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ruler_wires_ruler_client_tls_config_into_default_grpc_pool() {
+    let certs = TlsFixtureFiles::new();
+    let synced = Arc::new(Mutex::new(Vec::new()));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+    let server_tls = tonic::transport::ServerTlsConfig::new()
+        .identity(tonic::transport::Identity::from_pem(
+            TEST_SERVER_CRT,
+            TEST_SERVER_KEY,
+        ))
+        .client_ca_root(tonic::transport::Certificate::from_pem(TEST_CA_CRT));
+
+    let srv = tokio::spawn({
+        let synced = Arc::clone(&synced);
+        async move {
+            tonic::transport::Server::builder()
+                .tls_config(server_tls)
+                .unwrap()
+                .add_service(RulerServer::new(MockRulerGrpcService { synced }))
+                .serve_with_incoming(incoming)
+                .await
+                .unwrap();
+        }
+    });
+
+    let ring = Arc::new(
+        crate::ring::RulerRing::from_desc(
+            crate::ring::desc_from_instances(vec![crate::ring::instance_desc(
+                "peer-1",
+                &addr.to_string(),
+                vec![1, 2, 3],
+                mimir_proto::ringpb::InstanceState::Active,
+            )]),
+            1,
+        )
+        .unwrap(),
+    );
+
+    let make_ruler = |ruler_client: GrpcClientConfig| {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            rule_path: dir.path().to_string_lossy().into_owned(),
+            ruler_client,
+            ..Config::default()
+        };
+        let limits = Arc::new(TestLimits::new());
+        let manager = Arc::new(DefaultMultiTenantManager::new(
+            cfg.clone(),
+            Arc::clone(&limits) as Arc<dyn crate::manager::RulesLimits>,
+            Arc::new(StaticQueryable::default()),
+            None,
+            Arc::new(NoopRuleQueryStats),
+            None,
+        ));
+        let ruler = Ruler::new(cfg, manager, Arc::new(MemoryRuleStore::new()), limits);
+        ruler.set_ring(crate::ruler::RulerRingMembership {
+            ring: Arc::clone(&ring),
+            instance_id: "self-ruler".into(),
+            instance_addr: "127.0.0.1:1".into(),
+        });
+        (ruler, dir)
+    };
+
+    // Ruler with valid mTLS ruler_client config succeeds without manual set_client_pool().
+    let (ok_ruler, _d1) = make_ruler(GrpcClientConfig {
+        tls_enabled: true,
+        tls_ca_path: certs.ca_path.clone(),
+        tls_cert_path: certs.client_crt_path.clone(),
+        tls_key_path: certs.client_key_path.clone(),
+        tls_server_name: "localhost".into(),
+        ..Default::default()
+    });
+    ok_ruler
+        .notify_sync_rules_to_ring(vec!["tenant-tls".into()])
+        .await;
+    assert_eq!(*synced.lock(), vec![vec!["tenant-tls".to_string()]]);
+    ok_ruler
+        .get_rules_distributed("tenant-tls", mimir_proto::rulerpb::RulesRequest::default())
+        .await
+        .expect("get_rules_distributed must use configured ruler_client mTLS");
+
+    // Ruler with wrong CA fails peer RPC.
+    let (bad_ruler, _d2) = make_ruler(GrpcClientConfig {
+        tls_enabled: true,
+        tls_ca_path: certs.wrong_ca_path.clone(),
+        tls_cert_path: certs.client_crt_path.clone(),
+        tls_key_path: certs.client_key_path.clone(),
+        tls_server_name: "localhost".into(),
+        ..Default::default()
+    });
+    assert!(
+        bad_ruler
+            .get_rules_distributed("tenant-tls", mimir_proto::rulerpb::RulesRequest::default())
+            .await
+            .is_err(),
+        "wrong CA in ruler_client must fail peer RPC"
+    );
+
+    srv.abort();
+}
+
+#[test]
+fn ruler_stop_outside_tokio_does_not_panic_and_drains_cleanly() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let delivered = Arc::new(AtomicUsize::new(0));
+    let (addr, srv_handle) = rt.block_on({
+        let delivered = Arc::clone(&delivered);
+        async move {
+            let app = axum::Router::new().fallback(move || {
+                let delivered = Arc::clone(&delivered);
+                async move {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    delivered.fetch_add(1, Ordering::Relaxed);
+                    StatusCode::OK
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let h = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            (addr, h)
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        rule_path: dir.path().to_string_lossy().into_owned(),
+        notification_timeout: Duration::from_secs(5),
+        ..Config::default()
+    };
+    let limits = Arc::new(TestLimits::new());
+    let manager = Arc::new(DefaultMultiTenantManager::new(
+        cfg.clone(),
+        Arc::clone(&limits) as Arc<dyn crate::manager::RulesLimits>,
+        Arc::new(StaticQueryable::default()),
+        None,
+        Arc::new(NoopRuleQueryStats),
+        None,
+    ));
+    let ruler = Arc::new(Ruler::new(
+        cfg,
+        manager,
+        Arc::new(MemoryRuleStore::new()),
+        limits,
+    ));
+
+    let url = format!("http://{addr}");
+    let notifier = Arc::new(
+        AlertmanagerNotifier::new(
+            NotifierOptions {
+                max_batch_size: 1,
+                ..NotifierOptions::default()
+            },
+            "http://ruler.example".into(),
+            Arc::new(move |_| AlertmanagerClientConfig {
+                alertmanager_url: url.clone(),
+                notifier: NotifierConfig::default(),
+            }),
+            None,
+        )
+        .unwrap(),
+    );
+    let shared: Arc<dyn AlertNotifier> = Arc::new(SharedNotifier(Arc::clone(&notifier)));
+
+    rt.block_on(async {
+        ruler.start_evaluations(Some(Arc::clone(&shared)));
+        for i in 0..2 {
+            shared
+                .send(
+                    "tenant-sync-stop",
+                    "up == 0",
+                    &[Alert {
+                        state: AlertState::Firing,
+                        labels: labels(&[("alertname", &format!("Stop{i}"))]),
+                        fired_at_ms: 1_000,
+                        valid_until_ms: 2_000,
+                        ..Default::default()
+                    }],
+                )
+                .await;
+        }
+    });
+
+    // Call ruler.stop() on a plain OS thread outside any Tokio runtime context.
+    let ruler_for_thread = Arc::clone(&ruler);
+    std::thread::spawn(move || {
+        ruler_for_thread.stop();
+    })
+    .join()
+    .expect("Ruler::stop() outside Tokio must not panic");
+
+    assert_eq!(delivered.load(Ordering::Relaxed), 2);
+    assert_eq!(notifier.active_send_loops(), 0);
+    srv_handle.abort();
+    drop(rt);
+}
+
+#[tokio::test]
+async fn ruler_initial_sync_surfaces_ring_lookup_and_mapping_errors() {
+    // Case A: ring lookup error (empty ring with groups in store) -> retries and returns Err.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            rule_path: dir.path().to_string_lossy().into_owned(),
+            ..Config::default()
+        };
+        let limits = Arc::new(TestLimits::new());
+        let manager = Arc::new(DefaultMultiTenantManager::new(
+            cfg.clone(),
+            Arc::clone(&limits) as Arc<dyn crate::manager::RulesLimits>,
+            Arc::new(StaticQueryable::default()),
+            None,
+            Arc::new(NoopRuleQueryStats),
+            None,
+        ));
+        let store = Arc::new(MemoryRuleStore::with_groups(by_user(vec![rule_group(
+            "tenant-1",
+            "ns",
+            "g1",
+            vec![record_rule("r1", "vector(1)")],
+        )])));
+        let mut ruler = Ruler::new(cfg, manager, store, limits);
+        ruler.sync_backoff = mimir_common::backoff::BackoffConfig {
+            min_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(10),
+            max_retries: 2,
+        };
+        let empty_ring = Arc::new(
+            crate::ring::RulerRing::from_desc(crate::ring::desc_from_instances(Vec::new()), 1)
+                .unwrap(),
+        );
+        ruler.set_ring(crate::ruler::RulerRingMembership {
+            ring: empty_ring,
+            instance_id: "r1".into(),
+            instance_addr: "10.0.0.1:9095".into(),
+        });
+
+        let err = ruler
+            .initial_sync()
+            .await
+            .expect_err("initial_sync must fail when ring lookup fails");
+        assert!(err.contains("ring"), "unexpected error: {err}");
+        assert!(
+            *ruler.metrics.ring_check_errors.lock() >= 2,
+            "initial_sync must retry ring failures with backoff"
+        );
+    }
+
+    // Case B: local rule-file mapping failure (unwritable rule_path) -> retries and returns Err.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        // A regular file where a directory is expected fails create_dir_all regardless of uid.
+        let blocked_path = dir.path().join("blocked-rule-dir");
+        std::fs::write(&blocked_path, b"not-a-directory").unwrap();
+
+        let cfg = Config {
+            rule_path: blocked_path.to_string_lossy().into_owned(),
+            ..Config::default()
+        };
+        let limits = Arc::new(TestLimits::new());
+        let manager = Arc::new(DefaultMultiTenantManager::new(
+            cfg.clone(),
+            Arc::clone(&limits) as Arc<dyn crate::manager::RulesLimits>,
+            Arc::new(StaticQueryable::default()),
+            None,
+            Arc::new(NoopRuleQueryStats),
+            None,
+        ));
+        let store = Arc::new(MemoryRuleStore::with_groups(by_user(vec![rule_group(
+            "tenant-1",
+            "ns",
+            "g1",
+            vec![record_rule("r1", "vector(1)")],
+        )])));
+        let mut ruler = Ruler::new(cfg, manager, store, limits);
+        ruler.sync_backoff = mimir_common::backoff::BackoffConfig {
+            min_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(10),
+            max_retries: 2,
+        };
+
+        let err = ruler
+            .initial_sync()
+            .await
+            .expect_err("initial_sync must fail when local rule mapping fails");
+        assert!(
+            err.contains("unable to map rule files"),
+            "unexpected error: {err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn single_tenant_queryables_refuse_cross_tenant_and_unbound_tenant_reads() {
+    use crate::query::{ClassicRuleQueryable, StreamingRuleQueryable};
+
+    let alert_labels = labels(&[
+        (METRIC_NAME, ALERT_FOR_STATE_METRIC_NAME),
+        ("alertname", "PendingSecret"),
+    ]);
+
+    // 1. ClassicRuleQueryable
+    let classic_storage: Arc<dyn mimir_promql::engine::Queryable> =
+        Arc::new(mimir_promql::engine::StaticSeries::new(vec![Box::new(
+            mimir_promql::engine::StorageSeries::from_points(
+                alert_labels.clone(),
+                &[(10_000, 100.0)],
+                &[],
+            ),
+        )]));
+    let classic_engine = Arc::new(mimir_promql::engine::Engine::new(
+        mimir_promql::engine::EngineOpts::default(),
+    ));
+
+    let unbound_classic =
+        ClassicRuleQueryable::new(Arc::clone(&classic_engine), Arc::clone(&classic_storage));
+    assert!(unbound_classic
+        .select_series_for_tenant("tenant-b", "ALERTS_FOR_STATE[5m]", 10_000)
+        .await
+        .is_err());
+    assert!(unbound_classic
+        .instant_query_for_tenant("tenant-b", &[], "ALERTS_FOR_STATE", 10_000)
+        .await
+        .is_err());
+
+    let bound_classic =
+        ClassicRuleQueryable::new(classic_engine, classic_storage).with_tenant("tenant-a");
+    let ok_series = bound_classic
+        .select_series_for_tenant("tenant-a", "ALERTS_FOR_STATE[5m]", 10_000)
+        .await
+        .expect("matching tenant must succeed");
+    assert_eq!(ok_series.len(), 1);
+    assert!(bound_classic
+        .select_series_for_tenant("tenant-b", "ALERTS_FOR_STATE[5m]", 10_000)
+        .await
+        .is_err());
+    assert!(bound_classic
+        .instant_query_for_tenant("tenant-a", &[], "ALERTS_FOR_STATE", 10_000)
+        .await
+        .is_ok());
+    assert!(bound_classic
+        .instant_query_for_tenant("tenant-b", &[], "ALERTS_FOR_STATE", 10_000)
+        .await
+        .is_err());
+    assert!(bound_classic
+        .instant_query_for_tenant("tenant-a", &["tenant-b".into()], "ALERTS_FOR_STATE", 10_000)
+        .await
+        .is_err());
+
+    // 2. StreamingRuleQueryable
+    let stream_storage: Arc<dyn mimir_streamingpromql::operators::selectors::Storage> = Arc::new(
+        mimir_streamingpromql::operators::selectors::MemoryStorage::new(vec![Arc::new(
+            mimir_streamingpromql::operators::selectors::MemorySeries::from_floats(
+                alert_labels,
+                vec![(10_000, 100.0)],
+            ),
+        )]),
+    );
+    let stream_engine = Arc::new(
+        mimir_streamingpromql::Engine::new(
+            mimir_streamingpromql::EngineOptions::default(),
+            mimir_streamingpromql::QueryLimits::default(),
+        )
+        .unwrap(),
+    );
+
+    let unbound_stream =
+        StreamingRuleQueryable::new(Arc::clone(&stream_engine), Arc::clone(&stream_storage));
+    assert!(unbound_stream
+        .select_series_for_tenant("tenant-b", "ALERTS_FOR_STATE[5m]", 10_000)
+        .await
+        .is_err());
+    assert!(unbound_stream
+        .instant_query_for_tenant("tenant-b", &[], "ALERTS_FOR_STATE", 10_000)
+        .await
+        .is_err());
+
+    let bound_stream =
+        StreamingRuleQueryable::new(stream_engine, stream_storage).with_tenant("tenant-a");
+    let ok_stream_series = bound_stream
+        .select_series_for_tenant("tenant-a", "ALERTS_FOR_STATE[5m]", 10_000)
+        .await
+        .expect("matching tenant must succeed");
+    assert_eq!(ok_stream_series.len(), 1);
+    assert!(bound_stream
+        .select_series_for_tenant("tenant-b", "ALERTS_FOR_STATE[5m]", 10_000)
+        .await
+        .is_err());
+    assert!(bound_stream
+        .instant_query_for_tenant("tenant-a", &[], "ALERTS_FOR_STATE", 10_000)
+        .await
+        .is_ok());
+    assert!(bound_stream
+        .instant_query_for_tenant("tenant-b", &[], "ALERTS_FOR_STATE", 10_000)
+        .await
+        .is_err());
+    assert!(bound_stream
+        .instant_query_for_tenant("tenant-a", &["tenant-b".into()], "ALERTS_FOR_STATE", 10_000)
+        .await
+        .is_err());
+}

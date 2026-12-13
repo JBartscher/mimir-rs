@@ -486,3 +486,54 @@ fn test_label_access_storage_series_set_defers_skip_until_iteration() {
     assert_eq!(values, vec![10.0, 40.0]);
     assert_eq!(state.next_expected_idx.load(Ordering::SeqCst), 4);
 }
+
+#[test]
+fn test_label_access_storage_series_set_propagates_skipped_series_iterator_error() {
+    use std::sync::Arc;
+    use mimir_storage::series::{
+        new_concrete_series, new_concrete_series_set_from_sorted_series, new_err_iterator,
+        SamplePair, Series, SeriesIterator, SeriesSet, ValueType,
+    };
+
+    struct FailingSeries {
+        labels: Labels,
+        err: String,
+    }
+
+    impl Series for FailingSeries {
+        fn labels(&self) -> Labels {
+            self.labels.clone()
+        }
+
+        fn iterator(&self) -> Box<dyn SeriesIterator> {
+            new_err_iterator(self.err.clone())
+        }
+    }
+
+    let rejected: Arc<dyn Series> = Arc::new(FailingSeries {
+        labels: Labels::from_strings(&["env", "secret", "id", "0"]),
+        err: "chunk limit exceeded while draining skipped series".into(),
+    });
+    let accepted: Arc<dyn Series> = Arc::new(new_concrete_series(
+        Labels::from_strings(&["env", "dev", "id", "1"]),
+        vec![SamplePair::new(1000, 42.0)],
+        Vec::new(),
+    ));
+
+    let upstream = new_concrete_series_set_from_sorted_series(vec![rejected, accepted]);
+    let selectors = vec![PromSelector {
+        matchers: vec![matcher(MatchType::Equal, "env", "dev")],
+    }];
+    let mut set = LabelAccessStorageSeriesSet::new(upstream, selectors);
+
+    assert!(set.next());
+    let series = set.at().unwrap();
+    assert_eq!(series.labels().get("env"), "dev");
+    let mut iter = series.iterator();
+    assert_eq!(iter.next(), ValueType::None);
+    assert_eq!(
+        iter.err().as_deref(),
+        Some("chunk limit exceeded while draining skipped series")
+    );
+    assert!(!set.next());
+}

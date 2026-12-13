@@ -360,7 +360,10 @@ impl mimir_storage::series::Series for SkipPreviousSeries {
 
     fn iterator(&self) -> Box<dyn mimir_storage::series::SeriesIterator> {
         for series in &self.series_to_skip {
-            let _ = series.iterator();
+            let iter = series.iterator();
+            if let Some(err) = iter.err() {
+                return mimir_storage::series::new_err_iterator(err);
+            }
         }
         self.inner.iterator()
     }

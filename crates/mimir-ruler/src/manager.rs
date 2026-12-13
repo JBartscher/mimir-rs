@@ -282,6 +282,7 @@ pub struct DefaultMultiTenantManager {
     pub eval_metrics: Option<crate::query::RuleEvalMetrics>,
     pub user_managers: RwLock<HashMap<String, TenantManager>>,
     pub notifiers: RwLock<HashSet<String>>,
+    pub alert_notifier: RwLock<Option<Arc<dyn crate::notifier::AlertNotifier>>>,
     pub manager_metrics: ManagerMetrics,
     pub running: RwLock<bool>,
     pub evaluation_interval: Duration,
@@ -318,6 +319,7 @@ impl DefaultMultiTenantManager {
             eval_metrics: registry.map(|registry| crate::query::RuleEvalMetrics::new(Some(registry))),
             user_managers: RwLock::new(HashMap::new()),
             notifiers: RwLock::new(HashSet::new()),
+            alert_notifier: RwLock::new(None),
             manager_metrics: ManagerMetrics::new(registry),
             running: RwLock::new(false),
             evaluator_enabled: true,
@@ -325,17 +327,41 @@ impl DefaultMultiTenantManager {
         }
     }
 
+    pub fn set_notifier(&self, notifier: Option<Arc<dyn crate::notifier::AlertNotifier>>) {
+        *self.alert_notifier.write() = notifier;
+    }
+
+    pub fn stop_user_manager(&self, user: &str) {
+        let removed = {
+            let mut managers = self.user_managers.write();
+            let removed = managers.remove(user);
+            self.manager_metrics
+                .managers_total
+                .set(managers.len() as f64);
+            removed
+        };
+        self.finish_stop_user_manager(user, removed);
+    }
+
     pub fn sync_full_rule_groups(&self, rule_groups: &RuleGroupsByUser) {
+        let _ = self.try_sync_full_rule_groups(rule_groups);
+    }
+
+    pub fn try_sync_full_rule_groups(
+        &self,
+        rule_groups: &RuleGroupsByUser,
+    ) -> Result<(), String> {
         let mut cloned = rule_groups.clone();
         if !self.cfg.tenant_federation.enabled {
             remove_federated_rule_groups(&mut cloned);
         }
-        self.sync_rules_to_manager(&cloned);
+        let (filtered, _empty) = filter_rule_groups_by_not_empty_users(&cloned);
+        let sync_res = self.sync_rules_to_manager(&filtered);
         let removed_managers: Vec<(String, TenantManager)> = {
             let mut managers = self.user_managers.write();
             let users_to_remove: Vec<String> = managers
                 .keys()
-                .filter(|user| !cloned.contains_key(*user))
+                .filter(|user| !filtered.contains_key(*user))
                 .cloned()
                 .collect();
             let mut removed = Vec::with_capacity(users_to_remove.len());
@@ -352,15 +378,23 @@ impl DefaultMultiTenantManager {
         for (user, manager) in removed_managers {
             self.finish_stop_user_manager(&user, Some(manager));
         }
+        sync_res
     }
 
     pub fn sync_partial_rule_groups(&self, rule_groups: &RuleGroupsByUser) {
+        let _ = self.try_sync_partial_rule_groups(rule_groups);
+    }
+
+    pub fn try_sync_partial_rule_groups(
+        &self,
+        rule_groups: &RuleGroupsByUser,
+    ) -> Result<(), String> {
         let mut cloned = rule_groups.clone();
         if !self.cfg.tenant_federation.enabled {
             remove_federated_rule_groups(&mut cloned);
         }
         let (filtered, removed) = filter_rule_groups_by_not_empty_users(&cloned);
-        self.sync_rules_to_manager(&filtered);
+        let sync_res = self.sync_rules_to_manager(&filtered);
         let removed_managers: Vec<(String, Option<TenantManager>)> = {
             let mut managers = self.user_managers.write();
             let mut out = Vec::with_capacity(removed.len());
@@ -376,14 +410,23 @@ impl DefaultMultiTenantManager {
         for (user, manager) in removed_managers {
             self.finish_stop_user_manager(&user, manager);
         }
+        sync_res
     }
 
-    fn sync_rules_to_manager(&self, rule_groups: &RuleGroupsByUser) {
+    fn sync_rules_to_manager(&self, rule_groups: &RuleGroupsByUser) -> Result<(), String> {
         let mut users: Vec<&String> = rule_groups.keys().collect();
         users.sort();
+        let mut errors = Vec::new();
         for user in users {
             let groups = &rule_groups[user];
-            self.sync_rules_for_user(user, groups);
+            if let Err(err) = self.sync_rules_for_user(user, groups) {
+                errors.push(err);
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
         }
     }
 
@@ -435,7 +478,7 @@ impl DefaultMultiTenantManager {
         manager.groups = new_groups;
     }
 
-    fn sync_rules_for_user(&self, user: &str, groups: &[RuleGroupDesc]) {
+    fn sync_rules_for_user(&self, user: &str, groups: &[RuleGroupDesc]) -> Result<(), String> {
         let formatted: Vec<FormattedRuleGroup> =
             groups.iter().map(FormattedRuleGroup::from_proto).collect();
         match self.mapper.map_rules(user, &formatted) {
@@ -449,7 +492,7 @@ impl DefaultMultiTenantManager {
                     group.default_query_offset = default_offset;
                 }
                 if !updated && manager.config_updates_total > 0 {
-                    return;
+                    return Ok(());
                 }
                 self.update_groups(manager, user, groups);
                 manager.last_reload_successful = true;
@@ -467,6 +510,7 @@ impl DefaultMultiTenantManager {
                     .config_updates_total
                     .with_label_values(&[user])
                     .inc();
+                Ok(())
             }
             Err(error) => {
                 let mut managers = self.user_managers.write();
@@ -479,6 +523,7 @@ impl DefaultMultiTenantManager {
                     .with_label_values(&[user])
                     .set(0.0);
                 tracing::error!(%error, user, "unable to map rule files");
+                Err(format!("unable to map rule files for user {user}: {error}"))
             }
         }
     }
@@ -489,6 +534,10 @@ impl DefaultMultiTenantManager {
                 task.abort();
             }
         }
+        if let Some(notifier) = self.alert_notifier.read().clone() {
+            notifier.remove_tenant(user);
+        }
+        self.notifiers.write().remove(user);
         self.mapper.cleanup_user(user);
         let _ = self
             .manager_metrics

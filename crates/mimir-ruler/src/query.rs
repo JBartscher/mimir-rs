@@ -333,10 +333,37 @@ where
     }
 }
 
+fn check_single_tenant_scope(
+    bound_tenant: Option<&str>,
+    requested_tenant: &str,
+    source_tenants: &[String],
+) -> Result<(), String> {
+    if requested_tenant.is_empty() && source_tenants.is_empty() {
+        return Ok(());
+    }
+    let Some(bound) = bound_tenant else {
+        return Err(format!(
+            "tenant-scoped query for {requested_tenant:?} is not supported on an unbound single-tenant queryable"
+        ));
+    };
+    if !requested_tenant.is_empty() && requested_tenant != bound {
+        return Err(format!(
+            "cross-tenant query denied: queryable is bound to tenant {bound:?}, requested {requested_tenant:?}"
+        ));
+    }
+    if let Some(other) = source_tenants.iter().find(|t| t.as_str() != bound) {
+        return Err(format!(
+            "cross-tenant federated query denied: queryable is bound to tenant {bound:?}, requested source tenant {other:?}"
+        ));
+    }
+    Ok(())
+}
+
 pub struct ClassicRuleQueryable {
     engine: Arc<mimir_promql::engine::Engine>,
     storage: Arc<dyn mimir_promql::engine::Queryable>,
     query_opts: mimir_promql::engine::QueryOpts,
+    tenant: Option<String>,
 }
 
 impl ClassicRuleQueryable {
@@ -348,6 +375,7 @@ impl ClassicRuleQueryable {
             engine,
             storage,
             query_opts: mimir_promql::engine::QueryOpts::default(),
+            tenant: None,
         }
     }
 
@@ -360,7 +388,17 @@ impl ClassicRuleQueryable {
             engine,
             storage,
             query_opts,
+            tenant: None,
         }
+    }
+
+    pub fn with_tenant(mut self, tenant: impl Into<String>) -> Self {
+        self.tenant = Some(tenant.into());
+        self
+    }
+
+    pub fn tenant(&self) -> Option<&str> {
+        self.tenant.as_deref()
     }
 }
 
@@ -446,11 +484,33 @@ impl RuleQueryable for ClassicRuleQueryable {
             Some(_) => Err("expected a matrix result".into()),
         }
     }
+
+    async fn select_series_for_tenant(
+        &self,
+        tenant: &str,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<RuleSeries>, String> {
+        check_single_tenant_scope(self.tenant.as_deref(), tenant, &[])?;
+        self.select_series(query, timestamp_ms).await
+    }
+
+    async fn instant_query_for_tenant(
+        &self,
+        tenant: &str,
+        source_tenants: &[String],
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<QueryResult, String> {
+        check_single_tenant_scope(self.tenant.as_deref(), tenant, source_tenants)?;
+        self.instant_query(query, timestamp_ms).await
+    }
 }
 
 pub struct StreamingRuleQueryable {
     engine: Arc<mimir_streamingpromql::Engine>,
     storage: Arc<dyn mimir_streamingpromql::operators::selectors::Storage>,
+    tenant: Option<String>,
 }
 
 impl StreamingRuleQueryable {
@@ -458,7 +518,20 @@ impl StreamingRuleQueryable {
         engine: Arc<mimir_streamingpromql::Engine>,
         storage: Arc<dyn mimir_streamingpromql::operators::selectors::Storage>,
     ) -> Self {
-        Self { engine, storage }
+        Self {
+            engine,
+            storage,
+            tenant: None,
+        }
+    }
+
+    pub fn with_tenant(mut self, tenant: impl Into<String>) -> Self {
+        self.tenant = Some(tenant.into());
+        self
+    }
+
+    pub fn tenant(&self) -> Option<&str> {
+        self.tenant.as_deref()
     }
 }
 
@@ -532,6 +605,27 @@ impl RuleQueryable for StreamingRuleQueryable {
                 .collect()),
             _ => Err("expected a matrix result".into()),
         }
+    }
+
+    async fn select_series_for_tenant(
+        &self,
+        tenant: &str,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<RuleSeries>, String> {
+        check_single_tenant_scope(self.tenant.as_deref(), tenant, &[])?;
+        self.select_series(query, timestamp_ms).await
+    }
+
+    async fn instant_query_for_tenant(
+        &self,
+        tenant: &str,
+        source_tenants: &[String],
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<QueryResult, String> {
+        check_single_tenant_scope(self.tenant.as_deref(), tenant, source_tenants)?;
+        self.instant_query(query, timestamp_ms).await
     }
 }
 

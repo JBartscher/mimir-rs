@@ -317,6 +317,11 @@ impl Ruler {
         store: Arc<dyn RuleStore>,
         limits: Arc<dyn RulesLimits>,
     ) -> Self {
+        let metrics = RulerMetrics::default();
+        let default_clients: Arc<dyn RulerClientPool> = Arc::new(GrpcRulerClientPool::with_config(
+            cfg.ruler_client.clone(),
+            Some(metrics.prom.client_request_duration.clone()),
+        ));
         Self {
             outbound_sync_queue: Arc::new(SyncQueue::new(cfg.outbound_sync_queue_poll_interval)),
             inbound_sync_queue: Arc::new(SyncQueue::new(cfg.inbound_sync_queue_poll_interval)),
@@ -324,7 +329,7 @@ impl Ruler {
             manager,
             store,
             limits,
-            metrics: RulerMetrics::default(),
+            metrics,
             tasks: Mutex::new(Vec::new()),
             running: Mutex::new(false),
             scheduler: Arc::new(crate::scheduler::Scheduler::default()),
@@ -334,7 +339,7 @@ impl Ruler {
                 max_retries: 3,
             },
             membership: parking_lot::RwLock::new(None),
-            clients: parking_lot::RwLock::new(None),
+            clients: parking_lot::RwLock::new(Some(default_clients)),
             notifier: parking_lot::RwLock::new(None),
         }
     }
@@ -371,26 +376,36 @@ impl Ruler {
         ring: &mimir_ring::ring::Ring,
         instance_addr: &str,
         reason: RuleSyncReason,
-    ) -> Vec<mimir_proto::rulespb::RuleGroupDesc> {
+    ) -> Result<Vec<mimir_proto::rulespb::RuleGroupDesc>, String> {
         let op = if reason == RuleSyncReason::Initial {
             crate::ring::RULE_SYNC_RING_OP
         } else {
             crate::ring::RULE_EVAL_RING_OP
         };
-        groups
-            .into_iter()
-            .filter(|g| {
-                match ring.get(crate::manager::token_for_group(g), op) {
-                    Ok(set) => set.instances.first().is_some_and(|i| i.addr == instance_addr),
-                    Err(err) => {
-                        self.metrics.prom.ring_check_errors_total.inc();
-                        *self.metrics.ring_check_errors.lock() += 1;
-                        tracing::error!(user, namespace = %g.namespace, group = %g.name, err = %format!("error reading ring to verify rule group ownership: {err}"), "failed to check if the ruler replica owns the rule group");
-                        false
+        let mut owned = Vec::new();
+        for g in groups {
+            match ring.get(crate::manager::token_for_group(&g), op) {
+                Ok(set) => {
+                    if set.instances.first().is_some_and(|i| i.addr == instance_addr) {
+                        owned.push(g);
                     }
                 }
-            })
-            .collect()
+                Err(err) => {
+                    self.metrics.prom.ring_check_errors_total.inc();
+                    *self.metrics.ring_check_errors.lock() += 1;
+                    let msg = format!("error reading ring to verify rule group ownership: {err}");
+                    tracing::error!(
+                        user,
+                        namespace = %g.namespace,
+                        group = %g.name,
+                        err = %msg,
+                        "failed to check if the ruler replica owns the rule group"
+                    );
+                    return Err(msg);
+                }
+            }
+        }
+        Ok(owned)
     }
 }
 
@@ -408,11 +423,13 @@ impl Ruler {
     /// notifications delivered through `notifier`.
     pub fn start_evaluations(&self, notifier: Option<Arc<dyn crate::notifier::AlertNotifier>>) {
         *self.notifier.write() = notifier.clone();
+        self.manager.set_notifier(notifier.clone());
         self.scheduler.start(Arc::clone(&self.manager), notifier);
     }
 
     pub fn set_notifier(&self, notifier: Option<Arc<dyn crate::notifier::AlertNotifier>>) {
-        *self.notifier.write() = notifier;
+        *self.notifier.write() = notifier.clone();
+        self.manager.set_notifier(notifier);
     }
 
     /// Gracefully stops the ruler, draining in-flight rule evaluations and
@@ -425,12 +442,13 @@ impl Ruler {
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         self.scheduler.shutdown(remaining).await;
-        self.manager.stop();
         let notifier = self.notifier.write().take();
+        self.manager.set_notifier(None);
         if let Some(notifier) = notifier {
             let remaining = deadline.saturating_duration_since(Instant::now());
             notifier.shutdown(remaining).await;
         }
+        self.manager.stop();
     }
 
     pub fn stop(&self) {
@@ -445,6 +463,7 @@ impl Ruler {
                 task.abort();
             }
             self.scheduler.stop();
+            self.manager.set_notifier(None);
             self.manager.stop();
             if let Some(notifier) = self.notifier.write().take() {
                 handle.spawn(async move {
@@ -453,14 +472,21 @@ impl Ruler {
             }
             return;
         }
-        *self.running.lock() = false;
-        for task in self.tasks.lock().drain(..) {
-            task.abort();
-        }
-        self.scheduler.stop();
-        self.manager.stop();
-        if let Some(notifier) = self.notifier.write().take() {
-            futures::executor::block_on(notifier.shutdown(timeout));
+        match tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+        {
+            Ok(rt) => rt.block_on(self.shutdown(timeout)),
+            Err(_) => {
+                *self.running.lock() = false;
+                for task in self.tasks.lock().drain(..) {
+                    task.abort();
+                }
+                self.scheduler.stop();
+                self.manager.set_notifier(None);
+                self.manager.stop();
+                let _ = self.notifier.write().take();
+            }
         }
     }
 
@@ -672,12 +698,12 @@ impl Ruler {
         configs = filter_rule_groups_by_enabled(&configs, self.limits.as_ref());
         configs = apply_rule_group_limits(&configs, self.limits.as_ref(), &self.cfg);
         if user_ids.is_empty() {
-            self.manager.sync_full_rule_groups(&configs);
+            self.manager.try_sync_full_rule_groups(&configs)?;
         } else {
             for user in user_ids {
                 configs.entry(user.clone()).or_default();
             }
-            self.manager.sync_partial_rule_groups(&configs);
+            self.manager.try_sync_partial_rule_groups(&configs)?;
         }
         self.scheduler.notify_sync();
         let elapsed = start.elapsed().as_secs_f64();
@@ -737,9 +763,13 @@ impl Ruler {
                 .await
                 .map_err(|e| format!("failed to fetch rule groups for user {user}: {e}"))?;
             let groups = match (&membership, user_ring) {
-                (Some(m), Some(ring)) => {
-                    self.filter_rule_groups_by_ownership(user, groups, &ring, &m.instance_addr, reason)
-                }
+                (Some(m), Some(ring)) => self.filter_rule_groups_by_ownership(
+                    user,
+                    groups,
+                    &ring,
+                    &m.instance_addr,
+                    reason,
+                )?,
                 _ => groups,
             };
             if !groups.is_empty() {
