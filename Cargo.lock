@@ -2409,6 +2409,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "mimir-querier"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bytes",
+ "chrono",
+ "crc32c",
+ "futures",
+ "http",
+ "http-body",
+ "http-body-util",
+ "mimir-cache",
+ "mimir-common",
+ "mimir-config",
+ "mimir-distributor",
+ "mimir-frontend",
+ "mimir-promql",
+ "mimir-proto",
+ "mimir-ring",
+ "mimir-scheduler",
+ "mimir-storage",
+ "mimir-storegateway",
+ "mimir-streamingpromql",
+ "mimir-tsdb",
+ "parking_lot",
+ "prometheus",
+ "prost 0.13.5",
+ "rand 0.8.8",
+ "regex",
+ "serde",
+ "serde_json",
+ "snap",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-stream",
+ "tonic 0.12.3",
+ "tower 0.5.3",
+ "tracing",
+ "ulid",
+]
+
+[[package]]
 name = "mimir-query-tee"
 version = "0.1.0"
 dependencies = [
@@ -2480,6 +2524,47 @@ dependencies = [
  "tower 0.5.3",
  "tracing",
  "xxhash-rust",
+]
+
+[[package]]
+name = "mimir-ruler"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum 0.7.9",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "futures",
+ "http",
+ "mimir-common",
+ "mimir-config",
+ "mimir-promql",
+ "mimir-proto",
+ "mimir-ring",
+ "mimir-streamingpromql",
+ "mimir-tsdb",
+ "object_store",
+ "parking_lot",
+ "percent-encoding",
+ "prometheus",
+ "prost 0.13.5",
+ "prost-types 0.13.5",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "snap",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-stream",
+ "tonic 0.12.3",
+ "tower 0.5.3",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]
