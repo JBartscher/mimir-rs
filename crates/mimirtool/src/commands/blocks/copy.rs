@@ -1,7 +1,6 @@
 //! Ported from github.com/grafana/mimir/pkg/mimirtool/commands/blocks/copy/copy.go.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,11 +41,14 @@ pub fn run(ctx: &Context, _env: &EnvVarNames) -> Result<()> {
         return Ok(());
     }
 
-    let metrics = Arc::new(CopyMetrics::default());
+    let metrics = Arc::new(CopyMetrics::new()?);
+    let listener = bind_metrics_listener(&cfg.http_listen)
+        .map_err(|err| anyhow!("failed to start HTTP server: {err}"))?;
     logger.info(
         &format!("HTTP server listening on {}", cfg.http_listen),
         &[],
     );
+    serve_metrics(listener, metrics.registry.clone());
 
     let _ = PrefixedLogger::new;
     let success = block_on(run_copy(
@@ -54,7 +56,7 @@ pub fn run(ctx: &Context, _env: &EnvVarNames) -> Result<()> {
         cfg.clone(),
         user_mapping.clone(),
         logger.clone(),
-        metrics,
+        Arc::clone(&metrics),
     ));
     if cfg.copy_period <= Duration::ZERO {
         if success {
@@ -71,7 +73,7 @@ pub fn run(ctx: &Context, _env: &EnvVarNames) -> Result<()> {
                 cfg.clone(),
                 user_mapping.clone(),
                 logger.clone(),
-                Arc::new(CopyMetrics::default()),
+                Arc::clone(&metrics),
             ));
         }
     }
@@ -100,7 +102,8 @@ struct CopyConfig {
     skip_no_compact_block_duration_check: bool,
     clear_copy_markers: bool,
     http_listen: String,
-    _client_side_copy: bool,
+    client_side_copy: bool,
+    same_backend: bool,
 }
 
 impl CopyConfig {
@@ -155,7 +158,8 @@ impl CopyConfig {
             } else {
                 ":8080".to_string()
             },
-            _client_side_copy: ctx.bool("client-side-copy"),
+            client_side_copy: ctx.bool("client-side-copy"),
+            same_backend: objtools_backend(ctx, "source") == objtools_backend(ctx, "destination"),
         }
     }
 
@@ -229,14 +233,132 @@ impl CopyConfig {
     }
 }
 
-#[derive(Default)]
+/// Counters of `copy.go::newMetrics`, kept in one registry shared by every copy cycle and
+/// served on the configured HTTP listener.
 struct CopyMetrics {
-    cycles_succeeded: AtomicU64,
-    cycles_failed: AtomicU64,
-    blocks_copied: AtomicU64,
-    blocks_copy_failed: AtomicU64,
-    blocks_already_exist: AtomicU64,
-    blocks_invalid: AtomicU64,
+    registry: prometheus::Registry,
+    cycles_succeeded: prometheus::IntCounter,
+    cycles_failed: prometheus::IntCounter,
+    blocks_copied: prometheus::IntCounter,
+    blocks_copy_failed: prometheus::IntCounter,
+    blocks_already_exist: prometheus::IntCounter,
+    blocks_invalid: prometheus::IntCounter,
+}
+
+impl CopyMetrics {
+    fn new() -> Result<Self> {
+        let registry = prometheus::Registry::new();
+        let counter = |name: &str, help: &str| -> Result<prometheus::IntCounter> {
+            let counter = prometheus::IntCounter::new(name, help)?;
+            registry.register(Box::new(counter.clone()))?;
+            Ok(counter)
+        };
+        Ok(Self {
+            cycles_succeeded: counter(
+                "cortex_blocks_copy_successful_cycles_total",
+                "Number of successful blocks copy cycles.",
+            )?,
+            cycles_failed: counter(
+                "cortex_blocks_copy_failed_cycles_total",
+                "Number of failed blocks copy cycles.",
+            )?,
+            blocks_copied: counter(
+                "cortex_blocks_copy_blocks_copied_total",
+                "Number of blocks copied between buckets.",
+            )?,
+            blocks_copy_failed: counter(
+                "cortex_blocks_copy_blocks_failed_total",
+                "Number of blocks that failed to copy.",
+            )?,
+            blocks_already_exist: counter(
+                "cortex_blocks_copy_blocks_already_exist_total",
+                "Number of blocks that were not copied because they already exist on the destination.",
+            )?,
+            blocks_invalid: counter(
+                "cortex_blocks_copy_blocks_invalid_total",
+                "Number of blocks that were rejected as permanently invalid by the destination.",
+            )?,
+            registry,
+        })
+    }
+}
+
+/// Go's `ListenAndServe(":8080")` listens on every interface; a bind failure is fatal.
+fn bind_metrics_listener(addr: &str) -> std::io::Result<std::net::TcpListener> {
+    use std::net::ToSocketAddrs;
+    if let Some(port) = addr.strip_prefix(':') {
+        return std::net::TcpListener::bind(format!("[::]:{port}"))
+            .or_else(|_| std::net::TcpListener::bind(format!("0.0.0.0:{port}")));
+    }
+    let addrs: Vec<_> = addr.to_socket_addrs()?.collect();
+    std::net::TcpListener::bind(&addrs[..])
+}
+
+fn serve_metrics(listener: std::net::TcpListener, registry: prometheus::Registry) {
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else {
+                continue;
+            };
+            let registry = registry.clone();
+            std::thread::spawn(move || handle_metrics_connection(stream, &registry));
+        }
+    });
+}
+
+fn handle_metrics_connection(mut stream: std::net::TcpStream, registry: &prometheus::Registry) {
+    use std::io::{Read, Write};
+    let timeout = Some(Duration::from_secs(10));
+    let _ = stream.set_read_timeout(timeout);
+    let _ = stream.set_write_timeout(timeout);
+    let mut head = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while !head.windows(4).any(|window| window == b"\r\n\r\n") && head.len() < 16 * 1024 {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return,
+            Ok(read) => head.extend_from_slice(&chunk[..read]),
+        }
+    }
+    let head = String::from_utf8_lossy(&head);
+    let mut request_line = head.lines().next().unwrap_or_default().split_whitespace();
+    let method = request_line.next().unwrap_or_default();
+    let path = request_line
+        .next()
+        .unwrap_or_default()
+        .split('?')
+        .next()
+        .unwrap_or_default();
+    let (status, content_type, body) = if path == "/metrics" && matches!(method, "GET" | "HEAD") {
+        let mut body = Vec::new();
+        let encoder = prometheus::TextEncoder::new();
+        match prometheus::Encoder::encode(&encoder, &registry.gather(), &mut body) {
+            Ok(()) => (
+                "200 OK",
+                prometheus::Encoder::format_type(&encoder).to_string(),
+                body,
+            ),
+            Err(err) => (
+                "500 Internal Server Error",
+                "text/plain; charset=utf-8".to_string(),
+                format!("{err}\n").into_bytes(),
+            ),
+        }
+    } else {
+        (
+            "404 Not Found",
+            "text/plain; charset=utf-8".to_string(),
+            b"404 page not found\n".to_vec(),
+        )
+    };
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
+    if method != "HEAD" {
+        let _ = stream.write_all(&body);
+    }
+    let _ = stream.flush();
 }
 
 async fn run_copy(
@@ -248,7 +370,7 @@ async fn run_copy(
 ) -> bool {
     match copy_blocks(ctx, &cfg, &user_mapping, &logger, &metrics).await {
         Ok(()) => {
-            metrics.cycles_succeeded.fetch_add(1, Ordering::Relaxed);
+            metrics.cycles_succeeded.inc();
             logger.info(
                 "finished copying blocks",
                 &[("dryRun", cfg.dry_run.to_string())],
@@ -256,7 +378,7 @@ async fn run_copy(
             true
         }
         Err(err) => {
-            metrics.cycles_failed.fetch_add(1, Ordering::Relaxed);
+            metrics.cycles_failed.inc();
             logger.error(
                 "failed to copy blocks",
                 &[
@@ -359,7 +481,7 @@ struct BackfillTarget {
 async fn make_copier(
     ctx: &Context,
     cfg: &CopyConfig,
-    _logger: &Logger,
+    logger: &Logger,
 ) -> Result<(BucketClient, Copier)> {
     let source = objtools_bucket(ctx, "source")?;
     if cfg.is_backfill() {
@@ -379,6 +501,14 @@ async fn make_copier(
         ));
     }
     let dest = objtools_bucket(ctx, "destination")?;
+    if !cfg.client_side_copy && cfg.same_backend {
+        // objtools selects ServerSideCopy here; BucketClient has no copy operation yet, so the
+        // objects are streamed through this process instead of being copied in the backend.
+        logger.warn(
+            "server-side copy is not available in this build, copying objects client-side",
+            &[("backend", cfg.destination_backend.clone())],
+        );
+    }
     Ok((
         source,
         Copier {
@@ -605,7 +735,7 @@ async fn copy_block(
         .await;
     match result {
         Ok(()) => {
-            metrics.blocks_copied.fetch_add(1, Ordering::Relaxed);
+            metrics.blocks_copied.inc();
             logger.info(
                 "block copied successfully",
                 &[
@@ -616,7 +746,7 @@ async fn copy_block(
             );
         }
         Err(err) if err.to_string() == "block already exists" => {
-            metrics.blocks_already_exist.fetch_add(1, Ordering::Relaxed);
+            metrics.blocks_already_exist.inc();
             logger.info(
                 "block already exists on destination, writing copy marker",
                 &[
@@ -627,7 +757,7 @@ async fn copy_block(
             );
         }
         Err(err) if err.to_string().starts_with("block is invalid") => {
-            metrics.blocks_invalid.fetch_add(1, Ordering::Relaxed);
+            metrics.blocks_invalid.inc();
             logger.warn(
                 "block is permanently invalid and will not be accepted, writing copy marker to skip",
                 &[
@@ -639,7 +769,7 @@ async fn copy_block(
             );
         }
         Err(err) => {
-            metrics.blocks_copy_failed.fetch_add(1, Ordering::Relaxed);
+            metrics.blocks_copy_failed.inc();
             logger.error(
                 "failed to copy block",
                 &[
@@ -674,16 +804,25 @@ impl Copier {
         if let Some(target) = &self.backfill {
             let bucket = BucketClientReader {
                 bucket: source.with_prefix(source_tenant),
+                handle: tokio::runtime::Handle::current(),
             };
-            let client = crate::client::client::MimirClient::new(crate::client::client::Config {
-                address: target.address.clone(),
-                id: target.id.clone(),
-                key: target.key.clone(),
-                auth_token: target.auth_token.clone(),
-                ..Default::default()
+            let target = target.clone();
+            // The backfill client and the bucket bridge block, so the whole upload runs on the
+            // blocking pool and drives bucket futures through the runtime handle.
+            let result = tokio::task::spawn_blocking(move || {
+                let client =
+                    crate::client::client::MimirClient::new(crate::client::client::Config {
+                        address: target.address.clone(),
+                        id: target.id.clone(),
+                        key: target.key.clone(),
+                        auth_token: target.auth_token.clone(),
+                        ..Default::default()
+                    })?;
+                client.backfill_block(&bucket, block_id, target.sleep_time)
             })
-            .map_err(anyhow::Error::msg)?;
-            return match client.backfill_block(&bucket, block_id, target.sleep_time) {
+            .await
+            .map_err(|err| anyhow!("backfill task failed: {err}"))?;
+            return match result {
                 Ok(()) => Ok(()),
                 Err(err) if err == "conflict with current state of target resource" => {
                     Err(anyhow!("block already exists"))
@@ -753,16 +892,47 @@ async fn copy_single_block(
         } else {
             full_path.clone()
         };
-        let data = source
-            .download(&full_path)
+        copy_object(source, dest, &full_path, &destination_name, COPY_PART_SIZE)
             .await
             .map_err(|err| anyhow!("copySingleBlock: failed to copy {full_path}: {err}"))?;
-        if let Err(err) = dest.upload(&destination_name, data).await {
+    }
+    Ok(())
+}
+
+const COPY_PART_SIZE: u64 = 16 * 1024 * 1024;
+
+/// Copies one object without holding it in memory: objects larger than `part_size` are read
+/// in ranges into a spool file that is then uploaded from disk (multipart on S3).
+async fn copy_object(
+    source: &BucketClient,
+    dest: &BucketClient,
+    from: &str,
+    to: &str,
+    part_size: u64,
+) -> Result<()> {
+    use std::io::Write;
+    let size = source.attributes(from).await?.size as u64;
+    if size <= part_size {
+        let data = source.download(from).await?;
+        dest.upload(to, data).await?;
+        return Ok(());
+    }
+    let mut spool = tempfile::NamedTempFile::new()?;
+    let mut offset = 0u64;
+    while offset < size {
+        let length = part_size.min(size - offset);
+        let part = source.get_range(from, offset, length).await?;
+        if part.len() as u64 != length {
             return Err(anyhow!(
-                "copySingleBlock: failed to copy {full_path}: {err}"
+                "short read of {from} at offset {offset}: want {length} bytes, got {}",
+                part.len()
             ));
         }
+        spool.write_all(&part)?;
+        offset += length;
     }
+    spool.flush()?;
+    dest.upload_file(to, spool.path()).await?;
     Ok(())
 }
 
@@ -933,19 +1103,24 @@ fn format_duration(duration: Duration) -> String {
     mimir_config::format_go_duration(duration.as_nanos().min(i64::MAX as u128) as i64)
 }
 
+/// Synchronous view of a bucket for the backfill client. It must only be used from a blocking
+/// thread; futures are driven through the runtime handle instead of `block_in_place`.
 struct BucketClientReader {
     bucket: BucketClient,
+    handle: tokio::runtime::Handle,
 }
 
 impl BucketReader for BucketClientReader {
     fn get(&self, name: &str) -> Result<Vec<u8>, String> {
-        block_on(self.bucket.download(name))
+        self.handle
+            .block_on(self.bucket.download(name))
             .map(|b| b.to_vec())
             .map_err(|err| err.to_string())
     }
 
     fn attributes(&self, name: &str) -> Result<crate::client::backfill::ObjectAttributes, String> {
-        block_on(self.bucket.attributes(name))
+        self.handle
+            .block_on(self.bucket.attributes(name))
             .map(|attrs| crate::client::backfill::ObjectAttributes {
                 size: attrs.size as i64,
             })
@@ -957,10 +1132,60 @@ impl BucketReader for BucketClientReader {
         prefix: &str,
         visit: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<(), String> {
-        for name in block_on(self.bucket.list_all(prefix)).map_err(|err| err.to_string())? {
+        for name in self
+            .handle
+            .block_on(self.bucket.list_all(prefix))
+            .map_err(|err| err.to_string())?
+        {
             visit(&name)?;
         }
         Ok(())
+    }
+
+    fn open(&self, name: &str) -> Result<(Box<dyn std::io::Read + Send>, i64), String> {
+        let size = self.attributes(name)?.size;
+        let reader = RangedObjectReader {
+            bucket: self.bucket.clone(),
+            handle: self.handle.clone(),
+            name: name.to_string(),
+            size: size.max(0) as u64,
+            offset: 0,
+            part: bytes::Bytes::new(),
+        };
+        Ok((Box::new(reader), size))
+    }
+}
+
+/// Reads an object lazily in `COPY_PART_SIZE` ranges so an upload never holds a whole object.
+struct RangedObjectReader {
+    bucket: BucketClient,
+    handle: tokio::runtime::Handle,
+    name: String,
+    size: u64,
+    offset: u64,
+    part: bytes::Bytes,
+}
+
+impl std::io::Read for RangedObjectReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.part.is_empty() {
+            if self.offset >= self.size {
+                return Ok(0);
+            }
+            let length = COPY_PART_SIZE.min(self.size - self.offset);
+            self.part = self
+                .handle
+                .block_on(self.bucket.get_range(&self.name, self.offset, length))
+                .map_err(std::io::Error::other)?;
+            if self.part.is_empty() {
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+            }
+            self.offset += self.part.len() as u64;
+        }
+        let n = buf.len().min(self.part.len());
+        buf[..n].copy_from_slice(&self.part[..n]);
+        bytes::Buf::advance(&mut self.part, n);
+        Ok(n)
     }
 }
 
@@ -1001,6 +1226,140 @@ mod tests {
         ctx.set_flag("s3.source.access-key-id", "a", true);
         let err = validate_objtools(&ctx, "source", false).unwrap_err();
         assert!(err.to_string().contains("must be set together"));
+    }
+
+    fn scrape(addr: std::net::SocketAddr, path: &str) -> String {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    #[test]
+    fn metrics_listener_serves_the_shared_registry_across_cycles() {
+        let metrics = Arc::new(CopyMetrics::new().unwrap());
+        let listener = bind_metrics_listener("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        serve_metrics(listener, metrics.registry.clone());
+
+        let first = scrape(addr, "/metrics");
+        assert!(first.starts_with("HTTP/1.1 200 OK"), "{first}");
+        assert!(first.contains("cortex_blocks_copy_successful_cycles_total 0"), "{first}");
+
+        metrics.cycles_succeeded.inc();
+        metrics.blocks_copied.inc_by(2);
+        let second = scrape(addr, "/metrics");
+        assert!(second.contains("cortex_blocks_copy_successful_cycles_total 1"), "{second}");
+        assert!(second.contains("cortex_blocks_copy_blocks_copied_total 2"), "{second}");
+
+        assert!(scrape(addr, "/other").starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn metrics_listener_bind_failure_is_reported() {
+        let held = bind_metrics_listener("127.0.0.1:0").unwrap();
+        let addr = held.local_addr().unwrap().to_string();
+        assert!(bind_metrics_listener(&addr).is_err());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn copy_object_streams_large_objects_in_ranges() {
+        let source = BucketClient::new_in_memory("src");
+        let dest = BucketClient::new_in_memory("dst");
+        let payload: Vec<u8> = (0u8..=250).collect();
+        source.upload("t/index", payload.clone()).await.unwrap();
+        source.upload("t/small", b"abc".to_vec()).await.unwrap();
+        copy_object(&source, &dest, "t/index", "u/index", 16).await.unwrap();
+        copy_object(&source, &dest, "t/small", "u/small", 16).await.unwrap();
+        assert_eq!(payload, dest.download("u/index").await.unwrap().to_vec());
+        assert_eq!(b"abc".to_vec(), dest.download("u/small").await.unwrap().to_vec());
+    }
+
+    #[test]
+    fn backfill_copy_runs_on_a_current_thread_runtime() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let thread_requests = Arc::clone(&requests);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buffer = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let (head_end, length) = loop {
+                    let read = stream.read(&mut chunk).unwrap_or(0);
+                    if read == 0 {
+                        break (0, 0);
+                    }
+                    buffer.extend_from_slice(&chunk[..read]);
+                    if let Some(pos) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buffer[..pos]).to_ascii_lowercase();
+                        let length = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                            .unwrap_or(0);
+                        break (pos + 4, length);
+                    }
+                };
+                while head_end > 0 && buffer.len() < head_end + length {
+                    let read = stream.read(&mut chunk).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    buffer.extend_from_slice(&chunk[..read]);
+                }
+                let line = String::from_utf8_lossy(&buffer).lines().next().unwrap_or_default().to_string();
+                thread_requests.lock().unwrap().push(line);
+                let body = r#"{"result":"complete"}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+
+        let block_id = Ulid::from_parts(1000, 0);
+        let meta = serde_json::to_vec(&crate::client::backfill::BlockMeta {
+            ulid: block_id,
+            version: crate::client::backfill::TSDB_VERSION_1,
+            min_time: 100,
+            max_time: 200,
+            thanos: Default::default(),
+        })
+        .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let source = BucketClient::new_in_memory("src");
+            source.upload(&format!("tenant/{block_id}/meta.json"), meta).await.unwrap();
+            source.upload(&format!("tenant/{block_id}/index"), b"index".to_vec()).await.unwrap();
+            source.upload(&format!("tenant/{block_id}/chunks/000001"), b"chunk".to_vec()).await.unwrap();
+            let copier = Copier {
+                name: BACKFILL_BACKEND.to_string(),
+                dest: None,
+                backfill: Some(BackfillTarget {
+                    address,
+                    id: "tenant".to_string(),
+                    key: String::new(),
+                    auth_token: String::new(),
+                    sleep_time: Duration::from_millis(0),
+                }),
+            };
+            copier
+                .copy_block(&source, "tenant", "tenant", block_id, &BlockMarkers::default())
+                .await
+                .unwrap();
+        });
+        let lines = requests.lock().unwrap().clone();
+        assert!(lines.iter().any(|l| l.contains("/start")), "{lines:?}");
+        assert_eq!(2, lines.iter().filter(|l| l.contains("/files?path=")).count(), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("/finish")), "{lines:?}");
     }
 
     #[test]

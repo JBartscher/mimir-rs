@@ -36,8 +36,9 @@ ulid = { workspace = true }
 url = "2"
 indexmap = { version = "2", features = ["serde"] }
 prometheus = { workspace = true }
+tempfile = { workspace = true }
+bytes = { workspace = true }
 
 [dev-dependencies]
 rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
-tempfile = { workspace = true }

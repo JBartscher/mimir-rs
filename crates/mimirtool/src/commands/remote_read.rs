@@ -1626,8 +1626,7 @@ fn combine_query_results(mut results: Vec<Vec<RemoteReadSeries>>) -> Vec<RemoteR
         };
         let mut combined: Option<RemoteReadSeries> = None;
         for set in &mut sets {
-            if set.front().is_some_and(|head| head.labels == smallest) {
-                let series = set.pop_front().expect("front checked");
+            if let Some(series) = set.pop_front_if(|head| head.labels == smallest) {
                 match combined.as_mut() {
                     None => combined = Some(series),
                     Some(target) => target.samples.extend(series.samples),
