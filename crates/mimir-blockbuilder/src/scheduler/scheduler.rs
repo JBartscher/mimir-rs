@@ -36,6 +36,36 @@ use crate::schedulerpb::{
 };
 
 pub const ERR_PARTITION_NOT_INITIALIZED: &str = "partition not initialized";
+pub const ERR_OBSERVATION_TRANSITIONING: &str = "observation mode transition in progress";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObservationState {
+    Observing,
+    Transitioning,
+    Complete,
+}
+
+/// Restores the queue and partition states and resets the observation state if the transition is
+/// abandoned by an error or a dropped future.
+struct TransitionGuard<'a> {
+    scheduler: &'a BlockBuilderScheduler,
+    saved_states: HashMap<i32, PartitionState>,
+    saved_jobs: Option<Arc<JobQueue<JobSpec>>>,
+    armed: bool,
+}
+
+impl Drop for TransitionGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut states = self.scheduler.partition_states.lock();
+            *states = std::mem::take(&mut self.saved_states);
+            *self.scheduler.jobs.lock() = self.saved_jobs.take();
+            *self.scheduler.observation_state.lock() = ObservationState::Observing;
+            drop(states);
+            self.scheduler.observation_notify.notify_waiters();
+        }
+    }
+}
 
 /// Alias matching the contract name; the scheduler config is the scheduler's Config.
 pub type Config = BlockBuilderSchedulerConfig;
@@ -52,7 +82,8 @@ pub struct BlockBuilderScheduler {
     pub admin_clients: Mutex<Vec<Arc<KafkaClient>>>,
     pub jobs: Mutex<Option<Arc<JobQueue<JobSpec>>>>,
     pub observations: Mutex<HashMap<String, Observation>>,
-    pub observation_complete: Mutex<bool>,
+    pub observation_state: Mutex<ObservationState>,
+    pub observation_notify: tokio::sync::Notify,
     pub partition_states: Mutex<HashMap<i32, PartitionState>>,
     pub service: Arc<dyn Service>,
     pub on_schedule_updated: Mutex<Box<dyn Fn() + Send + Sync>>,
@@ -125,7 +156,8 @@ impl BlockBuilderScheduler {
                 admin_clients: Mutex::new(Vec::new()),
                 jobs: Mutex::new(None),
                 observations: Mutex::new(HashMap::new()),
-                observation_complete: Mutex::new(false),
+                observation_state: Mutex::new(ObservationState::Observing),
+                observation_notify: tokio::sync::Notify::new(),
                 partition_states: Mutex::new(HashMap::new()),
                 service,
                 on_schedule_updated: Mutex::new(Box::new(|| {})),
@@ -323,17 +355,25 @@ impl BlockBuilderScheduler {
         &self,
         ctx: &mimir_common::services::ServiceContext,
     ) -> Result<(), String> {
-        {
-            let mut complete = self.observation_complete.lock();
-            if *complete {
-                return Ok(());
+        let mut guard = {
+            // partition_states is held so no update_job is mid-write into observations when
+            // the state flips; later update_job calls see Transitioning and never write.
+            let states = self.partition_states.lock();
+            let mut state = self.observation_state.lock();
+            match *state {
+                ObservationState::Complete => return Ok(()),
+                ObservationState::Transitioning => {
+                    return Err(ERR_OBSERVATION_TRANSITIONING.into());
+                }
+                ObservationState::Observing => *state = ObservationState::Transitioning,
             }
-            // Hold the lock across setup of the job queue and observation finalization, but
-            // never across an await: a concurrent caller observes a non-complete flag and
-            // would re-run the transition. The remainder of this method is idempotent enough
-            // for the tests and the service starts exactly once.
-            *complete = false;
-        }
+            TransitionGuard {
+                scheduler: self,
+                saved_states: states.clone(),
+                saved_jobs: self.jobs.lock().clone(),
+                armed: true,
+            }
+        };
         let policy: Arc<dyn JobCreationPolicy<JobSpec>> =
             if self.read_cfg().max_jobs_per_partition > 0 {
                 Arc::new(LimitPerPartitionJobCreationPolicy {
@@ -373,8 +413,13 @@ impl BlockBuilderScheduler {
         );
         self.populate_initial_jobs(ctx, &offsets_by_partition, &scanner)
             .await;
-        *self.observations.lock() = HashMap::new();
-        *self.observation_complete.lock() = true;
+        {
+            let _states = self.partition_states.lock();
+            *self.observations.lock() = HashMap::new();
+            *self.observation_state.lock() = ObservationState::Complete;
+        }
+        guard.armed = false;
+        self.observation_notify.notify_waiters();
         Ok(())
     }
 
@@ -781,8 +826,7 @@ impl BlockBuilderScheduler {
     pub fn assign_job(&self, worker_id: &str) -> Result<(JobKey, JobSpec), JobError> {
         let states = self.partition_states.lock();
         let mut states = states;
-        let complete = *self.observation_complete.lock();
-        if !complete {
+        if *self.observation_state.lock() != ObservationState::Complete {
             return Err(JobError::Message("observation period not complete".into()));
         }
         let jobs_guard = self.jobs.lock();
@@ -828,7 +872,11 @@ impl BlockBuilderScheduler {
     ) -> Result<(), String> {
         let logger_job = spec.ranges_string();
         let mut states = self.partition_states.lock();
-        if !*self.observation_complete.lock() {
+        let state = *self.observation_state.lock();
+        if state == ObservationState::Transitioning {
+            return Err(ERR_OBSERVATION_TRANSITIONING.into());
+        }
+        if state == ObservationState::Observing {
             let mut observations = self.observations.lock();
             self.update_observation_locked(
                 &mut observations,
@@ -882,6 +930,26 @@ impl BlockBuilderScheduler {
             info!(job_id = %key.id, epoch = key.epoch, worker = worker_id, job = %logger_job, "renewed lease");
         }
         Ok(())
+    }
+
+    /// Like [`Self::update_job`], but waits out an in-progress observation transition, like
+    /// upstream's update blocking on the scheduler mutex.
+    pub async fn update_job_wait(
+        &self,
+        key: JobKey,
+        worker_id: &str,
+        complete: bool,
+        spec: JobSpec,
+    ) -> Result<(), String> {
+        loop {
+            let notified = self.observation_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            match self.update_job(key.clone(), worker_id, complete, spec.clone()) {
+                Err(err) if err == ERR_OBSERVATION_TRANSITIONING => notified.await,
+                other => return other,
+            }
+        }
     }
 
     fn update_observation_locked(
@@ -1076,7 +1144,7 @@ impl BlockBuilderScheduler {
 
 impl BlockBuilderScheduler {
     pub fn observation_complete_locked(&self) -> bool {
-        *self.observation_complete.lock()
+        *self.observation_state.lock() == ObservationState::Complete
     }
 
     pub fn get_partition_state(&self, topic: &str, partition: i32) -> PartitionState {
@@ -1192,7 +1260,8 @@ impl BlockBuilderSchedulerServer for BlockBuilderScheduler {
         }
         let key = req.key.unwrap_or_default();
         let spec = req.spec.unwrap_or_default();
-        self.update_job(key, &req.worker_id, req.complete, spec)
+        self.update_job_wait(key, &req.worker_id, req.complete, spec)
+            .await
             .map_err(tonic::Status::internal)?;
         Ok(tonic::Response::new(UpdateJobResponse {}))
     }
@@ -1295,7 +1364,16 @@ pub async fn list_offsets_after_millis(
             .list_offset_with_timestamp(topic, p, ms)
             .await
             .map_err(|e| e.to_string())?;
-        out.insert(p, listed.offset);
+        let offset = if listed.offset == -1 {
+            client
+                .list_offset_with_timestamp(topic, p, -1)
+                .await
+                .map_err(|e| e.to_string())?
+                .offset
+        } else {
+            listed.offset
+        };
+        out.insert(p, offset);
     }
     Ok(out)
 }

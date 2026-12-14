@@ -256,7 +256,7 @@ impl BackfillCommand {
             );
             match result {
                 Ok(()) => succeeded += 1,
-                Err(err) if err == "conflict with current state of target resource" => {
+                Err(err) if err.is_conflict() => {
                     logger.with_prefix(
                         crate::log::Level::Warn,
                         &[("path", block.clone())],
@@ -270,7 +270,7 @@ impl BackfillCommand {
                         crate::log::Level::Error,
                         &[("path", block.clone())],
                         "failed uploading block",
-                        &[("err", err)],
+                        &[("err", err.to_string())],
                     );
                     failed += 1;
                 }

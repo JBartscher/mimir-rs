@@ -16,6 +16,10 @@ struct TestServer {
 
 impl TestServer {
     fn start(expected_requests: usize) -> Self {
+        Self::start_with(expected_requests, None)
+    }
+
+    fn start_with(expected_requests: usize, start_response: Option<(&'static str, &'static str)>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -23,7 +27,7 @@ impl TestServer {
         thread::spawn(move || {
             for stream in listener.incoming().take(expected_requests) {
                 match stream {
-                    Ok(mut stream) => handle_request(&mut stream, &thread_requests),
+                    Ok(mut stream) => handle_request(&mut stream, &thread_requests, start_response),
                     Err(_) => return,
                 }
             }
@@ -36,7 +40,11 @@ impl TestServer {
     }
 }
 
-fn handle_request(stream: &mut TcpStream, requests: &Arc<Mutex<Vec<String>>>) {
+fn handle_request(
+    stream: &mut TcpStream,
+    requests: &Arc<Mutex<Vec<String>>>,
+    start_response: Option<(&'static str, &'static str)>,
+) {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let header_end;
@@ -71,13 +79,13 @@ fn handle_request(stream: &mut TcpStream, requests: &Arc<Mutex<Vec<String>>>) {
         buffer.extend_from_slice(&chunk[..read]);
     }
 
-    let body: &[u8] = if path.ends_with("/check") {
-        br#"{"result":"complete"}"#
-    } else {
-        b""
+    let (status_line, body): (&str, &[u8]) = match start_response {
+        Some((status_line, body)) if path.ends_with("/start") => (status_line, body.as_bytes()),
+        _ if path.ends_with("/check") => ("200 OK", br#"{"result":"complete"}"#),
+        _ => ("200 OK", b""),
     };
     let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     requests.lock().unwrap().push(path);
@@ -135,4 +143,58 @@ fn TestBackfill_BlockDirWithTrailingSlash() {
         ],
         server.requests()
     );
+}
+
+// 409 on /start (block already uploaded) is counted as already_exists, not a failure.
+#[test]
+fn backfill_conflict_on_start_is_not_an_error() {
+    let block_id = Ulid::from_parts(2000, 0);
+    let temp = tempfile::tempdir().unwrap();
+    let block_dir = temp.path().join(block_id.to_string());
+    write_block(&block_dir, block_id);
+
+    let server = TestServer::start_with(1, Some(("409 Conflict", "")));
+    let command = BackfillCommand {
+        address: server.url.clone(),
+        id: "test".to_string(),
+        sleep_time: Duration::from_millis(0),
+        ..Default::default()
+    };
+
+    command
+        .run(&[block_dir.display().to_string()])
+        .expect("409 on block start must not fail the command");
+
+    assert_eq!(
+        vec![format!("/api/v1/upload/block/{block_id}/start")],
+        server.requests()
+    );
+}
+
+// A 422 whose body equals the conflict message is a rejected upload, not an already-existing block.
+#[test]
+fn backfill_validation_error_with_conflict_text_is_a_failure() {
+    let block_id = Ulid::from_parts(3000, 0);
+    let temp = tempfile::tempdir().unwrap();
+    let block_dir = temp.path().join(block_id.to_string());
+    write_block(&block_dir, block_id);
+
+    let server = TestServer::start_with(
+        1,
+        Some((
+            "422 Unprocessable Entity",
+            "conflict with current state of target resource",
+        )),
+    );
+    let command = BackfillCommand {
+        address: server.url.clone(),
+        id: "test".to_string(),
+        sleep_time: Duration::from_millis(0),
+        ..Default::default()
+    };
+
+    let err = command
+        .run(&[block_dir.display().to_string()])
+        .expect_err("422 on block start must fail the command");
+    assert!(err.to_string().contains("blocks failed to upload 1 block(s)"), "{err}");
 }

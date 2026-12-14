@@ -18,6 +18,19 @@ pub fn check_response(status: reqwest::StatusCode, body: &str) -> Result<(), Str
     }
 }
 
+pub fn check_response_error(
+    status: reqwest::StatusCode,
+    body: &str,
+) -> Result<(), crate::client::client::ClientError> {
+    check_response(status, body).map_err(|message| {
+        if status.as_u16() == 409 {
+            crate::client::client::ClientError::conflict()
+        } else {
+            crate::client::client::ClientError::new(message)
+        }
+    })
+}
+
 pub fn go_quote_body(body: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut out = String::from("\"");
@@ -53,4 +66,33 @@ pub fn build_request_url(base: &str, path: &str) -> Result<url::Url, String> {
     endpoint.set_path(&joined);
     endpoint.set_query(target.query());
     Ok(endpoint)
+}
+
+#[cfg(test)]
+mod conflict_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_409_status_is_a_typed_conflict() {
+        let status = |code| reqwest::StatusCode::from_u16(code).unwrap();
+        let conflict = check_response_error(status(409), "").unwrap_err();
+        assert!(conflict.is_conflict());
+        let wrapped = conflict.wrap("request to start block upload failed");
+        assert!(wrapped.is_conflict());
+        assert!(!check_response_error(status(422), ERR_CONFLICT)
+            .unwrap_err()
+            .is_conflict());
+        assert!(!check_response_error(status(429), "")
+            .unwrap_err()
+            .is_conflict());
+        assert!(check_response_error(status(200), "").is_ok());
+    }
+
+    #[test]
+    fn text_ending_in_the_conflict_message_is_not_a_conflict() {
+        let err = crate::client::client::ClientError::new(format!(
+            "block is invalid: block validation failed: {ERR_CONFLICT}"
+        ));
+        assert!(!err.is_conflict());
+    }
 }
