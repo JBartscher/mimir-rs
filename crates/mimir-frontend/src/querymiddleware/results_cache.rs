@@ -268,6 +268,10 @@ impl CacheRequest for crate::querymiddleware::roundtrip::MetricsQueryRequest {
 pub trait Extractor {
     fn extract(&self, start: i64, end: i64, from: &Response) -> Response;
 
+    fn extract_owned(&self, start: i64, end: i64, from: Response) -> Response {
+        self.extract(start, end, &from)
+    }
+
     fn response_without_headers(&self, response: &Response) -> Response {
         response.without_headers()
     }
@@ -309,6 +313,25 @@ impl Extractor for PrometheusResponseExtractor {
             infos: response.infos.clone(),
             node_cost: response.node_cost.clone(),
         })
+    }
+
+    fn extract_owned(&self, start: i64, end: i64, mut from: Response) -> Response {
+        if let Response::Prometheus(response) = &mut from {
+            if let Some(data) = response.data.as_mut() {
+                let in_range = |ts: i64| start <= ts && ts <= end;
+                for stream in &mut data.result {
+                    if !stream.samples.iter().all(|s| in_range(s.timestamp_ms)) {
+                        stream.samples.retain(|s| in_range(s.timestamp_ms));
+                    }
+                    if !stream.histograms.iter().all(|s| in_range(s.timestamp_ms)) {
+                        stream.histograms.retain(|s| in_range(s.timestamp_ms));
+                    }
+                }
+                data.result
+                    .retain(|stream| !(stream.samples.is_empty() && stream.histograms.is_empty()));
+            }
+        }
+        from
     }
 
     fn response_without_headers(&self, response: &Response) -> Response {
@@ -488,6 +511,27 @@ impl CacheExtent {
         })
     }
 
+    pub fn from_prometheus_response_without_headers(
+        request: &impl CacheRequest,
+        response: &mut PrometheusResponse,
+        query_time_ms: i64,
+        trace_id: impl Into<String>,
+    ) -> Self {
+        let headers = std::mem::take(&mut response.headers);
+        let value = response.encode_to_vec();
+        response.headers = headers;
+        Self {
+            start: request.get_start(),
+            end: request.get_end(),
+            response: Some(Any {
+                type_url: PROMETHEUS_RESPONSE_TYPE_URL.to_string(),
+                value,
+            }),
+            trace_id: trace_id.into(),
+            query_timestamp_ms: query_time_ms,
+        }
+    }
+
     pub fn to_response(&self) -> Result<Response, String> {
         match &self.response {
             Some(any) => unmarshal_response_any(any),
@@ -559,7 +603,7 @@ where
             requests.push(request.with_start_end(start, extent.start)?);
         }
         let response = extent.to_response()?;
-        cached_responses.push(extractor.extract(start, request.get_end(), &response));
+        cached_responses.push(extractor.extract_owned(start, request.get_end(), response));
 
         let mut adjust = (request.get_start() - extent.end) % request.get_step();
         if adjust < 0 {

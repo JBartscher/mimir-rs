@@ -1936,9 +1936,9 @@ impl TransportRoundTripper for TransportAdapter {
             .inner
             .round_trip(&request)
             .map_err(|err| Box::new(err) as BoxError)?;
-        let status = response.status();
-        let headers = response.headers().clone();
-        let body = response.into_body();
+        let (parts, body) = response.into_parts();
+        let status = parts.status;
+        let headers = parts.headers;
         let mut out = HandlerResponse::new(status, body);
         out.headers = headers;
         Ok(out)

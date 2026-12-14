@@ -10,6 +10,7 @@
 //! one codec are never silently decoded by another; snappy values written by
 //! Go dskit have no header and are detected by sniffing.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
@@ -86,6 +87,11 @@ fn decode_entries(
         }
     }
     (decoded, CacheError::join(errs))
+}
+
+thread_local! {
+    static SNAPPY_ENC: RefCell<SnappyEncoder> = RefCell::new(SnappyEncoder::new());
+    static SNAPPY_DEC: RefCell<SnappyDecoder> = RefCell::new(SnappyDecoder::new());
 }
 
 /// Go `SnappyCache`.
@@ -172,16 +178,17 @@ impl Cache for SnappyCache {
 
 /// Snappy block encoding (`snappy.Encode` in Go).
 pub fn encode_snappy(value: &[u8]) -> Vec<u8> {
-    let mut encoder = SnappyEncoder::new();
-    encoder.compress_vec(value).unwrap_or_default()
+    SNAPPY_ENC.with(|encoder| encoder.borrow_mut().compress_vec(value).unwrap_or_default())
 }
 
 /// Snappy block decoding (`snappy.Decode` in Go).
 pub fn decode_snappy(value: &[u8]) -> Result<Vec<u8>, io::Error> {
-    let mut decoder = SnappyDecoder::new();
-    decoder
-        .decompress_vec(value)
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+    SNAPPY_DEC.with(|decoder| {
+        decoder
+            .borrow_mut()
+            .decompress_vec(value)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -33,6 +33,13 @@ use crate::memcached_client_metrics::{
 use crate::memcached_server_selector::MemcachedJumpHashSelector;
 
 pub const DNS_PROVIDER_UPDATE_INTERVAL: Duration = Duration::from_secs(30);
+fn take_item_value(item: Arc<Item>) -> Vec<u8> {
+    match Arc::try_unwrap(item) {
+        Ok(mut item) => std::mem::take(&mut item.value),
+        Err(shared) => shared.value.clone(),
+    }
+}
+
 pub const MAX_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub use crate::memcache::new_options as test_options;
@@ -1008,7 +1015,7 @@ impl MemcachedClient {
         ctx: &CacheContext,
         keys: &[String],
         opts: &[Option],
-        conv: impl Fn(&Item) -> T,
+        conv: impl Fn(Arc<Item>) -> T,
     ) -> (HashMap<String, T>, std::option::Option<CacheError>) {
         if keys.is_empty() {
             return (HashMap::new(), None);
@@ -1022,7 +1029,7 @@ impl MemcachedClient {
         let mut hits = HashMap::new();
         for batch in batches {
             for (key, item) in batch {
-                hits.insert(key, conv(&item));
+                hits.insert(key, conv(item));
             }
         }
         self.metrics.hits.inc_by(hits.len() as f64);
@@ -1036,9 +1043,12 @@ impl MemcachedClient {
         keys: &[String],
         opts: &[Option],
     ) -> (HashMap<String, CASItem>, std::option::Option<CacheError>) {
-        self.get_multi_inner(ctx, keys, opts, |item| CASItem {
-            value: item.value.clone(),
-            cas_id: item.cas_id,
+        self.get_multi_inner(ctx, keys, opts, |item| {
+            let cas_id = item.cas_id;
+            CASItem {
+                value: take_item_value(item),
+                cas_id,
+            }
         })
         .await
     }
@@ -1386,7 +1396,7 @@ impl Cache for MemcachedClient {
         keys: &[String],
         opts: &[Option],
     ) -> (HashMap<String, Vec<u8>>, std::option::Option<CacheError>) {
-        self.get_multi_inner(ctx, keys, opts, |item| item.value.clone())
+        self.get_multi_inner(ctx, keys, opts, take_item_value)
             .await
     }
 

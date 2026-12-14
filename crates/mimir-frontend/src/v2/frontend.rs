@@ -1573,11 +1573,19 @@ impl Frontend {
         now: std::time::SystemTime,
     ) -> Result<(HttpResponse, Option<Box<dyn Read + Send>>), FrontendError> {
         let (freq, stream_ctx, _cancel) = self.create_new_request(ctx)?;
-        let mut shell = (*freq).clone_request_shell();
-        shell.payload = FrontendRequestPayload::Http(Arc::new(request.clone()));
-        shell.touched_query_components =
+        let touched =
             self.extract_touched_query_components_for_http_request(ctx, &request, now)?;
-        let freq = Arc::new(shell);
+        let payload = Arc::new(request);
+        let mut freq = freq;
+        if let Some(unique) = Arc::get_mut(&mut freq) {
+            unique.payload = FrontendRequestPayload::Http(payload);
+            unique.touched_query_components = touched;
+        } else {
+            let mut shell = (*freq).clone_request_shell();
+            shell.payload = FrontendRequestPayload::Http(payload);
+            shell.touched_query_components = touched;
+            freq = Arc::new(shell);
+        }
         self.requests_in_progress.put(freq.clone());
         self.inflight_request_count.inc();
         let max_inflight_id = self.track_inflight(&freq.user_id);
@@ -1634,11 +1642,11 @@ impl Frontend {
                 Err(cause)
             }
             result = wait => {
-                let Some(resp) = result.0 else {
+                let Some(mut resp) = result.0 else {
                     drop(cleanup);
                     return Err(FrontendError::EndOfStream);
                 };
-                let Some(http_response) = resp.query_result.http_response.clone() else {
+                let Some(http_response) = resp.query_result.http_response.take() else {
                     drop(cleanup);
                     return Err(FrontendError::Message("missing HTTP response".to_string()));
                 };

@@ -823,50 +823,53 @@ pub fn encode_metrics_query_request_inner(
     propagate_headers: &[String],
     ctx: Option<&CodecContext>,
 ) -> Result<http::Request<Vec<u8>>, MiddlewareError> {
-    let (path, params) = match req {
+    let (path, query) = match req {
         super::roundtrip::MetricsQueryRequest::Range(range) => {
-            let mut params = BTreeMap::<String, Vec<String>>::new();
-            params.insert("start".to_string(), vec![encode_time(range.start)]);
-            params.insert("end".to_string(), vec![encode_time(range.end)]);
-            params.insert("step".to_string(), vec![encode_duration_ms(range.step)]);
-            params.insert("query".to_string(), vec![range.get_query()]);
+            let query_text = range.get_query();
+            let mut query = String::with_capacity(query_text.len() + query_text.len() / 4 + 160);
+            push_query_param(&mut query, "end", &encode_time(range.end));
+            for value in &range.explain {
+                push_query_param(&mut query, "explain", value);
+            }
             if range.lookback_delta != std::time::Duration::ZERO {
-                params.insert(
-                    "lookback_delta".to_string(),
-                    vec![encode_duration(range.lookback_delta)],
+                push_query_param(
+                    &mut query,
+                    "lookback_delta",
+                    &encode_duration(range.lookback_delta),
                 );
             }
+            push_query_param(&mut query, "query", &query_text);
+            push_query_param(&mut query, "start", &encode_time(range.start));
             if !range.stats.is_empty() {
-                params.insert("stats".to_string(), vec![range.stats.clone()]);
+                push_query_param(&mut query, "stats", &range.stats);
             }
-            if !range.explain.is_empty() {
-                params.insert("explain".to_string(), range.explain.clone());
-            }
-            (range.path.clone(), params)
+            push_query_param(&mut query, "step", &encode_duration_ms(range.step));
+            (range.path.clone(), query)
         }
         super::roundtrip::MetricsQueryRequest::Instant(instant) => {
-            let mut params = BTreeMap::<String, Vec<String>>::new();
-            params.insert("time".to_string(), vec![encode_time(instant.time)]);
-            params.insert("query".to_string(), vec![instant.get_query()]);
+            let query_text = instant.get_query();
+            let mut query = String::with_capacity(query_text.len() + query_text.len() / 4 + 128);
+            for value in &instant.explain {
+                push_query_param(&mut query, "explain", value);
+            }
             if instant.lookback_delta != std::time::Duration::ZERO {
-                params.insert(
-                    "lookback_delta".to_string(),
-                    vec![encode_duration(instant.lookback_delta)],
+                push_query_param(
+                    &mut query,
+                    "lookback_delta",
+                    &encode_duration(instant.lookback_delta),
                 );
             }
+            push_query_param(&mut query, "query", &query_text);
             if !instant.stats.is_empty() {
-                params.insert("stats".to_string(), vec![instant.stats.clone()]);
+                push_query_param(&mut query, "stats", &instant.stats);
             }
-            if !instant.explain.is_empty() {
-                params.insert("explain".to_string(), instant.explain.clone());
-            }
-            (instant.path.clone(), params)
+            push_query_param(&mut query, "time", &encode_time(instant.time));
+            (instant.path.clone(), query)
         }
         super::roundtrip::MetricsQueryRequest::RemoteRead(_) => {
             return Err(MiddlewareError::bad_data("unsupported request type"));
         }
     };
-    let query = encode_query_pairs(params);
     let path = if path.is_empty() { "/" } else { path.as_str() };
     let mut extra_headers = http::HeaderMap::new();
     let options = req.get_options();
@@ -910,29 +913,52 @@ fn encode_query_pairs(params: BTreeMap<String, Vec<String>>) -> String {
     let mut out = String::new();
     for (name, values) in &params {
         for value in values {
-            if !out.is_empty() {
-                out.push('&');
-            }
-            out.push_str(&go_query_escape(name));
-            out.push('=');
-            out.push_str(&go_query_escape(value));
+            push_query_param(&mut out, &go_query_escape(name), value);
         }
     }
     out
 }
 
+/// Appends `name=value` to a query string; `name` must already be escaped.
+fn push_query_param(out: &mut String, name: &str, value: &str) {
+    if !out.is_empty() {
+        out.push('&');
+    }
+    out.push_str(name);
+    out.push('=');
+    go_query_escape_into(out, value);
+}
+
 fn go_query_escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char)
-            }
-            b' ' => out.push('+'),
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
+    go_query_escape_into(&mut out, value);
     out
+}
+
+fn go_query_escape_into(out: &mut String, value: &str) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let bytes = value.as_bytes();
+    let mut start = 0;
+    for (i, &byte) in bytes.iter().enumerate() {
+        if matches!(byte, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~') {
+            continue;
+        }
+        // Runs between escapes are ASCII: every non-ASCII byte is escaped.
+        if let Ok(run) = std::str::from_utf8(&bytes[start..i]) {
+            out.push_str(run);
+        }
+        if byte == b' ' {
+            out.push('+');
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0xf) as usize] as char);
+        }
+        start = i + 1;
+    }
+    if let Ok(run) = std::str::from_utf8(&bytes[start..]) {
+        out.push_str(run);
+    }
 }
 
 fn append_header(headers: &mut http::HeaderMap, name: &str, value: &str) {
@@ -1246,6 +1272,88 @@ pub fn merge_response(responses: &[Response]) -> Result<Response, MiddlewareErro
         data: Some(mimir_proto::queryrangepb::PrometheusData {
             result_type: "matrix".to_string(),
             result: codec_json::merge_series_by_labels(matrix),
+        }),
+        error_type: String::new(),
+        error: String::new(),
+        headers: Vec::new(),
+        warnings,
+        infos,
+        node_cost: Vec::new(),
+    }))
+}
+
+/// Like `merge_response` but consumes the responses, moving series instead of cloning them.
+pub fn merge_responses_owned(responses: Vec<Response>) -> Result<Response, MiddlewareError> {
+    if responses.is_empty() {
+        return Ok(Response::Prometheus(
+            mimir_proto::queryrangepb::new_empty_prometheus_response(),
+        ));
+    }
+    let mut warnings: Vec<String> = Vec::new();
+    let mut infos: Vec<String> = Vec::new();
+    let mut parts = Vec::with_capacity(responses.len());
+    for response in responses {
+        let Response::Prometheus(response) = response else {
+            return Err(MiddlewareError::internal(format!(
+                "error invalid response type: {response:?}, expected a Prometheus response"
+            )));
+        };
+        if response.status != "success" {
+            return Err(MiddlewareError::internal(
+                "can't merge an unsuccessful response",
+            ));
+        }
+        let timestamp = first_series_timestamp(&response);
+        let PrometheusResponse {
+            data,
+            warnings: response_warnings,
+            infos: response_infos,
+            ..
+        } = response;
+        let data =
+            data.ok_or_else(|| MiddlewareError::internal("can't merge response with no data"))?;
+        if data.result_type != "matrix" {
+            return Err(MiddlewareError::internal(format!(
+                "can't merge result type '{}'",
+                data.result_type
+            )));
+        }
+        for warning in response_warnings {
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+        for info in response_infos {
+            if !infos.contains(&info) {
+                infos.push(info);
+            }
+        }
+        parts.push((timestamp, data.result));
+    }
+    let result = if parts.len() == 1 {
+        let streams = parts.pop().map(|(_, streams)| streams).unwrap_or_default();
+        let ordered = streams.windows(2).all(|w| {
+            mimir_proto::compat::compare_label_adapters(&w[0].labels, &w[1].labels) < 0
+        });
+        if ordered {
+            streams
+        } else {
+            codec_json::merge_series_by_labels(streams)
+        }
+    } else {
+        parts.sort_by_key(|(timestamp, _)| *timestamp);
+        let total = parts.iter().map(|(_, streams)| streams.len()).sum();
+        let mut matrix = Vec::with_capacity(total);
+        for (_, streams) in parts {
+            matrix.extend(streams);
+        }
+        codec_json::merge_series_by_labels(matrix)
+    };
+    Ok(Response::Prometheus(PrometheusResponse {
+        status: "success".to_string(),
+        data: Some(mimir_proto::queryrangepb::PrometheusData {
+            result_type: "matrix".to_string(),
+            result,
         }),
         error_type: String::new(),
         error: String::new(),
@@ -1624,4 +1732,269 @@ pub fn sample_stream_labels(stream: &SampleStream) -> Vec<String> {
         .iter()
         .map(|label| format!("{}={}", label.name, label.value))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mimir_proto::compat::LabelAdapter;
+    use mimir_proto::cortexpb::FloatSample;
+    use mimir_proto::queryrangepb::PrometheusData;
+
+    use super::super::model_extra::{PrometheusInstantQueryRequest, PrometheusRangeQueryRequest};
+    use super::super::roundtrip::{MetricsQueryRequest, PrometheusLabelsResponse};
+
+    fn stream(labels: &[(&str, &str)], samples: &[(i64, f64)]) -> SampleStream {
+        SampleStream {
+            labels: labels
+                .iter()
+                .map(|(name, value)| LabelAdapter {
+                    name: name.to_string(),
+                    value: value.to_string(),
+                })
+                .collect(),
+            samples: samples
+                .iter()
+                .map(|(timestamp_ms, value)| FloatSample {
+                    value: *value,
+                    timestamp_ms: *timestamp_ms,
+                })
+                .collect(),
+            histograms: Vec::new(),
+        }
+    }
+
+    fn matrix(result: Vec<SampleStream>) -> Response {
+        Response::Prometheus(PrometheusResponse {
+            status: "success".to_string(),
+            data: Some(PrometheusData {
+                result_type: "matrix".to_string(),
+                result,
+            }),
+            ..Default::default()
+        })
+    }
+
+    fn matrix_with(result: Vec<SampleStream>, warnings: &[&str], infos: &[&str]) -> Response {
+        let Response::Prometheus(mut response) = matrix(result) else {
+            unreachable!()
+        };
+        response.warnings = warnings.iter().map(|w| w.to_string()).collect();
+        response.infos = infos.iter().map(|w| w.to_string()).collect();
+        Response::Prometheus(response)
+    }
+
+    fn assert_merge_parity(responses: Vec<Response>) {
+        assert_eq!(
+            format!("{:?}", merge_responses_owned(responses.clone())),
+            format!("{:?}", merge_response(&responses)),
+        );
+    }
+
+    #[test]
+    fn merge_responses_owned_matches_merge_response() {
+        assert_merge_parity(Vec::new());
+        assert_merge_parity(vec![matrix(Vec::new())]);
+        assert_merge_parity(vec![matrix_with(
+            vec![
+                stream(&[("a", "1")], &[(1, 1.0), (2, 2.0)]),
+                stream(&[("a", "2")], &[(1, 1.0)]),
+            ],
+            &["w", "w"],
+            &["i"],
+        )]);
+        assert_merge_parity(vec![matrix(vec![
+            stream(&[("b", "1")], &[(1, 1.0)]),
+            stream(&[("a", "1")], &[(1, 1.0)]),
+            stream(&[("b", "1")], &[(2, 1.0)]),
+        ])]);
+        assert_merge_parity(vec![
+            matrix_with(
+                vec![stream(&[("a", "1")], &[(10, 1.0), (20, 2.0)])],
+                &["w1"],
+                &["i1"],
+            ),
+            matrix_with(
+                vec![
+                    stream(&[("a", "1")], &[(1, 0.5), (2, 0.6)]),
+                    stream(&[("b", "1")], &[(5, 5.0)]),
+                ],
+                &["w2", "w1"],
+                &["i1", "i2"],
+            ),
+            matrix_with(
+                vec![stream(&[("a", "1")], &[(20, 2.0), (30, 3.0)])],
+                &[],
+                &[],
+            ),
+            matrix(Vec::new()),
+        ]);
+    }
+
+    #[test]
+    fn merge_responses_owned_single_response_keeps_series() {
+        let merged = merge_responses_owned(vec![matrix_with(
+            vec![
+                stream(&[("a", "1")], &[(1, 1.0), (2, 2.0)]),
+                stream(&[("a", "2")], &[(1, 1.0)]),
+            ],
+            &["w", "w"],
+            &[],
+        )])
+        .unwrap();
+        let Response::Prometheus(merged) = merged else {
+            panic!("expected a prometheus response");
+        };
+        assert_eq!(merged.warnings, vec!["w".to_string()]);
+        let data = merged.data.unwrap();
+        assert_eq!(data.result_type, "matrix");
+        assert_eq!(data.result.len(), 2);
+        assert_eq!(data.result[0].samples.len(), 2);
+    }
+
+    #[test]
+    fn merge_responses_owned_rejects_invalid_input() {
+        let failed = PrometheusResponse {
+            status: "error".to_string(),
+            ..Default::default()
+        };
+        let vector = Response::Prometheus(PrometheusResponse {
+            status: "success".to_string(),
+            data: Some(PrometheusData {
+                result_type: "vector".to_string(),
+                result: Vec::new(),
+            }),
+            ..Default::default()
+        });
+        let no_data = Response::Prometheus(PrometheusResponse {
+            status: "success".to_string(),
+            ..Default::default()
+        });
+        for responses in [
+            vec![Response::Prometheus(failed)],
+            vec![vector],
+            vec![no_data],
+            vec![matrix(Vec::new()), Response::Labels(PrometheusLabelsResponse::default())],
+        ] {
+            let owned = merge_responses_owned(responses.clone());
+            assert!(owned.is_err());
+            assert_eq!(format!("{owned:?}"), format!("{:?}", merge_response(&responses)));
+        }
+    }
+
+    fn old_query_string(params: BTreeMap<String, Vec<String>>) -> String {
+        encode_query_pairs(params)
+    }
+
+    fn request_target(req: &http::Request<Vec<u8>>) -> (String, Vec<u8>) {
+        (req.uri().to_string(), req.body().clone())
+    }
+
+    #[test]
+    fn range_request_query_is_sorted_and_escaped() {
+        let range = PrometheusRangeQueryRequest {
+            path: "/api/v1/query_range".to_string(),
+            start: 1_000,
+            end: 61_500,
+            step: 15_000,
+            lookback_delta: Duration::from_millis(1500),
+            stats: "all & ~x y".to_string(),
+            explain: vec!["a b".to_string(), "ü/é".to_string()],
+            ..Default::default()
+        };
+        let encoded = encode_metrics_query_request(&MetricsQueryRequest::Range(range.clone()), "json")
+            .unwrap();
+        let mut params = BTreeMap::<String, Vec<String>>::new();
+        params.insert("start".to_string(), vec![encode_time(range.start)]);
+        params.insert("end".to_string(), vec![encode_time(range.end)]);
+        params.insert("step".to_string(), vec![encode_duration_ms(range.step)]);
+        params.insert("query".to_string(), vec![range.get_query()]);
+        params.insert(
+            "lookback_delta".to_string(),
+            vec![encode_duration(range.lookback_delta)],
+        );
+        params.insert("stats".to_string(), vec![range.stats.clone()]);
+        params.insert("explain".to_string(), range.explain.clone());
+        let query = old_query_string(params);
+        let (builder, body) = query_request_builder("/api/v1/query_range", &query);
+        let expected = builder.body(body).unwrap();
+        assert_eq!(request_target(&encoded), request_target(&expected));
+        assert!(query.starts_with("end="));
+        assert!(query.contains("&explain=a+b&explain=%C3%BC%2F%C3%A9&lookback_delta="));
+        assert!(query.contains("&stats=all+%26+~x+y&"));
+    }
+
+    #[test]
+    fn instant_request_query_is_sorted_and_escaped() {
+        for (lookback, stats, explain) in [
+            (Duration::ZERO, "", Vec::new()),
+            (Duration::from_secs(300), "all", vec!["x=y".to_string()]),
+        ] {
+            let instant = PrometheusInstantQueryRequest {
+                path: "/api/v1/query".to_string(),
+                time: 123_456,
+                lookback_delta: lookback,
+                stats: stats.to_string(),
+                explain: explain.clone(),
+                ..Default::default()
+            };
+            let encoded =
+                encode_metrics_query_request(&MetricsQueryRequest::Instant(instant.clone()), "json")
+                    .unwrap();
+            let mut params = BTreeMap::<String, Vec<String>>::new();
+            params.insert("time".to_string(), vec![encode_time(instant.time)]);
+            params.insert("query".to_string(), vec![instant.get_query()]);
+            if lookback != Duration::ZERO {
+                params.insert("lookback_delta".to_string(), vec![encode_duration(lookback)]);
+            }
+            if !stats.is_empty() {
+                params.insert("stats".to_string(), vec![stats.to_string()]);
+            }
+            if !explain.is_empty() {
+                params.insert("explain".to_string(), explain.clone());
+            }
+            let (builder, body) =
+                query_request_builder("/api/v1/query", &old_query_string(params));
+            let expected = builder.body(body).unwrap();
+            assert_eq!(request_target(&encoded), request_target(&expected));
+        }
+    }
+
+    #[test]
+    fn go_query_escape_matches_reference() {
+        let reference = |value: &str| {
+            let mut out = String::new();
+            for byte in value.bytes() {
+                match byte {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                        out.push(byte as char)
+                    }
+                    b' ' => out.push('+'),
+                    _ => out.push_str(&format!("%{byte:02X}")),
+                }
+            }
+            out
+        };
+        let mut seed = 5u64;
+        let mut values = vec![
+            String::new(),
+            "plain-text_1.~".to_string(),
+            "sum(rate(http_requests_total{job=\"a b\"}[5m])) by (le)".to_string(),
+            "héllo wörld ✓ \u{1F600} +&=%".to_string(),
+        ];
+        for _ in 0..500 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let len = (seed >> 60) as usize;
+            let text: String = (0..len)
+                .map(|i| {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(i as u64 + 1);
+                    char::from_u32(((seed >> 40) % 0x3000) as u32).unwrap_or('x')
+                })
+                .collect();
+            values.push(text);
+        }
+        for value in values {
+            assert_eq!(go_query_escape(&value), reference(&value), "{value:?}");
+        }
+    }
 }
