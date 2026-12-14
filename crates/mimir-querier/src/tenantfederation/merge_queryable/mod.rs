@@ -1,3 +1,4 @@
+mod lazy_merge;
 mod series_set;
 mod types;
 
@@ -40,23 +41,57 @@ where
         return jobs.iter().map(f).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let slots: Vec<parking_lot::Mutex<Option<T>>> =
+    type Slot<T> = Option<(
+        T,
+        Option<crate::error_translate_queryable::ErrorClassification>,
+    )>;
+    let slots: Vec<parking_lot::Mutex<Slot<T>>> =
         jobs.iter().map(|_| parking_lot::Mutex::new(None)).collect();
-    std::thread::scope(|scope| {
+    let query_ctx = mimir_proto::client::streaming::QueryContextSnapshot::capture();
+    let runtime = tokio::runtime::Handle::try_current().ok();
+    let fan_out = || std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if i >= jobs.len() {
-                    break;
-                }
-                *slots[i].lock() = Some(f(&jobs[i]));
+            let next = &next;
+            let slots = &slots;
+            let f = &f;
+            let query_ctx = &query_ctx;
+            let runtime = runtime.clone();
+            scope.spawn(move || {
+                let _entered = runtime.as_ref().map(tokio::runtime::Handle::enter);
+                query_ctx.sync_scope(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if i >= jobs.len() {
+                        break;
+                    }
+                    let result = f(&jobs[i]);
+                    let classification =
+                        crate::error_translate_queryable::take_last_error_classification();
+                    *slots[i].lock() = Some((result, classification));
+                })
             });
         }
     });
-    slots
+    match runtime.as_ref() {
+        Some(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(fan_out)
+        }
+        _ => fan_out(),
+    }
+    let mut first_classification = None;
+    let results = slots
         .into_iter()
-        .map(|slot| slot.into_inner().expect("every job ran"))
-        .collect()
+        .map(|slot| {
+            let (result, classification) = slot.into_inner().expect("every job ran");
+            if first_classification.is_none() {
+                first_classification = classification;
+            }
+            result
+        })
+        .collect();
+    if let Some(class) = first_classification {
+        crate::error_translate_queryable::restore_last_error_classification(Some(class));
+    }
+    results
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -480,56 +515,20 @@ impl mimir_storage::lazyquery::Querier for FederatedMergeQuerier {
         }
         let (matched, rewritten) =
             super::filter_values_by_matchers(&self.id_label_name, &tenants, matchers);
-        let mut merged_series: Vec<std::sync::Arc<dyn mimir_storage::series::Series>> = Vec::new();
-        let mut warnings = mimir_storage::series::Annotations::new();
-        let mut first_err = None;
         let selected: Vec<String> = tenants
             .into_iter()
             .filter(|tenant| matched.contains(tenant))
             .collect();
-        let results = run_bounded(&selected, self.max_concurrency, |tenant| {
+        let streams = run_bounded(&selected, self.max_concurrency, |tenant| {
             let mut sub_ctx = ctx.clone();
             sub_ctx.tenant_id = Some(tenant.clone());
-            let mut set = self.upstream.select(&sub_ctx, sort_series, hints, &rewritten);
-            let mut series = Vec::new();
-            while set.next() {
-                if let Some(s) = set.at() {
-                    let updated_labels = super::set_labels_retain_existing(
-                        &s.labels(),
-                        &[Label::new(&self.id_label_name, tenant)],
-                    );
-                    series.push(std::sync::Arc::new(FederatedStorageSeries {
-                        inner: s,
-                        labels: updated_labels,
-                    })
-                        as std::sync::Arc<dyn mimir_storage::series::Series>);
-                }
-            }
-            (series, set.err(), set.warnings())
+            let set = self.upstream.select(&sub_ctx, true, hints, &rewritten);
+            lazy_merge::TenantSeriesStream::new(set, tenant.clone(), &self.id_label_name)
         });
-        for (tenant, (series, err, set_warnings)) in selected.iter().zip(results) {
-            merged_series.extend(series);
-            if first_err.is_none() {
-                if let Some(err) = err {
-                    first_err = Some(format!(
-                        "error querying {} {}: {}",
-                        super::labels::rewrite_label_name(&self.id_label_name),
-                        tenant,
-                        err
-                    ));
-                }
-            }
-            warnings.merge(&set_warnings);
-        }
-        if let Some(err) = first_err {
+        if let Some(err) = streams.iter().find_map(|stream| stream.err()) {
             return Box::new(FederatedErrSeriesSet(err));
         }
-        merged_series.sort_by_key(|s| s.labels());
-        let set = mimir_storage::series::ConcreteSeriesSet::from_sorted_series(merged_series);
-        Box::new(FederatedStorageSeriesSet {
-            inner: set,
-            warnings,
-        })
+        Box::new(lazy_merge::LazyMergeSeriesSet::new(streams))
     }
 
     fn label_values(
@@ -617,45 +616,6 @@ impl mimir_storage::lazyquery::Querier for FederatedMergeQuerier {
         self.upstream.close()
     }
 }
-
-struct FederatedStorageSeries {
-    inner: std::sync::Arc<dyn mimir_storage::series::Series>,
-    labels: mimir_storage::series::Labels,
-}
-
-impl mimir_storage::series::Series for FederatedStorageSeries {
-    fn labels(&self) -> mimir_storage::series::Labels {
-        self.labels.clone()
-    }
-
-    fn iterator(&self) -> Box<dyn mimir_storage::series::SeriesIterator> {
-        self.inner.iterator()
-    }
-}
-
-struct FederatedStorageSeriesSet {
-    inner: mimir_storage::series::ConcreteSeriesSet,
-    warnings: mimir_storage::series::Annotations,
-}
-
-impl mimir_storage::series::SeriesSet for FederatedStorageSeriesSet {
-    fn next(&mut self) -> bool {
-        self.inner.next()
-    }
-
-    fn at(&mut self) -> Option<std::sync::Arc<dyn mimir_storage::series::Series>> {
-        self.inner.at()
-    }
-
-    fn err(&self) -> Option<String> {
-        self.inner.err()
-    }
-
-    fn warnings(&self) -> mimir_storage::series::Annotations {
-        self.warnings.clone()
-    }
-}
-
 
 struct FederatedErrSeriesSet(String);
 
