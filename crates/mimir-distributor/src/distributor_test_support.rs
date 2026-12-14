@@ -49,6 +49,7 @@ pub struct MockPartitionWriter {
     pub fail: AtomicBool,
     pub error: Mutex<Option<Arc<dyn std::error::Error + Send + Sync>>>,
     pub max_record_size: AtomicUsize,
+    pub timeouts: Mutex<Vec<Option<std::time::Duration>>>,
 }
 
 impl MockPartitionWriter {
@@ -70,6 +71,10 @@ impl MockPartitionWriter {
         self.fail.store(fail, Ordering::SeqCst);
     }
 
+    pub fn timeouts(&self) -> Vec<Option<std::time::Duration>> {
+        self.timeouts.lock().map(|t| t.clone()).unwrap_or_default()
+    }
+
     pub fn writes(&self) -> Vec<(String, String, Vec<PartitionWriteRequestOwned>)> {
         self.writes.lock().map(|w| w.clone()).unwrap_or_default()
     }
@@ -81,7 +86,9 @@ impl PartitionWriter for MockPartitionWriter {
         topic: &'a str,
         tenant_id: &'a str,
         requests: Vec<PartitionWriteRequestOwned>,
+        timeout: Option<std::time::Duration>,
     ) -> BoxFuture<'a, Result<(), BoxDynError>> {
+        self.timeouts.lock().expect("partition timeouts").push(timeout);
         let oversized = self.max_record_size.load(Ordering::SeqCst) > 0
             && requests.iter().any(|r| {
                 r.write_request.encoded_len() > self.max_record_size.load(Ordering::SeqCst)
@@ -1001,6 +1008,7 @@ pub struct PrepConfig {
     pub replication_factor: usize,
     pub limits: LimitsConfig,
     pub enable_tracker: bool,
+    pub ha_tracker: Option<Arc<dyn crate::ha_tracker::HaTracker>>,
 }
 
 impl Default for PrepConfig {
@@ -1013,6 +1021,7 @@ impl Default for PrepConfig {
             limits: LimitsConfig::default(),
             configure: None,
             enable_tracker: false,
+            ha_tracker: None,
         }
     }
 }
@@ -1079,6 +1088,7 @@ pub fn prepare(cfg: PrepConfig) -> Vec<Prepared> {
         }),
     );
     builder.reg = Some(registry.clone());
+    builder.ha_tracker = cfg.ha_tracker.clone();
     builder.query_ring = Some(query_ring);
     builder.query_client_pool = Some(Arc::new(MockQueryPool {
         ingesters: ingesters.clone(),

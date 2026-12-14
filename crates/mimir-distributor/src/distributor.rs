@@ -33,7 +33,7 @@ use crate::errors::{
     RequestRateLimitedError, ValidationError,
 };
 use crate::ha_dedupe::HaDedupe;
-use crate::ha_tracker::{HaTracker, HaTrackerError};
+use crate::ha_tracker::{HaTracker, HaTrackerError, NopHaTracker};
 use crate::instance_limits::{effective_instance_limits, InstanceLimits};
 use crate::push::{PushLimits, RetryConfig, WriteResponseStats};
 use crate::query::{
@@ -98,6 +98,7 @@ pub struct Config {
     pub ingest_storage_send_to_ingesters: bool,
     /// ingest_storage.migration.ignore_ingest_storage_errors
     pub ingest_storage_ignore_errors: bool,
+    pub ingest_storage_max_wait_time: Duration,
     pub compartments_enabled: bool,
     pub write_compartment_id: usize,
     pub read_compartments: usize,
@@ -118,6 +119,10 @@ impl std::fmt::Debug for Config {
             .field(
                 "ingest_storage_ignore_errors",
                 &self.ingest_storage_ignore_errors,
+            )
+            .field(
+                "ingest_storage_max_wait_time",
+                &self.ingest_storage_max_wait_time,
             )
             .field("compartments_enabled", &self.compartments_enabled)
             .field("write_compartment_id", &self.write_compartment_id)
@@ -150,6 +155,7 @@ impl Default for Config {
             ingest_storage_enabled: false,
             ingest_storage_send_to_ingesters: false,
             ingest_storage_ignore_errors: false,
+            ingest_storage_max_wait_time: Duration::ZERO,
             compartments_enabled: false,
             write_compartment_id: 0,
             read_compartments: 1,
@@ -184,6 +190,7 @@ impl Config {
                     .to_string(),
             );
         }
+        crate::reactivelimiter::validate_config(&self.reactive_limiter)?;
         self.retry.validate().map_err(str::to_string)
     }
 }
@@ -350,6 +357,39 @@ pub trait IngesterPushPool: Send + Sync {
     ) -> futures::future::BoxFuture<'a, Result<Arc<dyn IngesterPushClient>, BoxDynError>>;
 }
 
+/// Absolute deadline of the per-ingester push, carried in the `RingContext` so push clients
+/// can derive the exact remaining timeout.
+#[derive(Clone, Copy, Debug)]
+pub struct PushDeadline(pub tokio::time::Instant);
+
+/// Go `sync.OnceValues(context.WithTimeout(..))`: the clock starts at the first call and is
+/// shared by every backend write of one push.
+#[derive(Clone, Debug)]
+pub struct LazyDeadline {
+    timeout: Duration,
+    at: Arc<std::sync::OnceLock<tokio::time::Instant>>,
+}
+
+impl LazyDeadline {
+    pub fn new(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            at: Arc::new(std::sync::OnceLock::new()),
+        }
+    }
+
+    pub fn instant(&self) -> tokio::time::Instant {
+        *self
+            .at
+            .get_or_init(|| tokio::time::Instant::now() + self.timeout)
+    }
+
+    pub fn remaining(&self) -> Duration {
+        self.instant()
+            .saturating_duration_since(tokio::time::Instant::now())
+    }
+}
+
 /// Write path for ingest-storage partitions.
 pub trait PartitionWriter: Send + Sync {
     fn write_partitions<'a>(
@@ -357,6 +397,7 @@ pub trait PartitionWriter: Send + Sync {
         topic: &'a str,
         tenant_id: &'a str,
         requests: Vec<PartitionWriteRequestOwned>,
+        timeout: Option<Duration>,
     ) -> futures::future::BoxFuture<'a, Result<(), BoxDynError>>;
 
     fn supports_borrowed_write(&self) -> bool {
@@ -381,6 +422,7 @@ pub trait PartitionWriter: Send + Sync {
     fn produce_prepared_batch<'a>(
         &'a self,
         _batch: mimir_storage::ingest::PreparedPartitionBatch,
+        _timeout: Option<Duration>,
     ) -> futures::future::BoxFuture<'a, Result<(), BoxDynError>> {
         Box::pin(async {
             Err(Arc::new(MessageError(
@@ -1039,6 +1081,32 @@ fn discarded_counter(
     Some(counter)
 }
 
+/// Go `DeletePartialMatch(prometheus.Labels{"user": user})`.
+fn delete_partial_match_user(counter: &CounterVec, user: &str) {
+    let variable: Vec<String> = prometheus::core::Collector::desc(counter)
+        .first()
+        .map(|desc| desc.variable_labels.clone())
+        .unwrap_or_default();
+    let label_sets: Vec<Vec<(String, String)>> = prometheus::core::Collector::collect(counter)
+        .iter()
+        .flat_map(|family| family.get_metric())
+        .map(|metric| {
+            metric
+                .get_label()
+                .iter()
+                .filter(|l| variable.iter().any(|name| name == l.get_name()))
+                .map(|l| (l.get_name().to_string(), l.get_value().to_string()))
+                .collect::<Vec<_>>()
+        })
+        .filter(|labels| labels.iter().any(|(k, v)| k == "user" && v == user))
+        .collect();
+    for labels in label_sets {
+        let map: std::collections::HashMap<&str, &str> =
+            labels.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let _ = counter.remove(&map);
+    }
+}
+
 fn discarded_samples(reg: Option<&Registry>, reason: &str) -> Option<CounterVec> {
     discarded_counter(
         reg,
@@ -1327,14 +1395,18 @@ impl DistributorMetrics {
             let _ = counter.remove_label_values(&[user, REMOTE_WRITE_VERSION_1]);
             let _ = counter.remove_label_values(&[user, REMOTE_WRITE_VERSION_2]);
         }
-        if let Some(counter) = &self.deduped_samples {
-            let _ = counter.remove_label_values(&[user, ""]);
+        for counter in [
+            &self.deduped_samples,
+            &self.discarded_samples_too_many_ha_clusters,
+            &self.discarded_samples_rate_limited,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            delete_partial_match_user(counter, user);
         }
         if let Some(counter) = &self.latest_seen_sample_timestamp_per_user {
             let _ = counter.remove_label_values(&[user]);
-        }
-        if let Some(counter) = &self.discarded_samples_rate_limited {
-            let _ = counter.remove_label_values(&[user, ""]);
         }
         if let Some(counter) = &self.discarded_requests_rate_limited {
             let _ = counter.remove_label_values(&[user]);
@@ -1507,6 +1579,11 @@ impl DistributorBuilder {
     }
 
     pub fn build(self) -> Distributor {
+        self.try_build()
+            .unwrap_or_else(|err| panic!("invalid distributor configuration: {err}"))
+    }
+
+    pub fn try_build(self) -> Result<Distributor, String> {
         let reg = self.reg.as_ref();
         let limits_for_rate = Arc::clone(&self.limits);
         let healthy = Arc::new(AtomicU32::new(1));
@@ -1537,9 +1614,10 @@ impl DistributorBuilder {
             ingestion_strategy,
             Duration::from_secs(10),
         ));
-        let reactive_limiter = DistributorReactiveLimiter::new(&self.cfg.reactive_limiter)
-            .ok()
-            .flatten();
+        let reactive_limiter = crate::reactivelimiter::new_distributor_reactive_limiter(
+            &self.cfg.reactive_limiter,
+            reg,
+        )?;
         let metrics = Arc::new(DistributorMetrics::new(reg));
         if let Some(counter) = &metrics.rejected_requests {
             for reason in [
@@ -1607,7 +1685,19 @@ impl DistributorBuilder {
             )));
         }
         let query = Arc::new(query);
-        Distributor {
+        let ha_dedupe = self.ha_dedupe.unwrap_or_else(|| {
+            let tracker: Arc<dyn HaTracker> = match &self.ha_tracker {
+                Some(tracker) => Arc::clone(tracker),
+                None => Arc::new(NopHaTracker::new(Arc::clone(&self.limits))),
+            };
+            Arc::new(HaDedupe::with_metrics(
+                Arc::clone(&self.limits),
+                tracker,
+                self.cost_attribution.clone(),
+                Arc::clone(&metrics),
+            ))
+        });
+        Ok(Distributor {
             cfg: self.cfg,
             partition_ring: self.partition_ring,
             partition_writer: self.partition_writer,
@@ -1621,7 +1711,7 @@ impl DistributorBuilder {
             healthy_instances_in_zone_count: healthy_zone,
             ring_zones_count: zones,
             ha_tracker: self.ha_tracker,
-            ha_dedupe: self.ha_dedupe,
+            ha_dedupe: Some(ha_dedupe),
             request_rate_limiter,
             ingestion_rate_limiter,
             ingestion_rate: Arc::new(EwmaRate::new(0.2, INSTANCE_INGESTION_RATE_TICK_INTERVAL)),
@@ -1637,7 +1727,7 @@ impl DistributorBuilder {
             async_sleep: self.async_sleep.unwrap_or_else(|| Arc::new(tokio_sleep)),
             usage_tracker: None,
             do_batch_push_workers_count: Arc::new(AtomicI64::new(0)),
-        }
+        })
     }
 }
 
@@ -1791,6 +1881,14 @@ impl Distributor {
             return Err(Arc::new(UnavailableError {
                 state: self.service_state(),
             }));
+        }
+        if let Some(rl) = &self.reactive_limiter {
+            if !rl.can_acquire_permit() {
+                self.inc_rejected(REASON_DISTRIBUTOR_MAX_INFLIGHT_PUSH_REQUESTS);
+                return Err(Arc::new(crate::errors::ReactiveLimiterExceededError::new(
+                    crate::reactivelimiter::err_reactive_limiter_limit_exceeded(),
+                )));
+            }
         }
         let inflight = self.inflight_push_requests.fetch_add(1, Ordering::AcqRel) + 1;
         let limits = self.get_instance_limits();
@@ -2005,10 +2103,52 @@ impl Distributor {
             return Err(self.handle_push_error(err.as_ref()));
         }
         state.push_handler_performs_cleanup = false;
-        if let Err(err) = self.check_write_request_size(state, size) {
-            self.decrease_inflight_push_request_counters(state);
+        let size_check = self.check_write_request_size(state, size);
+        let mut inflight_guard = InflightRequestGuard::new(self, state);
+        if let Err(err) = size_check {
             return Err(self.handle_push_error(err.as_ref()));
         }
+        let mut permit = None;
+        if let Some(rl) = &self.reactive_limiter {
+            if !state.reactive_limiter_permit_acquired {
+                match rl.acquire_permit().await {
+                    Ok(p) => {
+                        state.reactive_limiter_permit_acquired = true;
+                        permit = Some(p);
+                    }
+                    Err(err) => {
+                        self.inc_rejected(REASON_DISTRIBUTOR_MAX_INFLIGHT_PUSH_REQUESTS);
+                        return Err(self.handle_push_error(
+                            &crate::errors::ReactiveLimiterExceededError::new(
+                                crate::reactivelimiter::ReactiveLimiterExceededError::from_limit_error(
+                                    err,
+                                ),
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        let result = self.push_after_permit(user_id, req, state).await;
+        inflight_guard.release();
+        state.inflight_counters_released = true;
+        if let Some(permit) = permit {
+            match &result {
+                Err(e) if e.ctx_err == Some(mimir_common::errors::ContextError::Canceled) => {
+                    permit.drop_permit()
+                }
+                _ => permit.record(),
+            }
+        }
+        result
+    }
+
+    async fn push_after_permit(
+        &self,
+        user_id: &str,
+        req: WriteRequest,
+        state: &mut RequestState,
+    ) -> Result<WriteResponse, ErrorWithStatus> {
         if !self
             .request_rate_limiter
             .allow_n(std::time::Instant::now(), user_id, 1)
@@ -2020,16 +2160,11 @@ impl Distributor {
             );
             let limits = self.limits.for_tenant(user_id);
             let err = RequestRateLimitedError::new(limits.request_rate, limits.request_burst_size);
-            self.decrease_inflight_push_request_counters(state);
             return Err(self.handle_push_error(&err));
         }
 
-        let mut inflight_guard = InflightRequestGuard::new(self, state);
         state.write_response_stats = Some(write_response_stats(&req));
-        let result = self.push_inner(user_id, req, state).await;
-        inflight_guard.release();
-        state.inflight_counters_released = true;
-        result
+        self.push_inner(user_id, req, state).await
     }
 
     async fn push_inner(
@@ -2084,37 +2219,69 @@ impl Distributor {
         }
 
         let group = crate::validate::metrics_group_label(&self.limits, user_id, &req);
+        let ha_to_push_error = |err: HaDedupeError| -> BoxDynError {
+            match err {
+                HaDedupeError::Tracker(HaTrackerError::ReplicasDidNotMatch(e)) => Arc::new(e),
+                HaDedupeError::Tracker(HaTrackerError::TooManyClusters(e)) => Arc::new(e),
+                other => Arc::new(other),
+            }
+        };
+        let mut deferred_ha_error: Option<BoxDynError> = None;
         if let Some(dedupe) = &self.ha_dedupe {
-            let mut next = |req: &mut WriteRequest| -> Result<(), HaDedupeError> {
-                let _ = req;
-                Ok(())
-            };
-            let result = if dedupe.per_sample_dedupe(user_id) {
-                dedupe
-                    .dedupe_per_sample(user_id, &mut req, now_ms, &group, &mut next)
-                    .await
-            } else {
-                dedupe
-                    .dedupe_per_request(user_id, &mut req, now_ms, &group, &mut next)
-                    .await
-            };
-            if let Err(err) = result {
-                let push_err: BoxDynError = match err {
-                    HaDedupeError::Tracker(HaTrackerError::ReplicasDidNotMatch(e)) => Arc::new(e),
-                    HaDedupeError::Tracker(HaTrackerError::TooManyClusters(e)) => Arc::new(e),
-                    other => Arc::new(other),
-                };
-                return Err(self.handle_push_error(push_err.as_ref()));
+            if !req.timeseries.is_empty() && dedupe.accept_ha_samples(user_id) {
+                if dedupe.per_sample_dedupe(user_id) {
+                    let (has_accepted, err) = dedupe
+                        .dedupe_per_sample_split(user_id, &mut req, now_ms, &group)
+                        .await;
+                    let err = err.map(ha_to_push_error);
+                    if !has_accepted {
+                        return match err {
+                            Some(err) => Err(self.handle_push_error(err.as_ref())),
+                            None => Ok(WriteResponse::default()),
+                        };
+                    }
+                    deferred_ha_error = err;
+                } else {
+                    let mut next = |req: &mut WriteRequest| -> Result<(), HaDedupeError> {
+                        let _ = req;
+                        Ok(())
+                    };
+                    if let Err(err) = dedupe
+                        .dedupe_per_request(user_id, &mut req, now_ms, &group, &mut next)
+                        .await
+                    {
+                        let push_err = ha_to_push_error(err);
+                        return Err(self.handle_push_error(push_err.as_ref()));
+                    }
+                }
             }
         }
 
-        self.apply_push_middlewares(user_id, &tenant_limits, &mut req);
+        let result = self
+            .push_validated(user_id, req, now_ms, &tenant_limits, &group)
+            .await;
+        match (result, deferred_ha_error) {
+            (Err(err), _) => Err(err),
+            (Ok(resp), None) => Ok(resp),
+            (Ok(_), Some(err)) => Err(self.handle_push_error(err.as_ref())),
+        }
+    }
+
+    async fn push_validated(
+        &self,
+        user_id: &str,
+        mut req: WriteRequest,
+        now_ms: i64,
+        tenant_limits: &mimir_config::LimitsConfig,
+        group: &str,
+    ) -> Result<WriteResponse, ErrorWithStatus> {
+        self.apply_push_middlewares(user_id, tenant_limits, &mut req);
         let outcome = self.validate_request_with_limits(
             user_id,
-            &tenant_limits,
+            tenant_limits,
             &mut req,
             now_ms,
-            &group,
+            group,
         )?;
         if outcome.validated_samples == 0 && outcome.validated_metadata == 0 {
             if let Some(err) = outcome.no_data_error {
@@ -2137,9 +2304,21 @@ impl Distributor {
         if !self.ingestion_rate_limiter.allow_n(now, user_id, total) {
             DistributorMetrics::inc(
                 &self.metrics.discarded_samples_rate_limited,
-                &[user_id, group.as_str()],
+                &[user_id, group],
                 outcome.validated_samples as f64,
             );
+            if let Some(mgr) = &self.cost_attribution {
+                if let Some(tracker) = mgr.sample_tracker(user_id) {
+                    if let Some(first) = req.timeseries.first() {
+                        tracker.increment_discarded_samples_label_pairs(
+                            &first.labels,
+                            outcome.validated_samples as f64,
+                            crate::validate::REASON_RATE_LIMITED,
+                            (self.now)(),
+                        );
+                    }
+                }
+            }
             DistributorMetrics::inc(
                 &self.metrics.discarded_exemplars_rate_limited,
                 &[user_id],
@@ -2175,6 +2354,14 @@ impl Distributor {
         self.update_received_metrics(user_id, &req);
         let (keys, initial_metadata_index) = Self::get_series_and_metadata_tokens(user_id, &req);
         let req = Arc::new(req);
+        let remote_deadline = LazyDeadline::new(self.cfg.remote_timeout);
+        let partitions_deadline = if self.cfg.ingest_storage_send_to_ingesters
+            && !self.cfg.ingest_storage_max_wait_time.is_zero()
+        {
+            LazyDeadline::new(self.cfg.ingest_storage_max_wait_time)
+        } else {
+            remote_deadline.clone()
+        };
         let write_result: Result<(), ErrorWithStatus> = if !self.cfg.ingest_storage_enabled {
             let subring = self.ingesters_ring.clone().shuffle_shard(
                 user_id,
@@ -2186,6 +2373,7 @@ impl Distributor {
                 Arc::clone(&req),
                 &keys,
                 initial_metadata_index,
+                remote_deadline,
             )
             .await
             .map_err(|err| self.handle_push_error(err.as_ref()))
@@ -2200,12 +2388,14 @@ impl Distributor {
                 Arc::clone(&req),
                 &keys,
                 initial_metadata_index,
+                remote_deadline,
             );
             let partitions = self.send_write_request_to_partitions(
                 user_id,
                 Arc::clone(&req),
                 &keys,
                 initial_metadata_index,
+                &partitions_deadline,
             );
             let (ingesters_res, partitions_res) = tokio::join!(ingesters, partitions);
             if let Err(err) = partitions_res {
@@ -2218,8 +2408,14 @@ impl Distributor {
                 ingesters_res.map_err(|err| self.handle_push_error(err.as_ref()))
             }
         } else {
-            self.send_write_request_to_partitions(user_id, req, &keys, initial_metadata_index)
-                .await
+            self.send_write_request_to_partitions(
+                user_id,
+                req,
+                &keys,
+                initial_metadata_index,
+                &partitions_deadline,
+            )
+            .await
         };
 
         if let Err(err) = write_result {
@@ -2298,6 +2494,7 @@ impl Distributor {
             user_id,
             &tenant_limits.drop_labels,
             &tenant_limits.metric_relabel_configs,
+            self.limits.name_validation_scheme(user_id) == mimir_config::NameValidationScheme::Utf8,
         );
         crate::distributor_middleware::sort_and_filter_write_request(req);
         if req.timeseries.len() > 1 && tenant_limits.merge_duplicate_timeseries {
@@ -2331,7 +2528,43 @@ impl Distributor {
         ))
     }
 
+    fn update_cost_attribution(
+        &self,
+        labels: &[mimir_proto::cortexpb::LabelPair],
+        user_id: &str,
+        discarded: &std::collections::BTreeMap<String, i64>,
+        now: SystemTime,
+    ) {
+        let Some(mgr) = &self.cost_attribution else {
+            return;
+        };
+        let Some(tracker) = mgr.sample_tracker(user_id) else {
+            return;
+        };
+        for (reason, count) in discarded {
+            if reason == REASON_DUPLICATE_TIMESTAMP {
+                continue;
+            }
+            tracker.increment_discarded_samples_label_pairs(labels, *count as f64, reason, now);
+        }
+    }
+
+    pub(crate) fn partitions_write_timeout(&self) -> Duration {
+        if self.cfg.ingest_storage_send_to_ingesters
+            && !self.cfg.ingest_storage_max_wait_time.is_zero()
+        {
+            self.cfg.ingest_storage_max_wait_time
+        } else {
+            self.cfg.remote_timeout
+        }
+    }
+
     fn update_received_metrics(&self, user_id: &str, req: &WriteRequest) {
+        if let Some(mgr) = &self.cost_attribution {
+            if let Some(tracker) = mgr.sample_tracker(user_id) {
+                tracker.increment_received_samples_write_request(req, (self.now)());
+            }
+        }
         let mut samples = 0usize;
         let mut histograms = 0usize;
         let mut buckets = 0usize;
@@ -2378,6 +2611,7 @@ impl Distributor {
         req: Arc<WriteRequest>,
         keys: &[u32],
         initial_metadata_index: usize,
+        deadline: &LazyDeadline,
     ) -> Result<(), ErrorWithStatus> {
         let rings: Vec<Arc<dyn PartitionRing>> = match &self.ingest_partition_rings {
             Some(rings) => rings(),
@@ -2400,7 +2634,14 @@ impl Distributor {
             .max(0) as usize;
         if self.cfg.compartments_enabled {
             return self
-                .send_write_request_to_compartments(user_id, &rings, writer, &req, shard_size)
+                .send_write_request_to_compartments(
+                    user_id,
+                    &rings,
+                    writer,
+                    &req,
+                    shard_size,
+                    deadline,
+                )
                 .await;
         }
         let batch_ring = ring
@@ -2416,7 +2657,7 @@ impl Distributor {
         let requests = partition_write_requests(req, partition_keys, initial_metadata_index);
         let topic = ring.topic();
         writer
-            .write_partitions(&topic, user_id, requests)
+            .write_partitions(&topic, user_id, requests, Some(deadline.remaining()))
             .await
             .map_err(|err| {
                 let err = crate::errors::wrap_partitions_push_error_arc(err);
@@ -2436,6 +2677,7 @@ impl Distributor {
         writer: &Arc<dyn PartitionWriter>,
         req: &WriteRequest,
         shard_size: usize,
+        deadline: &LazyDeadline,
     ) -> Result<(), ErrorWithStatus> {
         let Some(router) = &self.compartment_router else {
             return Err(self.handle_push_error(&MessageError(
@@ -2476,7 +2718,15 @@ impl Distributor {
                         ),
                     })
                     .collect();
-                match writer.write_partitions(&ct.topic, user_id, requests).await {
+                match writer
+                    .write_partitions(
+                        &ct.topic,
+                        user_id,
+                        requests,
+                        Some(deadline.remaining()),
+                    )
+                    .await
+                {
                     Ok(()) => Ok(None),
                     Err(err) => {
                         let err = wrap_deadline_exceeded_push_error(Box::new(
@@ -2515,9 +2765,9 @@ impl Distributor {
         req: Arc<WriteRequest>,
         keys: &[u32],
         initial_metadata_index: usize,
+        remote_deadline: LazyDeadline,
     ) -> Result<(), BoxDynError> {
         let pool = Arc::clone(&self.ingester_pool);
-        let remote_timeout = self.cfg.remote_timeout;
         let user_id = user_id.to_string();
         let batch_ring = DoBatchRingAdapter(ring.as_ref());
         do_batch(
@@ -2533,6 +2783,7 @@ impl Distributor {
                     serialized_size: 0,
                 };
                 let pool = Arc::clone(&pool);
+                let remote_deadline = remote_deadline.clone();
                 let user_id = user_id.clone();
                 let serialized_size = write_request_slice_size(
                     req.request.as_ref(),
@@ -2545,7 +2796,11 @@ impl Distributor {
                 };
                 async move {
                     let client = pool.get_client_for_instance(&instance).await?;
-                    let (ctx, cancel) = RingContext::background().with_timeout(remote_timeout);
+                    let (ctx, cancel) =
+                        RingContext::background().with_timeout(remote_deadline.remaining());
+                    let ctx = ctx.with_value::<PushDeadline, _>(PushDeadline(
+                        remote_deadline.instant(),
+                    ));
                     let mut metadata = tonic::metadata::MetadataMap::new();
                     metadata.insert(
                         mimir_proto::grpcutil::METADATA_MESSAGE_SIZE,
@@ -2728,6 +2983,12 @@ impl Distributor {
                 }
             }
             if !series_res.discarded_samples_by_reason.is_empty() {
+                self.update_cost_attribution(
+                    &ts.labels,
+                    user_id,
+                    &series_res.discarded_samples_by_reason,
+                    (self.now)(),
+                );
                 if let Some(metrics) = &self.metrics.sample_validation {
                     metrics.update(&series_res.discarded_samples_by_reason, user_id, group);
                 }

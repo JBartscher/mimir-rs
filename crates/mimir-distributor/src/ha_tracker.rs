@@ -207,6 +207,35 @@ struct HaClusterInfo {
     non_elected_last_seen_sample_time: i64,
 }
 
+/// Go `nopHaTracker`: accepts every replica, used when the HA tracker is disabled.
+pub struct NopHaTracker {
+    limits: Arc<mimir_config::Overrides>,
+}
+
+impl NopHaTracker {
+    pub fn new(limits: Arc<mimir_config::Overrides>) -> Self {
+        Self { limits }
+    }
+}
+
+#[async_trait::async_trait]
+impl HaTracker for NopHaTracker {
+    async fn check_replica(
+        &self,
+        _user: &str,
+        _cluster: &str,
+        _replica: &str,
+        _now_ms: i64,
+        _sample_time_ms: i64,
+    ) -> Result<(), HaTrackerError> {
+        Ok(())
+    }
+
+    fn max_label_value_length(&self, user: &str) -> i64 {
+        self.limits.for_tenant(user).max_label_value_length
+    }
+}
+
 type UpdateTimeoutJitterFn = dyn Fn(Duration) -> Duration + Send + Sync;
 
 #[derive(Debug)]
@@ -687,8 +716,6 @@ impl DefaultHaTracker {
         let key = format!("{user}/{cluster}");
         let (_, _, failover_timeout, failover_sample_timeout, effective_update_timeout) =
             self.user_timeouts(user);
-        let mut elected_at = 0i64;
-        let mut elected_changes = 0i64;
         let replica_owned = replica.to_string();
         let resulting = Arc::new(Mutex::new(None::<ReplicaDesc>));
         let resulting_cb = Arc::clone(&resulting);
@@ -697,6 +724,8 @@ impl DefaultHaTracker {
             self.client.as_ref(),
             &key,
             move |current| {
+                let mut elected_at;
+                let mut elected_changes = 0i64;
                 if let Some(desc) = current {
                     if desc.deleted_at == 0 {
                         if Self::within_update_timeout(
@@ -735,6 +764,9 @@ impl DefaultHaTracker {
                             elected_at = now_ms;
                             elected_changes = desc.elected_changes + 1;
                         }
+                    } else {
+                        elected_at = now_ms;
+                        elected_changes = 0;
                     }
                 } else {
                     elected_at = now_ms;
