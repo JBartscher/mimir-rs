@@ -796,6 +796,7 @@ fn fixture(
         label_access_control_enabled: false,
         exemplar_tenants_queried: None,
         config: Arc::new(cfg),
+        query_timeout: Duration::from_secs(120),
     };
     Fixture {
         module: Arc::new(module),

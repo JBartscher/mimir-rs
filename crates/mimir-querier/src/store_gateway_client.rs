@@ -520,13 +520,6 @@ fn is_invalid_cluster_label(status: &Status) -> bool {
 }
 
 impl StoreGatewayClient {
-    fn record(&self, operation: &str, started: Instant, err: Option<&Status>) {
-        self.request_duration
-            .with_label_values(&[operation, &status_code_label(err)])
-            .observe(started.elapsed().as_secs_f64());
-        let _ = &self.transferred_bytes;
-    }
-
     fn stream_guard(&self, operation: &'static str, started: Instant) -> StreamMetricsGuard {
         StreamMetricsGuard::new(self.request_duration.clone(), operation, started)
     }
@@ -565,14 +558,11 @@ impl StoreGatewayClient {
         Status,
     > {
         let mut inner = self.inner.clone();
-        let started = Instant::now();
+        let guard = self.stream_guard(SEARCH_LABEL_NAMES_OPERATION, Instant::now());
         match inner.search_label_names(request, context).await {
-            Ok(response) => Ok((
-                response,
-                Some(self.stream_guard(SEARCH_LABEL_NAMES_OPERATION, started)),
-            )),
+            Ok(response) => Ok((response, Some(guard))),
             Err(status) => {
-                self.record(SEARCH_LABEL_NAMES_OPERATION, started, Some(&status));
+                guard.finish_err(&status);
                 Err(status)
             }
         }
@@ -590,14 +580,11 @@ impl StoreGatewayClient {
         Status,
     > {
         let mut inner = self.inner.clone();
-        let started = Instant::now();
+        let guard = self.stream_guard(SEARCH_LABEL_VALUES_OPERATION, Instant::now());
         match inner.search_label_values(request, context).await {
-            Ok(response) => Ok((
-                response,
-                Some(self.stream_guard(SEARCH_LABEL_VALUES_OPERATION, started)),
-            )),
+            Ok(response) => Ok((response, Some(guard))),
             Err(status) => {
-                self.record(SEARCH_LABEL_VALUES_OPERATION, started, Some(&status));
+                guard.finish_err(&status);
                 Err(status)
             }
         }
@@ -609,13 +596,12 @@ impl StoreGatewayClient {
         context: &StoreGatewayRequestContext,
     ) -> Result<tonic::Response<tonic::codec::Streaming<SeriesResponse>>, Status> {
         let mut inner = self.inner.clone();
-        let started = Instant::now();
+        let guard = self.stream_guard("/gatewaypb.StoreGateway/Series", Instant::now());
         let result = inner.series(request, context).await;
-        self.record(
-            "/gatewaypb.StoreGateway/Series",
-            started,
-            result.as_ref().err(),
-        );
+        match &result {
+            Ok(_) => guard.finish_ok(),
+            Err(status) => guard.finish_err(status),
+        }
         result
     }
 
@@ -625,13 +611,12 @@ impl StoreGatewayClient {
         context: &StoreGatewayRequestContext,
     ) -> Result<LabelNamesResponse, Status> {
         let mut inner = self.inner.clone();
-        let started = Instant::now();
+        let guard = self.stream_guard("/gatewaypb.StoreGateway/LabelNames", Instant::now());
         let result = inner.label_names(request, context).await;
-        self.record(
-            "/gatewaypb.StoreGateway/LabelNames",
-            started,
-            result.as_ref().err(),
-        );
+        match &result {
+            Ok(_) => guard.finish_ok(),
+            Err(status) => guard.finish_err(status),
+        }
         result
     }
 
@@ -641,13 +626,12 @@ impl StoreGatewayClient {
         context: &StoreGatewayRequestContext,
     ) -> Result<LabelValuesResponse, Status> {
         let mut inner = self.inner.clone();
-        let started = Instant::now();
+        let guard = self.stream_guard("/gatewaypb.StoreGateway/LabelValues", Instant::now());
         let result = inner.label_values(request, context).await;
-        self.record(
-            "/gatewaypb.StoreGateway/LabelValues",
-            started,
-            result.as_ref().err(),
-        );
+        match &result {
+            Ok(_) => guard.finish_ok(),
+            Err(status) => guard.finish_err(status),
+        }
         result
     }
 
@@ -657,13 +641,12 @@ impl StoreGatewayClient {
         context: &StoreGatewayRequestContext,
     ) -> Result<tonic::Response<tonic::codec::Streaming<SearchResultBatch>>, Status> {
         let mut inner = self.inner.clone();
-        let started = Instant::now();
+        let guard = self.stream_guard("/gatewaypb.StoreGateway/SearchLabelNames", Instant::now());
         let result = inner.search_label_names(request, context).await;
-        self.record(
-            "/gatewaypb.StoreGateway/SearchLabelNames",
-            started,
-            result.as_ref().err(),
-        );
+        match &result {
+            Ok(_) => guard.finish_ok(),
+            Err(status) => guard.finish_err(status),
+        }
         result
     }
 
@@ -673,13 +656,12 @@ impl StoreGatewayClient {
         context: &StoreGatewayRequestContext,
     ) -> Result<tonic::Response<tonic::codec::Streaming<SearchResultBatch>>, Status> {
         let mut inner = self.inner.clone();
-        let started = Instant::now();
+        let guard = self.stream_guard("/gatewaypb.StoreGateway/SearchLabelValues", Instant::now());
         let result = inner.search_label_values(request, context).await;
-        self.record(
-            "/gatewaypb.StoreGateway/SearchLabelValues",
-            started,
-            result.as_ref().err(),
-        );
+        match &result {
+            Ok(_) => guard.finish_ok(),
+            Err(status) => guard.finish_err(status),
+        }
         result
     }
 }

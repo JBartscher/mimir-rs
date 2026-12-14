@@ -486,6 +486,51 @@ async fn TestSchedulerQueueMetrics() {
     .unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn enqueue_after_inactive_user_cleanup_updates_the_registered_queue_length() {
+    let test = setup_scheduler(Some(Arc::new(prometheus::Registry::new())), |_| {}).await;
+    let reg = test.registry.as_ref().unwrap();
+    let (mut frontend, _) = init_frontend_loop(&test, "frontend-12345").await;
+    frontend
+        .send(enqueue_message(1, "test", HttpRequest::default()))
+        .await
+        .unwrap();
+    assert_eq!(
+        SchedulerToFrontendStatus::OK as i32,
+        frontend.recv().await.unwrap().status
+    );
+    assert_eq!(
+        1.0,
+        metric_value(reg, "cortex_query_scheduler_queue_length", &[("user", "test")])
+    );
+
+    test.scheduler.cleanup_metrics_for_inactive_user("test");
+    assert_eq!(
+        0.0,
+        metric_value(reg, "cortex_query_scheduler_queue_length", &[("user", "test")])
+    );
+
+    frontend
+        .send(enqueue_message(2, "test", HttpRequest::default()))
+        .await
+        .unwrap();
+    assert_eq!(
+        SchedulerToFrontendStatus::OK as i32,
+        frontend.recv().await.unwrap().status
+    );
+    assert!(
+        metric_value(reg, "cortex_query_scheduler_queue_length", &[("user", "test")]) >= 1.0,
+        "the enqueue after cleanup must update the registered gauge, not a detached handle"
+    );
+    drain_scheduler(&test.scheduler).await;
+    mimir_common::services::stop_and_await_terminated(
+        mimir_common::services::ServiceContext::background(),
+        test.scheduler.as_ref(),
+    )
+    .await
+    .unwrap();
+}
+
 // Upstream: pkg/scheduler/scheduler_test.go::TestSchedulerMaxQueueLengthMetric
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn TestSchedulerMaxQueueLengthMetric() {

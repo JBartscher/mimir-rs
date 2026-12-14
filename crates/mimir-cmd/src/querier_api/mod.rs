@@ -335,7 +335,7 @@ async fn dispatch(
 ) -> Response {
     let start = Instant::now();
     let stream_ctx = StreamContext::background();
-    let _cancel_on_drop = CancelStreamOnDrop(stream_ctx.clone());
+    let cancel_on_drop = CancelStreamOnDrop(stream_ctx.clone());
     let (parts, body) = request.into_parts();
     let body = axum::body::to_bytes(body, usize::MAX).await.unwrap_or_default();
     let method = parts.method.as_str().to_string();
@@ -402,12 +402,14 @@ async fn dispatch(
         metrics: route.instrumented.then_some(metrics),
         inflight,
         recorded: false,
+        _cancel_on_drop: cancel_on_drop,
     });
     Response::from_parts(response_parts, body)
 }
 
 /// Cancels the request's streams when the request ends, however it ends: completion, the HTTP
-/// client going away, or the worker dropping the handler future.
+/// client going away, or the worker dropping the handler future. It travels with the response
+/// body because lazy bodies (streamed remote read) keep reading backend streams while polled.
 struct CancelStreamOnDrop(StreamContext);
 
 impl Drop for CancelStreamOnDrop {
@@ -426,6 +428,7 @@ struct InstrumentedBody {
     metrics: Option<Arc<mimir_querier::dispatcher::RequestMetrics>>,
     inflight: Option<prometheus::Gauge>,
     recorded: bool,
+    _cancel_on_drop: CancelStreamOnDrop,
 }
 
 impl InstrumentedBody {

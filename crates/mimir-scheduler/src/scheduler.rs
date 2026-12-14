@@ -319,8 +319,8 @@ impl Scheduler {
                 let metrics = metrics.clone();
                 let queue = queue.clone();
                 move |user| {
-                    queue.invalidate_tenant_metrics(&user);
-                    metrics.cleanup_for_inactive_user(&user)
+                    metrics.cleanup_for_inactive_user(&user);
+                    queue.invalidate_tenant_metrics(&user)
                 }
             }))
         });
@@ -676,8 +676,8 @@ impl Scheduler {
     }
 
     pub fn cleanup_metrics_for_inactive_user(&self, user: &str) {
-        self.inner.queue.invalidate_tenant_metrics(user);
         self.inner.metrics.cleanup_for_inactive_user(user);
+        self.inner.queue.invalidate_tenant_metrics(user);
     }
 
     pub fn observe_queue_max_wait(&self) {

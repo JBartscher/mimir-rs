@@ -353,3 +353,131 @@ async fn test_store_gateway_client_sends_cluster_validation_label_on_label_names
     );
     let _ = shutdown_tx2.send(());
 }
+
+struct HangingStoreGateway;
+
+#[tonic::async_trait]
+impl StoreGateway for HangingStoreGateway {
+    type SeriesStream = SeriesStream;
+    type SearchLabelNamesStream = SearchStream;
+    type SearchLabelValuesStream = SearchStream;
+
+    async fn series(
+        &self,
+        _request: Request<SeriesRequest>,
+    ) -> Result<Response<Self::SeriesStream>, Status> {
+        std::future::pending().await
+    }
+
+    async fn label_names(
+        &self,
+        _request: Request<LabelNamesRequest>,
+    ) -> Result<Response<LabelNamesResponse>, Status> {
+        std::future::pending().await
+    }
+
+    async fn label_values(
+        &self,
+        _request: Request<LabelValuesRequest>,
+    ) -> Result<Response<LabelValuesResponse>, Status> {
+        std::future::pending().await
+    }
+
+    async fn search_label_names(
+        &self,
+        _request: Request<SearchLabelNamesRequest>,
+    ) -> Result<Response<Self::SearchLabelNamesStream>, Status> {
+        std::future::pending().await
+    }
+
+    async fn search_label_values(
+        &self,
+        _request: Request<SearchLabelValuesRequest>,
+    ) -> Result<Response<Self::SearchLabelValuesStream>, Status> {
+        std::future::pending().await
+    }
+}
+
+fn request_count(registry: &Registry, operation: &str, status_code: &str) -> u64 {
+    registry
+        .gather()
+        .iter()
+        .filter(|family| family.get_name() == CLIENT_REQUEST_DURATION_METRIC)
+        .flat_map(|family| family.get_metric())
+        .filter(|metric| {
+            let label = |name: &str| {
+                metric
+                    .get_label()
+                    .iter()
+                    .find(|l| l.get_name() == name)
+                    .map(|l| l.get_value().to_string())
+                    .unwrap_or_default()
+            };
+            label("operation") == operation && label("status_code") == status_code
+        })
+        .map(|metric| metric.get_histogram().get_sample_count())
+        .sum()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_a_pending_request_records_cancel_for_every_operation() {
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = tonic::transport::Server::builder()
+            .add_service(StoreGatewayServer::new(HangingStoreGateway))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await;
+    });
+    let registry = Registry::new();
+    let factory = new_store_gateway_client_factory(
+        mimir_proto::grpcclient::Config::default(),
+        Some(&registry),
+        None,
+    );
+    let client = factory
+        .from_instance(&InstanceDesc {
+            addr: addr.to_string(),
+            ..Default::default()
+        })
+        .unwrap();
+    let wait = Duration::from_millis(200);
+    let ctx = StoreGatewayRequestContext::default;
+
+    assert!(tokio::time::timeout(wait, client.label_names(LabelNamesRequest::default(), ctx()))
+        .await
+        .is_err());
+    assert!(tokio::time::timeout(wait, client.label_values(LabelValuesRequest::default(), ctx()))
+        .await
+        .is_err());
+    assert!(tokio::time::timeout(
+        wait,
+        client.search_label_names_with_metrics(SearchLabelNamesRequest::default(), ctx())
+    )
+    .await
+    .is_err());
+    assert!(tokio::time::timeout(
+        wait,
+        client.search_label_values_with_metrics(SearchLabelValuesRequest::default(), ctx())
+    )
+    .await
+    .is_err());
+    assert!(tokio::time::timeout(
+        wait,
+        client.series_with_metrics(SeriesRequest::default(), ctx())
+    )
+    .await
+    .is_err());
+
+    for operation in [
+        "/gatewaypb.StoreGateway/LabelNames",
+        "/gatewaypb.StoreGateway/LabelValues",
+        "/gatewaypb.StoreGateway/SearchLabelNames",
+        "/gatewaypb.StoreGateway/SearchLabelValues",
+        "/gatewaypb.StoreGateway/Series",
+    ] {
+        assert_eq!(request_count(&registry, operation, "cancel"), 1, "{operation}");
+    }
+}

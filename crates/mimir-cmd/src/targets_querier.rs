@@ -118,6 +118,8 @@ pub(crate) struct QuerierModule {
     pub label_access_control_enabled: bool,
     pub exemplar_tenants_queried: Option<prometheus::Histogram>,
     pub config: Arc<MimirConfig>,
+    /// `querier.timeout`: bounds every query's backend reads even without a `timeout` parameter.
+    pub query_timeout: Duration,
 }
 
 async fn with_query_context<F>(future: F) -> F::Output
@@ -2238,6 +2240,16 @@ pub(crate) fn effective_worker_config(cfg: &MimirConfig, grpc_port: u16) -> Resu
     Ok(worker_cfg)
 }
 
+/// `querier.timeout`.
+fn querier_timeout(cfg: &MimirConfig) -> Duration {
+    extra_duration(
+        cfg,
+        &["querier", "timeout"],
+        "querier.timeout",
+        Duration::from_secs(120),
+    )
+}
+
 pub(crate) fn init(
     cfg: &MimirConfig,
     overrides: Overrides,
@@ -2399,6 +2411,7 @@ pub(crate) fn init(
                 tenant_federation_max_tenants,
                 label_access_control_enabled,
                 exemplar_tenants_queried: exemplar_tenants_queried.clone(),
+                query_timeout: querier_timeout(cfg),
                 config: Arc::clone(&config),
             }),
             no_auth_tenant: (!cfg.multitenancy_enabled).then(|| cfg.no_auth_tenant.clone()),
@@ -2454,6 +2467,7 @@ pub(crate) fn init(
         label_access_control_enabled,
         exemplar_tenants_queried,
         config,
+        query_timeout: querier_timeout(cfg),
     }, shared))
 }
 
@@ -2779,12 +2793,7 @@ pub(crate) fn new_query_plane(
         50_000_000,
     )
     .max(1) as usize;
-    engine_opts.timeout = extra_duration(
-        cfg,
-        &["querier", "timeout"],
-        "querier.timeout",
-        Duration::from_secs(120),
-    );
+    engine_opts.timeout = querier_timeout(cfg);
     engine_opts.enable_delayed_name_removal = extra_bool(
         cfg,
         &["querier", "enable_delayed_name_removal_prometheus_engine"],
@@ -2815,12 +2824,7 @@ pub(crate) fn new_query_plane(
         );
     let mut streaming_engine = StreamingEngine::new_with_planner(streaming_opts, limits, planner)
         .map_err(|e| anyhow!("failed to create streaming query engine: {e}"))?
-        .with_timeout(extra_duration(
-            cfg,
-            &["querier", "timeout"],
-            "querier.timeout",
-            Duration::from_secs(120),
-        ))
+        .with_timeout(querier_timeout(cfg))
         .with_query_metrics(Arc::clone(&query_metrics))
         .with_memory_tracker_factory(inflight_memory_tracker);
     if mimir_engine && fallback {

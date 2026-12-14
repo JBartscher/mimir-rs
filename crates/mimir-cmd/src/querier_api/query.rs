@@ -2,6 +2,7 @@
 //! queryExemplars, formatQuery, extractQueryOpts, queryTimeout, queryConstructionError,
 //! returnAPIError, truncateResults).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ use crate::targets_querier::{
 };
 
 const TRUNCATED: &str = "results truncated due to limit";
+const QUERY_TIMED_OUT_CAUSE: &str = "query timed out";
 
 struct QueryOptions {
     lookback_delta_ns: i64,
@@ -76,6 +78,56 @@ fn query_timeout(request: &ApiRequest) -> Result<i64, ApiError> {
     Ok(timeout)
 }
 
+/// The earliest of the `timeout` parameter (nanoseconds) and `querier.timeout`; a zero
+/// `querier.timeout` disables that bound.
+fn effective_timeout(param_nanos: Option<i64>, configured: Duration) -> Option<Duration> {
+    let param = param_nanos.map(|nanos| Duration::from_nanos(nanos as u64));
+    let configured = (!configured.is_zero()).then_some(configured);
+    match (param, configured) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The error of a query whose request context was cancelled: by its timeout or otherwise.
+fn cancelled_error(cancel: &mimir_querier::block_streaming::StreamContext) -> ApiError {
+    if cancel.cause().as_deref() == Some(QUERY_TIMED_OUT_CAUSE) {
+        return ApiError::new(ErrorType::Timeout, "query timed out in query execution");
+    }
+    ApiError::new(ErrorType::Canceled, "query was canceled in query execution")
+}
+
+/// Raises an engine's cancel flag once the request's context is cancelled, so the engine stops
+/// evaluating instead of running on after its caller gave up.
+struct CancelWatch(Option<tokio::task::JoinHandle<()>>);
+
+impl CancelWatch {
+    fn new(cancel: Option<mimir_querier::block_streaming::StreamContext>, flag: Arc<AtomicBool>) -> Self {
+        let Some(cancel) = cancel else {
+            return Self(None);
+        };
+        if cancel.is_cancelled() {
+            flag.store(true, Ordering::Release);
+            return Self(None);
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return Self(None);
+        };
+        Self(Some(runtime.spawn(async move {
+            cancel.cancelled().await;
+            flag.store(true, Ordering::Release);
+        })))
+    }
+}
+
+impl Drop for CancelWatch {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+}
+
 /// queryConstructionError.
 fn construction_error(message: String, timeout: bool, canceled: bool) -> ApiError {
     if timeout {
@@ -122,15 +174,25 @@ pub(crate) async fn handle_query(
     cancel: &mimir_querier::block_streaming::StreamContext,
 ) -> Response {
     // An invalid `timeout` is reported by `evaluate` in Prometheus' parameter order.
-    let timeout = query_timeout(&request).ok().filter(|timeout| *timeout > 0);
+    let timeout = effective_timeout(
+        query_timeout(&request).ok().filter(|timeout| *timeout > 0),
+        module.query_timeout,
+    );
     let module = Arc::clone(module);
     let tenant = tenant.to_string();
-    let work = tokio::task::spawn_blocking(move || handle_query_blocking(&module, &tenant, &request, range));
+    let stream_ctx = cancel.clone();
+    let work = tokio::task::spawn_blocking(move || {
+        // A query that was cancelled while it waited for a blocking-pool thread must not start.
+        if stream_ctx.is_cancelled() {
+            return cancelled_error(&stream_ctx).response();
+        }
+        handle_query_blocking(&module, &tenant, &request, range)
+    });
     let joined = match timeout {
-        Some(nanos) => match tokio::time::timeout(std::time::Duration::from_nanos(nanos as u64), work).await {
+        Some(timeout) => match tokio::time::timeout(timeout, work).await {
             Ok(joined) => joined,
             Err(_) => {
-                cancel.cancel_with("query timed out");
+                cancel.cancel_with(QUERY_TIMED_OUT_CAUSE);
                 return ApiError::new(ErrorType::Timeout, "query timed out in query execution").response();
             }
         },
@@ -548,6 +610,10 @@ fn evaluate_classic(
             matches!(err, E::QueryCanceled),
         )
     })?;
+    let _watch = CancelWatch::new(
+        mimir_querier::query_context::query_cancellation(&request.propagation),
+        q.cancel_token(),
+    );
     let mut res = block_on(with_query_context(async { q.exec() }));
     q.close();
     if let Some(err) = res.error.as_ref() {
@@ -645,6 +711,12 @@ fn evaluate_streaming_with_fallback(
             return Err(construction_error(err, timeout, canceled));
         }
     };
+    let _watch = q.cancellation_token().map(|flag| {
+        CancelWatch::new(
+            mimir_querier::query_context::query_cancellation(&request.propagation),
+            flag,
+        )
+    });
     let res = block_on(with_query_context(async { q.exec() }));
     q.close();
     if module.fallback {
@@ -657,6 +729,11 @@ fn evaluate_streaming_with_fallback(
         }
     }
     if let Some(err) = res.error {
+        if let Some(cancel) = mimir_querier::query_context::query_cancellation(&request.propagation) {
+            if cancel.is_cancelled() {
+                return Err(cancelled_error(&cancel));
+            }
+        }
         return Err(translated_api_error(err));
     }
     if protobuf {
