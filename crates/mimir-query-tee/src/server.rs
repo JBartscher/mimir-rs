@@ -31,6 +31,7 @@ use crate::router::{
     clean_path, go_escaped_path, make_label_value, Dispatch, Handler, ServerRouter,
 };
 use crate::server_metrics::ServerMetrics;
+use crate::trace::{ActiveSpan, TraceOptions};
 
 pub const HTTPGRPC_HANDLE_METHOD: &str = "/httpgrpc.HTTP/Handle";
 
@@ -90,9 +91,6 @@ pub fn validate_server_config(cfg: &QueryTeeServerConfig) -> Result<(), String> 
         if !["", "tcp", "tcp4", "tcp6"].contains(&network.as_str()) {
             return unsupported(flag, &format!("listen network {network:?}"));
         }
-    }
-    if s.http_listen_conn_limit != 0 {
-        return unsupported("-server.http-conn-limit", "the HTTP connection limit");
     }
     if s.grpc_listen_conn_limit != 0 {
         return unsupported("-server.grpc-conn-limit", "the gRPC connection limit");
@@ -241,10 +239,13 @@ impl ServerState {
         remote: Option<IpAddr>,
         read_deadline: Option<Instant>,
         write_deadline: Option<Instant>,
+        trace: &TraceOptions,
     ) -> Result<Response<InstrumentedBody>, tokio::time::error::Elapsed> {
         let method = req.method().as_str().to_string();
         let path = decoded_path(&req);
         let route = self.route_label(&method, &path);
+        let span = ActiveSpan::start(trace, &method, &route, &path, req.headers());
+        let trace_context = span.as_ref().map(|s| s.context.clone());
         let ws = is_ws_handshake(req.headers());
         metrics
             .inflight_requests
@@ -261,6 +262,7 @@ impl ServerState {
             status: 200,
             written: 0,
             done: false,
+            span,
         };
         let req = req.map(|body| {
             Body::new(CountingBody {
@@ -269,15 +271,18 @@ impl ServerState {
                 deadline: read_deadline.map(|d| Box::pin(tokio::time::sleep_until(d.into()))),
             })
         });
-        let response = match write_deadline {
-            Some(deadline) => {
-                match tokio::time::timeout_at(deadline.into(), self.handle(req, remote)).await {
-                    Ok(response) => response,
-                    Err(elapsed) => return Err(elapsed),
+        let handled = async {
+            match write_deadline {
+                Some(deadline) => {
+                    tokio::time::timeout_at(deadline.into(), self.handle(req, remote)).await
                 }
+                None => Ok(self.handle(req, remote).await),
             }
-            None => self.handle(req, remote).await,
         };
+        let response = match trace_context {
+            Some(context) => mimir_common::tracing::with_trace_context(context, handled).await,
+            None => handled.await,
+        }?;
         metered.status = response.status().as_u16();
         let (parts, body) = response.into_parts();
         Ok(Response::from_parts(
@@ -483,6 +488,7 @@ struct Metered {
     status: u16,
     written: u64,
     done: bool,
+    span: Option<ActiveSpan>,
 }
 
 impl Metered {
@@ -491,6 +497,9 @@ impl Metered {
             return;
         }
         self.done = true;
+        if let Some(span) = self.span.take() {
+            span.finish(self.status);
+        }
         let m = &self.metrics;
         m.received_message_size
             .with_label_values(&[&self.method, &self.route])
@@ -659,6 +668,8 @@ pub struct HttpLoopOptions {
     pub write_timeout: Option<Duration>,
     pub read_header_timeout: Option<Duration>,
     pub graceful_shutdown_timeout: Duration,
+    pub trace: TraceOptions,
+    pub conn_limit: usize,
 }
 
 pub async fn run_http(
@@ -671,7 +682,15 @@ pub async fn run_http(
     let graceful = hyper_util::server::graceful::GracefulShutdown::new();
     let gauge = metrics.tcp_connections.with_label_values(&["http"]);
     let opts = Arc::new(opts);
+    let conn_slots = (opts.conn_limit > 0).then(|| Arc::new(tokio::sync::Semaphore::new(opts.conn_limit)));
     loop {
+        let permit = match &conn_slots {
+            Some(slots) => tokio::select! {
+                permit = slots.clone().acquire_owned() => permit.ok(),
+                _ = &mut shutdown => break,
+            },
+            None => None,
+        };
         let (stream, peer) = tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok(pair) => pair,
@@ -700,6 +719,7 @@ pub async fn run_http(
                             Some(peer.ip()),
                             read_deadline,
                             write_deadline,
+                            &opts.trace,
                         )
                         .await
                 }
@@ -717,6 +737,7 @@ pub async fn run_http(
             .into_owned();
         let connection = graceful.watch(connection);
         tokio::spawn(async move {
+            let _permit = permit;
             let _ = connection.await;
         });
     }

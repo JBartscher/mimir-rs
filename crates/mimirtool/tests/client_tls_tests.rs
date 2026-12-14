@@ -28,6 +28,7 @@ fn tls_config() -> TlsConfig {
         cert_path: testdata("client.crt").to_string_lossy().into_owned(),
         key_path: testdata("client.key").to_string_lossy().into_owned(),
         insecure_skip_verify: false,
+        ..Default::default()
     }
 }
 
@@ -123,4 +124,68 @@ fn streamed_backfill_upload_keeps_the_configured_tls_transport() {
     assert_eq!(2, uploads.len());
     assert!(seen.iter().all(|r| r.client_cert));
     assert!(uploads.iter().all(|r| r.method == "POST"));
+}
+
+#[test]
+fn missing_ca_path_is_rejected() {
+    let server = start_server();
+    let mut cfg = config(&server);
+    cfg.tls.ca_path = "/nonexistent/ca.crt".to_string();
+    assert_eq!("Mimir client initialization unsuccessful", MimirClient::new(cfg).unwrap_err());
+}
+
+#[test]
+fn cert_without_key_is_rejected() {
+    let server = start_server();
+    let mut cfg = config(&server);
+    cfg.tls.key_path = String::new();
+    assert!(MimirClient::new(cfg).is_err());
+}
+
+#[test]
+fn invalid_min_version_and_cipher_suites_are_rejected() {
+    let server = start_server();
+    let mut cfg = config(&server);
+    cfg.tls.min_version = "VersionTLS99".to_string();
+    assert!(MimirClient::new(cfg).is_err());
+    let mut cfg = config(&server);
+    cfg.tls.cipher_suites = "NOT_A_CIPHER".to_string();
+    assert!(MimirClient::new(cfg).is_err());
+}
+
+#[test]
+fn server_name_and_min_version_options_are_applied() {
+    let server = start_server();
+    let mut cfg = config(&server);
+    cfg.tls.min_version = "VersionTLS12".to_string();
+    let client = MimirClient::new(cfg).unwrap();
+    assert!(client
+        .do_request(reqwest::Method::GET, "/prometheus/config/v1/rules", None)
+        .unwrap()
+        .status()
+        .is_success());
+
+    let mut cfg = config(&server);
+    cfg.tls.server_name = "wrong.example.com".to_string();
+    let client = MimirClient::new(cfg).unwrap();
+    assert!(
+        client
+            .do_request(reqwest::Method::GET, "/prometheus/config/v1/rules", None)
+            .is_err(),
+        "a server name that does not match the certificate must fail verification"
+    );
+}
+
+#[test]
+fn insecure_skip_verify_without_ca_accepts_untrusted_server() {
+    let server = start_server();
+    let mut cfg = config(&server);
+    cfg.tls.ca_path = String::new();
+    cfg.tls.insecure_skip_verify = true;
+    let client = MimirClient::new(cfg).unwrap();
+    assert!(client
+        .do_request(reqwest::Method::GET, "/prometheus/config/v1/rules", None)
+        .unwrap()
+        .status()
+        .is_success());
 }

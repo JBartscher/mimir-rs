@@ -344,6 +344,10 @@ pub struct ProxyMetrics {
     pub proportional_duration: HistogramVec,
 }
 
+/// Go declares these histograms native-only (no classic buckets); the Rust registry has no native
+/// histograms, so only the implicit +Inf bucket is kept (the same classic text exposition).
+const NATIVE_ONLY_BUCKETS: [f64; 1] = [f64::INFINITY];
+
 fn histogram(name: &str, help: &str, buckets: Vec<f64>, labels: &[&str]) -> Option<HistogramVec> {
     HistogramVec::new(
         HistogramOpts::new(name, help)
@@ -386,13 +390,13 @@ impl ProxyMetrics {
         let relative_duration = histogram(
             "backend_response_relative_duration_seconds",
             "Time (in seconds) of secondary backend less preferred backend.",
-            prometheus::DEFAULT_BUCKETS.to_vec(),
+            NATIVE_ONLY_BUCKETS.to_vec(),
             &["route", "secondary_backend"],
         );
         let proportional_duration = histogram(
             "backend_response_relative_duration_proportional",
             "Response time of secondary backend less preferred backend, as a proportion of preferred backend response time.",
-            prometheus::DEFAULT_BUCKETS.to_vec(),
+            NATIVE_ONLY_BUCKETS.to_vec(),
             &["route", "secondary_backend"],
         );
         if let Some(reg) = registerer {

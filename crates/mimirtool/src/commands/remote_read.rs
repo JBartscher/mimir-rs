@@ -1200,6 +1200,7 @@ impl RemoteReadCommand {
             cert_path: self.tls_cert_path.clone(),
             key_path: self.tls_key_path.clone(),
             insecure_skip_verify: self.tls_insecure_skip_verify,
+            ..Default::default()
         };
         if let Some(resolved) = tls.get_tls_config()? {
             builder = builder.use_preconfigured_tls((*resolved.config).clone());

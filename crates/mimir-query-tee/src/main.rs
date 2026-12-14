@@ -77,6 +77,33 @@ fn main() {
         }
     };
     runtime.block_on(async move {
+        let mut span_exporter_handle = None;
+        match mimir_cmd::app::try_build_span_exporter_with_handle() {
+            Ok((span_exporter, handle)) => {
+                match mimir_common::tracing::init_otel_or_jaeger_from_env(
+                    &mimir_query_tee::trace::service_name(),
+                    logger.as_ref(),
+                    span_exporter,
+                ) {
+                    Ok(_) => span_exporter_handle = handle,
+                    Err(err) => {
+                        if let Some(handle) = handle {
+                            handle.shutdown(std::time::Duration::from_secs(5), logger.as_ref()).await;
+                        }
+                        mimir_query_tee::logging::log(
+                            logger.as_ref(),
+                            mimir_common::logging::LogLevel::Error,
+                            &[("msg", "Failed to setup tracing"), ("err", &err)],
+                        );
+                    }
+                }
+            }
+            Err(err) => mimir_query_tee::logging::log(
+                logger.as_ref(),
+                mimir_common::logging::LogLevel::Error,
+                &[("msg", "Failed to setup tracing"), ("err", &err)],
+            ),
+        }
         let registry = Arc::new(Registry::new());
         let mut instrumentation = mimir_query_tee::instrumentation::InstrumentationServer::new(
             cfg.server.metrics_port,
@@ -115,6 +142,9 @@ fn main() {
             std::process::exit(1);
         }
         proxy.await_done().await;
+        if let Some(handle) = span_exporter_handle {
+            handle.shutdown(std::time::Duration::from_secs(5), logger.as_ref()).await;
+        }
     });
 }
 

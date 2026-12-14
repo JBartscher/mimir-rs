@@ -117,6 +117,7 @@ fn client(ctx: &Context, env: &EnvVarNames) -> Result<crate::client::client::Mim
             cert_path: ctx.flag("tls-cert-path").to_string(),
             key_path: ctx.flag("tls-key-path").to_string(),
             insecure_skip_verify: ctx.bool("tls-insecure-skip-verify"),
+            ..Default::default()
         },
         sigv4: crate::client::sigv4::SigV4Config {
             region: ctx.flag("sigv4-region").to_string(),
