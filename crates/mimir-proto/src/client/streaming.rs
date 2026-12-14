@@ -1068,6 +1068,32 @@ pub struct StreamingSeriesSource {
     pub series_index: u64,
 }
 
+/// Lock-free handle that cancels a [`SeriesChunksStreamReader`] from any thread,
+/// including while another task is blocked in `get_chunks()`.
+#[derive(Clone)]
+pub struct SeriesChunksStreamCancelHandle {
+    tx: Arc<watch::Sender<bool>>,
+}
+
+impl SeriesChunksStreamCancelHandle {
+    pub fn cancel(&self) {
+        let _ = self.tx.send(true);
+    }
+}
+
+/// Runs the cleanup callback exactly once when dropped, even if the owning task is cancelled.
+struct CleanupGuard {
+    cleanup: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        if let Some(cb) = self.cleanup.take() {
+            cb();
+        }
+    }
+}
+
 /// Ported from `SeriesChunksStreamReader` in `pkg/ingester/client/streaming.go`.
 pub struct SeriesChunksStreamReader {
     parent_cancel: watch::Receiver<bool>,
@@ -1077,6 +1103,8 @@ pub struct SeriesChunksStreamReader {
     memory_tracker: Arc<MemoryConsumptionTracker>,
     cleanup: Option<Arc<dyn Fn() + Send + Sync>>,
     ingester_name: String,
+    local_cancel_tx: Arc<watch::Sender<bool>>,
+    local_cancel_rx: Option<watch::Receiver<bool>>,
 
     series_message_rx: Option<mpsc::Receiver<ingesterpb::QueryStreamResponse>>,
     error_rx: Option<oneshot::Receiver<Option<StreamError>>>,
@@ -1097,6 +1125,7 @@ impl SeriesChunksStreamReader {
         memory_tracker: Arc<MemoryConsumptionTracker>,
         cleanup: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
+        let (local_cancel_tx, local_cancel_rx) = watch::channel(false);
         Self {
             parent_cancel,
             client: Some(client),
@@ -1105,6 +1134,8 @@ impl SeriesChunksStreamReader {
             memory_tracker,
             cleanup: Some(cleanup),
             ingester_name: ingester_name.into(),
+            local_cancel_tx: Arc::new(local_cancel_tx),
+            local_cancel_rx: Some(local_cancel_rx),
             series_message_rx: None,
             error_rx: None,
             err: None,
@@ -1119,9 +1150,35 @@ impl SeriesChunksStreamReader {
         &self.ingester_name
     }
 
+    pub fn cancel_handle(&self) -> SeriesChunksStreamCancelHandle {
+        SeriesChunksStreamCancelHandle {
+            tx: Arc::clone(&self.local_cancel_tx),
+        }
+    }
+
     pub fn close(&mut self) {
         if let Some(mut client) = self.client.take() {
             client.close_send();
+        } else {
+            let _ = self.local_cancel_tx.send(true);
+            self.series_message_rx = None;
+            self.error_rx = None;
+        }
+        if let Some(cleanup) = self.cleanup.take() {
+            cleanup();
+        }
+    }
+
+    /// Tears the stream down immediately: cancels the buffering task (dropping the client and
+    /// resetting the underlying HTTP/2 stream), releases buffered memory and runs cleanup.
+    pub fn abort(&mut self) {
+        let _ = self.local_cancel_tx.send(true);
+        self.free_buffer();
+        self.series_message_rx = None;
+        self.error_rx = None;
+        if let Some(mut c) = self.client.take() {
+            c.close_send();
+            drop(c);
         }
         if let Some(cleanup) = self.cleanup.take() {
             cleanup();
@@ -1169,14 +1226,22 @@ impl SeriesChunksStreamReader {
             .take()
             .expect("start_buffering called without client");
         let mut parent_cancel = self.parent_cancel.clone();
+        let mut local_cancel = self
+            .local_cancel_rx
+            .take()
+            .unwrap_or_else(|| self.local_cancel_tx.subscribe());
         let expected_series_count = self.expected_series_count;
         let query_limiter = Arc::clone(&self.query_limiter);
-        let cleanup = self.cleanup.take();
+        let guard = CleanupGuard {
+            cleanup: self.cleanup.take(),
+        };
 
         tokio::spawn(async move {
+            let guard = guard;
             let res = Self::read_stream(
                 &mut *client,
                 &mut parent_cancel,
+                &mut local_cancel,
                 expected_series_count,
                 &query_limiter,
                 msg_tx,
@@ -1184,9 +1249,8 @@ impl SeriesChunksStreamReader {
             .await;
 
             client.close_send();
-            if let Some(cb) = cleanup {
-                cb();
-            }
+            drop(client);
+            drop(guard);
 
             let _ = err_tx.send(res.err());
         });
@@ -1195,6 +1259,7 @@ impl SeriesChunksStreamReader {
     async fn read_stream(
         client: &mut dyn QueryStreamClient,
         parent_cancel: &mut watch::Receiver<bool>,
+        local_cancel: &mut watch::Receiver<bool>,
         expected_series_count: usize,
         query_limiter: &QueryLimiter,
         msg_tx: mpsc::Sender<ingesterpb::QueryStreamResponse>,
@@ -1202,7 +1267,18 @@ impl SeriesChunksStreamReader {
         let mut total_series = 0usize;
 
         loop {
-            match client.recv().await {
+            let recv = tokio::select! {
+                biased;
+                _ = Self::wait_cancelled(parent_cancel) => Err(StreamError::Canceled(
+                    "aborted stream because query was cancelled: context canceled".to_string(),
+                )),
+                _ = Self::wait_cancelled(local_cancel) => Err(StreamError::Canceled(
+                    "aborted stream because the stream reader was closed: context canceled".to_string(),
+                )),
+                _ = msg_tx.closed() => return Ok(()),
+                recv = client.recv() => recv,
+            };
+            match recv {
                 Ok(None) => {
                     if total_series < expected_series_count {
                         return Err(StreamError::Other(format!(
@@ -1255,6 +1331,11 @@ impl SeriesChunksStreamReader {
                         _ = Self::wait_cancelled(parent_cancel) => {
                             return Err(StreamError::Canceled(
                                 "aborted stream because query was cancelled: context canceled".to_string(),
+                            ));
+                        }
+                        _ = Self::wait_cancelled(local_cancel) => {
+                            return Err(StreamError::Canceled(
+                                "aborted stream because the stream reader was closed: context canceled".to_string(),
                             ));
                         }
                         send_res = msg_tx.send(msg) => {
@@ -1369,6 +1450,12 @@ impl SeriesChunksStreamReader {
         self.series_batch = batch;
         self.series_batch_offset = 0;
         Ok(())
+    }
+}
+
+impl Drop for SeriesChunksStreamReader {
+    fn drop(&mut self) {
+        self.abort();
     }
 }
 

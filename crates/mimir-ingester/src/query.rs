@@ -397,6 +397,35 @@ pub(crate) enum SendOutcome {
     Canceled,
     DeadlineExceeded,
     HeadReadInvalidated,
+    BlockRetired,
+}
+
+/// Raised by a pinned persisted block that starts closing, so a send stalled on a full channel
+/// gives up its read guards instead of wedging `Block::close_and_wait`.
+#[derive(Default)]
+pub(crate) struct BlockRetiredSignal {
+    flag: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl BlockRetiredSignal {
+    fn raise(&self) {
+        self.flag.store(true, AtomicOrdering::Release);
+        self.notify.notify_one();
+    }
+
+    fn clear(&self) {
+        self.flag.store(false, AtomicOrdering::Release);
+    }
+
+    async fn raised(&self) {
+        loop {
+            if self.flag.load(AtomicOrdering::Acquire) {
+                return;
+            }
+            self.notify.notified().await;
+        }
+    }
 }
 
 /// How long a response send may stay blocked while the stream still holds its Head read
@@ -419,8 +448,16 @@ pub(crate) fn send_blocking_cancellable<T>(
     cancel: &mimir_common::services::ServiceContext,
     deadline: Option<Instant>,
     head_read: Option<&HeadReadPauseHandle>,
+    block_retired: Option<&BlockRetiredSignal>,
 ) -> SendOutcome {
+    let retired = async {
+        match block_retired {
+            Some(s) => s.raised().await,
+            None => std::future::pending::<()>().await,
+        }
+    };
     rt.block_on(async {
+        tokio::pin!(retired);
         let send = tx.send(item);
         tokio::pin!(send);
         let sent = |res: Result<(), mpsc::error::SendError<T>>| {
@@ -436,6 +473,7 @@ pub(crate) fn send_blocking_cancellable<T>(
                 _ = cancel.canceled() => return SendOutcome::Canceled,
                 _ = sleep_until_opt(deadline) => return SendOutcome::DeadlineExceeded,
                 res = &mut send => return sent(res),
+                _ = &mut retired => return SendOutcome::BlockRetired,
                 _ = tokio::time::sleep(HEAD_READ_PAUSE_AFTER) => {}
             }
             handle.pause();
@@ -444,6 +482,7 @@ pub(crate) fn send_blocking_cancellable<T>(
                 _ = cancel.canceled() => SendOutcome::Canceled,
                 _ = sleep_until_opt(deadline) => SendOutcome::DeadlineExceeded,
                 res = &mut send => sent(res),
+                _ = &mut retired => SendOutcome::BlockRetired,
             };
             if !handle.resume() && outcome == SendOutcome::Sent {
                 return SendOutcome::HeadReadInvalidated;
@@ -455,6 +494,7 @@ pub(crate) fn send_blocking_cancellable<T>(
             _ = cancel.canceled() => SendOutcome::Canceled,
             _ = sleep_until_opt(deadline) => SendOutcome::DeadlineExceeded,
             res = &mut send => sent(res),
+            _ = &mut retired => SendOutcome::BlockRetired,
         }
     })
 }
@@ -466,7 +506,9 @@ pub(crate) struct CancellableTx<T> {
     deadline: Option<Instant>,
     stopped: std::sync::atomic::AtomicU8,
     terminal: TerminalSlot,
-    head_read: std::sync::OnceLock<HeadReadPauseHandle>,
+    head_read: parking_lot::Mutex<Option<HeadReadPauseHandle>>,
+    block_retired: Arc<BlockRetiredSignal>,
+    block_watches: parking_lot::Mutex<Vec<mimir_tsdb::block::BlockRetirementWatch>>,
 }
 
 impl<T> CancellableTx<T> {
@@ -475,6 +517,7 @@ impl<T> CancellableTx<T> {
     const CANCELED: u8 = 2;
     const DEADLINE: u8 = 3;
     const HEAD_READ_INVALIDATED: u8 = 4;
+    const BLOCK_RETIRED: u8 = 5;
 
     fn latched(&self) -> Option<SendOutcome> {
         match self.stopped.load(AtomicOrdering::Acquire) {
@@ -482,6 +525,7 @@ impl<T> CancellableTx<T> {
             Self::CANCELED => Some(SendOutcome::Canceled),
             Self::DEADLINE => Some(SendOutcome::DeadlineExceeded),
             Self::HEAD_READ_INVALIDATED => Some(SendOutcome::HeadReadInvalidated),
+            Self::BLOCK_RETIRED => Some(SendOutcome::BlockRetired),
             _ => None,
         }
     }
@@ -493,6 +537,7 @@ impl<T> CancellableTx<T> {
             SendOutcome::Canceled => Self::CANCELED,
             SendOutcome::DeadlineExceeded => Self::DEADLINE,
             SendOutcome::HeadReadInvalidated => Self::HEAD_READ_INVALIDATED,
+            SendOutcome::BlockRetired => Self::BLOCK_RETIRED,
         };
         if self
             .stopped
@@ -507,6 +552,9 @@ impl<T> CancellableTx<T> {
                 SendOutcome::HeadReadInvalidated => Some(Status::unavailable(
                     "ingester head was truncated while the response stream was blocked",
                 )),
+                SendOutcome::BlockRetired => Some(Status::unavailable(
+                    "ingester block was retired while the response stream was blocked",
+                )),
                 _ => None,
             };
             if let Some(s) = status {
@@ -515,11 +563,16 @@ impl<T> CancellableTx<T> {
         }
     }
 
-    /// Registers the Head read this stream holds so a send that stays blocked can release it.
-    pub(crate) fn set_head_read(&self, handle: Option<HeadReadPauseHandle>) {
-        if let Some(h) = handle {
-            let _ = self.head_read.set(h);
-        }
+    /// Registers the select this stream is about to drain: the Head read it holds can be paused
+    /// by a send that stays blocked, and a pinned block starting to close interrupts that send.
+    /// Replaces any registration from a select that was discarded by a re-snapshot.
+    pub(crate) fn observe_prepared(&self, prepared: &mimir_tsdb::querier::PreparedChunkSelect) {
+        *self.head_read.lock() = prepared.head_read_pause_handle();
+        let mut watches = self.block_watches.lock();
+        watches.clear();
+        self.block_retired.clear();
+        let signal = Arc::clone(&self.block_retired);
+        *watches = prepared.watch_block_retirement(Arc::new(move || signal.raise()));
     }
 
     /// True once the stream must stop producing (receiver gone, shutdown, or deadline passed).
@@ -552,7 +605,8 @@ impl<T> CancellableTx<T> {
             item,
             &self.cancel,
             self.deadline,
-            self.head_read.get(),
+            self.head_read.lock().as_ref(),
+            Some(&self.block_retired),
         ) {
             SendOutcome::Sent => Ok(()),
             o => {
@@ -579,7 +633,9 @@ impl Ingester {
                 deadline,
                 stopped: std::sync::atomic::AtomicU8::new(CancellableTx::<T>::RUNNING),
                 terminal: Arc::clone(&terminal),
-                head_read: std::sync::OnceLock::new(),
+                head_read: parking_lot::Mutex::new(None),
+                block_retired: Arc::new(BlockRetiredSignal::default()),
+                block_watches: parking_lot::Mutex::new(Vec::new()),
             },
             TerminatingReceiverStream::new(rx, terminal),
         )
@@ -1235,7 +1291,6 @@ impl Ingester {
                                 }
                             },
                         };
-                        tx.set_head_read(prepared.head_read_pause_handle());
                         let mut num_series = 0usize;
                         let mut num_samples = 0usize;
                         let mut series_batch: Vec<ingesterpb::QueryStreamSeries> =
@@ -1245,12 +1300,13 @@ impl Ingester {
                         let mut batch_bytes = 0usize;
                         let mut receiver_closed = false;
 
-                        let res = cq_b.stream_prepared_chunks_lazy_with_shard(
+                        let res = cq_b.stream_prepared_chunks_lazy_with_shard_observed(
                             prepared,
                             &matchers,
                             true,
                             shard,
                             None,
+                            |final_prepared| tx.observe_prepared(final_prepared),
                             |ev| match ev {
                                 _ if tx.should_stop() => {
                                     receiver_closed = true;
@@ -1653,7 +1709,6 @@ impl Ingester {
                                 }
                             },
                         };
-                        tx.set_head_read(prepared.head_read_pause_handle());
                         let mut num_series = 0usize;
                         let mut num_samples = 0usize;
                         let mut builder = QueryStreamBatchBuilder::with_capacity(64 * 1024);
@@ -1661,12 +1716,13 @@ impl Ingester {
                         let mut chunk_batch = RawChunkBatch::default();
                         let mut receiver_closed = false;
 
-                        let res = cq_b.stream_prepared_chunks_lazy_with_shard(
+                        let res = cq_b.stream_prepared_chunks_lazy_with_shard_observed(
                             prepared,
                             &matchers,
                             true,
                             shard,
                             None,
+                            |final_prepared| tx.observe_prepared(final_prepared),
                             |ev| match ev {
                                 _ if tx.should_stop() => {
                                     receiver_closed = true;
@@ -7174,5 +7230,150 @@ mod tests {
             multi.to_string(),
             "wait for read consistency: write compartment 0: context deadline exceeded"
         );
+    }
+
+    fn guard_test_tx() -> (CancellableTx<u32>, mpsc::Receiver<Result<u32, Status>>) {
+        let (tx, rx) = mpsc::channel(1);
+        (
+            CancellableTx {
+                tx,
+                rt: tokio::runtime::Handle::current(),
+                cancel: mimir_common::services::ServiceContext::background(),
+                deadline: None,
+                stopped: std::sync::atomic::AtomicU8::new(CancellableTx::<u32>::RUNNING),
+                terminal: TerminalSlot::default(),
+                head_read: parking_lot::Mutex::new(None),
+                block_retired: Arc::new(BlockRetiredSignal::default()),
+                block_watches: parking_lot::Mutex::new(Vec::new()),
+            },
+            rx,
+        )
+    }
+
+    fn guard_test_db(dir: &std::path::Path) -> Arc<mimir_tsdb::db::Tsdb> {
+        let db = Arc::new(
+            mimir_tsdb::db::Tsdb::open_with_reload_interval(
+                dir,
+                mimir_tsdb::db::TsdbOptions::default(),
+                Duration::ZERO,
+            )
+            .unwrap(),
+        );
+        let mut app = db.appender();
+        app.append_float(None, &[("__name__", "guard_m")], 1_000, 1.0).unwrap();
+        app.commit().unwrap();
+        db.compact_head_range(1_000, 2_000).unwrap().unwrap();
+        let mut app = db.appender();
+        app.append_float(None, &[("__name__", "guard_m")], 10_000, 2.0).unwrap();
+        app.commit().unwrap();
+        db
+    }
+
+    fn guard_test_matchers() -> [LabelMatcher; 1] {
+        [LabelMatcher::new(MatchType::Equal, "__name__", "guard_m").unwrap()]
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn observe_prepared_follows_a_resnapshotted_select_so_pause_releases_truncation() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = guard_test_db(dir.path());
+        let m = guard_test_matchers();
+        let cq = db.chunk_querier(0, 50_000);
+        let (tx, mut rx) = guard_test_tx();
+
+        let first = cq.prepare_select(&m).unwrap();
+        tx.observe_prepared(&first);
+
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = mimir_tsdb::db::Tsdb::open_with_reload_interval(
+            other_dir.path(),
+            mimir_tsdb::db::TsdbOptions::default(),
+            Duration::ZERO,
+        )
+        .unwrap();
+        let mut app = other.appender();
+        app.append_float(None, &[("__name__", "guard_m")], 3_000, 3.0).unwrap();
+        app.commit().unwrap();
+        let ulid = other.compact_head_all().unwrap().unwrap();
+        other.close().unwrap();
+        std::fs::rename(
+            other_dir.path().join(ulid.to_string()),
+            dir.path().join(ulid.to_string()),
+        )
+        .unwrap();
+        db.reload_blocks().unwrap();
+
+        drop(first);
+        let second = cq.prepare_select(&m).unwrap();
+        tx.observe_prepared(&second);
+
+        let tx = Arc::new(tx);
+        let tx_send = Arc::clone(&tx);
+        let sender = tokio::task::spawn_blocking(move || {
+            tx_send.blocking_send(Ok(1)).unwrap();
+            tx_send.blocking_send(Ok(2))
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let db_trunc = Arc::clone(&db);
+        let truncation = tokio::task::spawn_blocking(move || db_trunc.truncate(20_000).unwrap());
+        tokio::time::timeout(Duration::from_secs(5), truncation)
+            .await
+            .expect("the stalled send must pause the re-snapshotted head read")
+            .unwrap();
+
+        assert_eq!(rx.recv().await.unwrap().unwrap(), 1);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), sender)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(outcome, Err(SendOutcome::HeadReadInvalidated)));
+        assert_eq!(
+            tx.terminal.lock().as_ref().map(Status::code),
+            Some(tonic::Code::Unavailable)
+        );
+
+        drop(second);
+        db.close().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stalled_send_gives_up_its_block_pins_when_a_pinned_block_retires() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = guard_test_db(dir.path());
+        let m = guard_test_matchers();
+        let cq = db.chunk_querier(0, 50_000);
+        let (tx, _rx) = guard_test_tx();
+
+        let prepared = cq.prepare_select(&m).unwrap();
+        tx.observe_prepared(&prepared);
+
+        let tx = Arc::new(tx);
+        let tx_send = Arc::clone(&tx);
+        let sender = tokio::task::spawn_blocking(move || {
+            tx_send.blocking_send(Ok(1)).unwrap();
+            tx_send.blocking_send(Ok(2))
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let block = Arc::clone(&db.blocks()[0]);
+        let closer = tokio::task::spawn_blocking(move || block.close_and_wait());
+        let outcome = tokio::time::timeout(Duration::from_secs(2), sender)
+            .await
+            .expect("block retirement must interrupt the stalled send")
+            .unwrap();
+        assert!(matches!(outcome, Err(SendOutcome::BlockRetired)));
+        assert_eq!(
+            tx.terminal.lock().as_ref().map(Status::code),
+            Some(tonic::Code::Unavailable)
+        );
+        assert!(tx.should_stop());
+
+        drop(prepared);
+        tokio::time::timeout(Duration::from_secs(2), closer)
+            .await
+            .expect("close_and_wait returns once the select is dropped")
+            .unwrap();
+        db.close().unwrap();
     }
 }

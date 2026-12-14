@@ -186,6 +186,12 @@ pub struct MemoryTrackingQuerier {
     metrics: SeriesDeduplicatorMetrics,
 }
 
+impl Drop for MemoryTrackingQuerier {
+    fn drop(&mut self) {
+        let _ = self.inner.close();
+    }
+}
+
 impl MemoryTrackingQuerier {
     pub fn new(inner: Box<dyn InnerQuerier>, metrics: SeriesDeduplicatorMetrics) -> Self {
         Self { inner, metrics }

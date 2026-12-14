@@ -151,14 +151,94 @@ pub const CLIENT_TRANSFERRED_BYTES_METRIC: &str =
 pub const CLIENTS_METRIC: &str = "cortex_storegateway_clients";
 pub const INVALID_CLUSTER_VALIDATION_METRIC: &str =
     "cortex_client_invalid_cluster_validation_label_requests_total";
+const SERIES_OPERATION: &str = "/gatewaypb.StoreGateway/Series";
+const SEARCH_LABEL_NAMES_OPERATION: &str = "/gatewaypb.StoreGateway/SearchLabelNames";
+const SEARCH_LABEL_VALUES_OPERATION: &str = "/gatewaypb.StoreGateway/SearchLabelValues";
 pub const GRPC_CONTEXT_METADATA_TENANT_ID: &str = "__org_id__";
 pub const GRPC_CONTEXT_METADATA_BUCKET_INDEX_UPDATED_AT: &str = "__bktidx_updated_at__";
 pub const METADATA_CLUSTER_VALIDATION_LABEL_KEY: &str = "x-cluster";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct StoreGatewayRequestContext {
     pub tenant_id: Option<String>,
     pub bucket_index_updated_at: Option<i64>,
+    /// Cancelled when the query is cancelled or its querier is closed.
+    pub cancellation: Option<crate::block_streaming::StreamContext>,
+}
+
+impl PartialEq for StoreGatewayRequestContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.tenant_id == other.tenant_id
+            && self.bucket_index_updated_at == other.bucket_index_updated_at
+    }
+}
+
+impl Eq for StoreGatewayRequestContext {}
+
+/// Go `dskit/middleware/grpc_instrumentation.go` status_code label for a finished gRPC call.
+fn status_code_label(err: Option<&Status>) -> String {
+    match err {
+        None => "2xx".to_string(),
+        Some(status) if status.code() == tonic::Code::Cancelled => "cancel".to_string(),
+        Some(status) if (100..600).contains(&(status.code() as i32)) => {
+            format!("{}xx", status.code() as i32 / 100)
+        }
+        Some(_) => "error".to_string(),
+    }
+}
+
+/// Records the duration of a streaming call exactly once, when the stream ends or is dropped.
+/// A stream dropped before it finished is recorded as `cancel`.
+pub struct StreamMetricsGuard {
+    request_duration: prometheus::HistogramVec,
+    operation: &'static str,
+    started: Instant,
+    recorded: std::sync::atomic::AtomicBool,
+}
+
+impl StreamMetricsGuard {
+    pub fn new(
+        request_duration: prometheus::HistogramVec,
+        operation: &'static str,
+        started: Instant,
+    ) -> Self {
+        Self {
+            request_duration,
+            operation,
+            started,
+            recorded: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn record_once(&self, status_code: &str) {
+        if self
+            .recorded
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
+        self.request_duration
+            .with_label_values(&[self.operation, status_code])
+            .observe(self.started.elapsed().as_secs_f64());
+    }
+
+    pub fn finish_ok(&self) {
+        self.record_once("2xx");
+    }
+
+    pub fn finish_err(&self, status: &Status) {
+        self.record_once(&status_code_label(Some(status)));
+    }
+
+    pub fn finish_canceled(&self) {
+        self.record_once("cancel");
+    }
+}
+
+impl Drop for StreamMetricsGuard {
+    fn drop(&mut self) {
+        self.record_once("cancel");
+    }
 }
 
 pub const fn store_gateway_blocks_read_operation() -> Operation {
@@ -440,19 +520,74 @@ fn is_invalid_cluster_label(status: &Status) -> bool {
 }
 
 impl StoreGatewayClient {
-    fn record(&self, operation: &str, started: Instant, err: Option<&Status>) {
-        let status_code = match err {
-            None => "2xx".to_string(),
-            Some(status) if status.code() as i32 >= 100 && (status.code() as i32) < 600 => {
-                format!("{}xx", status.code() as i32 / 100)
+    fn stream_guard(&self, operation: &'static str, started: Instant) -> StreamMetricsGuard {
+        StreamMetricsGuard::new(self.request_duration.clone(), operation, started)
+    }
+
+    pub async fn series_with_metrics(
+        &self,
+        request: SeriesRequest,
+        context: &StoreGatewayRequestContext,
+    ) -> Result<
+        (
+            tonic::Response<tonic::codec::Streaming<SeriesResponse>>,
+            Option<StreamMetricsGuard>,
+        ),
+        Status,
+    > {
+        let mut inner = self.inner.clone();
+        let guard = self.stream_guard(SERIES_OPERATION, Instant::now());
+        match inner.series(request, context).await {
+            Ok(response) => Ok((response, Some(guard))),
+            Err(status) => {
+                guard.finish_err(&status);
+                Err(status)
             }
-            Some(Status { .. }) if err.is_some() => "error".to_string(),
-            Some(_) => "error".to_string(),
-        };
-        self.request_duration
-            .with_label_values(&[operation, &status_code])
-            .observe(started.elapsed().as_secs_f64());
-        let _ = &self.transferred_bytes;
+        }
+    }
+
+    pub async fn search_label_names_with_metrics(
+        &self,
+        request: SearchLabelNamesRequest,
+        context: &StoreGatewayRequestContext,
+    ) -> Result<
+        (
+            tonic::Response<tonic::codec::Streaming<SearchResultBatch>>,
+            Option<StreamMetricsGuard>,
+        ),
+        Status,
+    > {
+        let mut inner = self.inner.clone();
+        let guard = self.stream_guard(SEARCH_LABEL_NAMES_OPERATION, Instant::now());
+        match inner.search_label_names(request, context).await {
+            Ok(response) => Ok((response, Some(guard))),
+            Err(status) => {
+                guard.finish_err(&status);
+                Err(status)
+            }
+        }
+    }
+
+    pub async fn search_label_values_with_metrics(
+        &self,
+        request: SearchLabelValuesRequest,
+        context: &StoreGatewayRequestContext,
+    ) -> Result<
+        (
+            tonic::Response<tonic::codec::Streaming<SearchResultBatch>>,
+            Option<StreamMetricsGuard>,
+        ),
+        Status,
+    > {
+        let mut inner = self.inner.clone();
+        let guard = self.stream_guard(SEARCH_LABEL_VALUES_OPERATION, Instant::now());
+        match inner.search_label_values(request, context).await {
+            Ok(response) => Ok((response, Some(guard))),
+            Err(status) => {
+                guard.finish_err(&status);
+                Err(status)
+            }
+        }
     }
 
     pub async fn series(
@@ -461,13 +596,12 @@ impl StoreGatewayClient {
         context: &StoreGatewayRequestContext,
     ) -> Result<tonic::Response<tonic::codec::Streaming<SeriesResponse>>, Status> {
         let mut inner = self.inner.clone();
-        let started = Instant::now();
+        let guard = self.stream_guard("/gatewaypb.StoreGateway/Series", Instant::now());
         let result = inner.series(request, context).await;
-        self.record(
-            "/gatewaypb.StoreGateway/Series",
-            started,
-            result.as_ref().err(),
-        );
+        match &result {
+            Ok(_) => guard.finish_ok(),
+            Err(status) => guard.finish_err(status),
+        }
         result
     }
 
@@ -477,13 +611,12 @@ impl StoreGatewayClient {
         context: &StoreGatewayRequestContext,
     ) -> Result<LabelNamesResponse, Status> {
         let mut inner = self.inner.clone();
-        let started = Instant::now();
+        let guard = self.stream_guard("/gatewaypb.StoreGateway/LabelNames", Instant::now());
         let result = inner.label_names(request, context).await;
-        self.record(
-            "/gatewaypb.StoreGateway/LabelNames",
-            started,
-            result.as_ref().err(),
-        );
+        match &result {
+            Ok(_) => guard.finish_ok(),
+            Err(status) => guard.finish_err(status),
+        }
         result
     }
 
@@ -493,13 +626,12 @@ impl StoreGatewayClient {
         context: &StoreGatewayRequestContext,
     ) -> Result<LabelValuesResponse, Status> {
         let mut inner = self.inner.clone();
-        let started = Instant::now();
+        let guard = self.stream_guard("/gatewaypb.StoreGateway/LabelValues", Instant::now());
         let result = inner.label_values(request, context).await;
-        self.record(
-            "/gatewaypb.StoreGateway/LabelValues",
-            started,
-            result.as_ref().err(),
-        );
+        match &result {
+            Ok(_) => guard.finish_ok(),
+            Err(status) => guard.finish_err(status),
+        }
         result
     }
 
@@ -509,13 +641,12 @@ impl StoreGatewayClient {
         context: &StoreGatewayRequestContext,
     ) -> Result<tonic::Response<tonic::codec::Streaming<SearchResultBatch>>, Status> {
         let mut inner = self.inner.clone();
-        let started = Instant::now();
+        let guard = self.stream_guard("/gatewaypb.StoreGateway/SearchLabelNames", Instant::now());
         let result = inner.search_label_names(request, context).await;
-        self.record(
-            "/gatewaypb.StoreGateway/SearchLabelNames",
-            started,
-            result.as_ref().err(),
-        );
+        match &result {
+            Ok(_) => guard.finish_ok(),
+            Err(status) => guard.finish_err(status),
+        }
         result
     }
 
@@ -525,13 +656,12 @@ impl StoreGatewayClient {
         context: &StoreGatewayRequestContext,
     ) -> Result<tonic::Response<tonic::codec::Streaming<SearchResultBatch>>, Status> {
         let mut inner = self.inner.clone();
-        let started = Instant::now();
+        let guard = self.stream_guard("/gatewaypb.StoreGateway/SearchLabelValues", Instant::now());
         let result = inner.search_label_values(request, context).await;
-        self.record(
-            "/gatewaypb.StoreGateway/SearchLabelValues",
-            started,
-            result.as_ref().err(),
-        );
+        match &result {
+            Ok(_) => guard.finish_ok(),
+            Err(status) => guard.finish_err(status),
+        }
         result
     }
 }
@@ -569,12 +699,101 @@ pub trait BlocksStoreClient: Send + Sync {
         request: SearchLabelValuesRequest,
         context: StoreGatewayRequestContext,
     ) -> Result<tonic::Response<tonic::codec::Streaming<SearchResultBatch>>, Status>;
+    /// Like `series`, additionally returning a guard that records the full-stream duration
+    /// when the stream finishes or is dropped.
+    async fn series_with_metrics(
+        &self,
+        request: SeriesRequest,
+        context: StoreGatewayRequestContext,
+    ) -> Result<
+        (
+            tonic::Response<tonic::codec::Streaming<SeriesResponse>>,
+            Option<StreamMetricsGuard>,
+        ),
+        Status,
+    > {
+        self.series(request, context)
+            .await
+            .map(|response| (response, None))
+    }
+    async fn search_label_names_with_metrics(
+        &self,
+        request: SearchLabelNamesRequest,
+        context: StoreGatewayRequestContext,
+    ) -> Result<
+        (
+            tonic::Response<tonic::codec::Streaming<SearchResultBatch>>,
+            Option<StreamMetricsGuard>,
+        ),
+        Status,
+    > {
+        self.search_label_names(request, context)
+            .await
+            .map(|response| (response, None))
+    }
+    async fn search_label_values_with_metrics(
+        &self,
+        request: SearchLabelValuesRequest,
+        context: StoreGatewayRequestContext,
+    ) -> Result<
+        (
+            tonic::Response<tonic::codec::Streaming<SearchResultBatch>>,
+            Option<StreamMetricsGuard>,
+        ),
+        Status,
+    > {
+        self.search_label_values(request, context)
+            .await
+            .map(|response| (response, None))
+    }
     fn remote_address(&self) -> String;
     fn remote_zone(&self) -> String;
 }
 
 #[async_trait]
 impl BlocksStoreClient for StoreGatewayClient {
+    async fn series_with_metrics(
+        &self,
+        request: SeriesRequest,
+        context: StoreGatewayRequestContext,
+    ) -> Result<
+        (
+            tonic::Response<tonic::codec::Streaming<SeriesResponse>>,
+            Option<StreamMetricsGuard>,
+        ),
+        Status,
+    > {
+        StoreGatewayClient::series_with_metrics(self, request, &context).await
+    }
+
+    async fn search_label_names_with_metrics(
+        &self,
+        request: SearchLabelNamesRequest,
+        context: StoreGatewayRequestContext,
+    ) -> Result<
+        (
+            tonic::Response<tonic::codec::Streaming<SearchResultBatch>>,
+            Option<StreamMetricsGuard>,
+        ),
+        Status,
+    > {
+        StoreGatewayClient::search_label_names_with_metrics(self, request, &context).await
+    }
+
+    async fn search_label_values_with_metrics(
+        &self,
+        request: SearchLabelValuesRequest,
+        context: StoreGatewayRequestContext,
+    ) -> Result<
+        (
+            tonic::Response<tonic::codec::Streaming<SearchResultBatch>>,
+            Option<StreamMetricsGuard>,
+        ),
+        Status,
+    > {
+        StoreGatewayClient::search_label_values_with_metrics(self, request, &context).await
+    }
+
     async fn series(
         &self,
         request: SeriesRequest,
@@ -771,6 +990,7 @@ mod outgoing_metadata_tests {
         let md = outgoing_metadata(&StoreGatewayRequestContext {
             tenant_id: Some("tenant-a".to_string()),
             bucket_index_updated_at: Some(1_700_000_000),
+            cancellation: None,
         });
         assert_eq!(md.get("x-scope-orgid").and_then(|v| v.to_str().ok()), Some("tenant-a"));
         assert_eq!(md.get("__org_id__").and_then(|v| v.to_str().ok()), Some("tenant-a"));

@@ -167,6 +167,12 @@ pub struct FederatedMergeQuerier {
     bypass_single_tenant: bool,
 }
 
+impl Drop for FederatedMergeQuerier {
+    fn drop(&mut self) {
+        let _ = self.upstream.close();
+    }
+}
+
 impl FederatedMergeQuerier {
     fn bypasses(&self, tenants: &[String]) -> bool {
         tenants.is_empty() || (self.bypass_single_tenant && tenants.len() == 1)

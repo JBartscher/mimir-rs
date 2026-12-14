@@ -68,18 +68,26 @@ fn grpc_error(error: tonic::Status) -> QueryError {
     QueryError::from(error)
 }
 
+/// Awaits an RPC, dropping it (which cancels the HTTP/2 stream) as soon as `ctx` is done.
+async fn until_done<T>(
+    ctx: &RingContext,
+    rpc: impl std::future::Future<Output = Result<T, tonic::Status>>,
+) -> Result<T, QueryError> {
+    tokio::select! {
+        biased;
+        _ = ctx.done() => Err(QueryError::canceled()),
+        res = rpc => res.map_err(grpc_error),
+    }
+}
+
 pub(crate) struct GrpcResponseStream<T> {
     inner: tonic::codec::Streaming<T>,
+    ctx: RingContext,
 }
 
 impl<T: Send + 'static> ResponseStream<T> for GrpcResponseStream<T> {
     fn recv<'a>(&'a mut self) -> BoxFuture<'a, Result<Option<T>, QueryError>> {
-        Box::pin(async move {
-            self.inner
-                .message()
-                .await
-                .map_err(grpc_error)
-        })
+        Box::pin(async move { until_done(&self.ctx, self.inner.message()).await })
     }
 }
 
@@ -118,10 +126,9 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
             let mut client = self.client.clone();
-            let response = client
-                .query_stream(request?)
-                .await
-                .map_err(grpc_error)?
+            let request = request?;
+            let response = until_done(ctx, client.query_stream(request))
+                .await?
                 .into_inner();
             Ok(Box::new(response) as Box<dyn QueryStreamClient>)
         })
@@ -136,11 +143,10 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
             let mut client = self.client.clone();
-            client
-                .query_exemplars(request?)
+            let request = request?;
+            until_done(ctx, client.query_exemplars(request))
                 .await
                 .map(|r| r.into_inner())
-                .map_err(grpc_error)
         })
     }
 
@@ -153,11 +159,10 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
             let mut client = self.client.clone();
-            client
-                .label_values(request?)
+            let request = request?;
+            until_done(ctx, client.label_values(request))
                 .await
                 .map(|r| r.into_inner())
-                .map_err(grpc_error)
         })
     }
 
@@ -170,11 +175,10 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
             let mut client = self.client.clone();
-            client
-                .label_names(request?)
+            let request = request?;
+            until_done(ctx, client.label_names(request))
                 .await
                 .map(|r| r.into_inner())
-                .map_err(grpc_error)
         })
     }
 
@@ -187,11 +191,10 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
             let mut client = self.client.clone();
-            client
-                .metrics_for_label_matchers(request?)
+            let request = request?;
+            until_done(ctx, client.metrics_for_label_matchers(request))
                 .await
                 .map(|r| r.into_inner())
-                .map_err(grpc_error)
         })
     }
 
@@ -204,11 +207,10 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
             let mut client = self.client.clone();
-            client
-                .metrics_metadata(request?)
+            let request = request?;
+            until_done(ctx, client.metrics_metadata(request))
                 .await
                 .map(|r| r.into_inner())
-                .map_err(grpc_error)
         })
     }
 
@@ -221,13 +223,13 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
             let mut client = self.client.clone();
-            let response = client
-                .label_names_and_values(request?)
-                .await
-                .map_err(grpc_error)?
+            let request = request?;
+            let response = until_done(ctx, client.label_names_and_values(request))
+                .await?
                 .into_inner();
             Ok(Box::new(GrpcResponseStream {
                 inner: response,
+                ctx: ctx.clone(),
             }) as Box<dyn ResponseStream<_>>)
         })
     }
@@ -241,13 +243,13 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
             let mut client = self.client.clone();
-            let response = client
-                .label_values_cardinality(request?)
-                .await
-                .map_err(grpc_error)?
+            let request = request?;
+            let response = until_done(ctx, client.label_values_cardinality(request))
+                .await?
                 .into_inner();
             Ok(Box::new(GrpcResponseStream {
                 inner: response,
+                ctx: ctx.clone(),
             }) as Box<dyn ResponseStream<_>>)
         })
     }
@@ -261,13 +263,13 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
             let mut client = self.client.clone();
-            let response = client
-                .active_series(request?)
-                .await
-                .map_err(grpc_error)?
+            let request = request?;
+            let response = until_done(ctx, client.active_series(request))
+                .await?
                 .into_inner();
             Ok(Box::new(GrpcResponseStream {
                 inner: response,
+                ctx: ctx.clone(),
             }) as Box<dyn ResponseStream<_>>)
         })
     }
@@ -281,13 +283,13 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
             let mut client = self.client.clone();
-            let response = client
-                .search_label_names(request?)
-                .await
-                .map_err(grpc_error)?
+            let request = request?;
+            let response = until_done(ctx, client.search_label_names(request))
+                .await?
                 .into_inner();
             Ok(Box::new(GrpcResponseStream {
                 inner: response,
+                ctx: ctx.clone(),
             }) as Box<dyn ResponseStream<_>>)
         })
     }
@@ -301,13 +303,13 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
         let request = request_with_user(req.clone(), user_id, ctx, &self.cluster_label);
         Box::pin(async move {
             let mut client = self.client.clone();
-            let response = client
-                .search_label_values(request?)
-                .await
-                .map_err(grpc_error)?
+            let request = request?;
+            let response = until_done(ctx, client.search_label_values(request))
+                .await?
                 .into_inner();
             Ok(Box::new(GrpcResponseStream {
                 inner: response,
+                ctx: ctx.clone(),
             }) as Box<dyn ResponseStream<_>>)
         })
     }
@@ -321,11 +323,10 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
         let request = request_with_user(*req, user_id, ctx, &self.cluster_label);
         Box::pin(async move {
             let mut client = self.client.clone();
-            client
-                .user_stats(request?)
+            let request = request?;
+            until_done(ctx, client.user_stats(request))
                 .await
                 .map(|r| r.into_inner())
-                .map_err(grpc_error)
         })
     }
 
@@ -338,11 +339,10 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
         let request = request_with_user(*req, user_id, ctx, &self.cluster_label);
         Box::pin(async move {
             let mut client = self.client.clone();
-            client
-                .all_user_stats(request?)
+            let request = request?;
+            until_done(ctx, client.all_user_stats(request))
                 .await
                 .map(|r| r.into_inner())
-                .map_err(grpc_error)
         })
     }
 }

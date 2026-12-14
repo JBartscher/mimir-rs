@@ -2,10 +2,10 @@
 //!
 //! Ported from github.com/grafana/mimir/pkg/util/active_user.go
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use hashbrown::HashMap;
 use parking_lot::RwLock;
 
 use mimir_common::services::{
@@ -22,7 +22,7 @@ struct ActiveUsers {
 
 impl ActiveUsers {
     fn update_user_timestamp(&self, user_id: &str, ts: i64) {
-        if let Some(existing) = self.timestamps.read().get(user_id).cloned() {
+        if let Some(existing) = self.timestamps.read().get(user_id) {
             existing.store(ts, std::sync::atomic::Ordering::Release);
             return;
         }

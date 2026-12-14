@@ -1293,6 +1293,12 @@ impl Query {
         }
     }
 
+    /// The flag `cancel` raises, usable before and during `exec`; unlike `cancel` it also
+    /// cancels a query that has not started running yet.
+    pub fn cancel_token(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
+    }
+
     pub fn cancel(&self) {
         if self.running.load(AtomicOrdering::Acquire) {
             self.cancel.store(true, AtomicOrdering::Release);
@@ -1580,6 +1586,7 @@ fn populate_expr_series(
             let mut set = querier.select_with_hints(false, &hints, &vs.label_matchers);
             let mut series: Vec<Box<dyn StorageSeriesTrait>> = Vec::new();
             while let Some(s) = set.next_arc() {
+                query.check_deadline()?;
                 let labels = s.labels().clone();
                 let samples = if vs.skip_histogram_buckets {
                     read_all_samples(Box::new(HistogramStatsIterator::new(s.iterator())))?

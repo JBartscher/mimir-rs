@@ -304,13 +304,64 @@ impl mimir_streamingpromql::operators::selectors::Storage for QueryableStorage {
     }
 }
 
+/// Cancels the query's stream context when the request finishes, so store-gateway streams opened
+/// for it are aborted even when the queriers using them are never closed.
+struct QueryCancelGuard {
+    ctx: crate::block_streaming::StreamContext,
+}
+
+impl QueryCancelGuard {
+    fn new(worker_ctx: &WorkerContext) -> Self {
+        let ctx = crate::block_streaming::StreamContext::background();
+        if worker_ctx.is_canceled() {
+            ctx.cancel_with(
+                worker_ctx
+                    .cause()
+                    .unwrap_or_else(|| "context canceled".to_string()),
+            );
+        } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let worker_ctx = worker_ctx.clone();
+            let stream_ctx = ctx.clone();
+            handle.spawn(async move {
+                tokio::select! {
+                    _ = worker_ctx.canceled() => {
+                        stream_ctx.cancel_with(
+                            worker_ctx
+                                .cause()
+                                .unwrap_or_else(|| "context canceled".to_string()),
+                        );
+                    }
+                    _ = stream_ctx.cancelled() => {}
+                }
+            });
+        }
+        Self { ctx }
+    }
+}
+
+impl Drop for QueryCancelGuard {
+    fn drop(&mut self) {
+        self.ctx.cancel();
+    }
+}
+
 struct QueryableStorageQuerier {
     inner: Box<dyn Querier>,
     tenant_id: Option<String>,
     propagated: Context,
 }
 
+impl Drop for QueryableStorageQuerier {
+    fn drop(&mut self) {
+        let _ = self.inner.close();
+    }
+}
+
 impl mimir_streamingpromql::operators::selectors::StorageQuerier for QueryableStorageQuerier {
+    fn close(&mut self) -> Result<(), Error> {
+        self.inner.close().map_err(|err| storage_error(&err))
+    }
+
     fn select(
         &mut self,
         hints: &mimir_streamingpromql::operators::selectors::SelectHints,
@@ -870,6 +921,12 @@ impl Dispatcher {
                 }
             };
             writer.tenant_id = tenant_id.to_string();
+
+            let query_cancel = QueryCancelGuard::new(ctx);
+            let propagated = crate::query_context::with_query_cancellation(
+                &propagated,
+                query_cancel.ctx.clone(),
+            );
 
             match message_name.as_str() {
                 EVALUATE_QUERY_REQUEST_MESSAGE_NAME => {

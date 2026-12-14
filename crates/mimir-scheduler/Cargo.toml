@@ -13,10 +13,12 @@ async-trait = { workspace = true }
 axum = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
+hashbrown = { workspace = true }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tower = { workspace = true }
 parking_lot = { workspace = true }
 prometheus = { workspace = true }
+rand = { workspace = true }
 serde = { workspace = true }
 rustls = { workspace = true }
 thiserror = { workspace = true }
@@ -27,5 +29,10 @@ tracing = { workspace = true }
 tonic = { workspace = true, features = ["tls-native-roots"] }
 
 [dev-dependencies]
+criterion = { workspace = true }
 http = "1"
 tokio = { workspace = true, features = ["test-util"] }
+
+[[bench]]
+name = "scheduler_bench"
+harness = false

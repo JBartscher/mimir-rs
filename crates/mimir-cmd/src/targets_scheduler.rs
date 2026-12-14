@@ -18,7 +18,6 @@ use mimir_ring::kv::memberlist::MemberlistKv;
 use mimir_config::{GoDuration, MimirConfig};
 use mimir_scheduler::schedulerdiscovery::config::{Config as DiscoveryConfig, MODE_DNS};
 use mimir_scheduler::schedulerdiscovery::ring::RingConfig;
-use mimir_scheduler::grpc::{frontend_server_with_config, querier_server_with_config, SchedulerServer};
 use mimir_scheduler::{Config, Limits, Scheduler};
 use prometheus::Registry;
 
@@ -268,16 +267,15 @@ fn grpc_services(
     max_recv: usize,
     max_send: usize,
 ) -> (
-    GrpcCompressionEchoService<SchedulerServer<FrontendServer>>,
-    GrpcCompressionEchoService<SchedulerServer<QuerierServer>>,
+    GrpcCompressionEchoService<FrontendServer>,
+    GrpcCompressionEchoService<QuerierServer>,
 ) {
-    let server = mimir_config::ServerConfig {
-        grpc_server_max_recv_msg_size: i64::MAX,
-        grpc_server_max_send_msg_size: i64::MAX,
-        ..Default::default()
-    };
-    let frontend = frontend_server_with_config(Arc::clone(scheduler), &server);
-    let querier = querier_server_with_config(Arc::clone(scheduler), &server);
+    let frontend = FrontendServer::from_arc(Arc::clone(scheduler))
+        .max_decoding_message_size(usize::MAX)
+        .max_encoding_message_size(usize::MAX);
+    let querier = QuerierServer::from_arc(Arc::clone(scheduler))
+        .max_decoding_message_size(usize::MAX)
+        .max_encoding_message_size(usize::MAX);
     (
         GrpcCompressionEchoService::new_with_limits(frontend, max_recv, max_send)
             .with_client_streaming_methods(&["/schedulerpb.SchedulerForFrontend/FrontendLoop"]),

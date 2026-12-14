@@ -262,6 +262,12 @@ impl Query {
         self.lookback_delta_ms
     }
 
+    /// The evaluator's cancellation flag; `exec` consumes the evaluator, so a cancel hook has
+    /// to be taken before it runs. `None` once the query is closed.
+    pub fn cancellation_token(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        self.evaluator.as_ref().map(Evaluator::cancellation_token)
+    }
+
     pub fn cancel(&mut self) {
         if let Some(evaluator) = &self.evaluator {
             evaluator.cancel();

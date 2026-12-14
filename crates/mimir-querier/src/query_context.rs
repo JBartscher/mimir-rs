@@ -5,7 +5,26 @@ use std::sync::Arc;
 
 use mimir_streamingpromql::planning::QueryContextValue;
 
+use crate::block_streaming::StreamContext;
 use crate::stats::SafeStats;
+
+pub const QUERY_CANCEL_CONTEXT_KEY: &str = "querier.cancel";
+
+struct QueryCancelKey;
+
+/// Attaches the query's cancellation to a propagation context so queriers created below it can
+/// abort their store-gateway streams when the query is cancelled.
+pub fn with_query_cancellation(
+    ctx: &mimir_common::propagation::Context,
+    cancel: StreamContext,
+) -> mimir_common::propagation::Context {
+    ctx.with_typed_value::<QueryCancelKey, StreamContext>(QUERY_CANCEL_CONTEXT_KEY, cancel)
+}
+
+pub fn query_cancellation(ctx: &mimir_common::propagation::Context) -> Option<StreamContext> {
+    ctx.typed_value::<QueryCancelKey, StreamContext>(QUERY_CANCEL_CONTEXT_KEY)
+        .cloned()
+}
 
 pub struct TenantQueryContext {
     org_id: String,

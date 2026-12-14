@@ -11,7 +11,7 @@ use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use parking_lot::{Condvar, Mutex};
+use parking_lot::{Condvar, Mutex, MutexGuard};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
@@ -345,10 +345,47 @@ struct BlockReaderState {
     pending: usize,
 }
 
-#[derive(Debug, Default)]
+/// Callback fired once when a [`Block`] starts closing (retention deletion, compaction swap,
+/// DB close) while readers still pin it.
+pub type BlockRetirementCallback = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
 pub(crate) struct BlockReaders {
     state: Mutex<BlockReaderState>,
     cv: Condvar,
+    retire_watchers: Mutex<Vec<(u64, BlockRetirementCallback)>>,
+    next_watcher_id: AtomicU64,
+}
+
+impl std::fmt::Debug for BlockReaders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlockReaders")
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+/// RAII registration of a [`BlockRetirementCallback`]; dropping it unregisters the callback.
+pub struct BlockRetirementWatch {
+    id: u64,
+    readers: Arc<BlockReaders>,
+}
+
+impl std::fmt::Debug for BlockRetirementWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlockRetirementWatch")
+            .field("id", &self.id)
+            .finish()
+    }
+}
+
+impl Drop for BlockRetirementWatch {
+    fn drop(&mut self) {
+        self.readers
+            .retire_watchers
+            .lock()
+            .retain(|(id, _)| *id != self.id);
+    }
 }
 
 impl BlockReaders {
@@ -374,9 +411,43 @@ impl BlockReaders {
         }
     }
 
+    /// Registers `cb`; it runs immediately (on the calling thread) when the block is already
+    /// closing, otherwise exactly once from the thread that starts closing it.
+    fn watch_retirement(self: &Arc<Self>, cb: BlockRetirementCallback) -> BlockRetirementWatch {
+        let id = self.next_watcher_id.fetch_add(1, Ordering::Relaxed);
+        let already_closing = {
+            let st = self.state.lock();
+            if !st.closing {
+                self.retire_watchers.lock().push((id, Arc::clone(&cb)));
+            }
+            st.closing
+        };
+        if already_closing {
+            cb();
+        }
+        BlockRetirementWatch {
+            id,
+            readers: Arc::clone(self),
+        }
+    }
+
     fn close_and_wait(&self) {
         let mut st = self.state.lock();
+        let first_close = !st.closing;
         st.closing = true;
+        if first_close {
+            let watchers: Vec<BlockRetirementCallback> = self
+                .retire_watchers
+                .lock()
+                .iter()
+                .map(|(_, cb)| Arc::clone(cb))
+                .collect();
+            MutexGuard::unlocked(&mut st, || {
+                for cb in watchers {
+                    cb();
+                }
+            });
+        }
         while st.pending > 0 {
             self.cv.wait(&mut st);
         }
@@ -390,6 +461,14 @@ impl BlockReaders {
 pub struct BlockReadGuard {
     block: Option<Arc<Block>>,
     readers: Arc<BlockReaders>,
+}
+
+impl BlockReadGuard {
+    /// Calls `cb` once when the pinned block starts closing, so a holder that is blocked outside
+    /// the TSDB can drop this guard instead of wedging `Block::close_and_wait`.
+    pub fn watch_retirement(&self, cb: BlockRetirementCallback) -> BlockRetirementWatch {
+        self.readers.watch_retirement(cb)
+    }
 }
 
 impl Clone for BlockReadGuard {

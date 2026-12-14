@@ -345,8 +345,24 @@ pub struct PreparedChunkSelect {
 }
 
 impl PreparedChunkSelect {
+    /// Registers `cb` to run once when any persisted block pinned by this select starts closing
+    /// (retention deletion, compaction swap, DB close), so a consumer blocked outside the TSDB
+    /// can drop the select instead of wedging `Block::close_and_wait`. Dropping the returned
+    /// watches unregisters the callback.
+    pub fn watch_block_retirement(
+        &self,
+        cb: crate::block::BlockRetirementCallback,
+    ) -> Vec<crate::block::BlockRetirementWatch> {
+        self._block_guards
+            .iter()
+            .map(|g| g.watch_retirement(Arc::clone(&cb)))
+            .collect()
+    }
+
     /// Handle to pause this select's Head read registration while the consumer is blocked
-    /// outside the TSDB. It goes stale if the stream re-snapshots because blocks changed.
+    /// outside the TSDB. It goes stale if the stream re-snapshots because blocks changed, so
+    /// streaming consumers must take it from the select passed to the `on_prepared` hook of
+    /// [`TsdbQuerier::stream_prepared_chunks_lazy_with_shard_observed`].
     pub fn head_read_pause_handle(&self) -> Option<crate::head::HeadReadPauseHandle> {
         self._head_guard.as_ref().map(HeadReadGuard::pause_handle)
     }
@@ -1131,15 +1147,45 @@ impl<'a> TsdbQuerier<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn stream_prepared_chunks_lazy_with_shard<F>(
         &self,
+        prepared: PreparedChunkSelect,
+        matchers: &[LabelMatcher],
+        sort_series: bool,
+        shard: Option<(u64, u64)>,
+        series_filter: Option<&dyn Fn(&Labels) -> bool>,
+        on_event: F,
+    ) -> Result<(), QuerierError>
+    where
+        F: FnMut(LazyStreamEvent<'_>) -> Result<bool, QuerierError>,
+    {
+        self.stream_prepared_chunks_lazy_with_shard_observed(
+            prepared,
+            matchers,
+            sort_series,
+            shard,
+            series_filter,
+            |_| {},
+            on_event,
+        )
+    }
+
+    /// Like [`Self::stream_prepared_chunks_lazy_with_shard`], but calls `on_prepared` with the
+    /// FINAL select (after any re-snapshot caused by a blocks reload) right before streaming
+    /// starts. Head read pause handles and block retirement watches must be taken from it, since
+    /// a re-snapshot replaces the Head read registration and the block guards.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stream_prepared_chunks_lazy_with_shard_observed<F, O>(
+        &self,
         mut prepared: PreparedChunkSelect,
         matchers: &[LabelMatcher],
         sort_series: bool,
         shard: Option<(u64, u64)>,
         series_filter: Option<&dyn Fn(&Labels) -> bool>,
+        on_prepared: O,
         mut on_event: F,
     ) -> Result<(), QuerierError>
     where
         F: FnMut(LazyStreamEvent<'_>) -> Result<bool, QuerierError>,
+        O: FnOnce(&PreparedChunkSelect),
     {
         if let Some((idx, count)) = shard {
             if count == 0 || idx >= count {
@@ -1152,6 +1198,7 @@ impl<'a> TsdbQuerier<'a> {
             let snapshot = self.snapshot_sources(HeadSnapshotMode::Effective)?;
             prepared = self.prepare_select_locked(snapshot, matchers, unordered)?;
         }
+        on_prepared(&prepared);
 
         let head = prepared._head_guard.as_ref().and(self.head);
         let head_iso = prepared.head_isolation.as_ref();
@@ -2499,6 +2546,33 @@ impl<'a> TsdbChunkQuerier<'a> {
             sort_series,
             shard,
             series_filter,
+            on_event,
+        )
+    }
+
+    /// See [`TsdbQuerier::stream_prepared_chunks_lazy_with_shard_observed`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn stream_prepared_chunks_lazy_with_shard_observed<F, O>(
+        &self,
+        prepared: PreparedChunkSelect,
+        matchers: &[LabelMatcher],
+        sort_series: bool,
+        shard: Option<(u64, u64)>,
+        series_filter: Option<&dyn Fn(&Labels) -> bool>,
+        on_prepared: O,
+        on_event: F,
+    ) -> Result<(), QuerierError>
+    where
+        F: FnMut(LazyStreamEvent<'_>) -> Result<bool, QuerierError>,
+        O: FnOnce(&PreparedChunkSelect),
+    {
+        self.inner.stream_prepared_chunks_lazy_with_shard_observed(
+            prepared,
+            matchers,
+            sort_series,
+            shard,
+            series_filter,
+            on_prepared,
             on_event,
         )
     }

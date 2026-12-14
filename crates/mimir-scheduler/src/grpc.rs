@@ -26,7 +26,7 @@ use tonic::{Request, Response, Status};
 
 use crate::scheduler::{
     frontend_response_stream, querier_response_stream, ChannelFrontendLoopIo, ChannelQuerierLoopIo,
-    QuerierLoopIo, Scheduler,
+    Scheduler,
 };
 
 #[async_trait]
@@ -43,7 +43,7 @@ impl SchedulerForFrontend for Scheduler {
         let mut io = ChannelFrontendLoopIo::new(request.into_inner(), tx);
         let this = self.clone_for_callback();
         tokio::spawn(async move {
-            if let Err(error) = this.frontend_loop_with_io(&mut io).await {
+            if let Err(error) = this.frontend_loop_channel(&mut io).await {
                 // The response stream is already open, so surface handshake/loop failures as
                 // gRPC errors instead of a clean EOF.
                 let _ = io.send_error(error).await;
@@ -68,7 +68,7 @@ impl SchedulerForQuerier for Scheduler {
         let this = self.clone_for_callback();
         let consumer_ctx = mimir_common::queue::consumer_connections::ConsumerContext::background();
         tokio::spawn(async move {
-            if let Err(error) = this.querier_loop_with_io(&mut io, consumer_ctx).await {
+            if let Err(error) = this.querier_loop_channel(&mut io, consumer_ctx).await {
                 let _ = io.send_error(error).await;
             }
         });

@@ -30,13 +30,29 @@ fn merged() -> Annotations {
 }
 
 #[test]
-fn rendered_and_live_sort_warning_are_deduplicated() {
+fn rendered_and_live_sort_warning_are_both_kept_like_upstream() {
     let all = merged();
     let (warnings, infos) = all.as_strings("sort_desc(metric)", 0, 0);
-    assert_eq!(vec![RENDERED.to_string()], warnings);
+    assert_eq!(vec![RENDERED.to_string(), RENDERED.to_string()], warnings);
     assert!(infos.is_empty());
 
     let (warnings, _) = all.as_strings("sort_desc(metric)", 1, 0);
+    assert_eq!(
+        vec![RENDERED.to_string(), "1 more warning annotations omitted".to_string()],
+        warnings
+    );
+}
+
+#[test]
+fn cold_and_cached_only_sort_warning_render_once() {
+    let mut live = Annotations::new();
+    live.add(new_sort_in_range_query_warning(PositionRange { start: 0, end: 18 }));
+    let (warnings, _) = live.as_strings("sort_desc(metric)", 0, 0);
+    assert_eq!(vec![RENDERED.to_string()], warnings);
+
+    let mut cached = Annotations::new();
+    cached.add(Annotation::rendered(AnnotationKind::Warning, RENDERED));
+    let (warnings, _) = cached.as_strings("sort_desc(metric)", 0, 0);
     assert_eq!(vec![RENDERED.to_string()], warnings);
 }
 
@@ -52,7 +68,7 @@ fn decode_annotations_does_not_rerender_position() {
     assert_eq!(vec!["PromQL info: x (1:1)".to_string()], infos);
 
     let encoded = encode_annotations(&merged(), "sort_desc(metric)");
-    assert_eq!(vec![RENDERED.to_string()], encoded.warnings);
+    assert_eq!(vec![RENDERED.to_string(), RENDERED.to_string()], encoded.warnings);
 }
 
 struct FailingStorage;

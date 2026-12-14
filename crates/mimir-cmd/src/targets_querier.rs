@@ -118,6 +118,8 @@ pub(crate) struct QuerierModule {
     pub label_access_control_enabled: bool,
     pub exemplar_tenants_queried: Option<prometheus::Histogram>,
     pub config: Arc<MimirConfig>,
+    /// `querier.timeout`: bounds every query's backend reads even without a `timeout` parameter.
+    pub query_timeout: Duration,
 }
 
 async fn with_query_context<F>(future: F) -> F::Output
@@ -248,14 +250,44 @@ pub(crate) fn query_context_with_propagation(
     tenant_id: String,
     propagation: &mimir_common::propagation::Context,
 ) -> QueryContext {
-    match read_consistency(propagation) {
-        Some(consistency) => QueryContext::with_ring(
-            tenant_id,
-            mimir_ring::ring::replication_set_tracker::RingContext::background()
-                .with_value::<mimir_querier::api::ReadConsistencyContext, _>(consistency),
-        ),
-        None => QueryContext::new(tenant_id),
+    let base = match read_consistency(propagation) {
+        Some(consistency) => mimir_ring::ring::replication_set_tracker::RingContext::background()
+            .with_value::<mimir_querier::api::ReadConsistencyContext, _>(consistency),
+        None => mimir_ring::ring::replication_set_tracker::RingContext::background(),
+    };
+    match mimir_querier::query_context::query_cancellation(propagation) {
+        Some(cancellation) => QueryContext::with_ring(tenant_id, ring_context_cancelled_by(&base, cancellation)),
+        None => QueryContext::with_ring(tenant_id, base),
     }
+}
+
+/// Derives a ring context that is cancelled together with the query, so ingester RPCs of an
+/// abandoned query are dropped instead of running to completion.
+fn ring_context_cancelled_by(
+    base: &mimir_ring::ring::replication_set_tracker::RingContext,
+    cancellation: mimir_querier::block_streaming::StreamContext,
+) -> mimir_ring::ring::replication_set_tracker::RingContext {
+    let (ring_ctx, ring_cancel) = base.with_cancel_cause();
+    let cancel_with_cause = move |cancellation: &mimir_querier::block_streaming::StreamContext| {
+        let cause = cancellation
+            .cause()
+            .unwrap_or_else(|| "context canceled".to_string());
+        ring_cancel.cancel(Some(Arc::new(std::io::Error::other(cause))));
+    };
+    if cancellation.is_cancelled() {
+        cancel_with_cause(&cancellation);
+        return ring_ctx;
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let ring_ctx_watch = ring_ctx.clone();
+        handle.spawn(async move {
+            tokio::select! {
+                _ = cancellation.cancelled() => cancel_with_cause(&cancellation),
+                _ = ring_ctx_watch.done() => {}
+            }
+        });
+    }
+    ring_ctx
 }
 
 /// Request-scoped values the querier read path propagates from HTTP headers.
@@ -1011,6 +1043,12 @@ impl Querier for MultiQuerier {
     }
 }
 
+impl Drop for MultiQuerier {
+    fn drop(&mut self) {
+        let _ = Querier::close(self);
+    }
+}
+
 struct StoreLimits {
     overrides: Overrides,
 }
@@ -1379,6 +1417,16 @@ impl classic::storage::Querier for ClassicQuerier {
             .label_names(&ctx, None, matchers)
             .map(|(values, _)| values)
     }
+
+    fn close(&self) {
+        let _ = self.inner.close();
+    }
+}
+
+impl Drop for ClassicQuerier {
+    fn drop(&mut self) {
+        let _ = self.inner.close();
+    }
 }
 
 struct ClassicSetAdapter {
@@ -1570,6 +1618,18 @@ impl StorageQuerier for StreamingQuerier {
             current: None,
         }))
     }
+
+    fn close(&mut self) -> std::result::Result<(), mimir_streamingpromql::types::Error> {
+        self.inner
+            .close()
+            .map_err(mimir_streamingpromql::types::Error::Message)
+    }
+}
+
+impl Drop for StreamingQuerier {
+    fn drop(&mut self) {
+        let _ = self.inner.close();
+    }
 }
 
 struct LazyStorageSeries {
@@ -1749,11 +1809,13 @@ fn worker_http_request(request: &HttpRequest, no_auth_tenant: Option<&str>) -> H
 impl RequestHandler for WorkerHttpHandler {
     async fn handle(
         &self,
-        _ctx: &mimir_querier::worker::context::WorkerContext,
+        ctx: &mimir_querier::worker::context::WorkerContext,
         request: &HttpRequest,
     ) -> std::result::Result<HttpResponse, Box<dyn std::error::Error + Send + Sync>> {
         let request = worker_http_request(request, self.no_auth_tenant.as_deref());
-        let response = querier_api::serve_query_http(self.module.clone(), &request).await;
+        let response =
+            querier_api::serve_query_http_with_context(self.module.clone(), &request, Some(ctx.clone()))
+                .await;
         Ok(response)
     }
 }
@@ -2178,6 +2240,16 @@ pub(crate) fn effective_worker_config(cfg: &MimirConfig, grpc_port: u16) -> Resu
     Ok(worker_cfg)
 }
 
+/// `querier.timeout`.
+fn querier_timeout(cfg: &MimirConfig) -> Duration {
+    extra_duration(
+        cfg,
+        &["querier", "timeout"],
+        "querier.timeout",
+        Duration::from_secs(120),
+    )
+}
+
 pub(crate) fn init(
     cfg: &MimirConfig,
     overrides: Overrides,
@@ -2339,6 +2411,7 @@ pub(crate) fn init(
                 tenant_federation_max_tenants,
                 label_access_control_enabled,
                 exemplar_tenants_queried: exemplar_tenants_queried.clone(),
+                query_timeout: querier_timeout(cfg),
                 config: Arc::clone(&config),
             }),
             no_auth_tenant: (!cfg.multitenancy_enabled).then(|| cfg.no_auth_tenant.clone()),
@@ -2394,6 +2467,7 @@ pub(crate) fn init(
         label_access_control_enabled,
         exemplar_tenants_queried,
         config,
+        query_timeout: querier_timeout(cfg),
     }, shared))
 }
 
@@ -2719,12 +2793,7 @@ pub(crate) fn new_query_plane(
         50_000_000,
     )
     .max(1) as usize;
-    engine_opts.timeout = extra_duration(
-        cfg,
-        &["querier", "timeout"],
-        "querier.timeout",
-        Duration::from_secs(120),
-    );
+    engine_opts.timeout = querier_timeout(cfg);
     engine_opts.enable_delayed_name_removal = extra_bool(
         cfg,
         &["querier", "enable_delayed_name_removal_prometheus_engine"],
@@ -2755,12 +2824,7 @@ pub(crate) fn new_query_plane(
         );
     let mut streaming_engine = StreamingEngine::new_with_planner(streaming_opts, limits, planner)
         .map_err(|e| anyhow!("failed to create streaming query engine: {e}"))?
-        .with_timeout(extra_duration(
-            cfg,
-            &["querier", "timeout"],
-            "querier.timeout",
-            Duration::from_secs(120),
-        ))
+        .with_timeout(querier_timeout(cfg))
         .with_query_metrics(Arc::clone(&query_metrics))
         .with_memory_tracker_factory(inflight_memory_tracker);
     if mimir_engine && fallback {
@@ -3142,35 +3206,147 @@ struct RemoteStoreClient {
 }
 
 struct RemoteSeriesStream {
-    stream: tonic::codec::Streaming<mimir_proto::storepb::SeriesResponse>,
+    stream: Option<tonic::codec::Streaming<mimir_proto::storepb::SeriesResponse>>,
+    metrics: Option<mimir_querier::store_gateway_client::StreamMetricsGuard>,
+    cancel: Option<mimir_querier::block_streaming::StreamContext>,
 }
 
 impl SeriesStream for RemoteSeriesStream {
     fn recv(&mut self) -> Result<Option<mimir_proto::storepb::SeriesResponse>, QueryError> {
-        block_on(self.stream.message()).map_err(|err| QueryError::new(err.to_string()))
+        recv_remote(&mut self.stream, &mut self.metrics, self.cancel.as_ref(), None)
+    }
+
+    fn recv_with_cancel(
+        &mut self,
+        ctx: &mimir_querier::block_streaming::StreamContext,
+    ) -> Result<Option<mimir_proto::storepb::SeriesResponse>, QueryError> {
+        recv_remote(&mut self.stream, &mut self.metrics, self.cancel.as_ref(), Some(ctx))
+    }
+
+    fn close(&mut self) -> Result<(), QueryError> {
+        self.stream = None;
+        Ok(())
     }
 }
 
 struct RemoteSearchStream {
-    stream: tonic::codec::Streaming<mimir_proto::storepb::SearchResultBatch>,
+    stream: Option<tonic::codec::Streaming<mimir_proto::storepb::SearchResultBatch>>,
+    metrics: Option<mimir_querier::store_gateway_client::StreamMetricsGuard>,
+    cancel: Option<mimir_querier::block_streaming::StreamContext>,
 }
 
 impl SearchStream for RemoteSearchStream {
     fn recv(&mut self) -> Result<Option<mimir_proto::storepb::SearchResultBatch>, QueryError> {
-        block_on(self.stream.message()).map_err(|err| QueryError::new(err.to_string()))
+        recv_remote(&mut self.stream, &mut self.metrics, self.cancel.as_ref(), None)
+    }
+
+    fn recv_with_cancel(
+        &mut self,
+        ctx: &mimir_querier::block_streaming::StreamContext,
+    ) -> Result<Option<mimir_proto::storepb::SearchResultBatch>, QueryError> {
+        recv_remote(&mut self.stream, &mut self.metrics, self.cancel.as_ref(), Some(ctx))
+    }
+
+    fn close(&mut self) -> Result<(), QueryError> {
+        self.stream = None;
+        Ok(())
     }
 }
 
-fn wrap_search_stream(
-    response: std::result::Result<
-        tonic::Response<tonic::codec::Streaming<mimir_proto::storepb::SearchResultBatch>>,
-        tonic::Status,
-    >,
-) -> Result<Box<dyn SearchStream>, QueryError> {
-    let stream = response
-        .map_err(|e| QueryError::new(e.to_string()))?
-        .into_inner();
-    Ok(Box::new(RemoteSearchStream { stream }))
+fn canceled_query_error(cause: String) -> QueryError {
+    QueryError::from_context_cause(
+        cause,
+        mimir_querier::blocks_store_queryable::QueryErrorKind::Canceled,
+    )
+}
+
+fn status_query_error(status: &tonic::Status) -> QueryError {
+    if status.code() == tonic::Code::Cancelled {
+        canceled_query_error(status.to_string())
+    } else {
+        QueryError::new(status.to_string())
+    }
+}
+
+/// Resolves with the cause once either context is cancelled; pends forever when neither is set.
+async fn either_cancelled(
+    a: Option<&mimir_querier::block_streaming::StreamContext>,
+    b: Option<&mimir_querier::block_streaming::StreamContext>,
+) -> String {
+    async fn one(ctx: Option<&mimir_querier::block_streaming::StreamContext>) -> String {
+        match ctx {
+            Some(ctx) => {
+                ctx.cancelled().await;
+                ctx.cause().unwrap_or_else(|| "context canceled".to_string())
+            }
+            None => std::future::pending().await,
+        }
+    }
+    tokio::select! {
+        biased;
+        cause = one(a) => cause,
+        cause = one(b) => cause,
+    }
+}
+
+/// Reads the next message of a store-gateway stream. A cancelled context, a stream error or EOF
+/// drops the underlying HTTP/2 stream at once, so the store-gateway sees the RST_STREAM, and
+/// records the stream's request duration.
+fn recv_remote<T: Send + 'static>(
+    stream: &mut Option<tonic::codec::Streaming<T>>,
+    metrics: &mut Option<mimir_querier::store_gateway_client::StreamMetricsGuard>,
+    own_cancel: Option<&mimir_querier::block_streaming::StreamContext>,
+    ctx: Option<&mimir_querier::block_streaming::StreamContext>,
+) -> Result<Option<T>, QueryError> {
+    let Some(inner) = stream.as_mut() else {
+        return Ok(None);
+    };
+    let outcome = block_on(async {
+        tokio::select! {
+            biased;
+            cause = either_cancelled(own_cancel, ctx) => Err(Ok(cause)),
+            res = inner.message() => res.map_err(Err),
+        }
+    });
+    match outcome {
+        Ok(Some(message)) => Ok(Some(message)),
+        Ok(None) => {
+            *stream = None;
+            if let Some(guard) = metrics.as_ref() {
+                guard.finish_ok();
+            }
+            Ok(None)
+        }
+        Err(Ok(cause)) => {
+            *stream = None;
+            if let Some(guard) = metrics.as_ref() {
+                guard.finish_canceled();
+            }
+            Err(canceled_query_error(cause))
+        }
+        Err(Err(status)) => {
+            *stream = None;
+            if let Some(guard) = metrics.as_ref() {
+                guard.finish_err(&status);
+            }
+            Err(status_query_error(&status))
+        }
+    }
+}
+
+/// Opens a store-gateway call, abandoning it (and so dropping its metrics guard, which records
+/// `cancel`) as soon as `cancel` fires.
+fn open_remote<T: Send>(
+    cancel: Option<&mimir_querier::block_streaming::StreamContext>,
+    open: impl std::future::Future<Output = Result<T, tonic::Status>> + Send,
+) -> Result<T, QueryError> {
+    block_on(async {
+        tokio::select! {
+            biased;
+            cause = either_cancelled(cancel, None) => Err(canceled_query_error(cause)),
+            res = open => res.map_err(|status| status_query_error(&status)),
+        }
+    })
 }
 
 impl BlocksStoreClient for RemoteStoreClient {
@@ -3179,10 +3355,14 @@ impl BlocksStoreClient for RemoteStoreClient {
         request: mimir_proto::storepb::SeriesRequest,
         context: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
     ) -> Result<Box<dyn SeriesStream>, QueryError> {
-        let stream = block_on(self.inner.series(request, context))
-            .map_err(|e| QueryError::new(e.to_string()))?
-            .into_inner();
-        Ok(Box::new(RemoteSeriesStream { stream }))
+        let cancel = context.cancellation.clone();
+        let (response, metrics) =
+            open_remote(cancel.as_ref(), self.inner.series_with_metrics(request, context))?;
+        Ok(Box::new(RemoteSeriesStream {
+            stream: Some(response.into_inner()),
+            metrics,
+            cancel,
+        }))
     }
 
     fn label_names(
@@ -3190,8 +3370,8 @@ impl BlocksStoreClient for RemoteStoreClient {
         request: mimir_proto::storepb::LabelNamesRequest,
         context: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
     ) -> Result<mimir_proto::storepb::LabelNamesResponse, QueryError> {
-        block_on(self.inner.label_names(request, context))
-            .map_err(|e| QueryError::new(e.to_string()))
+        let cancel = context.cancellation.clone();
+        open_remote(cancel.as_ref(), self.inner.label_names(request, context))
     }
 
     fn label_values(
@@ -3199,8 +3379,8 @@ impl BlocksStoreClient for RemoteStoreClient {
         request: mimir_proto::storepb::LabelValuesRequest,
         context: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
     ) -> Result<mimir_proto::storepb::LabelValuesResponse, QueryError> {
-        block_on(self.inner.label_values(request, context))
-            .map_err(|e| QueryError::new(e.to_string()))
+        let cancel = context.cancellation.clone();
+        open_remote(cancel.as_ref(), self.inner.label_values(request, context))
     }
 
     fn search_label_names(
@@ -3208,7 +3388,16 @@ impl BlocksStoreClient for RemoteStoreClient {
         request: mimir_proto::storepb::SearchLabelNamesRequest,
         context: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
     ) -> Result<Box<dyn SearchStream>, QueryError> {
-        wrap_search_stream(block_on(self.inner.search_label_names(request, context)))
+        let cancel = context.cancellation.clone();
+        let (response, metrics) = open_remote(
+            cancel.as_ref(),
+            self.inner.search_label_names_with_metrics(request, context),
+        )?;
+        Ok(Box::new(RemoteSearchStream {
+            stream: Some(response.into_inner()),
+            metrics,
+            cancel,
+        }))
     }
 
     fn search_label_values(
@@ -3216,7 +3405,16 @@ impl BlocksStoreClient for RemoteStoreClient {
         request: mimir_proto::storepb::SearchLabelValuesRequest,
         context: mimir_querier::store_gateway_client::StoreGatewayRequestContext,
     ) -> Result<Box<dyn SearchStream>, QueryError> {
-        wrap_search_stream(block_on(self.inner.search_label_values(request, context)))
+        let cancel = context.cancellation.clone();
+        let (response, metrics) = open_remote(
+            cancel.as_ref(),
+            self.inner.search_label_values_with_metrics(request, context),
+        )?;
+        Ok(Box::new(RemoteSearchStream {
+            stream: Some(response.into_inner()),
+            metrics,
+            cancel,
+        }))
     }
 
     fn remote_address(&self) -> String {
@@ -3496,3 +3694,7 @@ pub(crate) fn query_engine_name(cfg: &MimirConfig) -> String {
 #[cfg(test)]
 #[path = "targets_querier_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "querier_stream_leak_tests.rs"]
+mod querier_stream_leak_tests;

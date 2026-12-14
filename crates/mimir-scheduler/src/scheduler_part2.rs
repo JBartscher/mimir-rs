@@ -3,6 +3,8 @@
 //! Ported from github.com/grafana/mimir/pkg/scheduler/scheduler.go
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -32,15 +34,15 @@ use crate::scheduler_helpers::{
     cancel_reason, cancelled_request_error_forward_outcome, debug_log,
     frontend_error_forward_outcome, log_queue_reservation_error, queue_error_response, warn_log,
 };
-use crate::scheduler_queue::SchedulerQueue;
-use crate::scheduler_request::{request_log_fields, string_attr, QueueSpan, RequestContext, RequestKey, SchedulerRequest};
+use crate::scheduler_queue::DequeueError;
+use crate::scheduler_request::{request_log_fields, string_attr, QueueSpan, RequestContext, RequestMeta, SchedulerRequest};
 
 impl crate::scheduler::Scheduler {
     #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
     pub async fn frontend_connected(
         &self,
         msg: &FrontendToScheduler,
-    ) -> Result<(String, RequestContext), Status> {
+    ) -> Result<(Arc<str>, RequestContext), Status> {
         if msg.r#type != schedulerpb::FrontendToSchedulerType::INIT as i32
             || msg.frontend_address.is_empty()
         {
@@ -48,14 +50,21 @@ impl crate::scheduler::Scheduler {
         }
         let _admission = self.inner.frontend_lifecycle.lock().await;
         let mut connected = self.inner.connected_frontends.lock();
-        let frontend = connected
-            .entry(msg.frontend_address.clone())
-            .or_insert_with(|| ConnectedFrontend {
-                connections: 0,
-                ctx: RequestContext::new(),
-            });
-        frontend.connections += 1;
-        Ok((msg.frontend_address.clone(), frontend.ctx.clone()))
+        if let Some(frontend) = connected.get_mut(msg.frontend_address.as_str()) {
+            frontend.connections += 1;
+            return Ok((Arc::clone(&frontend.addr), frontend.ctx.clone()));
+        }
+        let addr: Arc<str> = Arc::from(msg.frontend_address.as_str());
+        let ctx = RequestContext::new();
+        connected.insert(
+            Arc::clone(&addr),
+            ConnectedFrontend {
+                addr: Arc::clone(&addr),
+                connections: 1,
+                ctx: ctx.clone(),
+            },
+        );
+        Ok((addr, ctx))
     }
 
     fn cancel_frontend_connection(&self, frontend_address: &str) -> bool {
@@ -105,78 +114,124 @@ impl crate::scheduler::Scheduler {
         msg: &FrontendToScheduler,
         parent_ctx: &RequestContext,
     ) -> Result<(), QueueError> {
+        let frontend_addr: Arc<str> = Arc::from(frontend_addr);
+        self.enqueue_request_owned(&frontend_addr, msg.clone(), parent_ctx)
+            .map_err(|rejected| rejected.error)
+    }
+
+    pub(crate) fn enqueue_request_owned(
+        &self,
+        frontend_addr: &Arc<str>,
+        msg: FrontendToScheduler,
+        parent_ctx: &RequestContext,
+    ) -> Result<(), EnqueueRejected> {
         let runtime = self.trace_runtime();
         let mut enqueue_span = runtime.map(|rt| {
-            let parent = parent_span_context_for_message(msg, &rt.propagators);
+            let parent = parent_span_context_for_message(&msg, &rt.propagators);
             QueueSpan::start(rt, "enqueue", &parent, || {
                 if msg.root_query_id.is_empty() { Vec::new() } else { vec![string_attr(rootqueryid::FIELD_NAME, &msg.root_query_id)] }
             })
         });
         let enqueue_context = enqueue_span.as_ref().map(|s| s.context.clone()).unwrap_or_default();
-        let result = self.enqueue_with_context(frontend_addr, msg, parent_ctx, enqueue_context).await;
+        let result = self.enqueue_with_context(frontend_addr, msg, parent_ctx, enqueue_context);
         if let (Some(rt), Some(mut span)) = (runtime, enqueue_span.take()) {
-            if let Err(error) = &result { span.record_error(&error.to_string(), false); }
+            if let Err(rejected) = &result { span.record_error(&rejected.error.to_string(), false); }
             span.end(rt);
         }
         result
     }
 
-    async fn enqueue_with_context(&self, frontend_addr: &str, msg: &FrontendToScheduler, parent_ctx: &RequestContext, enqueue_context: tracing::TraceContext) -> Result<(), QueueError> {
-        let user_id = msg.user_id.clone();
-        let mut req = SchedulerRequest {
-            frontend_addr: frontend_addr.to_string(),
-            user_id: user_id.clone(),
-            query_id: msg.query_id,
-            root_query_id: msg.root_query_id.clone(),
-            http_request: None,
-            protobuf_request: None,
-            stats_enabled: msg.stats_enabled,
-            additional_queue_dimensions: msg.additional_queue_dimensions.clone(),
-            enqueue_time: SystemTime::now(),
-            dispatched: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            ctx: parent_ctx.child(),
-            queue_span: Arc::new(Mutex::new(None)),
-            parent_span_context: enqueue_context,
-            reservation: Arc::new(Mutex::new(None)),
-        };
-        match &msg.payload {
-            Some(schedulerpb::frontend_to_scheduler::Payload::HttpRequest(request)) => {
-                req.http_request = Some(request.clone());
-            }
-            Some(schedulerpb::frontend_to_scheduler::Payload::ProtobufRequest(request)) => {
-                req.protobuf_request = Some(request.clone());
-            }
+    fn enqueue_with_context(
+        &self,
+        frontend_addr: &Arc<str>,
+        msg: FrontendToScheduler,
+        parent_ctx: &RequestContext,
+        enqueue_context: tracing::TraceContext,
+    ) -> Result<(), EnqueueRejected> {
+        let FrontendToScheduler {
+            user_id,
+            query_id,
+            root_query_id,
+            payload,
+            stats_enabled,
+            additional_queue_dimensions,
+            reservation_id,
+            ..
+        } = msg;
+        let payload = match payload {
+            Some(payload) => payload,
             None => {
-                return Err(QueueError::Other(format!(
-                    "unsupported payload type: {:?}",
-                    msg.payload
-                )))
+                return Err(EnqueueRejected {
+                    error: QueueError::Other(format!(
+                        "unsupported payload type: {:?}",
+                        None::<schedulerpb::frontend_to_scheduler::Payload>
+                    )),
+                    user_id,
+                    root_query_id,
+                    reservation_id,
+                })
             }
-        }
-        if let Some(rt) = self.trace_runtime() {
-            *req.queue_span.lock() = Some(QueueSpan::start(rt, "queued", &req.parent_span_context, Vec::new));
-        }
-        req.enqueue_time = SystemTime::now();
-
-        let pending_req = req.clone();
-        let scheduler = self.clone_for_callback();
-        self.inner.queue.enqueue_handoff(
-            Arc::downgrade(&scheduler), req, &msg.reservation_id, move |reservation| {
+        };
+        let is_http = matches!(
+            payload,
+            schedulerpb::frontend_to_scheduler::Payload::HttpRequest(_)
+        );
+        let queue_span = self
+            .trace_runtime()
+            .map(|rt| QueueSpan::start(rt, "queued", &enqueue_context, Vec::new));
+        let meta = Arc::new(RequestMeta {
+            frontend_addr: Arc::clone(frontend_addr),
+            user_id,
+            query_id,
+            root_query_id,
+            stats_enabled,
+            additional_queue_dimensions,
+            enqueue_time: SystemTime::now(),
+            dispatched: AtomicBool::new(false),
+            admitted: AtomicBool::new(false),
+            ctx: parent_ctx.child(),
+            queue_span: Mutex::new(queue_span),
+            parent_span_context: enqueue_context,
+            reservation: Mutex::new(None),
+            is_http,
+        });
+        let result = self.inner.queue.enqueue_handoff_meta(
+            self.weak_self.clone(),
+            &meta,
+            payload,
+            &reservation_id,
+            |reservation| {
                 if let Some(reservation) = reservation {
-                    pending_req.set_reservation(reservation);
+                    meta.set_reservation(reservation);
                 }
-                scheduler.inner.active_users.lock().update_user_timestamp(&user_id, SystemTime::now());
-                scheduler.add_request_to_pending(pending_req);
+                self.inner
+                    .active_users
+                    .read()
+                    .update_user_timestamp(&meta.user_id, meta.enqueue_time);
+                self.add_meta_to_pending(&meta);
             },
-        ).await
+        );
+        result.map_err(|error| {
+            let (user_id, root_query_id) = match Arc::try_unwrap(meta) {
+                Ok(meta) => (meta.user_id, meta.root_query_id),
+                Err(meta) => (meta.user_id.clone(), meta.root_query_id.clone()),
+            };
+            EnqueueRejected {
+                error,
+                user_id,
+                root_query_id,
+                reservation_id,
+            }
+        })
     }
 
-    pub(crate) async fn fail_abandoned_handoff(&self, req: SchedulerRequest) {
-        let span = req.queue_span.lock().take();
+    pub(crate) async fn fail_abandoned_handoff(&self, meta: Arc<RequestMeta>) {
+        let span = meta.queue_span.lock().take();
         if let (Some(span), Some(rt)) = (span, self.trace_runtime()) { span.end(rt); }
-        self.forward_error_to_frontend(&req.ctx, &req, "querier disconnected during request handoff").await;
-        req.finish_reserved_sub_request();
-        self.cancel_request_and_remove_from_pending(&req.key(), "request complete");
+        self.forward_error_to_frontend(&meta.ctx, &meta.to_pending_scheduler_request(), "querier disconnected during request handoff").await;
+        meta.finish_reserved_sub_request();
+        self.remove_pending(&meta.frontend_addr, meta.query_id);
+        meta.ctx.cancel("request complete");
     }
 
     pub async fn create_reservation(
@@ -184,13 +239,19 @@ impl crate::scheduler::Scheduler {
         frontend_address: &str,
         msg: &FrontendToScheduler,
     ) -> SchedulerToFrontend {
-        let user_label = if mimir_common::tenant::parse_tenant_ids(&msg.user_id).is_ok() {
-            msg.user_id.clone()
+        let valid_user = if !msg.user_id.contains('|') {
+            mimir_common::tenant::valid_tenant_id(mimir_common::tenant::trim_metadata(&msg.user_id))
+                .is_ok()
         } else {
-            String::new()
+            mimir_common::tenant::parse_tenant_ids(&msg.user_id).is_ok()
+        };
+        let user_label = if valid_user {
+            msg.user_id.as_str()
+        } else {
+            ""
         };
         if !self.inner.cfg.queue_reservation_enabled {
-            self.count_rejected_reservation(&user_label, RESERVATION_REJECTED_DISABLED);
+            self.count_rejected_reservation(user_label, RESERVATION_REJECTED_DISABLED);
             return SchedulerToFrontend {
                 status: schedulerpb::SchedulerToFrontendStatus::ERROR as i32,
                 error: ERR_QUEUE_RESERVATION_DISABLED.to_string(),
@@ -205,7 +266,7 @@ impl crate::scheduler::Scheduler {
             None
         };
         if let Some(invalid) = invalid {
-            self.count_rejected_reservation(&user_label, RESERVATION_REJECTED_INVALID);
+            self.count_rejected_reservation(user_label, RESERVATION_REJECTED_INVALID);
             return SchedulerToFrontend {
                 status: schedulerpb::SchedulerToFrontendStatus::ERROR as i32,
                 error: invalid.to_string(),
@@ -234,7 +295,7 @@ impl crate::scheduler::Scheduler {
             Err(QueueError::ReservationRejected(rejected)) => {
                 rejected_for_tenant = true;
                 self.count_rejected_reservation(
-                    &user_label,
+                    user_label,
                     crate::scheduler::RESERVATION_REJECTED_PER_TENANT_LIMIT,
                 );
                 warn_log(
@@ -263,11 +324,11 @@ impl crate::scheduler::Scheduler {
                 );
             }
             Err(QueueError::ReservationExists) => {
-                self.count_rejected_reservation(&user_label, RESERVATION_REJECTED_DUPLICATE);
+                self.count_rejected_reservation(user_label, RESERVATION_REJECTED_DUPLICATE);
             }
             Err(QueueError::ReservationExceedsCap) => {
                 self.count_rejected_reservation(
-                    &user_label,
+                    user_label,
                     RESERVATION_REJECTED_SLOTS_ABOVE_LIMIT,
                 );
             }
@@ -288,13 +349,13 @@ impl crate::scheduler::Scheduler {
                         &msg.root_query_id,
                     ),
                 );
-                self.count_rejected_reservation(&user_label, RESERVATION_REJECTED_INVALID);
+                self.count_rejected_reservation(user_label, RESERVATION_REJECTED_INVALID);
             }
         }
         if result.is_ok() || rejected_for_tenant {
             self.inner
                 .active_users
-                .lock()
+                .read()
                 .update_user_timestamp(&msg.user_id, now);
         }
         queue_error_response(result.err().as_ref())
@@ -309,7 +370,7 @@ impl crate::scheduler::Scheduler {
         if !user_label.is_empty() {
             self.inner
                 .active_users
-                .lock()
+                .read()
                 .update_user_timestamp(user_label, SystemTime::now());
         }
     }
@@ -372,7 +433,7 @@ impl crate::scheduler::Scheduler {
             .inc();
         self.inner
             .active_users
-            .lock()
+            .read()
             .update_user_timestamp(&closed.tenant_id, SystemTime::now());
     }
 
@@ -637,6 +698,16 @@ impl crate::scheduler::Scheduler {
 
     #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
     pub async fn frontend_loop_with_io<T: FrontendLoopIo>(&self, io: &mut T) -> Result<(), Status> {
+        self.frontend_loop_fast(&mut DynFrontendIo(io)).await
+    }
+
+    #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
+    pub async fn frontend_loop_channel(&self, io: &mut ChannelFrontendLoopIo) -> Result<(), Status> {
+        self.frontend_loop_fast(io).await
+    }
+
+    #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
+    async fn frontend_loop_fast<T: FastFrontendIo>(&self, io: &mut T) -> Result<(), Status> {
         let init = match io.recv().await? {
             Some(msg) => msg,
             None => return Err(Status::unknown("no frontend address")),
@@ -650,10 +721,10 @@ impl crate::scheduler::Scheduler {
     }
 
     #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
-    async fn frontend_loop_after_init<T: FrontendLoopIo>(
+    async fn frontend_loop_after_init<T: FastFrontendIo>(
         &self,
         io: &mut T,
-        frontend_address: &str,
+        frontend_address: &Arc<str>,
         frontend_ctx: &RequestContext,
     ) -> Result<(), Status> {
         if self.is_running() {
@@ -671,20 +742,22 @@ impl crate::scheduler::Scheduler {
             if !self.is_running() {
                 break;
             }
+            let mut ok_reserve_msg = None;
             let response = match schedulerpb::FrontendToSchedulerType::try_from(msg.r#type) {
                 Ok(schedulerpb::FrontendToSchedulerType::ENQUEUE) => {
-                    let result = self
-                        .enqueue_request(frontend_address, &msg, frontend_ctx)
-                        .await;
-                    if let Err(error) = &result {
-                        match error {
+                    let query_id = msg.query_id;
+                    let rejected = self
+                        .enqueue_request_owned(frontend_address, msg, frontend_ctx)
+                        .err();
+                    if let Some(rejected) = &rejected {
+                        match &rejected.error {
                             QueueError::TooManyRequests | QueueError::ReservationRejected(_) => {
                                 warn_log(
                                     self.inner.log.as_ref(),
                                     &request_log_fields(
-                                        &msg.user_id,
-                                        msg.query_id,
-                                        &msg.root_query_id,
+                                        &rejected.user_id,
+                                        query_id,
+                                        &rejected.root_query_id,
                                     )
                                     .into_iter()
                                     .chain([
@@ -702,9 +775,9 @@ impl crate::scheduler::Scheduler {
                                 warn_log(
                                     self.inner.log.as_ref(),
                                     &request_log_fields(
-                                        &msg.user_id,
-                                        msg.query_id,
-                                        &msg.root_query_id,
+                                        &rejected.user_id,
+                                        query_id,
+                                        &rejected.root_query_id,
                                     )
                                     .into_iter()
                                     .chain([
@@ -714,9 +787,9 @@ impl crate::scheduler::Scheduler {
                                         "addr".into(),
                                         frontend_address.to_string(),
                                         "reservation_id".into(),
-                                        msg.reservation_id.clone(),
+                                        rejected.reservation_id.clone(),
                                         "err".into(),
-                                        error.to_string(),
+                                        rejected.error.to_string(),
                                     ])
                                     .collect::<Vec<_>>(),
                                 );
@@ -724,10 +797,14 @@ impl crate::scheduler::Scheduler {
                             _ => {}
                         }
                     }
-                    queue_error_response(result.err().as_ref())
+                    queue_error_response(rejected.as_ref().map(|rejected| &rejected.error))
                 }
                 Ok(schedulerpb::FrontendToSchedulerType::RESERVE) => {
-                    self.create_reservation(frontend_address, &msg).await
+                    let response = self.create_reservation(frontend_address, &msg).await;
+                    if response.status == schedulerpb::SchedulerToFrontendStatus::OK as i32 {
+                        ok_reserve_msg = Some(msg);
+                    }
+                    response
                 }
                 Ok(schedulerpb::FrontendToSchedulerType::COMPLETE_RESERVATION) => {
                     self.close_reservation(frontend_address, &msg, ReservationOutcome::Completed)
@@ -738,15 +815,14 @@ impl crate::scheduler::Scheduler {
                         self.close_reservation(frontend_address, &msg, ReservationOutcome::Aborted)
                             .await
                     } else {
-                        let key = RequestKey {
-                            frontend_addr: frontend_address.to_string(),
-                            query_id: msg.query_id,
-                        };
-                        let req = self.cancel_request_and_remove_from_pending(
-                            &key,
-                            "frontend cancelled query",
-                        );
-                        self.inner.queue.mark_request_completed(req.as_ref());
+                        if let Some(entry) = self.remove_pending(frontend_address, msg.query_id) {
+                            entry.ctx().cancel("frontend cancelled query");
+                            self.inner
+                                .queue
+                                .inner
+                                .query_component_utilization
+                                .mark_request_completed_fast(frontend_address, msg.query_id);
+                        }
                         SchedulerToFrontend {
                             status: schedulerpb::SchedulerToFrontendStatus::OK as i32,
                             error: String::new(),
@@ -756,10 +832,8 @@ impl crate::scheduler::Scheduler {
                 }
                 _ => return Err(Status::unknown("unknown request type")),
             };
-            if let Err(error) = io.send(response.clone()).await {
-                if msg.r#type == schedulerpb::FrontendToSchedulerType::RESERVE as i32
-                    && response.status == schedulerpb::SchedulerToFrontendStatus::OK as i32
-                {
+            if let Err(error) = io.send(response).await {
+                if let Some(msg) = ok_reserve_msg {
                     self.close_reservation(frontend_address, &msg, ReservationOutcome::Aborted)
                         .await;
                 }
@@ -776,6 +850,24 @@ impl crate::scheduler::Scheduler {
 
     #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
     pub async fn querier_loop_with_io<T: QuerierLoopIo>(
+        &self,
+        io: &mut T,
+        consumer_ctx: mimir_common::queue::consumer_connections::ConsumerContext,
+    ) -> Result<(), Status> {
+        self.querier_loop_fast(&mut DynQuerierIo(io), consumer_ctx).await
+    }
+
+    #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
+    pub async fn querier_loop_channel(
+        &self,
+        io: &mut ChannelQuerierLoopIo,
+        consumer_ctx: mimir_common::queue::consumer_connections::ConsumerContext,
+    ) -> Result<(), Status> {
+        self.querier_loop_fast(io, consumer_ctx).await
+    }
+
+    #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
+    async fn querier_loop_fast<T: FastQuerierIo>(
         &self,
         io: &mut T,
         consumer_ctx: mimir_common::queue::consumer_connections::ConsumerContext,
@@ -801,21 +893,28 @@ impl crate::scheduler::Scheduler {
     }
 
     #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
-    async fn querier_loop_registered<T: QuerierLoopIo>(
+    async fn querier_loop_registered<T: FastQuerierIo>(
         &self,
         io: &mut T,
         conn: &mimir_common::queue::ConsumerWorkerConn,
         querier_id: &str,
     ) -> Result<(), Status> {
         let mut last_tenant_idx = mimir_common::queue::first_tenant();
+        let (response_tx, mut response_rx) = mpsc::unbounded_channel();
+        let mut probe = ConsumerWorkerDequeueRequest {
+            conn: conn.clone(),
+            last_tenant_index: last_tenant_idx,
+            response_tx,
+            response_rx: None,
+        };
+        let mut queue_duration_cache: QueueDurationCache = QueueDurationCache::new();
         while self.is_running_or_stopping() {
-            let dequeue_req = ConsumerWorkerDequeueRequest::new(conn.clone(), last_tenant_idx);
             // Go's ConsumerWorkerConn uses the gRPC stream context, which is canceled as soon
             // as the querier disconnects. tonic has no stream context, so watch the inbound
             // stream alongside the queue wait: EOF/error means the querier is gone and the
             // queue must stop tracking its worker connection.
-            let (item, idx, result) = tokio::select! {
-                dequeued = self.inner.queue.await_request_for_querier(dequeue_req) => dequeued,
+            let dequeued = tokio::select! {
+                dequeued = self.inner.queue.await_request_for_querier_fast(&mut probe, &mut response_rx, last_tenant_idx) => dequeued,
                 incoming = io.recv() => {
                     return match incoming {
                         Ok(Some(_)) => Err(Status::internal("unexpected message from querier")),
@@ -824,96 +923,101 @@ impl crate::scheduler::Scheduler {
                     };
                 }
             };
-            if let Err(error) = result {
-                return Err(transform_request_queue_error(error, self.is_running()));
-            }
+            let (item, idx) = match dequeued {
+                Ok(dequeued) => dequeued,
+                Err(DequeueError::Queue(error)) => {
+                    return Err(transform_request_queue_error(error, self.is_running()));
+                }
+                Err(DequeueError::WrongItemType) => {
+                    return Err(Status::internal("queued item has wrong type"));
+                }
+            };
             last_tenant_idx = idx;
-            let Some(item) = item else {
-                continue;
-            };
-            let scheduler_req = match item.downcast::<SchedulerRequest>() {
-                Ok(req) => *req,
-                Err(_) => return Err(Status::internal("queued item has wrong type")),
-            };
+            let (meta, payload) = item.into_parts();
             let queue_time = SystemTime::now()
-                .duration_since(scheduler_req.enqueue_time)
+                .duration_since(meta.enqueue_time)
                 .unwrap_or(Duration::ZERO);
-            let additional = scheduler_req.additional_queue_dimensions.join(":");
-            self.inner
-                .metrics
-                .queue_duration
-                .with_label_values(&[&scheduler_req.user_id, &additional])
-                .observe(queue_time.as_secs_f64());
-            let queued = scheduler_req.queue_span.lock().take();
+            queue_duration_cache.observe(
+                &self.inner.metrics.queue_duration,
+                &meta.user_id,
+                &meta.additional_queue_dimensions,
+                queue_time.as_secs_f64(),
+            );
+            let queued = meta.queue_span.lock().take();
             let queue_context = match (queued, self.trace_runtime()) {
                 (Some(span), Some(rt)) => span.end(rt),
                 _ => tracing::TraceContext::default(),
             };
-            if scheduler_req.ctx.is_cancelled() {
+            if meta.ctx.is_cancelled() {
                 self.inner
                     .metrics
                     .cancelled_requests
                     .with_label_values(&[
-                        &scheduler_req.user_id,
+                        &meta.user_id,
                         "queued",
-                        &cancel_reason(&scheduler_req.ctx),
+                        &cancel_reason(&meta.ctx),
                     ])
                     .inc();
-                self.cancel_request_and_remove_from_pending(
-                    &scheduler_req.key(),
-                    "request cancelled",
-                );
+                self.remove_pending(&meta.frontend_addr, meta.query_id);
                 self.inner
                     .queue
-                    .mark_request_completed(Some(&scheduler_req));
-                scheduler_req.finish_reserved_sub_request();
+                    .inner
+                    .query_component_utilization
+                    .mark_request_completed_fast(&meta.frontend_addr, meta.query_id);
+                meta.finish_reserved_sub_request();
                 last_tenant_idx = last_tenant_idx.reuse_last_tenant();
                 continue;
             }
             let result = self
-                .forward_request_to_querier(io, querier_id, &scheduler_req, queue_time, &queue_context)
+                .forward_request_to_querier(io, querier_id, &meta, payload, queue_time, &queue_context)
                 .await;
-            scheduler_req.finish_reserved_sub_request();
+            meta.finish_reserved_sub_request();
             result?;
         }
         Err(Status::unknown(ERR_SCHEDULER_IS_NOT_RUNNING))
     }
 
     #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
-    async fn forward_request_to_querier<T: QuerierLoopIo>(
+    async fn forward_request_to_querier<T: FastQuerierIo>(
         &self,
         io: &mut T,
         querier_id: &str,
-        req: &SchedulerRequest,
+        meta: &RequestMeta,
+        payload: Option<schedulerpb::frontend_to_scheduler::Payload>,
         queue_time: Duration,
         queue_context: &tracing::TraceContext,
     ) -> Result<(), Status> {
-        req.mark_dispatched();
-        self.inner.queue.mark_request_sent(req);
+        meta.mark_dispatched();
+        self.inner
+            .queue
+            .inner
+            .query_component_utilization
+            .mark_request_sent_fast(
+                &meta.frontend_addr,
+                meta.query_id,
+                meta.expected_query_component_str(),
+            );
         let _guard = RequestCompletionGuard {
-            queue: self.inner.queue.clone(),
-            req: req.clone(),
-            scheduler: self.clone_for_callback(),
-            armed: true,
+            scheduler: self,
+            meta,
         };
         let runtime = self.trace_runtime();
         let forward = runtime.map(|rt| QueueSpan::start(rt, "forwardRequestToQuerier", queue_context, || vec![string_attr("querier_id", querier_id)]));
         let message = SchedulerToQuerier {
-            query_id: req.query_id,
-            frontend_address: req.frontend_addr.clone(),
-            user_id: req.user_id.clone(),
-            stats_enabled: req.stats_enabled,
+            query_id: meta.query_id,
+            frontend_address: meta.frontend_addr.to_string(),
+            user_id: meta.user_id.clone(),
+            stats_enabled: meta.stats_enabled,
             queue_time_nanos: queue_time.as_nanos() as i64,
-            root_query_id: req.root_query_id.clone(),
-            payload: if let Some(request) = &req.http_request {
-                Some(schedulerpb::scheduler_to_querier::Payload::HttpRequest(
-                    request.clone(),
-                ))
-            } else {
-                req.protobuf_request.as_ref().map(|request| {
-                    schedulerpb::scheduler_to_querier::Payload::ProtobufRequest(request.clone())
-                })
-            },
+            root_query_id: meta.root_query_id.clone(),
+            payload: payload.map(|payload| match payload {
+                schedulerpb::frontend_to_scheduler::Payload::HttpRequest(request) => {
+                    schedulerpb::scheduler_to_querier::Payload::HttpRequest(request)
+                }
+                schedulerpb::frontend_to_scheduler::Payload::ProtobufRequest(request) => {
+                    schedulerpb::scheduler_to_querier::Payload::ProtobufRequest(request)
+                }
+            }),
         };
         let sent = if message.payload.is_none() {
             Err(Status::unknown("queued request contains neither a HTTP nor a Protobuf payload, this should never happen"))
@@ -932,26 +1036,26 @@ impl crate::scheduler::Scheduler {
             self.inner
                 .metrics
                 .querier_request_failures
-                .with_label_values(&[&req.user_id])
+                .with_label_values(&[&meta.user_id])
                 .inc();
-            self.forward_error_to_frontend(&req.ctx, req, &message)
+            self.forward_error_to_frontend(&meta.ctx, &meta.to_pending_scheduler_request(), &message)
                 .await;
             return Err(Status::unknown(message));
         }
         let receive = tokio::select! {
             biased;
-            _ = req.ctx.cancelled() => {
+            _ = meta.ctx.cancelled() => {
                 self.inner
                     .metrics
                     .cancelled_requests
                     .with_label_values(&[
-                        &req.user_id,
+                        &meta.user_id,
                         "dispatched",
-                        &cancel_reason(&req.ctx),
+                        &cancel_reason(&meta.ctx),
                     ])
                     .inc();
                 return Err(Status::cancelled(
-                    req.ctx
+                    meta.ctx
                         .cause_string()
                         .unwrap_or_else(|| "context canceled".to_string()),
                 ));
@@ -968,9 +1072,9 @@ impl crate::scheduler::Scheduler {
                 self.inner
                     .metrics
                     .querier_request_failures
-                    .with_label_values(&[&req.user_id])
+                    .with_label_values(&[&meta.user_id])
                     .inc();
-                self.forward_error_to_frontend(&req.ctx, req, &message)
+                self.forward_error_to_frontend(&meta.ctx, &meta.to_pending_scheduler_request(), &message)
                     .await;
                 Err(Status::unknown(message))
             }
@@ -982,9 +1086,9 @@ impl crate::scheduler::Scheduler {
                 self.inner
                     .metrics
                     .querier_request_failures
-                    .with_label_values(&[&req.user_id])
+                    .with_label_values(&[&meta.user_id])
                     .inc();
-                self.forward_error_to_frontend(&req.ctx, req, &message)
+                self.forward_error_to_frontend(&meta.ctx, &meta.to_pending_scheduler_request(), &message)
                     .await;
                 Err(Status::unknown(message))
             }
@@ -1021,20 +1125,81 @@ impl Drop for CancelOnDrop {
     }
 }
 
-struct RequestCompletionGuard {
-    queue: Arc<SchedulerQueue>,
-    req: SchedulerRequest,
-    scheduler: Arc<crate::scheduler::Scheduler>,
-    armed: bool,
+struct RequestCompletionGuard<'a> {
+    scheduler: &'a crate::scheduler::Scheduler,
+    meta: &'a RequestMeta,
 }
 
-impl Drop for RequestCompletionGuard {
+impl Drop for RequestCompletionGuard<'_> {
     fn drop(&mut self) {
-        if self.armed {
-            self.queue.mark_request_completed(Some(&self.req));
-            self.scheduler
-                .cancel_request_and_remove_from_pending(&self.req.key(), "request complete");
+        let meta = self.meta;
+        self.scheduler
+            .inner
+            .queue
+            .inner
+            .query_component_utilization
+            .mark_request_completed_fast(&meta.frontend_addr, meta.query_id);
+        self.scheduler.remove_pending(&meta.frontend_addr, meta.query_id);
+        meta.ctx.cancel_request_complete();
+    }
+}
+
+pub(crate) struct EnqueueRejected {
+    pub(crate) error: QueueError,
+    pub(crate) user_id: String,
+    pub(crate) root_query_id: String,
+    pub(crate) reservation_id: String,
+}
+
+struct DurationKey<'a>(&'a str, &'a str);
+
+impl std::hash::Hash for DurationKey<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+        self.1.hash(state);
+    }
+}
+
+impl hashbrown::Equivalent<(String, String)> for DurationKey<'_> {
+    fn equivalent(&self, key: &(String, String)) -> bool {
+        self.0 == key.0 && self.1 == key.1
+    }
+}
+
+const QUEUE_DURATION_CACHE_LIMIT: usize = 1024;
+
+struct QueueDurationCache(
+    hashbrown::HashMap<(String, String), Arc<mimir_common::native_histogram::Histogram>>,
+);
+
+impl QueueDurationCache {
+    fn new() -> Self {
+        Self(hashbrown::HashMap::new())
+    }
+
+    fn observe(
+        &mut self,
+        vec: &mimir_common::native_histogram::HistogramVec,
+        user_id: &str,
+        additional_queue_dimensions: &[String],
+        seconds: f64,
+    ) {
+        let additional: std::borrow::Cow<'_, str> = match additional_queue_dimensions {
+            [] => std::borrow::Cow::Borrowed(""),
+            [single] => std::borrow::Cow::Borrowed(single.as_str()),
+            many => std::borrow::Cow::Owned(many.join(":")),
+        };
+        if let Some(histogram) = self.0.get(&DurationKey(user_id, &additional)) {
+            histogram.observe(seconds);
+            return;
         }
+        let histogram = vec.with_label_values(&[user_id, &additional]);
+        histogram.observe(seconds);
+        if self.0.len() >= QUEUE_DURATION_CACHE_LIMIT {
+            self.0.clear();
+        }
+        self.0
+            .insert((user_id.to_string(), additional.into_owned()), histogram);
     }
 }
 
@@ -1087,6 +1252,58 @@ pub trait QuerierLoopIo: Send {
     async fn send_error(&mut self, error: Status) -> Result<(), Status>;
 }
 
+#[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
+pub(crate) trait FastFrontendIo: Send {
+    fn recv(&mut self) -> impl Future<Output = Result<Option<FrontendToScheduler>, Status>> + Send;
+    fn send(
+        &mut self,
+        message: SchedulerToFrontend,
+    ) -> impl Future<Output = Result<(), Status>> + Send;
+}
+
+#[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
+pub(crate) trait FastQuerierIo: Send {
+    fn recv(
+        &mut self,
+    ) -> impl Future<Output = Result<Option<schedulerpb::QuerierToScheduler>, Status>> + Send;
+    fn send(
+        &mut self,
+        message: SchedulerToQuerier,
+    ) -> impl Future<Output = Result<(), Status>> + Send;
+}
+
+struct DynFrontendIo<'a, T>(&'a mut T);
+
+impl<T: FrontendLoopIo> FastFrontendIo for DynFrontendIo<'_, T> {
+    fn recv(&mut self) -> impl Future<Output = Result<Option<FrontendToScheduler>, Status>> + Send {
+        FrontendLoopIo::recv(&mut *self.0)
+    }
+
+    fn send(
+        &mut self,
+        message: SchedulerToFrontend,
+    ) -> impl Future<Output = Result<(), Status>> + Send {
+        FrontendLoopIo::send(&mut *self.0, message)
+    }
+}
+
+struct DynQuerierIo<'a, T>(&'a mut T);
+
+impl<T: QuerierLoopIo> FastQuerierIo for DynQuerierIo<'_, T> {
+    fn recv(
+        &mut self,
+    ) -> impl Future<Output = Result<Option<schedulerpb::QuerierToScheduler>, Status>> + Send {
+        QuerierLoopIo::recv(&mut *self.0)
+    }
+
+    fn send(
+        &mut self,
+        message: SchedulerToQuerier,
+    ) -> impl Future<Output = Result<(), Status>> + Send {
+        QuerierLoopIo::send(&mut *self.0, message)
+    }
+}
+
 pub struct ChannelFrontendLoopIo {
     incoming: tonic::Streaming<FrontendToScheduler>,
     outgoing: mpsc::UnboundedSender<Result<SchedulerToFrontend, Status>>,
@@ -1099,14 +1316,32 @@ impl ChannelFrontendLoopIo {
     ) -> Self {
         Self { incoming, outgoing }
     }
-}
 
-impl ChannelFrontendLoopIo {
     #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
     pub async fn send_error(&mut self, error: Status) -> Result<(), Status> {
         self.outgoing
             .send(Err(error))
             .map_err(|_| Status::unavailable("frontend stream closed"))
+    }
+
+    #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
+    fn send_message(&self, message: SchedulerToFrontend) -> Result<(), Status> {
+        self.outgoing
+            .send(Ok(message))
+            .map_err(|_| Status::unavailable("frontend stream closed"))
+    }
+}
+
+impl FastFrontendIo for ChannelFrontendLoopIo {
+    fn recv(&mut self) -> impl Future<Output = Result<Option<FrontendToScheduler>, Status>> + Send {
+        self.incoming.message()
+    }
+
+    fn send(
+        &mut self,
+        message: SchedulerToFrontend,
+    ) -> impl Future<Output = Result<(), Status>> + Send {
+        std::future::ready(self.send_message(message))
     }
 }
 
@@ -1117,9 +1352,7 @@ impl FrontendLoopIo for ChannelFrontendLoopIo {
     }
 
     async fn send(&mut self, message: SchedulerToFrontend) -> Result<(), Status> {
-        self.outgoing
-            .send(Ok(message))
-            .map_err(|_| Status::unavailable("frontend stream closed"))
+        self.send_message(message)
     }
 }
 
@@ -1135,6 +1368,35 @@ impl ChannelQuerierLoopIo {
     ) -> Self {
         Self { incoming, outgoing }
     }
+
+    #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
+    pub async fn send_error(&mut self, error: Status) -> Result<(), Status> {
+        self.outgoing
+            .send(Err(error))
+            .map_err(|_| Status::unavailable("querier stream closed"))
+    }
+
+    #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
+    fn send_message(&self, message: SchedulerToQuerier) -> Result<(), Status> {
+        self.outgoing
+            .send(Ok(message))
+            .map_err(|_| Status::unavailable("querier stream closed"))
+    }
+}
+
+impl FastQuerierIo for ChannelQuerierLoopIo {
+    fn recv(
+        &mut self,
+    ) -> impl Future<Output = Result<Option<schedulerpb::QuerierToScheduler>, Status>> + Send {
+        self.incoming.message()
+    }
+
+    fn send(
+        &mut self,
+        message: SchedulerToQuerier,
+    ) -> impl Future<Output = Result<(), Status>> + Send {
+        std::future::ready(self.send_message(message))
+    }
 }
 
 #[async_trait]
@@ -1144,15 +1406,11 @@ impl QuerierLoopIo for ChannelQuerierLoopIo {
     }
 
     async fn send(&mut self, message: SchedulerToQuerier) -> Result<(), Status> {
-        self.outgoing
-            .send(Ok(message))
-            .map_err(|_| Status::unavailable("querier stream closed"))
+        self.send_message(message)
     }
 
     async fn send_error(&mut self, error: Status) -> Result<(), Status> {
-        self.outgoing
-            .send(Err(error))
-            .map_err(|_| Status::unavailable("querier stream closed"))
+        ChannelQuerierLoopIo::send_error(self, error).await
     }
 }
 

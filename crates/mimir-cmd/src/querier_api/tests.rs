@@ -207,6 +207,7 @@ fn harness_from(
             mimir_querier::tenantfederation::new_exemplar_tenants_queried_histogram(&registry, Default::default()).unwrap()
         }),
         config: Arc::new(cfg),
+        query_timeout: std::time::Duration::from_secs(120),
     };
     Harness {
         module: Arc::new(module),
@@ -1706,4 +1707,322 @@ async fn remote_read_streamed_chunks_streams_incrementally() {
     assert_eq!(pulled.load(Ordering::SeqCst), 12);
     let frames = mimir_querier::remote_read::read_chunked_frames(&all_bytes, 1 << 20).unwrap();
     assert_eq!(frames.len(), 12);
+}
+
+mod cancellation {
+    use super::*;
+    use http_body_util::BodyExt;
+    use mimir_querier::block_streaming::StreamContext;
+    use mimir_querier::query_context::query_cancellation;
+    use mimir_querier::remote_read::{Query, ReadRequest, RemoteLabelMatcher};
+    use mimir_querier::worker::context::WorkerContext;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// A backend that exposes the request's cancellation context, and can stall or be slow.
+    #[derive(Default)]
+    struct Probe {
+        cancel: Mutex<Option<StreamContext>>,
+        stall: bool,
+        /// Truncate the series set once the request is cancelled, like a cancelled backend stream.
+        cancel_aware: bool,
+        select_delay: Duration,
+        series: usize,
+        released: AtomicBool,
+        truncated: AtomicBool,
+        pulled: AtomicUsize,
+        iterated: AtomicUsize,
+    }
+
+    impl Probe {
+        fn cancel(&self) -> Option<StreamContext> {
+            self.cancel.lock().unwrap().clone()
+        }
+    }
+
+    struct ProbeSeries {
+        inner: Arc<dyn Series>,
+        probe: Arc<Probe>,
+    }
+
+    impl Series for ProbeSeries {
+        fn labels(&self) -> Labels {
+            self.inner.labels()
+        }
+        fn iterator(&self) -> Box<dyn mimir_storage::series::SeriesIterator> {
+            self.probe.iterated.fetch_add(1, Ordering::SeqCst);
+            self.inner.iterator()
+        }
+    }
+
+    struct ProbeSet {
+        probe: Arc<Probe>,
+        idx: usize,
+        series: Vec<Arc<dyn Series>>,
+    }
+
+    impl SeriesSet for ProbeSet {
+        fn next(&mut self) -> bool {
+            self.probe.pulled.fetch_add(1, Ordering::SeqCst);
+            if self.probe.cancel_aware && self.probe.cancel().is_some_and(|ctx| ctx.is_cancelled()) {
+                self.probe.truncated.store(true, Ordering::SeqCst);
+                return false;
+            }
+            if self.idx >= self.series.len() {
+                return false;
+            }
+            self.idx += 1;
+            true
+        }
+        fn at(&mut self) -> Option<Arc<dyn Series>> {
+            self.idx.checked_sub(1).and_then(|i| self.series.get(i).cloned())
+        }
+        fn err(&self) -> Option<String> {
+            None
+        }
+        fn warnings(&self) -> Annotations {
+            Annotations::new()
+        }
+    }
+
+    struct ProbeQuerier(Arc<Probe>);
+
+    impl Querier for ProbeQuerier {
+        fn select(
+            &self,
+            ctx: &LazyContext,
+            _sort: bool,
+            _hints: Option<&SelectHints>,
+            _matchers: &[LabelMatcher],
+        ) -> Box<dyn SeriesSet> {
+            let probe = &self.0;
+            let cancel = query_cancellation(&ctx.propagation);
+            *probe.cancel.lock().unwrap() = cancel.clone();
+            if probe.stall {
+                let cancel = cancel.expect("the request context must carry its cancellation");
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !cancel.wait_timeout(Duration::from_millis(5)) && Instant::now() < deadline {}
+                probe.released.store(cancel.is_cancelled(), Ordering::SeqCst);
+                return Box::new(ErrSet("context canceled".to_string()));
+            }
+            std::thread::sleep(probe.select_delay);
+            let series = (0..probe.series.max(1))
+                .map(|i| {
+                    let inst = format!("inst-{i:02}");
+                    Arc::new(ProbeSeries {
+                        inner: Arc::new(new_concrete_series(
+                            Labels::from_pairs([("__name__", "probe_metric"), ("instance", inst.as_str())]),
+                            vec![SamplePair { timestamp: 1_000, value: i as f64 }],
+                            Vec::new(),
+                        )),
+                        probe: Arc::clone(probe),
+                    }) as Arc<dyn Series>
+                })
+                .collect();
+            Box::new(ProbeSet {
+                probe: Arc::clone(probe),
+                idx: 0,
+                series,
+            })
+        }
+        fn label_values(
+            &self,
+            _ctx: &LazyContext,
+            _name: &str,
+            _hints: Option<&LabelHints>,
+            _matchers: &[LabelMatcher],
+        ) -> Result<(Vec<String>, Annotations), String> {
+            Ok((Vec::new(), Annotations::new()))
+        }
+        fn label_names(
+            &self,
+            _ctx: &LazyContext,
+            _hints: Option<&LabelHints>,
+            _matchers: &[LabelMatcher],
+        ) -> Result<(Vec<String>, Annotations), String> {
+            Ok((Vec::new(), Annotations::new()))
+        }
+        fn close(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    struct ProbeQueryable(Arc<Probe>);
+
+    impl Queryable for ProbeQueryable {
+        fn querier(&self, _mint: i64, _maxt: i64) -> Result<Box<dyn Querier>, String> {
+            Ok(Box::new(ProbeQuerier(Arc::clone(&self.0))))
+        }
+    }
+
+    fn harness_for(engine: &str, probe: &Arc<Probe>, query_timeout: Duration) -> Arc<QuerierModule> {
+        let h = harness_from(
+            MimirConfig::default(),
+            LimitsConfig::default(),
+            engine,
+            Arc::new(ProbeQueryable(Arc::clone(probe))),
+            Arc::new(Seen::default()),
+            false,
+            false,
+        );
+        let mut module = (*h.module).clone();
+        module.query_timeout = query_timeout;
+        Arc::new(module)
+    }
+
+    fn remote_read_request() -> Request {
+        let req_pb = ReadRequest {
+            queries: vec![Query {
+                start_timestamp_ms: 0,
+                end_timestamp_ms: 30_000,
+                matchers: vec![RemoteLabelMatcher {
+                    r#type: 0,
+                    name: "__name__".to_string(),
+                    value: "probe_metric".to_string(),
+                }],
+                hints: None,
+            }],
+            accepted_response_types: vec![1], // STREAMED_XOR_CHUNKS
+        };
+        let compressed = snap::raw::Encoder::new()
+            .compress_vec(&req_pb.encode_to_vec())
+            .unwrap();
+        request(
+            "POST",
+            "/prometheus/api/v1/read",
+            Some("test"),
+            Some(("application/x-protobuf", compressed)),
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn streamed_remote_read_keeps_reading_its_backend_after_the_headers_are_returned() {
+        let probe = Arc::new(Probe {
+            series: 12,
+            cancel_aware: true,
+            ..Probe::default()
+        });
+        let module = harness_for("mimir", &probe, Duration::from_secs(120));
+        let resp = route_query_request(module, remote_read_request()).await;
+        assert_eq!(resp.status().as_u16(), 200);
+
+        let mut body = resp.into_body();
+        let mut all_bytes = Vec::new();
+        while let Some(frame) = body.frame().await {
+            if let Ok(data) = frame.unwrap().into_data() {
+                all_bytes.extend_from_slice(&data);
+            }
+            if let Some(ctx) = probe.cancel() {
+                assert!(!ctx.is_cancelled(), "the backend was cancelled while the body was still streaming");
+            }
+        }
+        assert!(!probe.truncated.load(Ordering::SeqCst), "the backend stream was truncated");
+        let frames = mimir_querier::remote_read::read_chunked_frames(&all_bytes, 1 << 20).unwrap();
+        assert_eq!(frames.len(), 12);
+        drop(body);
+        assert!(probe.cancel().unwrap().is_cancelled(), "finishing the body must release the backend");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dropping_a_streamed_remote_read_body_cancels_the_backend() {
+        let probe = Arc::new(Probe {
+            series: 12,
+            cancel_aware: true,
+            ..Probe::default()
+        });
+        let module = harness_for("mimir", &probe, Duration::from_secs(120));
+        let resp = route_query_request(module, remote_read_request()).await;
+        let mut body = resp.into_body();
+        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert!(!first.is_empty());
+        assert!(!probe.cancel().unwrap().is_cancelled());
+        drop(body);
+        assert!(probe.cancel().unwrap().is_cancelled());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn querier_timeout_bounds_a_stalled_backend_without_a_timeout_parameter() {
+        for engine in ["mimir", "prometheus"] {
+            let probe = Arc::new(Probe {
+                stall: true,
+                ..Probe::default()
+            });
+            let module = harness_for(engine, &probe, Duration::from_millis(300));
+            let started = Instant::now();
+            let resp = capture(
+                route_query_request(
+                    module,
+                    request("GET", "/prometheus/api/v1/query?query=probe_metric&time=1", Some("test"), None),
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(resp.status, 503, "{engine}: {}", resp.text());
+            assert!(resp.text().contains("query timed out in query execution"), "{engine}: {}", resp.text());
+            assert!(started.elapsed() < Duration::from_secs(3), "{engine}: {:?}", started.elapsed());
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !probe.released.load(Ordering::SeqCst) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(probe.released.load(Ordering::SeqCst), "{engine}: the backend read was not cancelled");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_a_query_stops_its_evaluation() {
+        for engine in ["mimir", "prometheus"] {
+            // Control: an uncancelled query consumes the backend's series.
+            let control = Arc::new(Probe {
+                select_delay: Duration::from_millis(100),
+                series: 4,
+                ..Probe::default()
+            });
+            let module = harness_for(engine, &control, Duration::from_secs(120));
+            let resp = capture(
+                route_query_request(
+                    module,
+                    request("GET", "/prometheus/api/v1/query?query=probe_metric&time=1", Some("test"), None),
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(resp.status, 200, "{engine}: {}", resp.text());
+            assert_eq!(control.iterated.load(Ordering::SeqCst), 4, "{engine}");
+
+            // The worker cancels while the backend is still answering the select.
+            let probe = Arc::new(Probe {
+                select_delay: Duration::from_millis(500),
+                series: 4,
+                ..Probe::default()
+            });
+            let module = harness_for(engine, &probe, Duration::from_secs(120));
+            let worker = WorkerContext::background();
+            let canceller = {
+                let worker = worker.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    worker.cancel("context canceled");
+                })
+            };
+            let resp = capture(
+                route_query_request_with_context(
+                    module,
+                    request("GET", "/prometheus/api/v1/query?query=probe_metric&time=1", Some("test"), None),
+                    Some(worker),
+                )
+                .await,
+            )
+            .await;
+            canceller.await.unwrap();
+            assert_eq!(resp.status, 499, "{engine}: {}", resp.text());
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            // The series already handed over by the backend when the cancellation lands may
+            // still be read; the other three must not be.
+            assert!(
+                probe.iterated.load(Ordering::SeqCst) <= 1,
+                "{engine}: the evaluation kept reading samples after the query was cancelled: {} series read",
+                probe.iterated.load(Ordering::SeqCst)
+            );
+        }
+    }
 }

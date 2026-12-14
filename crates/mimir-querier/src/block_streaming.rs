@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -86,10 +86,74 @@ struct ContextState {
     cause: Option<String>,
 }
 
+struct ContextShared {
+    state: Mutex<ContextState>,
+    condvar: std::sync::Condvar,
+    notify: tokio::sync::Notify,
+    children: Mutex<Vec<Weak<ContextShared>>>,
+    /// Keeps ancestors alive: parents only hold weak references to their children, so a
+    /// derived context must own the contexts that cancel it.
+    parents: Mutex<Vec<Arc<ContextShared>>>,
+}
+
+impl ContextShared {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(ContextState::default()),
+            condvar: std::sync::Condvar::new(),
+            notify: tokio::sync::Notify::new(),
+            children: Mutex::new(Vec::new()),
+            parents: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, ContextState> {
+        self.state.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    fn cancel(&self, cause: String) {
+        let first = {
+            let mut state = self.lock_state();
+            let first = !state.canceled;
+            if first {
+                state.cause = Some(cause.clone());
+                state.canceled = true;
+            }
+            first
+        };
+        self.condvar.notify_all();
+        self.notify.notify_waiters();
+        if first {
+            let children = std::mem::take(
+                &mut *self.children.lock().unwrap_or_else(|err| err.into_inner()),
+            );
+            for child in children.iter().filter_map(Weak::upgrade) {
+                child.cancel(cause.clone());
+            }
+        }
+    }
+}
+
 /// Minimal equivalent of Go's context.Context used by the stream reader.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct StreamContext {
-    inner: Arc<(Mutex<ContextState>, std::sync::Condvar)>,
+    inner: Arc<ContextShared>,
+}
+
+impl Default for StreamContext {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(ContextShared::new()),
+        }
+    }
+}
+
+impl fmt::Debug for StreamContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamContext")
+            .field("cancelled", &self.is_cancelled())
+            .finish()
+    }
 }
 
 struct NopLogger;
@@ -162,6 +226,20 @@ impl BlocksStoreQueryableMetrics {
 pub trait StoreGatewayStreamClient: Send {
     /// Returns the next response, or None on EOF.
     fn recv(&mut self) -> Result<Option<SeriesResponse>, StreamError>;
+    /// Like `recv`, but implementations should return promptly once `ctx` is cancelled.
+    /// The default only checks for cancellation before blocking in `recv`.
+    fn recv_with_cancel(
+        &mut self,
+        ctx: &StreamContext,
+    ) -> Result<Option<SeriesResponse>, StreamError> {
+        if ctx.is_cancelled() {
+            return Err(StreamError::canceled(format!(
+                "aborted stream because query was cancelled: {}",
+                ctx.cause().unwrap_or_else(|| CANCELLED.to_string())
+            )));
+        }
+        self.recv()
+    }
     fn close_send(&mut self) -> Result<(), StreamError> {
         Ok(())
     }
@@ -246,24 +324,18 @@ impl StoreGatewayStreamReader {
         self.estimate_tx.lock().ok().and_then(|mut tx| tx.take());
         self.series_tx.lock().ok().and_then(|mut tx| tx.take());
         self.error_tx.lock().ok().and_then(|mut tx| tx.take());
-        self.estimate_rx.lock().ok().and_then(|mut rx| rx.take());
-        self.series_rx.lock().ok().and_then(|mut rx| rx.take());
-        self.error_rx.lock().ok().and_then(|mut rx| rx.take());
-        if !self.started.load(Ordering::Acquire) {
-            self.close();
-        } else if let Ok(mut client) = self.client.try_lock() {
-            if let Some(mut client) = client.take() {
-                if let Err(err) = client.close_send() {
-                    self.log.log(
-                        LogLevel::Warn,
-                        &[
-                            ("msg", "closing store-gateway client stream failed"),
-                            ("err", &err.to_string()),
-                        ],
-                    );
-                }
-            }
+        // A reader blocked in recv() holds the receiver lock; the cancelled worker exits and
+        // drops its senders, which wakes that reader up.
+        if let Ok(mut rx) = self.estimate_rx.try_lock() {
+            rx.take();
         }
+        if let Ok(mut rx) = self.series_rx.try_lock() {
+            rx.take();
+        }
+        if let Ok(mut rx) = self.error_rx.try_lock() {
+            rx.take();
+        }
+        self.close();
     }
 
     pub fn free_buffer(&self) {
@@ -301,7 +373,9 @@ impl StoreGatewayStreamReader {
         Ok(())
     }
 
-    pub fn start_buffering(self: &Arc<Self>) {
+    /// Starts the background reader. The spawned thread owns the client and the sending halves
+    /// of the channels but not the reader itself, so dropping the reader aborts the stream.
+    pub fn start_buffering(&self) {
         if self
             .started
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -309,22 +383,26 @@ impl StoreGatewayStreamReader {
         {
             return;
         }
-        let reader = Arc::clone(self);
-        thread::spawn(move || {
-            let result = reader.read_stream();
-            reader.close();
-            reader.estimate_tx.lock().ok().and_then(|mut tx| tx.take());
-            if let Err(err) = result {
-                if let Ok(mut tx) = reader.error_tx.lock() {
-                    if let Some(tx) = tx.take() {
-                        let _ = tx.send(err);
-                    }
-                }
-            } else {
-                reader.error_tx.lock().ok().and_then(|mut tx| tx.take());
-            }
-            reader.series_tx.lock().ok().and_then(|mut tx| tx.take());
-        });
+        let client = self.client.lock().ok().and_then(|mut client| client.take());
+        let estimate_tx = self.estimate_tx.lock().ok().and_then(|mut tx| tx.take());
+        let series_tx = self.series_tx.lock().ok().and_then(|mut tx| tx.take());
+        let error_tx = self.error_tx.lock().ok().and_then(|mut tx| tx.take());
+        let Some(client) = client else {
+            return;
+        };
+        let worker = StreamWorker {
+            ctx: self.ctx.clone(),
+            client,
+            expected_series_count: self.expected_series_count,
+            query_limiter: Arc::clone(&self.query_limiter),
+            stats: Arc::clone(&self.stats),
+            metrics: Arc::clone(&self.metrics),
+            log: Arc::clone(&self.log),
+            estimate_tx,
+            series_tx,
+            error_tx,
+        };
+        thread::spawn(move || worker.run());
     }
 
     pub fn estimate_chunk_count(&self) -> usize {
@@ -430,8 +508,60 @@ impl StoreGatewayStreamReader {
         }
         Ok(())
     }
+}
 
-    fn read_stream(self: &Arc<Self>) -> Result<(), StreamError> {
+impl Drop for StoreGatewayStreamReader {
+    fn drop(&mut self) {
+        self.abort();
+    }
+}
+
+struct StreamWorker {
+    ctx: StreamContext,
+    client: Box<dyn StoreGatewayStreamClient>,
+    expected_series_count: usize,
+    query_limiter: Arc<QueryLimiter>,
+    stats: Arc<SafeStats>,
+    metrics: Arc<BlocksStoreQueryableMetrics>,
+    log: Arc<dyn Logger>,
+    estimate_tx: Option<std::sync::mpsc::SyncSender<u64>>,
+    series_tx: Option<std::sync::mpsc::SyncSender<SeriesResponse>>,
+    error_tx: Option<std::sync::mpsc::SyncSender<StreamError>>,
+}
+
+impl StreamWorker {
+    fn run(mut self) {
+        let result = self.read_stream();
+        if let Err(err) = self.client.close_send() {
+            self.log.log(
+                LogLevel::Warn,
+                &[
+                    ("msg", "closing store-gateway client stream failed"),
+                    ("err", &err.to_string()),
+                ],
+            );
+        }
+        let Self {
+            client,
+            estimate_tx,
+            series_tx,
+            error_tx,
+            ..
+        } = self;
+        drop(client);
+        drop(estimate_tx);
+        match result {
+            Err(err) => {
+                if let Some(tx) = error_tx {
+                    let _ = tx.send(err);
+                }
+            }
+            Ok(()) => drop(error_tx),
+        }
+        drop(series_tx);
+    }
+
+    fn read_stream(&mut self) -> Result<(), StreamError> {
         let mut total_series = 0usize;
         let mut total_chunks = 0usize;
         let result = self.read_stream_inner(&mut total_series, &mut total_chunks);
@@ -442,7 +572,7 @@ impl StoreGatewayStreamReader {
     }
 
     fn read_stream_inner(
-        &self,
+        &mut self,
         total_series: &mut usize,
         total_chunks: &mut usize,
     ) -> Result<(), StreamError> {
@@ -505,18 +635,14 @@ impl StoreGatewayStreamReader {
         }
     }
 
-    fn recv_message(&self, total_series: usize) -> Result<Option<SeriesResponse>, StreamError> {
+    fn recv_message(
+        &mut self,
+        total_series: usize,
+    ) -> Result<Option<SeriesResponse>, StreamError> {
         if self.ctx.is_cancelled() {
             return Err(self.cancelled_error());
         }
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| StreamError::new("stream lock poisoned"))?;
-        let Some(client) = client.as_mut() else {
-            return Err(StreamError::new("stream client closed"));
-        };
-        match client.recv() {
+        match self.client.recv_with_cancel(&self.ctx) {
             Ok(Some(message)) => Ok(Some(message)),
             Ok(None) => {
                 if total_series < self.expected_series_count {
@@ -539,8 +665,8 @@ impl StoreGatewayStreamReader {
         }
     }
 
-    fn send_estimate(&self, estimate: u64) -> Result<(), StreamError> {
-        let Some(tx) = self.estimate_tx.lock().ok().and_then(|mut tx| tx.take()) else {
+    fn send_estimate(&mut self, estimate: u64) -> Result<(), StreamError> {
+        let Some(tx) = self.estimate_tx.take() else {
             return Err(StreamError::new("estimate channel closed"));
         };
         send_with_cancel(&tx, &self.ctx, estimate).map_err(|_| {
@@ -557,11 +683,9 @@ impl StoreGatewayStreamReader {
         }
         let tx = self
             .series_tx
-            .lock()
-            .ok()
-            .and_then(|tx| tx.as_ref().cloned())
+            .as_ref()
             .ok_or_else(|| StreamError::new("series channel closed"))?;
-        send_with_cancel(&tx, &self.ctx, message).map_err(|_| self.cancelled_error())
+        send_with_cancel(tx, &self.ctx, message).map_err(|_| self.cancelled_error())
     }
 
     fn cancelled_error(&self) -> StreamError {
@@ -571,7 +695,6 @@ impl StoreGatewayStreamReader {
         ))
     }
 }
-
 fn message_type(message: &SeriesResponse) -> &'static str {
     match message.result {
         Some(series_response::Result::Warning(_)) => "*storepb.SeriesResponse_Warning",
@@ -673,37 +796,88 @@ impl StreamContext {
     pub fn background() -> Self {
         Self::default()
     }
-    pub fn is_cancelled(&self) -> bool {
-        self.inner.0.lock().map(|s| s.canceled).unwrap_or(true)
+
+    /// Creates a context that is cancelled when this one is (immediately if it already is).
+    pub fn child(&self) -> Self {
+        let child = Self::default();
+        self.attach_child(&child);
+        child
     }
-    pub fn cause(&self) -> Option<String> {
-        self.inner
-            .0
+
+    /// Creates a context cancelled by either `a` or `b`.
+    pub fn linked(a: &StreamContext, b: &StreamContext) -> Self {
+        let child = a.child();
+        b.attach_child(&child);
+        child
+    }
+
+    /// Makes `child` cancelled whenever this context is cancelled.
+    pub fn attach_child(&self, child: &StreamContext) {
+        {
+            let mut children = self
+                .inner
+                .children
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            children.retain(|child| child.strong_count() > 0);
+            children.push(Arc::downgrade(&child.inner));
+        }
+        child
+            .inner
+            .parents
             .lock()
-            .ok()
-            .and_then(|s| s.cause.clone())
-            .or_else(|| self.is_cancelled().then(|| CANCELLED.to_string()))
+            .unwrap_or_else(|err| err.into_inner())
+            .push(Arc::clone(&self.inner));
+        // Checked after registering: a concurrent cancel either sees the child in its list or
+        // has already set the flag.
+        if self.is_cancelled() {
+            child.cancel_with(self.cause().unwrap_or_else(|| CANCELLED.to_string()));
+        }
     }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.lock_state().canceled
+    }
+
+    pub fn cause(&self) -> Option<String> {
+        let state = self.inner.lock_state();
+        state
+            .cause
+            .clone()
+            .or_else(|| state.canceled.then(|| CANCELLED.to_string()))
+    }
+
     pub fn cancel(&self) {
         self.cancel_with(CANCELLED);
     }
+
     pub fn cancel_with(&self, cause: impl Into<String>) {
-        if let Ok(mut state) = self.inner.0.lock() {
-            if !state.canceled {
-                state.cause = Some(cause.into());
-            }
-            state.canceled = true;
-        }
-        self.inner.1.notify_all();
+        self.inner.cancel(cause.into());
     }
+
+    /// Completes once the context is cancelled.
+    pub async fn cancelled(&self) {
+        loop {
+            let notified = self.inner.notify.notified();
+            let mut notified = std::pin::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     pub fn wait_timeout(&self, dur: Duration) -> bool {
-        let Ok(guard) = self.inner.0.lock() else {
-            return true;
-        };
+        let guard = self.inner.lock_state();
         if guard.canceled {
             return true;
         }
-        match self.inner.1.wait_timeout_while(guard, dur, |s| !s.canceled) {
+        match self
+            .inner
+            .condvar
+            .wait_timeout_while(guard, dur, |s| !s.canceled)
+        {
             Ok((state, _)) => state.canceled,
             Err(_) => true,
         }

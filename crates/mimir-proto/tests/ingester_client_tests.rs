@@ -1044,6 +1044,112 @@ async fn test_series_chunks_stream_reader_does_not_abort_when_stream_context_can
     assert!(cleaned_up.load(Ordering::SeqCst));
 }
 
+struct PendingQueryStreamClient {
+    closed_send: Arc<AtomicBool>,
+    dropped: Arc<AtomicBool>,
+}
+
+#[tonic::async_trait]
+impl QueryStreamClient for PendingQueryStreamClient {
+    async fn recv(&mut self) -> Result<Option<ingesterpb::QueryStreamResponse>, StreamError> {
+        std::future::pending().await
+    }
+
+    fn close_send(&mut self) {
+        self.closed_send.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for PendingQueryStreamClient {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
+}
+
+async fn wait_for_flag(flag: &AtomicBool, max: Duration) -> bool {
+    let start = tokio::time::Instant::now();
+    while start.elapsed() < max {
+        if flag.load(Ordering::SeqCst) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    flag.load(Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn test_series_chunks_stream_reader_drop_while_recv_pending_releases_client() {
+    let (_parent_tx, parent_rx) = watch::channel(false);
+    let closed_send = Arc::new(AtomicBool::new(false));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let cleaned_up = Arc::new(AtomicBool::new(false));
+    let cleaned_cb = Arc::clone(&cleaned_up);
+
+    let mut reader = SeriesChunksStreamReader::new(
+        parent_rx,
+        Box::new(PendingQueryStreamClient {
+            closed_send: Arc::clone(&closed_send),
+            dropped: Arc::clone(&dropped),
+        }),
+        "ingester",
+        1,
+        Arc::new(QueryLimiter::new(0, 0, 0, 0)),
+        Arc::new(MemoryConsumptionTracker::unlimited()),
+        Arc::new(move || cleaned_cb.store(true, Ordering::SeqCst)),
+    );
+    reader.start_buffering();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!dropped.load(Ordering::SeqCst));
+    assert!(!cleaned_up.load(Ordering::SeqCst));
+
+    drop(reader);
+
+    assert!(wait_for_flag(&dropped, Duration::from_millis(200)).await, "client not dropped");
+    assert!(closed_send.load(Ordering::SeqCst));
+    assert!(wait_for_flag(&cleaned_up, Duration::from_millis(200)).await, "cleanup not run");
+}
+
+#[tokio::test]
+async fn test_series_chunks_stream_reader_cancel_handle_unblocks_get_chunks() {
+    let (_parent_tx, parent_rx) = watch::channel(false);
+    let closed_send = Arc::new(AtomicBool::new(false));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let cleaned_up = Arc::new(AtomicBool::new(false));
+    let cleaned_cb = Arc::clone(&cleaned_up);
+
+    let mut reader = SeriesChunksStreamReader::new(
+        parent_rx,
+        Box::new(PendingQueryStreamClient {
+            closed_send: Arc::clone(&closed_send),
+            dropped: Arc::clone(&dropped),
+        }),
+        "ingester",
+        1,
+        Arc::new(QueryLimiter::new(0, 0, 0, 0)),
+        Arc::new(MemoryConsumptionTracker::unlimited()),
+        Arc::new(move || cleaned_cb.store(true, Ordering::SeqCst)),
+    );
+    let handle = reader.cancel_handle();
+    reader.start_buffering();
+
+    let canceller = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        handle.cancel();
+    });
+
+    let start = tokio::time::Instant::now();
+    let res = tokio::time::timeout(Duration::from_millis(500), reader.get_chunks(0))
+        .await
+        .expect("get_chunks must be unblocked by cancel handle");
+    canceller.await.unwrap();
+    let err = res.expect_err("expected canceled error");
+    assert!(err.is_canceled(), "unexpected error: {err}");
+    assert!(start.elapsed() < Duration::from_millis(200));
+    assert!(wait_for_flag(&dropped, Duration::from_millis(200)).await);
+    assert!(closed_send.load(Ordering::SeqCst));
+    assert!(wait_for_flag(&cleaned_up, Duration::from_millis(200)).await);
+}
+
 // Upstream: pkg/ingester/client/streaming_test.go::TestSeriesChunksStreamReader_ReadingSeriesOutOfOrder
 #[tokio::test]
 async fn test_series_chunks_stream_reader_reading_series_out_of_order() {

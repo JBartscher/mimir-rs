@@ -26,6 +26,8 @@ use axum::response::Response;
 use axum::routing::{on, MethodFilter};
 use axum::Router;
 use mimir_proto::httpgrpcpb::{Header as HttpGrpcHeader, HttpRequest, HttpResponse};
+use mimir_querier::block_streaming::StreamContext;
+use mimir_querier::worker::context::WorkerContext;
 
 use self::form::Form;
 use crate::targets::extra_str;
@@ -252,7 +254,18 @@ fn decoded_path(raw: &str) -> String {
 }
 
 /// Serves a request through the internal querier router (worker dispatch).
+#[cfg(test)]
 pub(crate) async fn route_query_request(module: Arc<QuerierModule>, request: Request) -> Response {
+    route_query_request_with_context(module, request, None).await
+}
+
+/// Like [`route_query_request`], additionally aborting the query once the worker's request
+/// context is cancelled.
+pub(crate) async fn route_query_request_with_context(
+    module: Arc<QuerierModule>,
+    request: Request,
+    worker_ctx: Option<WorkerContext>,
+) -> Response {
     let tenant = match tenant::resolve_query_tenant(&module, request.headers()) {
         Ok(tenant) => tenant,
         Err(response) => return response,
@@ -271,7 +284,7 @@ pub(crate) async fn route_query_request(module: Arc<QuerierModule>, request: Req
             path_matched = true;
             continue;
         }
-        return dispatch(module, &route, request, name, Some(tenant)).await;
+        return dispatch(module, &route, request, name, Some(tenant), worker_ctx).await;
     }
     if path_matched {
         return status_only(405);
@@ -293,7 +306,7 @@ async fn serve_route(module: Arc<QuerierModule>, route: &Route, request: Request
     if let Err(response) = label_access_middleware(&module, &request) {
         return response;
     }
-    dispatch(module, route, request, name, tenant).await
+    dispatch(module, route, request, name, tenant, None).await
 }
 
 /// querier_labelaccess.NewLabelAccessMiddleware around the internal querier router.
@@ -318,8 +331,11 @@ async fn dispatch(
     request: Request,
     label_name: String,
     tenant: Option<String>,
+    worker_ctx: Option<WorkerContext>,
 ) -> Response {
     let start = Instant::now();
+    let stream_ctx = StreamContext::background();
+    let cancel_on_drop = CancelStreamOnDrop(stream_ctx.clone());
     let (parts, body) = request.into_parts();
     let body = axum::body::to_bytes(body, usize::MAX).await.unwrap_or_default();
     let method = parts.method.as_str().to_string();
@@ -344,19 +360,36 @@ async fn dispatch(
         }
     }
     let form = Form::parse(&parts.method, &parts.headers, crate::grpc::raw_query(&parts), &body);
-    let api_request = ApiRequest {
+    let api_request = Arc::new(ApiRequest {
         method: parts.method.clone(),
-        propagation: crate::targets_querier::query_propagation_with(
-            &parts.headers,
-            module.label_access_control_enabled,
+        propagation: mimir_querier::query_context::with_query_cancellation(
+            &crate::targets_querier::query_propagation_with(
+                &parts.headers,
+                module.label_access_control_enabled,
+            ),
+            stream_ctx.clone(),
         ),
         headers: parts.headers.clone(),
         form,
         body,
         label_name,
-    };
+    });
     let tenant = tenant.unwrap_or_default();
-    let response = handle(&module, route.endpoint, &tenant, &api_request).await;
+    let work = handle(&module, route.endpoint, &tenant, api_request, &stream_ctx);
+    let response = match &worker_ctx {
+        Some(worker_ctx) => tokio::select! {
+            biased;
+            _ = worker_ctx.canceled() => {
+                stream_ctx.cancel_with(
+                    worker_ctx.cause().unwrap_or_else(|| "context canceled".to_string()),
+                );
+                ApiError::new(ErrorType::Canceled, "query was canceled in query execution")
+                    .response()
+            }
+            response = work => response,
+        },
+        None => work.await,
+    };
     let status = response.status().as_u16().to_string();
     let (response_parts, response_body) = response.into_parts();
     let body = Body::new(InstrumentedBody {
@@ -369,8 +402,20 @@ async fn dispatch(
         metrics: route.instrumented.then_some(metrics),
         inflight,
         recorded: false,
+        _cancel_on_drop: cancel_on_drop,
     });
     Response::from_parts(response_parts, body)
+}
+
+/// Cancels the request's streams when the request ends, however it ends: completion, the HTTP
+/// client going away, or the worker dropping the handler future. It travels with the response
+/// body because lazy bodies (streamed remote read) keep reading backend streams while polled.
+struct CancelStreamOnDrop(StreamContext);
+
+impl Drop for CancelStreamOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel_with("context canceled");
+    }
 }
 
 struct InstrumentedBody {
@@ -383,6 +428,7 @@ struct InstrumentedBody {
     metrics: Option<Arc<mimir_querier::dispatcher::RequestMetrics>>,
     inflight: Option<prometheus::Gauge>,
     recorded: bool,
+    _cancel_on_drop: CancelStreamOnDrop,
 }
 
 impl InstrumentedBody {
@@ -447,33 +493,90 @@ impl http_body::Body for InstrumentedBody {
     }
 }
 
-async fn handle(module: &Arc<QuerierModule>, endpoint: Endpoint, tenant: &str, request: &ApiRequest) -> Response {
+/// Runs a synchronous handler on the blocking pool so the request's disconnect, worker
+/// cancellation and timeout stay observable while it evaluates.
+async fn blocking<F>(f: F) -> Response
+where
+    F: FnOnce() -> Response + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(response) => response,
+        Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+        Err(_) => ApiError::new(ErrorType::Canceled, "query was canceled in query execution").response(),
+    }
+}
+
+async fn handle(
+    module: &Arc<QuerierModule>,
+    endpoint: Endpoint,
+    tenant: &str,
+    request: Arc<ApiRequest>,
+    cancel: &StreamContext,
+) -> Response {
+    let module_owned = Arc::clone(module);
+    let tenant_owned = tenant.to_string();
+    let request_owned = Arc::clone(&request);
     match endpoint {
-        Endpoint::Query => query::handle_query(module, tenant, request, false),
-        Endpoint::QueryRange => query::handle_query(module, tenant, request, true),
-        Endpoint::QueryExemplars => query::handle_query_exemplars(module, tenant, request).await,
-        Endpoint::FormatQuery => query::handle_format_query(request),
-        Endpoint::Labels => labels::handle_label_names(module, tenant, request),
-        Endpoint::LabelValues => labels::handle_label_values(module, tenant, request),
-        Endpoint::Series => labels::handle_series(module, tenant, request),
-        Endpoint::Metadata => metadata::handle_metadata(module, tenant, request),
-        Endpoint::Read => remote_read::handle_remote_read(module, tenant, request),
-        Endpoint::CardinalityLabelNames => cardinality::handle_label_names(module, tenant, request).await,
-        Endpoint::CardinalityLabelValues => cardinality::handle_label_values(module, tenant, request).await,
-        Endpoint::CardinalityActiveSeries => cardinality::handle_active_series(module, tenant, request).await,
-        Endpoint::CardinalityActiveNativeHistogramMetrics => {
-            cardinality::handle_active_native_histogram_metrics(module, tenant, request).await
+        Endpoint::Query => query::handle_query(module, tenant, request, false, cancel).await,
+        Endpoint::QueryRange => query::handle_query(module, tenant, request, true, cancel).await,
+        Endpoint::QueryExemplars => query::handle_query_exemplars(module, tenant, &request).await,
+        Endpoint::FormatQuery => query::handle_format_query(&request),
+        Endpoint::Labels => {
+            blocking(move || labels::handle_label_names(&module_owned, &tenant_owned, &request_owned)).await
         }
-        Endpoint::UserStats => cardinality::handle_user_stats(module, tenant, request).await,
-        Endpoint::SearchMetricNames => search::handle_search(module, tenant, request, search::Kind::MetricNames),
-        Endpoint::SearchLabelNames => search::handle_search(module, tenant, request, search::Kind::LabelNames),
-        Endpoint::SearchLabelValues => search::handle_search(module, tenant, request, search::Kind::LabelValues),
+        Endpoint::LabelValues => {
+            blocking(move || labels::handle_label_values(&module_owned, &tenant_owned, &request_owned)).await
+        }
+        Endpoint::Series => {
+            blocking(move || labels::handle_series(&module_owned, &tenant_owned, &request_owned)).await
+        }
+        Endpoint::Metadata => {
+            blocking(move || metadata::handle_metadata(&module_owned, &tenant_owned, &request_owned)).await
+        }
+        Endpoint::Read => {
+            blocking(move || remote_read::handle_remote_read(&module_owned, &tenant_owned, &request_owned)).await
+        }
+        Endpoint::CardinalityLabelNames => cardinality::handle_label_names(module, tenant, &request).await,
+        Endpoint::CardinalityLabelValues => cardinality::handle_label_values(module, tenant, &request).await,
+        Endpoint::CardinalityActiveSeries => cardinality::handle_active_series(module, tenant, &request).await,
+        Endpoint::CardinalityActiveNativeHistogramMetrics => {
+            cardinality::handle_active_native_histogram_metrics(module, tenant, &request).await
+        }
+        Endpoint::UserStats => cardinality::handle_user_stats(module, tenant, &request).await,
+        Endpoint::SearchMetricNames => {
+            blocking(move || {
+                search::handle_search(&module_owned, &tenant_owned, &request_owned, search::Kind::MetricNames)
+            })
+            .await
+        }
+        Endpoint::SearchLabelNames => {
+            blocking(move || {
+                search::handle_search(&module_owned, &tenant_owned, &request_owned, search::Kind::LabelNames)
+            })
+            .await
+        }
+        Endpoint::SearchLabelValues => {
+            blocking(move || {
+                search::handle_search(&module_owned, &tenant_owned, &request_owned, search::Kind::LabelValues)
+            })
+            .await
+        }
         Endpoint::BuildInfo => crate::http::buildinfo_response(&module.config),
     }
 }
 
 /// Serves a request received over httpgrpc by the querier worker.
+#[cfg(test)]
 pub(crate) async fn serve_query_http(module: Arc<QuerierModule>, request: &HttpRequest) -> HttpResponse {
+    serve_query_http_with_context(module, request, None).await
+}
+
+/// Like [`serve_query_http`], aborting the query once the worker's request context is cancelled.
+pub(crate) async fn serve_query_http_with_context(
+    module: Arc<QuerierModule>,
+    request: &HttpRequest,
+    worker_ctx: Option<WorkerContext>,
+) -> HttpResponse {
     let method = if request.method.is_empty() { "GET" } else { &request.method };
     let mut headers = HeaderMap::new();
     for header in &request.headers {
@@ -510,7 +613,7 @@ pub(crate) async fn serve_query_http(module: Arc<QuerierModule>, request: &HttpR
         }
     };
     let max_body_bytes = httpgrpc_max_response_bytes(&module.config);
-    let response = route_query_request(module, req).await;
+    let response = route_query_request_with_context(module, req, worker_ctx).await;
     into_httpgrpc_response(response, max_body_bytes).await
 }
 
