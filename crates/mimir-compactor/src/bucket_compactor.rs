@@ -28,9 +28,9 @@ use mimir_tsdb::block::{read_meta_file, Block, BlockMetaCompaction};
 use mimir_tsdb::chunkenc::Encoding;
 use mimir_tsdb::compact::{
     write_block_from_series, CompactionSeries, compact_block_metas, compact_blocks_with_float_encoding_and_segment_size_and_metrics,
-    compact_blocks_with_splitting, open_blocks_for_compaction, CompactError, CompactorMetrics,
+    compact_blocks_with_splitting_and_float_encoding, open_blocks_for_compaction, CompactError, CompactorMetrics,
 };
-use mimir_tsdb::index::IndexToc;
+use mimir_tsdb::index::{IndexError, IndexToc};
 use mimir_tsdb::labels::Labels;
 use prometheus::{Counter, GaugeVec, Histogram, HistogramOpts, Registry};
 use thiserror::Error;
@@ -84,6 +84,42 @@ pub enum CompactorError {
     Multi(Vec<CompactorError>),
     #[error("{0}")]
     Other(String),
+}
+
+fn index_error_reason(err: &IndexError) -> Option<NoCompactReason> {
+    match err {
+        IndexError::PostingsOffsetTableTooLarge(_) => Some(NoCompactReason::PostingsOffsetTableTooLarge),
+        IndexError::IndexExceeds64GiB(_) => Some(NoCompactReason::IndexExceeds64GiB),
+        IndexError::SymbolTableTooLarge(_) => Some(NoCompactReason::SymbolTableTooLarge),
+        _ => None,
+    }
+}
+
+fn block_error_reason(err: &mimir_tsdb::block::BlockError) -> Option<NoCompactReason> {
+    match err {
+        mimir_tsdb::block::BlockError::Index(e) => index_error_reason(e),
+        _ => None,
+    }
+}
+
+/// Go `errors.Is` against the typed index size-limit errors.
+pub fn permanent_index_error_reason(err: &CompactorError) -> Option<NoCompactReason> {
+    match err {
+        CompactorError::Group { source, .. } => permanent_index_error_reason(source),
+        CompactorError::Multi(errs) => errs.iter().find_map(permanent_index_error_reason),
+        CompactorError::Compact(e) => compact_error_reason(e),
+        CompactorError::Block(e) => block_error_reason(e),
+        _ => None,
+    }
+}
+
+fn compact_error_reason(err: &CompactError) -> Option<NoCompactReason> {
+    match err {
+        CompactError::Index(e) => index_error_reason(e),
+        CompactError::Block(e) => block_error_reason(e),
+        CompactError::Aggregate { primary, .. } => compact_error_reason(primary),
+        _ => None,
+    }
 }
 
 fn format_multi_error(errs: &[CompactorError]) -> String {
@@ -171,6 +207,9 @@ impl CompactorError {
             }
             CompactorError::Bucket(BucketError::Io(err)) => io_enospc(err),
             CompactorError::Compact(CompactError::Io(err)) => io_enospc(err),
+            CompactorError::Compact(CompactError::Aggregate { primary, .. }) => {
+                matches!(primary.as_ref(), CompactError::Io(err) if io_enospc(err))
+            }
             other => {
                 let msg = other.to_string();
                 msg.contains("No space left on device") || msg.contains("os error 28")
@@ -1004,7 +1043,12 @@ impl BlocksCompactor for TsdbCompactor {
             if let Some(m) = &this.metrics {
                 m.populating_blocks.set(1.0);
             }
-            let ids = compact_blocks_with_splitting(&dest, &refs, shard_count);
+            let ids = compact_blocks_with_splitting_and_float_encoding(
+                &dest,
+                &refs,
+                shard_count,
+                this.float_encoding,
+            );
             if let Some(m) = &this.metrics {
                 m.populating_blocks.set(0.0);
             }
@@ -1525,7 +1569,10 @@ impl BucketCompactor {
                         }
                         Err(err) => {
                             this.metrics.group_compaction_runs_failed.inc();
-                            if this.handle_known_compaction_errors(&job, &err).await.is_ok() {
+                            if this
+                                .handle_known_compaction_errors_with_cancel(&job, &err, &cancel)
+                                .await
+                                .is_ok() {
                                 finished_all_jobs
                                     .store(false, std::sync::atomic::Ordering::SeqCst);
                                 continue;
@@ -1734,21 +1781,7 @@ impl BucketCompactor {
             .await;
         }
 
-        let message = err.to_string();
-        let permanent = [
-            (
-                "postings offset table too large",
-                NoCompactReason::PostingsOffsetTableTooLarge,
-            ),
-            ("index exceeds 64gib", NoCompactReason::IndexExceeds64GiB),
-            (
-                "symbol table too large",
-                NoCompactReason::SymbolTableTooLarge,
-            ),
-        ]
-        .into_iter()
-        .find(|(needle, _)| message.to_ascii_lowercase().contains(needle));
-        if let Some((needle, reason)) = permanent {
+        if let Some(reason) = permanent_index_error_reason(err) {
             if !self.skip_unhealthy_blocks {
                 return Err(CompactorError::other(err.to_string()));
             }
@@ -1784,7 +1817,6 @@ impl BucketCompactor {
             if all_marked {
                 return Ok(());
             }
-            let _ = needle;
         }
         Err(CompactorError::other(err.to_string()))
     }
