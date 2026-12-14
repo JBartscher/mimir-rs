@@ -232,6 +232,10 @@ pub(crate) fn extra_duration(cfg: &MimirConfig, path: &[&str], flag: &str, defau
         Some(serde_yaml::Value::String(s)) => mimir_config::parse_go_duration(&s)
             .map(|d| Duration::from_nanos(d.max(0) as u64))
             .unwrap_or(default),
+        // Mirrors `GoDuration` deserialization: a bare YAML number is only valid as 0.
+        Some(serde_yaml::Value::Number(n)) if n.as_i64() == Some(0) || n.as_u64() == Some(0) || n.as_f64() == Some(0.0) => {
+            Duration::ZERO
+        }
         _ => default,
     }
 }
@@ -456,4 +460,19 @@ pub(crate) async fn init_vault(
     };
     let _ = &vault;
     Ok(Some(VaultModule { service: svc }))
+}
+
+#[cfg(test)]
+mod extra_duration_tests {
+    use super::*;
+
+    #[test]
+    fn extra_duration_accepts_bare_zero_number() {
+        let mut cfg = MimirConfig::default();
+        cfg.load_config_from_bytes(b"compactor:\n  deletion_delay: 0\n", false).unwrap();
+        let d = extra_duration(&cfg, &["compactor", "deletion_delay"], "x.unset", Duration::from_secs(7));
+        assert_eq!(d, Duration::ZERO);
+        let d = extra_duration(&cfg, &["compactor", "missing"], "x.unset", Duration::from_secs(7));
+        assert_eq!(d, Duration::from_secs(7));
+    }
 }

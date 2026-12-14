@@ -1169,6 +1169,8 @@ pub struct IndexHeaderConfig {
     pub lazy_loading_concurrency: i64,
     pub lazy_loading_concurrency_queue_timeout: GoDuration,
     pub verify_on_load: bool,
+    #[serde(skip)]
+    pub eager_loading_persist_interval: GoDuration,
     pub version: i64,
 }
 
@@ -1181,6 +1183,7 @@ impl Default for IndexHeaderConfig {
             lazy_loading_concurrency: 4,
             lazy_loading_concurrency_queue_timeout: GoDuration::from_secs(5),
             verify_on_load: false,
+            eager_loading_persist_interval: GoDuration::from_mins(1),
             version: 1,
         }
     }
@@ -1199,6 +1202,7 @@ impl IndexHeaderConfig {
         f.go_duration_var(&format!("{prefix}lazy-loading-idle-timeout"), self.lazy_loading_idle_timeout, "Idle timeout for index-headers.", move |t| &get(t).lazy_loading_idle_timeout, move |t| &mut get_mut(t).lazy_loading_idle_timeout);
         f.i64_var(&format!("{prefix}lazy-loading-concurrency"), self.lazy_loading_concurrency, "Maximum number of concurrent index header loads across all tenants.", move |t| &get(t).lazy_loading_concurrency, move |t| &mut get_mut(t).lazy_loading_concurrency);
         f.go_duration_var(&format!("{prefix}lazy-loading-concurrency-queue-timeout"), self.lazy_loading_concurrency_queue_timeout, "Timeout for the queue of index header loads.", move |t| &get(t).lazy_loading_concurrency_queue_timeout, move |t| &mut get_mut(t).lazy_loading_concurrency_queue_timeout);
+        f.go_duration_var(&format!("{prefix}eager-loading-persist-interval"), self.eager_loading_persist_interval, "Interval at which the store-gateway persists block IDs of lazy loaded index-headers. Ignored if index-header eager loading is disabled.", move |t| &get(t).eager_loading_persist_interval, move |t| &mut get_mut(t).eager_loading_persist_interval);
         f.bool_var(&format!("{prefix}verify-on-load"), self.verify_on_load, "If true, verify the checksum of index headers upon loading them.", move |t| &get(t).verify_on_load, move |t| &mut get_mut(t).verify_on_load);
         f.i64_var(&format!("{prefix}version"), self.version, "Index-header format version.", move |t| &get(t).version, move |t| &mut get_mut(t).version);
     }

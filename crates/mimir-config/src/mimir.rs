@@ -1068,7 +1068,12 @@ impl MimirConfig {
             .map_err(wrap_validation("invalid distributor config"))?;
         self.validate_querier_section()
             .map_err(wrap_validation("invalid querier config"))?;
-        if self.is_ingester_enabled() {
+        if self.is_ingester_enabled()
+            || self.is_store_gateway_enabled()
+            || self.is_compactor_enabled()
+            || self.is_querier_enabled()
+            || self.is_ruler_enabled()
+        {
             self.blocks_storage
                 .bucket
                 .backend_cfg
@@ -1948,7 +1953,7 @@ fn apply_common_cluster_validation_yaml(
         &[
             "distributor",
             "usage_tracker_client",
-            "grpc_client_config",
+            "grpc",
             "cluster_validation",
         ],
         &["runtime_config", "http_client_cluster_validation"],
@@ -2291,6 +2296,7 @@ mod yaml_defaults_tests {
     // Flags that Go registers but hides from -help-all (configdoc hidden overrides,
     // `doc:"hidden"` structs/fields, or `deprecated` placeholder values).
     const GO_HIDDEN_FLAGS: &[&str] = &[
+        "blocks-storage.bucket-store.index-header.eager-loading-persist-interval",
         "blocks-storage.tsdb.block-ranges-period",
         "compactor.read-compartment-id",
         "compartments.enabled",
