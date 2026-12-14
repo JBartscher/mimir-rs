@@ -5,6 +5,7 @@
 
 pub mod compartments;
 pub mod costattribution;
+pub mod borrowed_kafka_push;
 pub mod distributor;
 pub mod distributor_middleware;
 pub mod distributor_ring;

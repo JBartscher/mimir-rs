@@ -367,6 +367,13 @@ pub fn new_validation_config(
     overrides: &Overrides,
 ) -> ValidationConfig {
     let limits = overrides.for_tenant(user_id);
+    new_validation_config_from_limits(&limits, overrides.name_validation_scheme(limits_key))
+}
+
+pub fn new_validation_config_from_limits(
+    limits: &LimitsConfig,
+    name_validation_scheme: NameValidationScheme,
+) -> ValidationConfig {
     ValidationConfig {
         samples: SampleValidationConfig {
             creation_grace_period: limits.creation_grace_period,
@@ -383,7 +390,7 @@ pub fn new_validation_config(
             max_label_name_length: limits.max_label_name_length,
             max_label_value_length: limits.max_label_value_length,
             label_value_length_over_limit_strategy: limits.label_value_length_over_limit_strategy,
-            name_validation_scheme: overrides.name_validation_scheme(limits_key),
+            name_validation_scheme,
             blocked_label_names_for_label_value_bytes: new_blocked_label_names(
                 &limits.blocked_label_names_for_label_value_bytes,
             ),
@@ -474,12 +481,49 @@ pub fn validate_sample(
     ls: &[LabelAdapter],
     sample: &Sample,
 ) -> bool {
+    validate_sample_impl(res, now_ms, cfg, sample, &|| metric_name_for_error(ls).to_string())
+}
+
+/// Like [`validate_sample`] on raw label pairs; the metric name is only looked up on rejection.
+pub fn validate_sample_pairs(
+    res: &mut ValidationResult,
+    now_ms: i64,
+    cfg: &SampleValidationConfig,
+    ls: &[cortexpb::LabelPair],
+    sample: &Sample,
+) -> bool {
+    validate_sample_impl(res, now_ms, cfg, sample, &|| pairs_metric_name(ls))
+}
+
+fn pairs_metric_name(ls: &[cortexpb::LabelPair]) -> String {
+    ls.iter()
+        .find(|label| label.name.as_ref() == b"__name__")
+        .map(|label| String::from_utf8_lossy(&label.value).into_owned())
+        .unwrap_or_default()
+}
+
+fn pairs_to_adapters(ls: &[cortexpb::LabelPair]) -> Vec<LabelAdapter> {
+    ls.iter()
+        .map(|label| LabelAdapter {
+            name: String::from_utf8_lossy(&label.name).into_owned(),
+            value: String::from_utf8_lossy(&label.value).into_owned(),
+        })
+        .collect()
+}
+
+fn validate_sample_impl(
+    res: &mut ValidationResult,
+    now_ms: i64,
+    cfg: &SampleValidationConfig,
+    sample: &Sample,
+    metric: &dyn Fn() -> String,
+) -> bool {
     if sample.timestamp_ms > now_add_ms(now_ms, cfg.creation_grace_period) {
         if res.increment(REASON_TOO_FAR_IN_FUTURE) {
             res.first_err = Some(validation_error(format!(
                 "received a sample whose timestamp is too far in the future, timestamp: {} series: '{}' (err-mimir-too-far-in-future). To adjust the related per-tenant limit, configure -validation.create-grace-period, or contact your service administrator.",
                 sample.timestamp_ms,
-                truncate_chars(metric_name_for_error(ls), 200)
+                truncate_chars(&metric(), 200)
             )));
         }
         return false;
@@ -495,7 +539,7 @@ pub fn validate_sample(
                 res.first_err = Some(validation_error(format!(
                     "received a sample whose timestamp is too far in the past, timestamp: {} series: '{}' (err-mimir-too-far-in-past). To adjust the related per-tenant limit, configure -validation.past-grace-period, or contact your service administrator.",
                     sample.timestamp_ms,
-                    truncate_chars(metric_name_for_error(ls), 200)
+                    truncate_chars(&metric(), 200)
                 )));
             }
             return false;
@@ -508,7 +552,7 @@ pub fn validate_sample(
             res.first_err = Some(validation_error(format!(
                 "received a sample whose timestamp is older than the out-of-order time window, timestamp: {} series: '{}' (err-mimir-sample-timestamp-too-old). To adjust the related per-tenant limit, configure -ingester.out-of-order-time-window, or contact your service administrator.",
                 sample.timestamp_ms,
-                truncate_chars(metric_name_for_error(ls), 200)
+                truncate_chars(&metric(), 200)
             )));
         }
         return false;
@@ -609,12 +653,48 @@ pub fn validate_sample_histogram(
     ls: &[LabelAdapter],
     histogram: &mut Histogram,
 ) -> (bool, bool) {
+    validate_sample_histogram_impl(
+        res,
+        now_ms,
+        cfg,
+        histogram,
+        &|| metric_name_for_error(ls).to_string(),
+        &|| from_label_adapters_to_string(ls),
+    )
+}
+
+/// Like [`validate_sample_histogram`] on raw label pairs; labels are only read on rejection.
+pub fn validate_sample_histogram_pairs(
+    res: &mut ValidationResult,
+    now_ms: i64,
+    cfg: &SampleValidationConfig,
+    ls: &[cortexpb::LabelPair],
+    histogram: &mut Histogram,
+) -> (bool, bool) {
+    validate_sample_histogram_impl(
+        res,
+        now_ms,
+        cfg,
+        histogram,
+        &|| pairs_metric_name(ls),
+        &|| from_label_adapters_to_string(&pairs_to_adapters(ls)),
+    )
+}
+
+fn validate_sample_histogram_impl(
+    res: &mut ValidationResult,
+    now_ms: i64,
+    cfg: &SampleValidationConfig,
+    histogram: &mut Histogram,
+    metric: &dyn Fn() -> String,
+    series: &dyn Fn() -> String,
+) -> (bool, bool) {
     if histogram.timestamp > now_add_ms(now_ms, cfg.creation_grace_period) {
         if res.increment(REASON_TOO_FAR_IN_FUTURE) {
             res.first_err = Some(validation_error(format!(
                 "received a sample whose timestamp is too far in the future, timestamp: {} series: '{}' (err-mimir-too-far-in-future). To adjust the related per-tenant limit, configure -validation.create-grace-period, or contact your service administrator.",
                 histogram.timestamp,
-                truncate_chars(metric_name_for_error(ls), 200)
+                truncate_chars(&metric(), 200)
             )));
         }
         return (false, false);
@@ -630,7 +710,7 @@ pub fn validate_sample_histogram(
                 res.first_err = Some(validation_error(format!(
                     "received a sample whose timestamp is too far in the past, timestamp: {} series: '{}' (err-mimir-too-far-in-past). To adjust the related per-tenant limit, configure -validation.past-grace-period, or contact your service administrator.",
                     histogram.timestamp,
-                    truncate_chars(metric_name_for_error(ls), 200)
+                    truncate_chars(&metric(), 200)
                 )));
             }
             return (false, false);
@@ -643,7 +723,7 @@ pub fn validate_sample_histogram(
             res.first_err = Some(validation_error(format!(
                 "received a sample whose timestamp is older than the out-of-order time window, timestamp: {} series: '{}' (err-mimir-sample-timestamp-too-old). To adjust the related per-tenant limit, configure -ingester.out-of-order-time-window, or contact your service administrator.",
                 histogram.timestamp,
-                truncate_chars(metric_name_for_error(ls), 200)
+                truncate_chars(&metric(), 200)
             )));
         }
         return (false, false);
@@ -670,7 +750,7 @@ pub fn validate_sample_histogram(
                     res.first_err = Some(validation_error(format!(
                         "received a native histogram sample with more custom buckets than the limit, timestamp: {} series: {}, buckets: {}, limit: {} (err-mimir-native-histogram-custom-buckets-not-reducible)",
                         histogram.timestamp,
-                        from_label_adapters_to_string(ls),
+                        series(),
                         bucket_count,
                         bucket_limit
                     )));
@@ -682,7 +762,7 @@ pub fn validate_sample_histogram(
                     res.first_err = Some(validation_error(format!(
                         "received a native histogram sample with too many buckets, timestamp: {} series: {}, buckets: {}, limit: {} (err-mimir-max-native-histogram-buckets)",
                         histogram.timestamp,
-                        from_label_adapters_to_string(ls),
+                        series(),
                         bucket_count,
                         bucket_limit
                     )));
@@ -697,7 +777,7 @@ pub fn validate_sample_histogram(
                             res.first_err = Some(validation_error(format!(
                                 "received a native histogram sample with too many buckets and cannot reduce, timestamp: {} series: {}, buckets: {}, limit: {} (err-mimir-not-reducible-native-histogram)",
                                 histogram.timestamp,
-                                from_label_adapters_to_string(ls),
+                                series(),
                                 bucket_count,
                                 bucket_limit
                             )));
@@ -1023,6 +1103,274 @@ pub fn validate_labels(
             return false;
         }
         last_label_name = label_name;
+    }
+    true
+}
+
+const LABEL_FIRST: u8 = 1;
+const LABEL_REST: u8 = 1 << 1;
+const METRIC_FIRST: u8 = 1 << 2;
+const METRIC_REST: u8 = 1 << 3;
+
+const fn build_legacy_char_table() -> [u8; 256] {
+    let mut table = [0u8; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let b = i as u8;
+        let alpha = b.is_ascii_alphabetic() || b == b'_';
+        let digit = b.is_ascii_digit();
+        let mut bits = 0u8;
+        if alpha {
+            bits |= LABEL_FIRST | LABEL_REST | METRIC_FIRST | METRIC_REST;
+        }
+        if digit {
+            bits |= LABEL_REST | METRIC_REST;
+        }
+        if b == b':' {
+            bits |= METRIC_FIRST | METRIC_REST;
+        }
+        table[i] = bits;
+        i += 1;
+    }
+    table
+}
+
+/// Bit 0: label first char, bit 1: label rest, bit 2: metric first char, bit 3: metric rest.
+pub(crate) const LEGACY_CHAR_TABLE: [u8; 256] = build_legacy_char_table();
+
+#[inline]
+fn legacy_bytes_valid(bytes: &[u8], first_bit: u8, rest_bit: u8) -> bool {
+    let Some((&first, rest)) = bytes.split_first() else {
+        return false;
+    };
+    if LEGACY_CHAR_TABLE[first as usize] & first_bit == 0 {
+        return false;
+    }
+    let mut acc = u8::MAX;
+    for &b in rest {
+        acc &= LEGACY_CHAR_TABLE[b as usize];
+    }
+    acc & rest_bit != 0
+}
+
+#[inline]
+pub(crate) fn legacy_metric_name_bytes_valid(bytes: &[u8]) -> bool {
+    legacy_bytes_valid(bytes, METRIC_FIRST, METRIC_REST)
+}
+
+#[inline]
+pub(crate) fn legacy_label_name_bytes_valid(bytes: &[u8]) -> bool {
+    legacy_bytes_valid(bytes, LABEL_FIRST, LABEL_REST)
+}
+
+#[inline]
+fn is_valid_utf8_bytes(bytes: &[u8]) -> bool {
+    bytes.is_ascii() || std::str::from_utf8(bytes).is_ok()
+}
+
+#[inline]
+pub(crate) fn metric_name_bytes_valid(scheme: NameValidationScheme, bytes: &[u8]) -> bool {
+    match scheme {
+        NameValidationScheme::Utf8 => !bytes.is_empty() && is_valid_utf8_bytes(bytes),
+        NameValidationScheme::Legacy | NameValidationScheme::Unset => {
+            legacy_metric_name_bytes_valid(bytes)
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn label_name_bytes_valid(scheme: NameValidationScheme, bytes: &[u8]) -> bool {
+    match scheme {
+        NameValidationScheme::Utf8 => !bytes.is_empty() && is_valid_utf8_bytes(bytes),
+        NameValidationScheme::Legacy | NameValidationScheme::Unset => {
+            legacy_label_name_bytes_valid(bytes)
+        }
+    }
+}
+
+/// Same checks and error strings as [`validate_labels`], operating on the raw label pairs without
+/// allocating on the success path. Truncate/Drop strategies rewrite the label value in place.
+pub fn validate_label_pairs(
+    res: &mut ValidationResult,
+    cfg: &LabelValidationConfig,
+    ls: &mut [cortexpb::LabelPair],
+    skip_label_validation: bool,
+    skip_label_count_validation: bool,
+    value_too_long_summaries: Option<&mut LabelValueTooLongSummaries>,
+    total_samples_and_histograms: i64,
+) -> bool {
+    let series_string = |ls: &[cortexpb::LabelPair]| from_label_adapters_to_string(&pairs_to_adapters(ls));
+
+    let Some(metric_idx) = ls.iter().position(|l| l.name.as_ref() == b"__name__") else {
+        if res.add(REASON_MISSING_METRIC_NAME, total_samples_and_histograms) {
+            res.first_err = Some(validation_error(NO_METRIC_NAME_MSG_FORMAT));
+        }
+        return false;
+    };
+
+    if !metric_name_bytes_valid(cfg.name_validation_scheme, &ls[metric_idx].value) {
+        if res.add(REASON_INVALID_METRIC_NAME, total_samples_and_histograms) {
+            let name = String::from_utf8_lossy(&ls[metric_idx].value);
+            res.first_err = Some(validation_error(format!(
+                "received a series with invalid metric name: '{}' (err-mimir-metric-name-invalid)",
+                truncate_chars(&remove_non_ascii_chars(&name), 200)
+            )));
+        }
+        return false;
+    }
+
+    let label_count = ls.len() as i64;
+    if !skip_label_count_validation && label_count > cfg.max_label_names_per_series {
+        if ls[metric_idx].value.ends_with(b"_info") {
+            if label_count > cfg.max_label_names_per_info_series {
+                if res.add(
+                    REASON_MAX_LABEL_NAMES_PER_INFO_SERIES,
+                    total_samples_and_histograms,
+                ) {
+                    let (metric, ellipsis) = get_metric_and_ellipsis(&pairs_to_adapters(ls));
+                    res.first_err = Some(validation_error(format!(
+                        "received an info series whose number of labels exceeds the limit (actual: {}, limit: {}) series: '{}{}' (err-mimir-max-label-names-per-info-series). To adjust the related per-tenant limit, configure -validation.max-label-names-per-info-series, or contact your service administrator.",
+                        label_count,
+                        cfg.max_label_names_per_info_series,
+                        truncate_chars(&metric, 200),
+                        ellipsis
+                    )));
+                }
+                return false;
+            }
+        } else {
+            if res.add(
+                REASON_MAX_LABEL_NAMES_PER_SERIES,
+                total_samples_and_histograms,
+            ) {
+                let (metric, ellipsis) = get_metric_and_ellipsis(&pairs_to_adapters(ls));
+                res.first_err = Some(validation_error(format!(
+                    "received a series whose number of labels exceeds the limit (actual: {}, limit: {}) series: '{}{}' (err-mimir-max-label-names-per-series). To adjust the related per-tenant limit, configure -validation.max-label-names-per-series, or contact your service administrator.",
+                    label_count,
+                    cfg.max_label_names_per_series,
+                    truncate_chars(&metric, 200),
+                    ellipsis
+                )));
+            }
+            return false;
+        }
+    }
+
+    let mut summaries = value_too_long_summaries;
+    let mut saved_metric_name: Option<String> = None;
+    let mut last_label_idx: Option<usize> = None;
+    let blocked_enabled = !cfg.blocked_label_names_for_label_value_bytes.is_empty();
+    for i in 0..ls.len() {
+        if !skip_label_validation && !label_name_bytes_valid(cfg.name_validation_scheme, &ls[i].name)
+        {
+            if res.add(REASON_INVALID_LABEL, total_samples_and_histograms) {
+                res.first_err = Some(validation_error(format!(
+                    "received a series with an invalid label: '{}' series: '{}' (err-mimir-label-invalid)",
+                    truncate_chars(&String::from_utf8_lossy(&ls[i].name), 200),
+                    truncate_chars(&series_string(ls), 200)
+                )));
+            }
+            return false;
+        }
+        if ls[i].name.len() as i64 > cfg.max_label_name_length {
+            if res.add(REASON_LABEL_NAME_TOO_LONG, total_samples_and_histograms) {
+                res.first_err = Some(validation_error(format!(
+                    "received a series whose label name length exceeds the limit, label: '{}' series: '{}' (err-mimir-label-name-too-long). To adjust the related per-tenant limit, configure -validation.max-length-label-name, or contact your service administrator.",
+                    truncate_chars(&String::from_utf8_lossy(&ls[i].name), 200),
+                    truncate_chars(&series_string(ls), 200)
+                )));
+            }
+            return false;
+        }
+        if !skip_label_validation && !is_valid_utf8_bytes(&ls[i].value) {
+            if res.add(REASON_INVALID_LABEL_VALUE, total_samples_and_histograms) {
+                let metric = saved_metric_name
+                    .clone()
+                    .unwrap_or_else(|| pairs_metric_name(ls));
+                res.first_err = Some(validation_error(format!(
+                    "received a series with invalid value in label '{}': '{}' metric: '{}' (err-mimir-label-value-invalid)",
+                    truncate_chars(&String::from_utf8_lossy(&ls[i].name), 200),
+                    truncate_chars(&valid_utf8_message(&ls[i].value), 200),
+                    truncate_chars(&metric, 200)
+                )));
+            }
+            return false;
+        }
+        if blocked_enabled
+            && cfg
+                .blocked_label_names_for_label_value_bytes
+                .contains(&String::from_utf8_lossy(&ls[i].name))
+        {
+            if res.add(
+                REASON_LABEL_VALUE_BYTES_BLOCKED,
+                total_samples_and_histograms,
+            ) {
+                res.first_err = Some(Box::new(BlockedLabelValueBytesError {
+                    label_name: String::from_utf8_lossy(&ls[i].name).into_owned(),
+                    series: series_string(ls),
+                }));
+            }
+            return false;
+        }
+        if ls[i].value.len() as i64 > cfg.max_label_value_length {
+            match cfg.label_value_length_over_limit_strategy {
+                LabelValueLengthOverLimitStrategy::Error => {
+                    if res.add(REASON_LABEL_VALUE_TOO_LONG, total_samples_and_histograms) {
+                        res.first_err = Some(Box::new(LabelValueTooLongError {
+                            label: PromLabel {
+                                name: String::from_utf8_lossy(&ls[i].name).into_owned(),
+                                value: String::from_utf8_lossy(&ls[i].value).into_owned(),
+                            },
+                            series: series_string(ls),
+                            limit: cfg.max_label_value_length,
+                        }));
+                    }
+                    return false;
+                }
+                strategy => {
+                    let metric = saved_metric_name
+                        .get_or_insert_with(|| pairs_metric_name(ls))
+                        .clone();
+                    let label_name = String::from_utf8_lossy(&ls[i].name).into_owned();
+                    let label_value = ls[i].value.clone();
+                    let label_value_str = String::from_utf8_lossy(&label_value);
+                    if let Some(summaries) = summaries.as_deref_mut() {
+                        summaries.measure(&metric, &label_name, &label_value_str);
+                    }
+                    ls[i].value = if strategy == LabelValueLengthOverLimitStrategy::Truncate {
+                        bytes::Bytes::from(truncate_and_hash(
+                            &label_value_str,
+                            cfg.max_label_value_length,
+                        ))
+                    } else {
+                        bytes::Bytes::from(hash_label_value(&label_value))
+                    };
+                }
+            }
+        }
+
+        if let Some(last) = last_label_idx {
+            if ls[last].name == ls[i].name {
+                if res.add(REASON_DUPLICATE_LABEL_NAMES, total_samples_and_histograms) {
+                    res.first_err = Some(validation_error(format!(
+                        "received a series with duplicate label name, label: '{}' series: '{}' (err-mimir-duplicate-label-names)",
+                        truncate_chars(&String::from_utf8_lossy(&ls[i].name), 200),
+                        truncate_chars(&series_string(ls), 200)
+                    )));
+                }
+                return false;
+            }
+        } else if ls[i].name.is_empty() {
+            if res.add(REASON_DUPLICATE_LABEL_NAMES, total_samples_and_histograms) {
+                res.first_err = Some(validation_error(format!(
+                    "received a series with duplicate label name, label: '{}' series: '{}' (err-mimir-duplicate-label-names)",
+                    "",
+                    truncate_chars(&series_string(ls), 200)
+                )));
+            }
+            return false;
+        }
+        last_label_idx = Some(i);
     }
     true
 }
@@ -1516,3 +1864,164 @@ pub fn blake2b_256(input: &[u8]) -> [u8; 32] {
 
 #[allow(dead_code)]
 fn assert_default_limits_used(_: &LimitsConfig) {}
+
+#[cfg(test)]
+mod pair_tests {
+    #[test]
+    fn legacy_char_table_matches_legacy_scheme() {
+        for b in 0..=255u8 {
+            let candidates: Vec<Vec<u8>> = vec![
+                vec![b],
+                vec![b'a', b],
+                vec![b, b'a'],
+                vec![b'a', b, b'z'],
+                vec![b'_', b'0', b],
+            ];
+            for name in candidates {
+                let (label, metric) = match std::str::from_utf8(&name) {
+                    Ok(s) => (
+                        ValidationScheme::Legacy.is_valid_label_name(s),
+                        ValidationScheme::Legacy.is_valid_metric_name(s),
+                    ),
+                    Err(_) => (false, false),
+                };
+                assert_eq!(legacy_label_name_bytes_valid(&name), label, "label {name:?}");
+                assert_eq!(legacy_metric_name_bytes_valid(&name), metric, "metric {name:?}");
+            }
+        }
+        assert!(!legacy_label_name_bytes_valid(b""));
+        assert!(!legacy_metric_name_bytes_valid(b""));
+    }
+
+    use super::*;
+    use bytes::Bytes;
+
+    fn pairs(ls: &[(&str, &str)]) -> Vec<cortexpb::LabelPair> {
+        ls.iter().map(|(n, v)| cortexpb::LabelPair::from_strs(n, v)).collect()
+    }
+
+    fn adapters(ls: &[(&str, &str)]) -> Vec<LabelAdapter> {
+        ls.iter()
+            .map(|(n, v)| LabelAdapter { name: n.to_string(), value: v.to_string() })
+            .collect()
+    }
+
+    fn cfg(strategy: LabelValueLengthOverLimitStrategy, scheme: NameValidationScheme) -> LabelValidationConfig {
+        LabelValidationConfig {
+            max_label_names_per_series: 4,
+            max_label_names_per_info_series: 6,
+            max_label_name_length: 10,
+            max_label_value_length: 20,
+            label_value_length_over_limit_strategy: strategy,
+            name_validation_scheme: scheme,
+            blocked_label_names_for_label_value_bytes: new_blocked_label_names(&["blocked".to_string()]),
+        }
+    }
+
+    fn run_both(c: &LabelValidationConfig, ls: &[(&str, &str)], skip: bool) {
+        let mut r1 = ValidationResult::default();
+        let mut a = adapters(ls);
+        let mut s1 = LabelValueTooLongSummaries::default();
+        let ok1 = validate_labels(&mut r1, c, &mut a, skip, false, Some(&mut s1), 3);
+        let mut r2 = ValidationResult::default();
+        let mut p = pairs(ls);
+        let mut s2 = LabelValueTooLongSummaries::default();
+        let ok2 = validate_label_pairs(&mut r2, c, &mut p, skip, false, Some(&mut s2), 3);
+        assert_eq!(ok1, ok2, "{ls:?}");
+        assert_eq!(r1.discarded_samples_by_reason, r2.discarded_samples_by_reason, "{ls:?}");
+        assert_eq!(r1.rejected_samples, r2.rejected_samples);
+        assert_eq!(
+            r1.first_err.as_ref().map(ToString::to_string),
+            r2.first_err.as_ref().map(ToString::to_string),
+            "{ls:?}"
+        );
+        assert_eq!(s1, s2);
+        if ok1 {
+            let got: Vec<(String, String)> = p
+                .iter()
+                .map(|l| {
+                    (
+                        String::from_utf8_lossy(&l.name).into_owned(),
+                        String::from_utf8_lossy(&l.value).into_owned(),
+                    )
+                })
+                .collect();
+            let want: Vec<(String, String)> =
+                a.iter().map(|l| (l.name.clone(), l.value.clone())).collect();
+            assert_eq!(got, want, "{ls:?}");
+        }
+    }
+
+    #[test]
+    fn label_pairs_match_label_adapters() {
+        let long = "x".repeat(50);
+        let cases: Vec<Vec<(&str, &str)>> = vec![
+            vec![("__name__", "up"), ("job", "a")],
+            vec![("job", "a")],
+            vec![("__name__", "1bad")],
+            vec![("__name__", "up"), ("1bad", "a")],
+            vec![("__name__", "up"), ("job", "a"), ("job", "b")],
+            vec![("__name__", "up"), ("verylonglabelname", "a")],
+            vec![("__name__", "up"), ("job", long.as_str())],
+            vec![("__name__", "up"), ("blocked", "a")],
+            vec![("__name__", "up"), ("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")],
+            vec![("__name__", "x_info"), ("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")],
+            vec![("__name__", "up"), ("job", "héllo")],
+            vec![("__name__", "up"), ("a.b", "1")],
+        ];
+        for strategy in [
+            LabelValueLengthOverLimitStrategy::Error,
+            LabelValueLengthOverLimitStrategy::Truncate,
+            LabelValueLengthOverLimitStrategy::Drop,
+        ] {
+            for scheme in [NameValidationScheme::Legacy, NameValidationScheme::Utf8] {
+                let c = cfg(strategy, scheme);
+                for case in &cases {
+                    run_both(&c, case, false);
+                    run_both(&c, case, true);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn label_pairs_reject_invalid_utf8_value() {
+        let c = cfg(LabelValueLengthOverLimitStrategy::Error, NameValidationScheme::Legacy);
+        let mut ls = pairs(&[("__name__", "up")]);
+        ls.push(cortexpb::LabelPair { name: Bytes::from_static(b"job"), value: Bytes::from_static(b"\xff\xfe") });
+        let mut res = ValidationResult::default();
+        assert!(!validate_label_pairs(&mut res, &c, &mut ls, false, false, None, 1));
+        assert!(res.first_err.unwrap().to_string().contains("err-mimir-label-value-invalid"));
+        assert!(res.discarded_samples_by_reason.contains_key(REASON_INVALID_LABEL_VALUE));
+        let mut res = ValidationResult::default();
+        assert!(validate_label_pairs(&mut res, &c, &mut ls, true, false, None, 1));
+    }
+
+    #[test]
+    fn truncate_and_drop_rewrite_values_in_place() {
+        let long = "y".repeat(300);
+        for strategy in [LabelValueLengthOverLimitStrategy::Truncate, LabelValueLengthOverLimitStrategy::Drop] {
+            let mut c = cfg(strategy, NameValidationScheme::Legacy);
+            c.max_label_value_length = 100;
+            let mut ls = pairs(&[("__name__", "up"), ("job", long.as_str())]);
+            let mut res = ValidationResult::default();
+            assert!(validate_label_pairs(&mut res, &c, &mut ls, false, false, None, 1));
+            assert!(ls[1].value.len() <= 100 && ls[1].value.ends_with(b")"));
+        }
+    }
+
+    #[test]
+    fn sample_pairs_match_sample_adapters() {
+        let c = SampleValidationConfig {
+            creation_grace_period: ModelDuration::ZERO,
+            ..Default::default()
+        };
+        let sample = Sample { timestamp_ms: 10_000, value: 1.0 };
+        let mut r1 = ValidationResult::default();
+        let mut r2 = ValidationResult::default();
+        let ok1 = validate_sample(&mut r1, 0, &c, &adapters(&[("__name__", "m")]), &sample);
+        let ok2 = validate_sample_pairs(&mut r2, 0, &c, &pairs(&[("__name__", "m")]), &sample);
+        assert!(!ok1 && !ok2);
+        assert_eq!(r1.first_err.unwrap().to_string(), r2.first_err.unwrap().to_string());
+    }
+}

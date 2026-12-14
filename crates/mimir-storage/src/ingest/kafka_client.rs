@@ -20,7 +20,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bytes::{BufMut, Bytes, BytesMut};
 use mimir_common::thread_pool::ScopedWorkerPool;
 use kafka_protocol::error::{ParseResponseErrorCode, ResponseError};
-use kafka_protocol::indexmap::IndexMap;
 use kafka_protocol::messages::{
     ApiKey, BrokerId, CreateTopicsRequest,
     CreateTopicsResponse, FetchRequest, FetchResponse, FindCoordinatorRequest,
@@ -231,6 +230,163 @@ pub struct ProduceRecord {
     pub value: Option<Bytes>,
     pub headers: Vec<(String, Bytes)>,
     pub timestamp_ms: Option<i64>,
+}
+
+thread_local! {
+    static BATCH_RECORDS_BUF: std::cell::RefCell<BytesMut> =
+        std::cell::RefCell::new(BytesMut::new());
+}
+
+const BATCH_RECORDS_BUF_RETAIN_BYTES: usize = 4 * 1024 * 1024;
+const RECORD_BATCH_V2_HEADER_LEN: usize = 61;
+
+#[inline]
+fn zigzag32(v: i32) -> u32 {
+    ((v << 1) ^ (v >> 31)) as u32
+}
+
+#[inline]
+fn varint32_len(v: i32) -> usize {
+    let z = zigzag32(v);
+    (32 - (z | 1).leading_zeros() as usize).div_ceil(7)
+}
+
+#[inline]
+fn put_varint32(buf: &mut BytesMut, v: i32) {
+    let mut z = zigzag32(v);
+    while z >= 0x80 {
+        buf.put_u8((z as u8) | 0x80);
+        z >>= 7;
+    }
+    buf.put_u8(z as u8);
+}
+
+fn checked_i32_len(len: usize, what: &str) -> Result<i32, KafkaClientError> {
+    i32::try_from(len).map_err(|_| {
+        KafkaClientError::Protocol(anyhow::anyhow!("record {what} too large to encode ({len} bytes)"))
+    })
+}
+
+/// Encodes `records` as a single Kafka RecordBatch v2 (no producer id/epoch/sequence), byte-identical
+/// to `RecordBatchEncoder::encode_with_custom_compression` for records produced by
+/// `produce_with_write_ack` (offset i, sequence i-1, `TimestampType::Creation`).
+fn encode_produce_batch_v2(
+    records: &[ProduceRecord],
+    compression: Compression,
+    now_ms: i64,
+) -> Result<Bytes, KafkaClientError> {
+    let n = records.len();
+    let n_i32 = checked_i32_len(n, "count")?;
+    let ts_of = |r: &ProduceRecord| r.timestamp_ms.unwrap_or(now_ms);
+    let (mut min_ts, mut max_ts) = (i64::MAX, i64::MIN);
+    for r in records {
+        let t = ts_of(r);
+        min_ts = min_ts.min(t);
+        max_ts = max_ts.max(t);
+    }
+
+    BATCH_RECORDS_BUF.with(|cell| {
+        let mut recs = cell.borrow_mut();
+        recs.clear();
+        let res = (|| {
+            for (i, r) in records.iter().enumerate() {
+                let ts_delta = ts_of(r) - min_ts;
+                if ts_delta > i32::MAX as i64 || ts_delta < i32::MIN as i64 {
+                    return Err(KafkaClientError::Protocol(anyhow::anyhow!(
+                        "Timestamps within batch are too far apart ({min_ts}, {})",
+                        ts_of(r)
+                    )));
+                }
+                let ts_delta = ts_delta as i32;
+                let off_delta = i as i32;
+                let klen = r
+                    .key
+                    .as_ref()
+                    .map(|k| checked_i32_len(k.len(), "key"))
+                    .transpose()?;
+                let vlen = r
+                    .value
+                    .as_ref()
+                    .map(|v| checked_i32_len(v.len(), "value"))
+                    .transpose()?;
+                let hcount = checked_i32_len(r.headers.len(), "headers")?;
+
+                let mut size = 1
+                    + varint32_len(ts_delta)
+                    + varint32_len(off_delta)
+                    + varint32_len(klen.unwrap_or(-1))
+                    + klen.unwrap_or(0) as usize
+                    + varint32_len(vlen.unwrap_or(-1))
+                    + vlen.unwrap_or(0) as usize
+                    + varint32_len(hcount);
+                for (hk, hv) in &r.headers {
+                    let hkl = checked_i32_len(hk.len(), "header key")?;
+                    let hvl = checked_i32_len(hv.len(), "header value")?;
+                    size += varint32_len(hkl) + hk.len() + varint32_len(hvl) + hv.len();
+                }
+                let size = checked_i32_len(size, "size")?;
+
+                recs.reserve(size as usize + 5);
+                put_varint32(&mut recs, size);
+                recs.put_u8(0);
+                put_varint32(&mut recs, ts_delta);
+                put_varint32(&mut recs, off_delta);
+                match (&r.key, klen) {
+                    (Some(k), Some(l)) => {
+                        put_varint32(&mut recs, l);
+                        recs.put_slice(k);
+                    }
+                    _ => put_varint32(&mut recs, -1),
+                }
+                match (&r.value, vlen) {
+                    (Some(v), Some(l)) => {
+                        put_varint32(&mut recs, l);
+                        recs.put_slice(v);
+                    }
+                    _ => put_varint32(&mut recs, -1),
+                }
+                put_varint32(&mut recs, hcount);
+                for (hk, hv) in &r.headers {
+                    put_varint32(&mut recs, hk.len() as i32);
+                    recs.put_slice(hk.as_bytes());
+                    put_varint32(&mut recs, hv.len() as i32);
+                    recs.put_slice(hv);
+                }
+            }
+
+            let cap_hint = match compression {
+                Compression::None => recs.len(),
+                _ => recs.len() / 2 + 64,
+            };
+            let mut out = BytesMut::with_capacity(RECORD_BATCH_V2_HEADER_LEN + cap_hint);
+            out.put_i64(0); // base offset
+            out.put_i32(0); // batch length, patched below
+            out.put_i32(NO_PARTITION_LEADER_EPOCH);
+            out.put_i8(2); // magic
+            out.put_u32(0); // crc, patched below
+            out.put_i16(compression as i16);
+            out.put_i32(n_i32 - 1); // last offset delta
+            out.put_i64(min_ts);
+            out.put_i64(max_ts);
+            out.put_i64(NO_PRODUCER_ID);
+            out.put_i16(NO_PRODUCER_EPOCH);
+            out.put_i32(NO_SEQUENCE); // base sequence
+            out.put_i32(n_i32);
+            debug_assert_eq!(out.len(), RECORD_BATCH_V2_HEADER_LEN);
+
+            compress_record_batch(&mut recs, &mut out, compression)?;
+
+            let batch_len = checked_i32_len(out.len() - 12, "batch")?;
+            out[8..12].copy_from_slice(&batch_len.to_be_bytes());
+            let crc = crc32c::crc32c(&out[21..]);
+            out[17..21].copy_from_slice(&crc.to_be_bytes());
+            Ok(out.freeze())
+        })();
+        if recs.capacity() > BATCH_RECORDS_BUF_RETAIN_BYTES {
+            *recs = BytesMut::new();
+        }
+        res
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -2557,47 +2713,14 @@ impl KafkaClient {
             .as_millis() as i64;
 
         let num_records = records.len();
-        let mut uncompressed_bytes = 0usize;
-        let proto_records: Vec<Record> = records
-            .into_iter()
-            .enumerate()
-            .map(|(i, r)| {
-                uncompressed_bytes +=
-                    r.key.as_ref().map_or(0, Bytes::len) + r.value.as_ref().map_or(0, Bytes::len);
-                let mut headers = IndexMap::with_capacity(r.headers.len());
-                for (k, v) in r.headers {
-                    headers.insert(StrBytes::from_string(k), Some(v));
-                }
-                Record {
-                    transactional: false,
-                    control: false,
-                    partition_leader_epoch: NO_PARTITION_LEADER_EPOCH,
-                    producer_id: NO_PRODUCER_ID,
-                    producer_epoch: NO_PRODUCER_EPOCH,
-                    timestamp_type: TimestampType::Creation,
-                    offset: i as i64,
-                    sequence: (i as i32).wrapping_add(NO_SEQUENCE),
-                    timestamp: r.timestamp_ms.unwrap_or(now_ms),
-                    key: r.key,
-                    value: r.value,
-                    headers,
-                }
-            })
-            .collect();
+        let uncompressed_bytes: usize = records
+            .iter()
+            .map(|r| r.key.as_ref().map_or(0, Bytes::len) + r.value.as_ref().map_or(0, Bytes::len))
+            .sum();
 
-        let mut batch_buf = BytesMut::new();
-        let encode_opts = RecordEncodeOptions {
-            version: 2,
-            compression: compression.to_protocol(),
-        };
-        RecordBatchEncoder::encode_with_custom_compression(
-            &mut batch_buf,
-            proto_records.iter(),
-            &encode_opts,
-            Some(compress_record_batch),
-        )?;
-        let compressed_len = batch_buf.len();
-        let payload = batch_buf.freeze();
+        let payload = encode_produce_batch_v2(&records, compression.to_protocol(), now_ms)?;
+        let compressed_len = payload.len();
+        drop(records);
 
         for attempt in 0..2 {
             let conn = self.leader_conn(topic, partition, ConnKind::Produce).await?;
@@ -4000,7 +4123,164 @@ pub fn parse_broker_addr(addr: &str) -> Result<(String, u16), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kafka_protocol::indexmap::IndexMap;
     use kafka_protocol::records::Compression;
+
+    fn reference_produce_batch(
+        records: &[ProduceRecord],
+        compression: Compression,
+        now_ms: i64,
+    ) -> Bytes {
+        let proto_records: Vec<Record> = records
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let mut headers = IndexMap::with_capacity(r.headers.len());
+                for (k, v) in r.headers.iter().cloned() {
+                    headers.insert(StrBytes::from_string(k), Some(v));
+                }
+                Record {
+                    transactional: false,
+                    control: false,
+                    partition_leader_epoch: NO_PARTITION_LEADER_EPOCH,
+                    producer_id: NO_PRODUCER_ID,
+                    producer_epoch: NO_PRODUCER_EPOCH,
+                    timestamp_type: TimestampType::Creation,
+                    offset: i as i64,
+                    sequence: (i as i32).wrapping_add(NO_SEQUENCE),
+                    timestamp: r.timestamp_ms.unwrap_or(now_ms),
+                    key: r.key.clone(),
+                    value: r.value.clone(),
+                    headers,
+                }
+            })
+            .collect();
+        let mut buf = BytesMut::new();
+        RecordBatchEncoder::encode_with_custom_compression(
+            &mut buf,
+            proto_records.iter(),
+            &RecordEncodeOptions {
+                version: 2,
+                compression,
+            },
+            Some(compress_record_batch),
+        )
+        .unwrap();
+        buf.freeze()
+    }
+
+    #[test]
+    fn fast_produce_batch_v2_matches_record_batch_encoder() {
+        let big = Bytes::from(vec![b'x'; 300_000]);
+        let compressible = Bytes::from(
+            (0..50_000u32)
+                .flat_map(|i| (i % 97).to_le_bytes())
+                .collect::<Vec<u8>>(),
+        );
+        let cases: Vec<Vec<ProduceRecord>> = vec![
+            vec![ProduceRecord {
+                key: Some(Bytes::from_static(b"tenant")),
+                value: Some(Bytes::from_static(b"v")),
+                headers: vec![("Version".to_string(), Bytes::from_static(&[0, 0, 0, 2]))],
+                timestamp_ms: Some(1_700_000_000_123),
+            }],
+            vec![
+                ProduceRecord {
+                    key: None,
+                    value: None,
+                    headers: vec![],
+                    timestamp_ms: None,
+                },
+                ProduceRecord {
+                    key: Some(Bytes::new()),
+                    value: Some(Bytes::new()),
+                    headers: vec![
+                        ("".to_string(), Bytes::new()),
+                        ("h2".to_string(), Bytes::from_static(b"value2")),
+                    ],
+                    timestamp_ms: Some(1_700_000_000_005),
+                },
+                ProduceRecord {
+                    key: Some(big.clone()),
+                    value: Some(compressible.clone()),
+                    headers: vec![("k".to_string(), big.clone())],
+                    timestamp_ms: Some(1_699_999_999_997),
+                },
+                ProduceRecord {
+                    key: Some(Bytes::from_static(b"k")),
+                    value: None,
+                    headers: vec![],
+                    timestamp_ms: Some(1_700_000_001_000),
+                },
+            ],
+            (0..200)
+                .map(|i| ProduceRecord {
+                    key: Some(Bytes::from(format!("tenant-{}", i % 3))),
+                    value: Some(Bytes::from(vec![(i % 251) as u8; i * 7])),
+                    headers: vec![("Version".to_string(), Bytes::from_static(&[0, 0, 0, 2]))],
+                    timestamp_ms: if i % 2 == 0 {
+                        None
+                    } else {
+                        Some(1_700_000_000_000 + i as i64)
+                    },
+                })
+                .collect(),
+        ];
+        let now_ms = 1_700_000_000_500;
+        for compression in [
+            Compression::None,
+            Compression::Snappy,
+            Compression::Gzip,
+            Compression::Lz4,
+            Compression::Zstd,
+        ] {
+            for recs in &cases {
+                // Twice to exercise thread-local buffer reuse.
+                for _ in 0..2 {
+                    let fast = encode_produce_batch_v2(recs, compression, now_ms).unwrap();
+                    let want = reference_produce_batch(recs, compression, now_ms);
+                    assert_eq!(fast, want, "compression {compression:?}");
+
+                    let mut b = fast.clone();
+                    let decoded = RecordBatchDecoder::decode_with_custom_compression(
+                        &mut b,
+                        Some(decompress_record_batch),
+                    )
+                    .unwrap();
+                    assert_eq!(decoded.len(), recs.len());
+                    for (d, r) in decoded.iter().zip(recs) {
+                        assert_eq!(d.key, r.key);
+                        assert_eq!(d.value, r.value);
+                        assert_eq!(d.timestamp, r.timestamp_ms.unwrap_or(now_ms));
+                        assert_eq!(d.headers.len(), r.headers.len());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fast_produce_batch_v2_rejects_far_apart_timestamps() {
+        let recs = vec![
+            ProduceRecord { key: None, value: None, headers: vec![], timestamp_ms: Some(0) },
+            ProduceRecord {
+                key: None,
+                value: None,
+                headers: vec![],
+                timestamp_ms: Some(i64::from(i32::MAX) + 1),
+            },
+        ];
+        assert!(encode_produce_batch_v2(&recs, Compression::None, 0).is_err());
+    }
+
+    #[test]
+    fn varint32_len_matches_encoding() {
+        for v in [0, 1, -1, 63, 64, -64, -65, 8191, 8192, i32::MAX, i32::MIN, 1 << 20, -(1 << 28)] {
+            let mut b = BytesMut::new();
+            put_varint32(&mut b, v);
+            assert_eq!(b.len(), varint32_len(v), "{v}");
+        }
+    }
 
     fn encode_test_batch(offsets: &[i64], control: bool, compression: Compression) -> Bytes {
         let records: Vec<Record> = offsets

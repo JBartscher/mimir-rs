@@ -1310,6 +1310,53 @@ async fn read_body_limited(body: Body, limit: usize) -> Result<(Vec<u8>, bool), 
     Ok((out, false))
 }
 
+/// Like [`read_body_limited`], but a body arriving as a single chunk is returned without copying
+/// and multi-chunk bodies are assembled into one pre-sized buffer.
+async fn read_body_bytes_limited(
+    body: Body,
+    limit: usize,
+    size_hint: Option<usize>,
+) -> Result<(bytes::Bytes, bool), axum::Error> {
+    let cap = limit.saturating_add(1);
+    let mut stream = body.into_data_stream();
+    let mut first: Option<bytes::Bytes> = None;
+    let mut buf: Option<bytes::BytesMut> = None;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if chunk.is_empty() {
+            continue;
+        }
+        if let Some(out) = buf.as_mut() {
+            let room = cap - out.len();
+            out.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            if out.len() > limit {
+                return Ok((buf.take().unwrap_or_default().freeze(), true));
+            }
+        } else if let Some(head) = first.take() {
+            let want = size_hint
+                .unwrap_or(head.len() + chunk.len())
+                .min(cap)
+                .max(head.len());
+            let mut out = bytes::BytesMut::with_capacity(want);
+            out.extend_from_slice(&head);
+            let room = cap - out.len();
+            out.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            if out.len() > limit {
+                return Ok((out.freeze(), true));
+            }
+            buf = Some(out);
+        } else if chunk.len() > limit {
+            return Ok((chunk.slice(..cap), true));
+        } else {
+            first = Some(chunk);
+        }
+    }
+    Ok(match buf {
+        Some(out) => (out.freeze(), false),
+        None => (first.unwrap_or_default(), false),
+    })
+}
+
 fn content_length(headers: &HeaderMap) -> Option<usize> {
     headers
         .get(header::CONTENT_LENGTH)
@@ -1359,7 +1406,8 @@ async fn handle_push(
     if let Some(len) = content_length(&parts.headers).filter(|len| *len > max) {
         return max_write_message_size_response(len, 0, max);
     }
-    let (body, truncated) = match read_body_limited(body, max).await {
+    let size_hint = content_length(&parts.headers);
+    let (body, truncated) = match read_body_bytes_limited(body, max, size_hint).await {
         Ok(v) => v,
         Err(e) => return go_http_error(StatusCode::BAD_REQUEST, &format!("read body: {e}")),
     };
@@ -1368,9 +1416,7 @@ async fn handle_push(
         _ if truncated => return max_write_message_size_response(0, 0, max),
         _ => {}
     }
-    handler
-        .push(Request::from_parts(parts, Body::from(body)))
-        .await
+    handler.push_body(&parts.headers, body).await
 }
 
 /// `snappy.DecodedLen`: the uvarint length header of a raw snappy block.
