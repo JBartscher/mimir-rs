@@ -5,23 +5,9 @@
 use std::sync::Arc;
 
 use mimir_proto::client::streaming::MemoryConsumptionTracker;
-use mimir_proto::compat::{PromLabel, PromLabels};
-use mimir_tsdb::labels::Labels;
 
 use super::annotations::Annotations;
 use super::series_set::{Series, SeriesSet};
-
-fn prom_labels(labels: &Labels) -> PromLabels {
-    PromLabels {
-        labels: labels
-            .iter()
-            .map(|(name, value)| PromLabel {
-                name: name.to_string(),
-                value: value.to_string(),
-            })
-            .collect(),
-    }
-}
 
 /// A `storage.SeriesSet` wrapper that decreases memory consumption as series are
 /// consumed from the wrapped set.
@@ -60,9 +46,10 @@ impl SeriesSet for MemoryTrackingSeriesSet {
         let series = self.inner.at()?;
         if !self.memory_decreased {
             self.memory_decreased = true;
-            let labels = series.labels();
-            self.tracker
-                .decrease_memory_consumption_for_labels(&prom_labels(&labels));
+            self.tracker.decrease_memory_consumption_by_source(
+                series.labels_byte_size(),
+                mimir_proto::client::streaming::MemoryConsumptionSource::Labels,
+            );
         }
         Some(series)
     }

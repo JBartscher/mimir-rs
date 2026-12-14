@@ -4,16 +4,19 @@
 //! - github.com/grafana/mimir/pkg/storage/ingest/version.go
 //! - github.com/grafana/mimir/pkg/storage/ingest/writer.go
 
+use std::cell::RefCell;
+use std::collections::HashMap as StdHashMap;
+
 use bytes::Bytes;
 use mimir_proto::cortexpb;
 use mimir_proto::prost::Message;
 use mimir_proto::symbols::{
-    v2_common_symbols, CommonSymbols, FastSymbolsTable, LATEST_RECORD_VERSION,
+    v2_common_symbol_ref, v2_common_symbols, CommonSymbols, FastSymbolsTable, LATEST_RECORD_VERSION,
     MIN_PREALLOCATED_SYMBOLS_PER_REQUEST, RECORD_VERSION_HEADER_KEY, V2_RECORD_SYMBOL_OFFSET,
 };
 use mimir_proto::zerocopy::{
     decode_write_request, encode_write_request_rw2_split_raw_bytes, from_write_request_to_rw2,
-    BorrowedWriteRequest, DecodeError, DecodeOptions, EncodeRw2Error, WriteRequestScratch,
+    BorrowedMetadata, BorrowedWriteRequest, DecodeError, DecodeOptions, EncodeRw2Error, WriteRequestScratch,
 };
 use thiserror::Error;
 
@@ -114,18 +117,18 @@ impl RecordSerializer {
         req: &cortexpb::WriteRequest,
         max_size: usize,
     ) -> Result<(Vec<SerializedKafkaRecord>, usize), RecordCodecError> {
-        let input_size = req.encoded_len();
         if req.timeseries.is_empty() && req.metadata.is_empty() && req.timeseries_rw2.is_empty() {
             if !req.symbols_rw2.is_empty() && self.version == RecordVersion::V2 {
                 return Err(RecordCodecError::EncodeRw2(EncodeRw2Error::AlreadyRw2));
             }
-            return Ok((Vec::new(), input_size));
+            return Ok((Vec::new(), req.encoded_len()));
         }
 
         let key = Bytes::copy_from_slice(tenant_id.as_bytes());
 
         match self.version {
             RecordVersion::V0 => {
+                let input_size = req.encoded_len();
                 let payloads = serialize_rw1_split(req, input_size, max_size)?;
                 let records = payloads
                     .into_iter()
@@ -140,8 +143,9 @@ impl RecordSerializer {
                 Ok((records, input_size))
             }
             RecordVersion::V1 => {
+                let input_size = req.encoded_len();
                 let payloads = serialize_rw1_split(req, input_size, max_size)?;
-                let hdr_val = Bytes::copy_from_slice(&record_version_header(RecordVersion::V1));
+                let hdr_val = Bytes::from_static(&[0, 0, 0, 1]);
                 let records = payloads
                     .into_iter()
                     .map(|value| SerializedKafkaRecord {
@@ -155,8 +159,9 @@ impl RecordSerializer {
                 Ok((records, input_size))
             }
             RecordVersion::V2 => {
-                let payloads = serialize_rw2_split(req, max_size)?;
-                let hdr_val = Bytes::copy_from_slice(&record_version_header(RecordVersion::V2));
+                let (payloads, streamed_size) = serialize_rw2_split(req, max_size)?;
+                let input_size = streamed_size.unwrap_or_else(|| req.encoded_len());
+                let hdr_val = Bytes::from_static(&[0, 0, 0, 2]);
                 let records = payloads
                     .into_iter()
                     .map(|value| SerializedKafkaRecord {
@@ -170,6 +175,75 @@ impl RecordSerializer {
                 Ok((records, input_size))
             }
         }
+    }
+
+    /// Serializes a subset of series & metadata from a zero-copy `BorrowedWriteRequest`
+    /// directly into Kafka record(s), without materializing `cortexpb::WriteRequest`.
+    /// `indexes` are indices into `0..initial_metadata_index` (timeseries) and
+    /// `initial_metadata_index..` (metadata, offset by `initial_metadata_index`).
+    ///
+    /// Output is identical to `to_owned_write_request().for_indexes(..)` + [`Self::to_records`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn borrowed_to_records(
+        self,
+        topic: &str,
+        partition_id: i32,
+        tenant_id: &str,
+        req: &BorrowedWriteRequest<'_, '_>,
+        indexes: &[usize],
+        initial_metadata_index: usize,
+        max_size: usize,
+        labels_prevalidated_utf8: bool,
+    ) -> Result<(Vec<SerializedKafkaRecord>, usize), RecordCodecError> {
+        if indexes.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+        if self.version == RecordVersion::V2 {
+            match stream_encode_rw2_borrowed(
+                req,
+                indexes,
+                initial_metadata_index,
+                max_size,
+                labels_prevalidated_utf8,
+            ) {
+                Ok((Some(buf), input_size)) => {
+                    let record = SerializedKafkaRecord {
+                        topic: topic.to_owned(),
+                        partition: partition_id,
+                        key: Bytes::copy_from_slice(tenant_id.as_bytes()),
+                        value: Bytes::from(buf),
+                        headers: vec![(
+                            RECORD_VERSION_HEADER_KEY.to_string(),
+                            Bytes::from_static(&[0, 0, 0, 2]),
+                        )],
+                    };
+                    return Ok((vec![record], input_size));
+                }
+                Ok((None, _)) | Err(EncodeRw2Error::InvalidUtf8) => {}
+                Err(e) => return Err(RecordCodecError::EncodeRw2(e)),
+            }
+        }
+        let mut owned = cortexpb::WriteRequest {
+            source: req.source,
+            skip_label_validation: req.skip_label_validation,
+            ..Default::default()
+        };
+        let mut md_all: Option<Vec<BorrowedMetadata<'_>>> = None;
+        for &i in indexes {
+            if i >= initial_metadata_index {
+                let all = md_all.get_or_insert_with(|| req.metadata().collect());
+                let m = all[i - initial_metadata_index];
+                owned.metadata.push(cortexpb::MetricMetadata {
+                    r#type: m.metric_type,
+                    metric_family_name: m.metric_family_name.to_owned(),
+                    help: m.help.to_owned(),
+                    unit: m.unit.to_owned(),
+                });
+            } else {
+                owned.timeseries.push(req.timeseries_at(i).to_owned_timeseries());
+            }
+        }
+        self.to_records(topic, partition_id, tenant_id, &owned, max_size)
     }
 }
 
@@ -478,6 +552,11 @@ fn serialize_rw1_split(
     req_size: usize,
     max_size: usize,
 ) -> Result<Vec<Bytes>, RecordCodecError> {
+    if max_size == 0 || req_size <= max_size {
+        let mut buf = Vec::with_capacity(req_size);
+        req.encode(&mut buf)?;
+        return Ok(vec![Bytes::from(buf)]);
+    }
     let parts = split_write_request_by_max_marshal_size(req, req_size, max_size);
     let mut out = Vec::with_capacity(parts.len());
     for part in parts {
@@ -488,13 +567,715 @@ fn serialize_rw1_split(
     Ok(out)
 }
 
+const SCRATCH_RETAIN_BYTES: usize = 1 << 20;
+const SYM_SLOTS_INITIAL: usize = 256;
+
+#[derive(Clone, Copy)]
+struct SymSlot {
+    /// Offset of the symbol bytes inside `sym_proto`.
+    off: u32,
+    len: u32,
+    id: u32,
+    hash: u32,
+    /// Slot is live only when `gen == Rw2EncodeScratch::cur_gen`.
+    gen: u32,
+}
+
+const EMPTY_SLOT: SymSlot = SymSlot {
+    off: 0,
+    len: 0,
+    id: 0,
+    hash: 0,
+    gen: 0,
+};
+
+#[inline(always)]
+fn push_varint_u32(buf: &mut Vec<u8>, v: u32) {
+    if v < 0x80 {
+        buf.push(v as u8);
+    } else if v < 0x4000 {
+        buf.extend_from_slice(&[(v as u8) | 0x80, (v >> 7) as u8]);
+    } else {
+        push_varint_u64(buf, v as u64);
+    }
+}
+
+#[inline(always)]
+fn push_varint_u64(buf: &mut Vec<u8>, v: u64) {
+    if v < 0x80 {
+        buf.push(v as u8);
+    } else if v < 0x4000 {
+        buf.extend_from_slice(&[(v as u8) | 0x80, (v >> 7) as u8]);
+    } else {
+        mimir_proto::prost::encoding::encode_varint(v, buf);
+    }
+}
+
+#[inline(always)]
+fn varint_len(v: usize) -> usize {
+    mimir_proto::prost::length_delimiter_len(v)
+}
+
+/// RW1 size of a `bytes` field with a one byte tag (0 when empty).
+#[inline(always)]
+fn rw1_bytes_field_len(n: usize) -> usize {
+    if n == 0 {
+        0
+    } else {
+        1 + varint_len(n) + n
+    }
+}
+
+/// RW1 size of one embedded `LabelPair` field (tag 1 of `TimeSeries`/`Exemplar`).
+#[inline(always)]
+fn rw1_label_pair_field_len(name_len: usize, value_len: usize) -> usize {
+    let l = rw1_bytes_field_len(name_len) + rw1_bytes_field_len(value_len);
+    1 + varint_len(l) + l
+}
+
+#[inline(always)]
+fn rw1_embedded_field_len(l: usize) -> usize {
+    1 + varint_len(l) + l
+}
+
+#[inline(always)]
+fn rw1_metadata_field_len(r#type: i32, name: usize, help: usize, unit: usize) -> usize {
+    let mut l = rw1_bytes_field_len(name) + rw1_bytes_field_len(help) + rw1_bytes_field_len(unit);
+    if r#type != 0 {
+        l += 1 + mimir_proto::prost::encoding::encoded_len_varint(r#type as i64 as u64);
+    }
+    rw1_embedded_field_len(l)
+}
+
+#[inline(always)]
+fn rw1_exemplar_len(labels_len: usize, value: f64, timestamp_ms: i64) -> usize {
+    let mut l = labels_len;
+    if value != 0.0 {
+        l += 9;
+    }
+    if timestamp_ms != 0 {
+        l += 1 + mimir_proto::prost::encoding::encoded_len_varint(timestamp_ms as u64);
+    }
+    l
+}
+
+#[inline(always)]
+fn push_packed_field(dst: &mut Vec<u8>, packed: &[u8]) {
+    if !packed.is_empty() {
+        dst.push(0x0a);
+        push_varint_u32(dst, packed.len() as u32);
+        dst.extend_from_slice(packed);
+    }
+}
+
+struct Rw2EncodeScratch {
+    sym_slots: Vec<SymSlot>,
+    cur_gen: u32,
+    sym_count: u32,
+    sym_proto: Vec<u8>,
+    ts_proto: Vec<u8>,
+    ts_body: Vec<u8>,
+    ex_body: Vec<u8>,
+    refs_bytes: Vec<u8>,
+    ex_refs_bytes: Vec<u8>,
+}
+
+impl Rw2EncodeScratch {
+    fn new() -> Self {
+        Self {
+            sym_slots: vec![EMPTY_SLOT; SYM_SLOTS_INITIAL],
+            cur_gen: 1,
+            sym_count: 0,
+            sym_proto: Vec::new(),
+            ts_proto: Vec::new(),
+            ts_body: Vec::new(),
+            ex_body: Vec::new(),
+            refs_bytes: Vec::new(),
+            ex_refs_bytes: Vec::new(),
+        }
+    }
+
+    /// Drops oversized buffers so a huge request does not pin memory on this thread.
+    fn trim(&mut self) {
+        if self.sym_slots.len() > 1 << 16 {
+            self.sym_slots = vec![EMPTY_SLOT; SYM_SLOTS_INITIAL];
+            self.cur_gen = 1;
+        }
+        for v in [
+            &mut self.sym_proto,
+            &mut self.ts_proto,
+            &mut self.ts_body,
+            &mut self.ex_body,
+            &mut self.refs_bytes,
+            &mut self.ex_refs_bytes,
+        ] {
+            if v.capacity() > SCRATCH_RETAIN_BYTES {
+                *v = Vec::new();
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.cur_gen = self.cur_gen.wrapping_add(1);
+        if self.cur_gen == 0 {
+            self.sym_slots.fill(EMPTY_SLOT);
+            self.cur_gen = 1;
+        }
+        self.sym_count = 0;
+        self.sym_proto.clear();
+        self.ts_proto.clear();
+        self.ts_body.clear();
+        self.ex_body.clear();
+        self.refs_bytes.clear();
+        self.ex_refs_bytes.clear();
+        // Symbol 0 is always the empty string.
+        self.sym_proto.extend_from_slice(&[0x22, 0x00]);
+    }
+
+    #[inline(always)]
+    fn hash(b: &[u8]) -> u64 {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        #[inline(always)]
+        fn mix(h: u64, w: u64) -> u64 {
+            (h.rotate_left(5) ^ w).wrapping_mul(K)
+        }
+        #[inline(always)]
+        fn r64(b: &[u8], at: usize) -> u64 {
+            u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+        }
+        #[inline(always)]
+        fn r32(b: &[u8], at: usize) -> u64 {
+            u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as u64
+        }
+        let len = b.len();
+        let mut h = (len as u64).wrapping_mul(K);
+        if len <= 16 {
+            let (x, y) = if len >= 8 {
+                (r64(b, 0), r64(b, len - 8))
+            } else if len >= 4 {
+                (r32(b, 0), r32(b, len - 4))
+            } else if len > 0 {
+                (
+                    b[0] as u64 | (b[len / 2] as u64) << 8 | (b[len - 1] as u64) << 16,
+                    0,
+                )
+            } else {
+                (0, 0)
+            };
+            h = mix(h, x);
+            h = mix(h, y);
+        } else {
+            let mut i = 0;
+            while i + 8 <= len {
+                h = mix(h, r64(b, i));
+                i += 8;
+            }
+            h = mix(h, r64(b, len - 8));
+        }
+        h ^= h >> 32;
+        h = h.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        h ^ (h >> 29)
+    }
+
+    fn grow(&mut self) {
+        let new_len = self.sym_slots.len() * 2;
+        let mask = new_len - 1;
+        let mut new_slots = vec![EMPTY_SLOT; new_len];
+        for s in self.sym_slots.iter().filter(|s| s.gen == self.cur_gen) {
+            let mut i = s.hash as usize & mask;
+            while new_slots[i].gen == self.cur_gen {
+                i = (i + 1) & mask;
+            }
+            new_slots[i] = *s;
+        }
+        self.sym_slots = new_slots;
+    }
+
+    #[inline(always)]
+    fn intern_impl(&mut self, b: &[u8], validate: bool) -> Result<u32, EncodeRw2Error> {
+        if b.is_empty() {
+            return Ok(0);
+        }
+        if let Some(r) = v2_common_symbol_ref(b) {
+            return Ok(r);
+        }
+        let mask = self.sym_slots.len() - 1;
+        let h = Self::hash(b) as u32;
+        let mut i = h as usize & mask;
+        loop {
+            let s = self.sym_slots[i];
+            if s.gen != self.cur_gen {
+                break;
+            }
+            if s.hash == h
+                && s.len as usize == b.len()
+                && &self.sym_proto[s.off as usize..s.off as usize + b.len()] == b
+            {
+                return Ok(s.id);
+            }
+            i = (i + 1) & mask;
+        }
+        if validate && !b.is_ascii() && std::str::from_utf8(b).is_err() {
+            return Err(EncodeRw2Error::InvalidUtf8);
+        }
+        self.sym_proto.push(0x22);
+        push_varint_u32(&mut self.sym_proto, b.len() as u32);
+        let off = self.sym_proto.len() as u32;
+        self.sym_proto.extend_from_slice(b);
+        let id = V2_RECORD_SYMBOL_OFFSET + 1 + self.sym_count;
+        self.sym_count += 1;
+        self.sym_slots[i] = SymSlot {
+            off,
+            len: b.len() as u32,
+            id,
+            hash: h,
+            gen: self.cur_gen,
+        };
+        if (self.sym_count as usize) * 2 > self.sym_slots.len() {
+            self.grow();
+        }
+        Ok(id)
+    }
+
+    /// Interns `b` against the V2 common symbols and the per-record table.
+    /// Returns `Err` on invalid UTF-8.
+    #[inline]
+    fn intern(&mut self, b: &[u8]) -> Result<u32, EncodeRw2Error> {
+        self.intern_impl(b, true)
+    }
+
+    /// Like [`Self::intern`] for callers that already validated `b` as UTF-8.
+    #[inline]
+    fn intern_prevalidated(&mut self, b: &[u8]) -> u32 {
+        match self.intern_impl(b, false) {
+            Ok(id) => id,
+            Err(_) => unreachable!("prevalidated intern cannot fail"),
+        }
+    }
+
+    #[inline]
+    fn intern_flag(&mut self, b: &[u8], prevalidated: bool) -> Result<u32, EncodeRw2Error> {
+        self.intern_impl(b, !prevalidated)
+    }
+
+    fn intern_metadata_parts(&mut self, r#type: i32, help: &str, unit: &str) -> cortexpb::MetadataRw2 {
+        let help_ref = self.intern_prevalidated(help.as_bytes());
+        let unit_ref = self.intern_prevalidated(unit.as_bytes());
+        cortexpb::MetadataRw2 {
+            r#type,
+            help_ref,
+            unit_ref,
+        }
+    }
+
+    fn flush_series(&mut self) {
+        self.ts_proto.push(0x2a);
+        push_varint_u32(&mut self.ts_proto, self.ts_body.len() as u32);
+        self.ts_proto.extend_from_slice(&self.ts_body);
+        self.ts_body.clear();
+    }
+
+    #[inline]
+    fn push_unmatched_metadata(&mut self, r#type: i32, name: &str, help: &str, unit: &str) {
+        let name_ref = self.intern_prevalidated(name.as_bytes());
+        self.refs_bytes.clear();
+        self.refs_bytes.push(1);
+        push_varint_u32(&mut self.refs_bytes, name_ref);
+        let md = self.intern_metadata_parts(r#type, help, unit);
+        push_packed_field(&mut self.ts_body, &self.refs_bytes);
+        mimir_proto::prost::encoding::message::encode(5, &md, &mut self.ts_body);
+        self.flush_series();
+    }
+
+    /// Encodes the series and metadata of `req`; returns the RW1 encoded size of the
+    /// `timeseries` and `metadata` fields.
+    fn encode_request(&mut self, req: &cortexpb::WriteRequest) -> Result<usize, EncodeRw2Error> {
+        use mimir_proto::prost::encoding::{self as enc, encode_key, WireType};
+
+        let mut rw1_size = 0usize;
+        let mut metadata_map: StdHashMap<&[u8], usize> = StdHashMap::new();
+        let mut matched: Vec<bool> = Vec::new();
+        if !req.metadata.is_empty() && !req.timeseries.is_empty() {
+            metadata_map.reserve(req.metadata.len());
+            matched.resize(req.metadata.len(), false);
+            for (i, m) in req.metadata.iter().enumerate() {
+                if let Some(&seen) = metadata_map.get(m.metric_family_name.as_bytes()) {
+                    if req.metadata[i] == req.metadata[seen] {
+                        matched[i] = true;
+                    }
+                } else {
+                    metadata_map.insert(m.metric_family_name.as_bytes(), i);
+                }
+            }
+        }
+
+        for ts in &req.timeseries {
+            let mut metric_name: &[u8] = b"";
+            self.refs_bytes.clear();
+            let mut rw1_len = 0usize;
+            for l in &ts.labels {
+                if l.name.as_ref() == b"__name__" {
+                    metric_name = l.value.as_ref();
+                }
+                let n = self.intern(&l.name)?;
+                let v = self.intern(&l.value)?;
+                push_varint_u32(&mut self.refs_bytes, n);
+                push_varint_u32(&mut self.refs_bytes, v);
+                rw1_len += rw1_label_pair_field_len(l.name.len(), l.value.len());
+            }
+
+            let mut md = cortexpb::MetadataRw2::default();
+            if !metadata_map.is_empty() {
+                if let Some(&idx) = metadata_map.get(metric_name) {
+                    let m = &req.metadata[idx];
+                    md = self.intern_metadata_parts(m.r#type, &m.help, &m.unit);
+                    matched[idx] = true;
+                }
+            }
+
+            push_packed_field(&mut self.ts_body, &self.refs_bytes);
+            enc::message::encode_repeated(2, &ts.samples, &mut self.ts_body);
+            enc::message::encode_repeated(3, &ts.histograms, &mut self.ts_body);
+            for s in &ts.samples {
+                rw1_len += rw1_embedded_field_len(s.encoded_len());
+            }
+            for h in &ts.histograms {
+                rw1_len += rw1_embedded_field_len(h.encoded_len());
+            }
+            for ex in &ts.exemplars {
+                self.ex_refs_bytes.clear();
+                let mut ex_labels_len = 0usize;
+                for l in &ex.labels {
+                    let n = self.intern(&l.name)?;
+                    let v = self.intern(&l.value)?;
+                    push_varint_u32(&mut self.ex_refs_bytes, n);
+                    push_varint_u32(&mut self.ex_refs_bytes, v);
+                    ex_labels_len += rw1_label_pair_field_len(l.name.len(), l.value.len());
+                }
+                rw1_len += rw1_embedded_field_len(rw1_exemplar_len(
+                    ex_labels_len,
+                    ex.value,
+                    ex.timestamp_ms,
+                ));
+                self.ex_body.clear();
+                push_packed_field(&mut self.ex_body, &self.ex_refs_bytes);
+                if ex.value != 0.0 {
+                    enc::double::encode(2, &ex.value, &mut self.ex_body);
+                }
+                if ex.timestamp_ms != 0 {
+                    enc::int64::encode(3, &ex.timestamp_ms, &mut self.ex_body);
+                }
+                encode_key(4, WireType::LengthDelimited, &mut self.ts_body);
+                push_varint_u32(&mut self.ts_body, self.ex_body.len() as u32);
+                self.ts_body.extend_from_slice(&self.ex_body);
+            }
+            enc::message::encode(5, &md, &mut self.ts_body);
+            if ts.created_timestamp != 0 {
+                enc::int64::encode(6, &ts.created_timestamp, &mut self.ts_body);
+                rw1_len += 1 + mimir_proto::prost::encoding::encoded_len_varint(ts.created_timestamp as u64);
+            }
+            rw1_size += rw1_embedded_field_len(rw1_len);
+            self.flush_series();
+        }
+
+        for (i, m) in req.metadata.iter().enumerate() {
+            rw1_size += rw1_metadata_field_len(
+                m.r#type,
+                m.metric_family_name.len(),
+                m.help.len(),
+                m.unit.len(),
+            );
+            if !matched.is_empty() && matched[i] {
+                continue;
+            }
+            self.push_unmatched_metadata(m.r#type, &m.metric_family_name, &m.help, &m.unit);
+        }
+        Ok(rw1_size)
+    }
+
+    /// Like [`Self::encode_request`] for the `indexes` subset of a borrowed request
+    /// (`WriteRequest::for_indexes` semantics).
+    fn encode_borrowed(
+        &mut self,
+        req: &BorrowedWriteRequest<'_, '_>,
+        indexes: &[usize],
+        initial_metadata_index: usize,
+        prevalidated: bool,
+    ) -> Result<usize, EncodeRw2Error> {
+        use mimir_proto::prost::encoding::{self as enc, encode_key, WireType};
+
+        let mut rw1_size = 0usize;
+        let mut md_items: Vec<BorrowedMetadata<'_>> = Vec::new();
+        if indexes.iter().any(|&i| i >= initial_metadata_index) {
+            let all: Vec<BorrowedMetadata<'_>> = req.metadata().collect();
+            for &i in indexes {
+                if i >= initial_metadata_index {
+                    md_items.push(all[i - initial_metadata_index]);
+                }
+            }
+        }
+        let has_ts = indexes.len() > md_items.len();
+
+        let mut metadata_map: StdHashMap<&[u8], usize> = StdHashMap::new();
+        let mut matched: Vec<bool> = Vec::new();
+        if !md_items.is_empty() && has_ts {
+            metadata_map.reserve(md_items.len());
+            matched.resize(md_items.len(), false);
+            for (i, m) in md_items.iter().enumerate() {
+                if let Some(&seen) = metadata_map.get(m.metric_family_name.as_bytes()) {
+                    if md_items[i] == md_items[seen] {
+                        matched[i] = true;
+                    }
+                } else {
+                    metadata_map.insert(m.metric_family_name.as_bytes(), i);
+                }
+            }
+        }
+
+        for &ix in indexes {
+            if ix >= initial_metadata_index {
+                continue;
+            }
+            let ts = req.timeseries_at(ix);
+            let mut metric_name: &[u8] = b"";
+            self.refs_bytes.clear();
+            let mut rw1_len = 0usize;
+            for l in ts.labels() {
+                if l.name == b"__name__" {
+                    metric_name = l.value;
+                }
+                let n = self.intern_flag(l.name, prevalidated)?;
+                let v = self.intern_flag(l.value, prevalidated)?;
+                push_varint_u32(&mut self.refs_bytes, n);
+                push_varint_u32(&mut self.refs_bytes, v);
+                rw1_len += rw1_label_pair_field_len(l.name.len(), l.value.len());
+            }
+
+            let mut md = cortexpb::MetadataRw2::default();
+            if !metadata_map.is_empty() {
+                if let Some(&idx) = metadata_map.get(metric_name) {
+                    let m = md_items[idx];
+                    md = self.intern_metadata_parts(m.metric_type, m.help, m.unit);
+                    matched[idx] = true;
+                }
+            }
+
+            push_packed_field(&mut self.ts_body, &self.refs_bytes);
+            let samples = ts.samples();
+            enc::message::encode_repeated(2, samples, &mut self.ts_body);
+            for s in samples {
+                rw1_len += rw1_embedded_field_len(s.encoded_len());
+            }
+            for h in ts.histograms() {
+                let oh = h.to_owned_histogram();
+                enc::message::encode(3, &oh, &mut self.ts_body);
+                rw1_len += rw1_embedded_field_len(oh.encoded_len());
+            }
+            for ex in ts.exemplars() {
+                self.ex_refs_bytes.clear();
+                let mut ex_labels_len = 0usize;
+                for l in ex.labels() {
+                    let n = self.intern_flag(l.name, prevalidated)?;
+                    let v = self.intern_flag(l.value, prevalidated)?;
+                    push_varint_u32(&mut self.ex_refs_bytes, n);
+                    push_varint_u32(&mut self.ex_refs_bytes, v);
+                    ex_labels_len += rw1_label_pair_field_len(l.name.len(), l.value.len());
+                }
+                let (value, timestamp_ms) = (ex.value(), ex.timestamp_ms());
+                rw1_len += rw1_embedded_field_len(rw1_exemplar_len(ex_labels_len, value, timestamp_ms));
+                self.ex_body.clear();
+                push_packed_field(&mut self.ex_body, &self.ex_refs_bytes);
+                if value != 0.0 {
+                    enc::double::encode(2, &value, &mut self.ex_body);
+                }
+                if timestamp_ms != 0 {
+                    enc::int64::encode(3, &timestamp_ms, &mut self.ex_body);
+                }
+                encode_key(4, WireType::LengthDelimited, &mut self.ts_body);
+                push_varint_u32(&mut self.ts_body, self.ex_body.len() as u32);
+                self.ts_body.extend_from_slice(&self.ex_body);
+            }
+            enc::message::encode(5, &md, &mut self.ts_body);
+            let created = ts.created_timestamp();
+            if created != 0 {
+                enc::int64::encode(6, &created, &mut self.ts_body);
+                rw1_len += 1 + mimir_proto::prost::encoding::encoded_len_varint(created as u64);
+            }
+            rw1_size += rw1_embedded_field_len(rw1_len);
+            self.flush_series();
+        }
+
+        for (i, m) in md_items.iter().enumerate() {
+            rw1_size += rw1_metadata_field_len(
+                m.metric_type,
+                m.metric_family_name.len(),
+                m.help.len(),
+                m.unit.len(),
+            );
+            if !matched.is_empty() && matched[i] {
+                continue;
+            }
+            self.push_unmatched_metadata(m.metric_type, m.metric_family_name, m.help, m.unit);
+        }
+        Ok(rw1_size)
+    }
+
+    /// Assembles the final RW2 payload; `None` when it exceeds `max_size`.
+    fn assemble(
+        &self,
+        source: i32,
+        skip_label_validation: bool,
+        skip_label_count_validation: bool,
+        max_size: usize,
+    ) -> Option<Vec<u8>> {
+        use mimir_proto::prost::encoding as enc;
+        let prefix_len = if source != 0 {
+            enc::int32::encoded_len(2, &source)
+        } else {
+            0
+        };
+        let suffix_len = if skip_label_validation {
+            enc::bool::encoded_len(1000, &true)
+        } else {
+            0
+        } + if skip_label_count_validation {
+            enc::bool::encoded_len(1001, &true)
+        } else {
+            0
+        };
+        let total = prefix_len + self.sym_proto.len() + self.ts_proto.len() + suffix_len;
+        if max_size > 0 && total > max_size {
+            return None;
+        }
+        let mut out = Vec::with_capacity(total);
+        if source != 0 {
+            enc::int32::encode(2, &source, &mut out);
+        }
+        out.extend_from_slice(&self.sym_proto);
+        out.extend_from_slice(&self.ts_proto);
+        if skip_label_validation {
+            enc::bool::encode(1000, &true, &mut out);
+        }
+        if skip_label_count_validation {
+            enc::bool::encode(1001, &true, &mut out);
+        }
+        debug_assert_eq!(out.len(), total);
+        Some(out)
+    }
+}
+
+/// RW1 encoded size of the `source` and skip flag fields.
+fn rw1_envelope_len(source: i32, skip_label_validation: bool, skip_label_count_validation: bool) -> usize {
+    use mimir_proto::prost::encoding as enc;
+    let mut n = 0;
+    if source != 0 {
+        n += enc::int32::encoded_len(2, &source);
+    }
+    if skip_label_validation {
+        n += enc::bool::encoded_len(1000, &true);
+    }
+    if skip_label_count_validation {
+        n += enc::bool::encoded_len(1001, &true);
+    }
+    n
+}
+
+thread_local! {
+    static RW2_SCRATCH: RefCell<Rw2EncodeScratch> = RefCell::new(Rw2EncodeScratch::new());
+}
+
+/// Single-pass RW1 -> RW2 (Kafka V2) encoder, byte-identical to
+/// `from_write_request_to_rw2` + `encode`. Returns `(None, _)` when the encoded size
+/// exceeds `max_size` (the caller then splits). The second element is the RW1 encoded size of
+/// `req`.
+fn stream_encode_rw2(
+    req: &cortexpb::WriteRequest,
+    max_size: usize,
+) -> Result<(Option<Vec<u8>>, usize), EncodeRw2Error> {
+    if !req.symbols_rw2.is_empty() || !req.timeseries_rw2.is_empty() {
+        return Err(EncodeRw2Error::AlreadyRw2);
+    }
+    RW2_SCRATCH.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let sc = &mut *guard;
+        sc.reset();
+        let res = (|| {
+            let body = sc.encode_request(req)?;
+            let input_size = body
+                + rw1_envelope_len(
+                    req.source,
+                    req.skip_label_validation,
+                    req.skip_label_count_validation,
+                );
+            Ok((
+                sc.assemble(
+                    req.source,
+                    req.skip_label_validation,
+                    req.skip_label_count_validation,
+                    max_size,
+                ),
+                input_size,
+            ))
+        })();
+        sc.trim();
+        res
+    })
+}
+
+/// Streams the `indexes` subset of `req` into one RW2 payload. Mirrors
+/// `req.to_owned_write_request().for_indexes(..)`, which does not carry
+/// `skip_label_count_validation`.
+fn stream_encode_rw2_borrowed(
+    req: &BorrowedWriteRequest<'_, '_>,
+    indexes: &[usize],
+    initial_metadata_index: usize,
+    max_size: usize,
+    prevalidated: bool,
+) -> Result<(Option<Vec<u8>>, usize), EncodeRw2Error> {
+    RW2_SCRATCH.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let sc = &mut *guard;
+        sc.reset();
+        let res = (|| {
+            let body = sc.encode_borrowed(req, indexes, initial_metadata_index, prevalidated)?;
+            let input_size = body + rw1_envelope_len(req.source, req.skip_label_validation, false);
+            Ok((
+                sc.assemble(req.source, req.skip_label_validation, false, max_size),
+                input_size,
+            ))
+        })();
+        sc.trim();
+        res
+    })
+}
+
+/// Returns the payloads plus the RW1 input size when the streaming path computed it.
 fn serialize_rw2_split(
     req: &cortexpb::WriteRequest,
     max_size: usize,
-) -> Result<Vec<Bytes>, RecordCodecError> {
+) -> Result<(Vec<Bytes>, Option<usize>), RecordCodecError> {
+    match stream_encode_rw2(req, max_size) {
+        Ok((Some(buf), size)) => return Ok((vec![Bytes::from(buf)], Some(size))),
+        Ok((None, _)) => {}
+        Err(EncodeRw2Error::InvalidUtf8) => {
+            let raw_parts = encode_write_request_rw2_split_raw_bytes(
+                req,
+                max_size,
+                V2_RECORD_SYMBOL_OFFSET,
+                Some(v2_common_symbols()),
+            )?;
+            return Ok((raw_parts.into_iter().map(Bytes::from).collect(), None));
+        }
+        Err(e) => return Err(RecordCodecError::EncodeRw2(e)),
+    }
     match from_write_request_to_rw2(req, V2_RECORD_SYMBOL_OFFSET, Some(v2_common_symbols())) {
         Ok(rw2) => {
             let rw2_size = rw2.encoded_len();
+            if max_size == 0 || rw2_size <= max_size {
+                let mut buf = Vec::with_capacity(rw2_size);
+                rw2.encode(&mut buf)?;
+                return Ok((vec![Bytes::from(buf)], None));
+            }
             let parts = split_write_request_by_max_marshal_size_rw2(
                 &rw2,
                 rw2_size,
@@ -508,7 +1289,7 @@ fn serialize_rw2_split(
                 part.encode(&mut buf)?;
                 out.push(Bytes::from(buf));
             }
-            Ok(out)
+            Ok((out, None))
         }
         Err(EncodeRw2Error::InvalidUtf8) => {
             let raw_parts = encode_write_request_rw2_split_raw_bytes(
@@ -517,7 +1298,7 @@ fn serialize_rw2_split(
                 V2_RECORD_SYMBOL_OFFSET,
                 Some(v2_common_symbols()),
             )?;
-            Ok(raw_parts.into_iter().map(Bytes::from).collect())
+            Ok((raw_parts.into_iter().map(Bytes::from).collect(), None))
         }
         Err(e) => Err(RecordCodecError::EncodeRw2(e)),
     }
@@ -591,6 +1372,214 @@ mod tests {
                 deserialize_record_content(&rec.value, parsed_ver, &mut scratch).unwrap();
             assert_eq!(decoded.to_owned_write_request(), req);
         }
+    }
+
+    fn reference_rw2_bytes(req: &cortexpb::WriteRequest) -> Vec<u8> {
+        let rw2 =
+            from_write_request_to_rw2(req, V2_RECORD_SYMBOL_OFFSET, Some(v2_common_symbols()))
+                .unwrap();
+        rw2.encode_to_vec()
+    }
+
+    fn assert_stream_matches(req: &cortexpb::WriteRequest) {
+        let expected = reference_rw2_bytes(req);
+        let got = serialize_rw2_split(req, 0).unwrap().0;
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].as_ref(), expected.as_slice());
+        let got = serialize_rw2_split(req, expected.len()).unwrap().0;
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].as_ref(), expected.as_slice());
+        let got = serialize_rw2_split(req, MAX_PRODUCER_RECORD_DATA_BYTES_LIMIT).unwrap().0;
+        assert_eq!(got[0].as_ref(), expected.as_slice());
+    }
+
+    fn rich_request() -> cortexpb::WriteRequest {
+        let mk = |n: &str, v: &str| cortexpb::LabelPair::from_strs(n, v);
+        let mut req = cortexpb::WriteRequest {
+            source: 1,
+            skip_label_validation: true,
+            skip_label_count_validation: true,
+            ..Default::default()
+        };
+        for i in 0..40 {
+            let mut ts = cortexpb::TimeSeries {
+                labels: vec![
+                    mk("__name__", if i % 3 == 0 { "metric_a" } else { "metric_b" }),
+                    mk("job", "api"),
+                    mk("instance", &format!("host-{}", i % 7)),
+                    mk("uni", "héllo wörld ✓"),
+                    mk("", ""),
+                ],
+                samples: vec![
+                    cortexpb::Sample { value: 0.0, timestamp_ms: 0 },
+                    cortexpb::Sample { value: -0.0, timestamp_ms: 5 },
+                    cortexpb::Sample { value: f64::NAN, timestamp_ms: -7 },
+                    cortexpb::Sample { value: 1.5, timestamp_ms: 1_700_000_000_000 + i },
+                ],
+                created_timestamp: if i % 2 == 0 { 0 } else { 123_456 },
+                ..Default::default()
+            };
+            if i % 4 == 0 {
+                ts.exemplars = vec![
+                    cortexpb::Exemplar {
+                        labels: vec![mk("trace_id", &format!("t{i}")), mk("job", "api")],
+                        value: 0.0,
+                        timestamp_ms: 0,
+                    },
+                    cortexpb::Exemplar {
+                        labels: vec![],
+                        value: -0.0,
+                        timestamp_ms: 9,
+                    },
+                    cortexpb::Exemplar {
+                        labels: vec![mk("a", "b")],
+                        value: 2.5,
+                        timestamp_ms: -1,
+                    },
+                ];
+            }
+            if i % 5 == 0 {
+                ts.histograms = vec![cortexpb::Histogram {
+                    sum: 12.5,
+                    schema: -3,
+                    zero_threshold: 0.001,
+                    positive_deltas: vec![1, -2, 3],
+                    timestamp: 77,
+                    ..Default::default()
+                }];
+            }
+            req.timeseries.push(ts);
+        }
+        req.metadata = vec![
+            cortexpb::MetricMetadata {
+                r#type: 1,
+                metric_family_name: "metric_a".into(),
+                help: "help for a".into(),
+                unit: "seconds".into(),
+            },
+            cortexpb::MetricMetadata {
+                r#type: 1,
+                metric_family_name: "metric_a".into(),
+                help: "help for a".into(),
+                unit: "seconds".into(),
+            },
+            cortexpb::MetricMetadata {
+                r#type: 2,
+                metric_family_name: "metric_a".into(),
+                help: "different".into(),
+                unit: "".into(),
+            },
+            cortexpb::MetricMetadata {
+                r#type: 3,
+                metric_family_name: "unmatched_metric".into(),
+                help: "unmatched help".into(),
+                unit: "bytes".into(),
+            },
+            cortexpb::MetricMetadata {
+                r#type: 0,
+                metric_family_name: "metric_b".into(),
+                help: "".into(),
+                unit: "".into(),
+            },
+        ];
+        req
+    }
+
+    #[test]
+    fn streaming_rw2_matches_reference_encoding() {
+        assert_stream_matches(&rich_request());
+        assert_stream_matches(&sample_write_request());
+
+        let mut no_flags = rich_request();
+        no_flags.source = 0;
+        no_flags.skip_label_validation = false;
+        no_flags.skip_label_count_validation = false;
+        assert_stream_matches(&no_flags);
+
+        let mut rule = rich_request();
+        rule.source = 2;
+        rule.skip_label_count_validation = false;
+        assert_stream_matches(&rule);
+
+        let mut no_md = rich_request();
+        no_md.metadata.clear();
+        assert_stream_matches(&no_md);
+
+        let mut md_only = rich_request();
+        md_only.timeseries.clear();
+        assert_stream_matches(&md_only);
+
+        // Many unique symbols force the intern table to grow.
+        let mut many = cortexpb::WriteRequest::default();
+        for i in 0..3000 {
+            many.timeseries.push(cortexpb::TimeSeries {
+                labels: vec![
+                    cortexpb::LabelPair::from_strs("__name__", "m"),
+                    cortexpb::LabelPair::from_strs(format!("l{i}"), format!("value-number-{i}")),
+                ],
+                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: i }],
+                ..Default::default()
+            });
+        }
+        assert_stream_matches(&many);
+        // Scratch reuse must not leak state between calls.
+        assert_stream_matches(&sample_write_request());
+    }
+
+    #[test]
+    fn streaming_rw2_splits_above_max_size_and_roundtrips() {
+        let req = rich_request();
+        let full = reference_rw2_bytes(&req).len();
+        let recs = serialize_rw2_split(&req, full / 3).unwrap().0;
+        assert!(recs.len() > 1);
+        let expected =
+            from_write_request_to_rw2(&req, V2_RECORD_SYMBOL_OFFSET, Some(v2_common_symbols()))
+                .unwrap();
+        let parts = split_write_request_by_max_marshal_size_rw2(
+            &expected,
+            full,
+            full / 3,
+            V2_RECORD_SYMBOL_OFFSET,
+            v2_common_symbols(),
+        );
+        assert_eq!(recs.len(), parts.len());
+        for (r, p) in recs.iter().zip(&parts) {
+            assert_eq!(r.as_ref(), p.encode_to_vec().as_slice());
+        }
+    }
+
+    #[test]
+    fn streaming_rw2_invalid_utf8_falls_back_and_rejects_rw2_input() {
+        let req = cortexpb::WriteRequest {
+            timeseries: vec![cortexpb::TimeSeries {
+                labels: vec![cortexpb::LabelPair {
+                    name: Bytes::from_static(b"k\xff"),
+                    value: Bytes::from_static(b"v\xfe"),
+                }],
+                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: 1 }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let got = serialize_rw2_split(&req, 0).unwrap().0;
+        let want = encode_write_request_rw2_split_raw_bytes(
+            &req,
+            0,
+            V2_RECORD_SYMBOL_OFFSET,
+            Some(v2_common_symbols()),
+        )
+        .unwrap();
+        assert_eq!(got.len(), want.len());
+        assert_eq!(got[0].as_ref(), want[0].as_slice());
+
+        let rw2 = cortexpb::WriteRequest {
+            timeseries_rw2: vec![cortexpb::TimeSeriesRw2::default()],
+            ..Default::default()
+        };
+        assert!(matches!(
+            serialize_rw2_split(&rw2, 0),
+            Err(RecordCodecError::EncodeRw2(EncodeRw2Error::AlreadyRw2))
+        ));
     }
 
     #[test]
@@ -717,5 +1706,194 @@ mod tests {
         let ex = ts.exemplars().next().unwrap();
         let ex_lbls: Vec<(&[u8], &[u8])> = ex.labels().map(|l| (l.name, l.value)).collect();
         assert_eq!(ex_lbls, vec![(&b"trace\xff"[..], &bad_ex_val[..])]);
+    }
+
+    fn decode_rw1<'a, 's>(
+        bytes: &'a [u8],
+        scratch: &'s mut WriteRequestScratch,
+    ) -> BorrowedWriteRequest<'a, 's> {
+        deserialize_record_content(bytes, 1, scratch).unwrap()
+    }
+
+    fn assert_borrowed_matches(
+        b: &BorrowedWriteRequest<'_, '_>,
+        indexes: &[usize],
+        init_md: usize,
+        max_size: usize,
+    ) {
+        let owned = b.to_owned_write_request();
+        let ser = RecordSerializer::new(RecordVersion::V2);
+        let (got, got_size) = ser
+            .borrowed_to_records(
+                "t",
+                3,
+                "tenant",
+                b,
+                indexes,
+                init_md,
+                max_size,
+                b.is_labels_utf8_validated(),
+            )
+            .unwrap();
+        if indexes.is_empty() {
+            assert!(got.is_empty());
+            assert_eq!(got_size, 0);
+            return;
+        }
+        let sub = owned.for_indexes(indexes, init_md);
+        let (want, want_size) = ser.to_records("t", 3, "tenant", &sub, max_size).unwrap();
+        assert_eq!(got_size, want_size, "input size {indexes:?}");
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(&want) {
+            assert_eq!(g.topic, w.topic);
+            assert_eq!(g.partition, w.partition);
+            assert_eq!(g.key, w.key);
+            assert_eq!(g.headers, w.headers);
+            assert_eq!(g.value, w.value, "value {indexes:?}");
+        }
+        assert_eq!(want_size, sub.encoded_len());
+    }
+
+    fn partition_indexes(n_ts: usize, n_md: usize, parts: usize) -> Vec<Vec<usize>> {
+        let mut out = vec![Vec::new(); parts];
+        for i in 0..n_ts {
+            out[i % parts].push(i);
+        }
+        for j in 0..n_md {
+            out[(j * 3 + 1) % parts].push(n_ts + j);
+        }
+        out
+    }
+
+    #[test]
+    fn borrowed_to_records_matches_materialized_rw1_and_rw2_decoded() {
+        let req = rich_request();
+        let rw1 = req.encode_to_vec();
+        let rw2 = reference_rw2_bytes(&req);
+        let mut s1 = WriteRequestScratch::new();
+        let mut s2 = WriteRequestScratch::new();
+        let b1 = decode_rw1(&rw1, &mut s1);
+        let b2 = deserialize_record_content(&rw2, 2, &mut s2).unwrap();
+        assert!(b2.is_labels_utf8_validated());
+        for b in [&b1, &b2] {
+            let n_ts = b.timeseries_len();
+            let n_md = b.metadata_len();
+            assert!(n_ts >= 40 && n_md >= 1);
+            for parts in [1usize, 4, 7] {
+                for idx in partition_indexes(n_ts, n_md, parts) {
+                    assert_borrowed_matches(b, &idx, n_ts, 0);
+                    assert_borrowed_matches(b, &idx, n_ts, MAX_PRODUCER_RECORD_DATA_BYTES_LIMIT);
+                }
+            }
+            let all: Vec<usize> = (0..n_ts + n_md).collect();
+            assert_borrowed_matches(b, &all, n_ts, 0);
+            assert_borrowed_matches(b, &[], n_ts, 0);
+            assert_borrowed_matches(b, &[n_ts, n_ts + 3], n_ts, 0);
+            assert_borrowed_matches(b, &[n_ts + 4, 2, n_ts + 1, 0], n_ts, 0);
+            assert_borrowed_matches(b, &[0], n_ts, 0);
+            // >max_size falls back to the split path
+            assert_borrowed_matches(b, &all, n_ts, 600);
+        }
+    }
+
+    #[test]
+    fn borrowed_to_records_flag_variants_and_plain() {
+        for tweak in 0..4 {
+            let mut req = rich_request();
+            match tweak {
+                0 => {
+                    req.source = 0;
+                    req.skip_label_validation = false;
+                    req.skip_label_count_validation = false;
+                }
+                1 => req.source = 2,
+                2 => req.metadata.clear(),
+                _ => req.timeseries.clear(),
+            }
+            let rw1 = req.encode_to_vec();
+            let mut s = WriteRequestScratch::new();
+            let b = decode_rw1(&rw1, &mut s);
+            let n_ts = b.timeseries_len();
+            let n_md = b.metadata_len();
+            for idx in partition_indexes(n_ts, n_md, 4) {
+                assert_borrowed_matches(&b, &idx, n_ts, 0);
+            }
+        }
+        let req = sample_write_request();
+        let rw1 = req.encode_to_vec();
+        let mut s = WriteRequestScratch::new();
+        let b = decode_rw1(&rw1, &mut s);
+        assert_borrowed_matches(&b, &[0], 1, 0);
+    }
+
+    #[test]
+    fn borrowed_to_records_unique_symbols_grow_table() {
+        let mut many = cortexpb::WriteRequest::default();
+        for i in 0..3000 {
+            many.timeseries.push(cortexpb::TimeSeries {
+                labels: vec![
+                    cortexpb::LabelPair::from_strs("__name__", "m"),
+                    cortexpb::LabelPair::from_strs(format!("l{i}"), format!("value-number-{i}")),
+                ],
+                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: i }],
+                ..Default::default()
+            });
+        }
+        let rw1 = many.encode_to_vec();
+        let mut s = WriteRequestScratch::new();
+        let b = decode_rw1(&rw1, &mut s);
+        let all: Vec<usize> = (0..3000).collect();
+        assert_borrowed_matches(&b, &all, 3000, 0);
+        assert_borrowed_matches(&b, &all, 3000, 20_000);
+    }
+
+    #[test]
+    fn borrowed_to_records_invalid_utf8_falls_back_exactly() {
+        let mut req = rich_request();
+        req.timeseries[1].labels[2] = cortexpb::LabelPair {
+            name: Bytes::from_static(b"bad"),
+            value: Bytes::from_static(&[0xff, 0xfe, b'x']),
+        };
+        let rw1 = req.encode_to_vec();
+        let mut s = WriteRequestScratch::new();
+        let b = decode_rw1(&rw1, &mut s);
+        assert!(!b.is_labels_utf8_validated());
+        let n_ts = b.timeseries_len();
+        let idx: Vec<usize> = (0..n_ts + b.metadata_len()).collect();
+        assert_borrowed_matches(&b, &idx, n_ts, 0);
+        assert_borrowed_matches(&b, &[1, 2], n_ts, 0);
+    }
+
+    #[test]
+    fn borrowed_to_records_v0_v1_delegate() {
+        let req = rich_request();
+        let rw1 = req.encode_to_vec();
+        let mut s = WriteRequestScratch::new();
+        let b = decode_rw1(&rw1, &mut s);
+        let n_ts = b.timeseries_len();
+        let idx = [0usize, 5, n_ts + 1];
+        for v in [RecordVersion::V0, RecordVersion::V1] {
+            let ser = RecordSerializer::new(v);
+            let (got, gs) = ser
+                .borrowed_to_records("t", 1, "x", &b, &idx, n_ts, 0, false)
+                .unwrap();
+            let sub = b.to_owned_write_request().for_indexes(&idx, n_ts);
+            let (want, ws) = ser.to_records("t", 1, "x", &sub, 0).unwrap();
+            assert_eq!(gs, ws);
+            assert_eq!(got.len(), want.len());
+            assert_eq!(got[0].value, want[0].value);
+            assert_eq!(got[0].headers, want[0].headers);
+        }
+    }
+
+    #[test]
+    fn to_records_v2_input_size_equals_encoded_len() {
+        let ser = RecordSerializer::new(RecordVersion::V2);
+        for req in [rich_request(), sample_write_request()] {
+            let (_, size) = ser.to_records("t", 0, "x", &req, 0).unwrap();
+            assert_eq!(size, req.encoded_len());
+            let (_, size) = ser.to_records("t", 0, "x", &req, 700).unwrap();
+            assert_eq!(size, req.encoded_len());
+        }
     }
 }

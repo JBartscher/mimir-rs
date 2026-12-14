@@ -13,7 +13,7 @@ use crate::types::annotations::{
 };
 use crate::types::data::HPoint;
 use crate::types::operator::Error;
-use crate::types::ring::HPointRingBufferView;
+use crate::types::data::HSlices;
 
 pub fn interpolate_histograms(
     h1: &FloatHistogram,
@@ -38,7 +38,7 @@ pub fn interpolate_histograms(
 }
 
 fn pick_or_interpolate_left(
-    view: &HPointRingBufferView,
+    view: &HSlices<'_>,
     first: usize,
     range_start: i64,
     smoothed: bool,
@@ -65,7 +65,7 @@ fn pick_or_interpolate_left(
 }
 
 fn pick_or_interpolate_right(
-    view: &HPointRingBufferView,
+    view: &HSlices<'_>,
     last: usize,
     range_end: i64,
     smoothed: bool,
@@ -136,7 +136,7 @@ pub fn sub_histogram_with_annotations(
 }
 
 pub fn validate_histogram_range(
-    view: &HPointRingBufferView,
+    view: &HSlices<'_>,
     first: usize,
     last: usize,
     is_counter: bool,
@@ -165,7 +165,7 @@ pub fn validate_histogram_range(
 
 #[allow(clippy::too_many_arguments)]
 pub fn correct_for_counter_resets_histogram(
-    view: &HPointRingBufferView,
+    view: &HSlices<'_>,
     first_sample_index: usize,
     last_sample_index: usize,
     left: &FloatHistogram,
@@ -218,7 +218,7 @@ pub fn correct_for_counter_resets_histogram(
 
 #[allow(clippy::too_many_arguments)]
 pub fn extended_histogram_rate(
-    view: &HPointRingBufferView,
+    view: &HSlices<'_>,
     original_range_start: i64,
     original_range_end: i64,
     range_seconds: f64,

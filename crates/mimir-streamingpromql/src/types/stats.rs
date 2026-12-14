@@ -123,6 +123,30 @@ impl SubsetStats {
         Ok(())
     }
 
+    fn track_many(
+        &mut self,
+        counts: &[(i64, i64)],
+        node_id: i64,
+    ) -> Result<(), crate::types::operator::Error> {
+        if counts.len() > self.step_count {
+            return Err(format!("point index {} out of range", counts.len() - 1).into());
+        }
+        for (idx, &(count, subseq)) in counts.iter().enumerate() {
+            self.samples_processed_per_step[idx] += count;
+            self.samples_read_if_subsequent_step[idx] += subseq;
+            self.samples_read_if_first_step[idx] += count;
+        }
+        if node_id != 0 {
+            let node = self.node(node_id);
+            for (idx, &(count, subseq)) in counts.iter().enumerate() {
+                node.samples_processed_per_step[idx] += count;
+                node.samples_read_if_subsequent_step[idx] += subseq;
+                node.samples_read_if_first_step[idx] += count;
+            }
+        }
+        Ok(())
+    }
+
     fn add_single_step(&mut self, dest_idx: usize, source: &SubsetStats, source_idx: usize) {
         self.samples_processed_per_step[dest_idx] += source.samples_processed_per_step[source_idx];
         self.samples_read_if_subsequent_step[dest_idx] +=
@@ -378,6 +402,7 @@ pub struct OperatorEvaluationStats {
     subsets: Vec<SubsetStats>,
     finalized_samples_read: Vec<i64>,
     query_stats: SafeStats,
+    pending_physical_samples_read: u64,
     memory_tracker: Option<Arc<MemoryConsumptionTracker>>,
     tracked_bytes: u64,
 }
@@ -392,6 +417,7 @@ impl OperatorEvaluationStats {
                 .collect(),
             finalized_samples_read: Vec::new(),
             query_stats,
+            pending_physical_samples_read: 0,
             memory_tracker: None,
             tracked_bytes: 0,
         }
@@ -416,6 +442,7 @@ impl OperatorEvaluationStats {
                 .collect(),
             finalized_samples_read: Vec::new(),
             query_stats,
+            pending_physical_samples_read: 0,
             memory_tracker: Some(tracker),
             tracked_bytes: bytes,
         })
@@ -443,8 +470,7 @@ impl OperatorEvaluationStats {
         let point_idx = self.time_range.point_index(step_t);
         self.all_series
             .track(point_idx, sample_count, sample_count, sample_count, node_id)?;
-        self.query_stats
-            .add_physical_samples_read(sample_count as u64);
+        self.pending_physical_samples_read += sample_count as u64;
         for (idx, subset) in self.subsets.iter_mut().enumerate() {
             if matches_subsets[idx] {
                 subset.track(point_idx, sample_count, sample_count, sample_count, node_id)?;
@@ -474,8 +500,12 @@ impl OperatorEvaluationStats {
             .into());
         }
         let point_idx = self.time_range.point_index(step_t);
-        let all_samples_in_range = floats.count_until(range_end) as i64
-            + histograms.equivalent_float_sample_count_until(range_end);
+        let has_histograms = histograms.count() > 0;
+        let float_count_to_end = floats.count_until(range_end);
+        let mut all_samples_in_range = float_count_to_end as i64;
+        if has_histograms {
+            all_samples_in_range += histograms.equivalent_float_sample_count_until(range_end);
+        }
         let mut new_sample_range_start = range_end - self.time_range.interval_milliseconds;
         if self.time_range.is_instant {
             new_sample_range_start = range_start;
@@ -483,9 +513,11 @@ impl OperatorEvaluationStats {
         let mut samples_read_if_subsequent_step = 0;
         if !have_timestamp {
             samples_read_if_subsequent_step =
-                floats.count_between(new_sample_range_start, range_end) as i64
-                    + histograms
-                        .equivalent_float_sample_count_between(new_sample_range_start, range_end);
+                floats.count_between_with_end(new_sample_range_start, float_count_to_end) as i64;
+            if has_histograms {
+                samples_read_if_subsequent_step += histograms
+                    .equivalent_float_sample_count_between(new_sample_range_start, range_end);
+            }
         }
         self.all_series.track(
             point_idx,
@@ -495,11 +527,9 @@ impl OperatorEvaluationStats {
             node_id,
         )?;
         if point_idx == 0 {
-            self.query_stats
-                .add_physical_samples_read(all_samples_in_range as u64);
+            self.pending_physical_samples_read += all_samples_in_range as u64;
         } else {
-            self.query_stats
-                .add_physical_samples_read(samples_read_if_subsequent_step as u64);
+            self.pending_physical_samples_read += samples_read_if_subsequent_step as u64;
         }
         for (idx, subset) in self.subsets.iter_mut().enumerate() {
             if matches_subsets[idx] {
@@ -510,6 +540,107 @@ impl OperatorEvaluationStats {
                     all_samples_in_range,
                     node_id,
                 )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Same accounting as [`Self::track_samples_for_range_vector_selector`], with the step index
+    /// and the float count up to `range_end` precomputed by the caller.
+    #[allow(clippy::too_many_arguments)]
+    pub fn track_samples_for_range_vector_selector_fast(
+        &mut self,
+        step_idx: usize,
+        floats: &FPointRingBuffer,
+        float_count_until: usize,
+        histograms: &HPointRingBuffer,
+        has_histograms: bool,
+        range_start: i64,
+        range_end: i64,
+        have_timestamp: bool,
+        matches_subsets: &[bool],
+        node_id: i64,
+    ) -> Result<(), crate::types::operator::Error> {
+        if matches_subsets.len() != self.subsets.len() {
+            return Err(format!(
+                "expected {} subsets, got {}",
+                self.subsets.len(),
+                matches_subsets.len()
+            )
+            .into());
+        }
+        let point_idx = step_idx as i64;
+        let mut all_samples_in_range = float_count_until as i64;
+        if has_histograms {
+            all_samples_in_range += histograms.equivalent_float_sample_count_until(range_end);
+        }
+        let mut new_sample_range_start = range_end - self.time_range.interval_milliseconds;
+        if self.time_range.is_instant {
+            new_sample_range_start = range_start;
+        }
+        let mut samples_read_if_subsequent_step = 0;
+        if !have_timestamp {
+            samples_read_if_subsequent_step =
+                floats.count_between_with_end(new_sample_range_start, float_count_until) as i64;
+            if has_histograms {
+                samples_read_if_subsequent_step += histograms
+                    .equivalent_float_sample_count_between(new_sample_range_start, range_end);
+            }
+        }
+        self.all_series.track(
+            point_idx,
+            all_samples_in_range,
+            samples_read_if_subsequent_step,
+            all_samples_in_range,
+            node_id,
+        )?;
+        if step_idx == 0 {
+            self.pending_physical_samples_read += all_samples_in_range as u64;
+        } else {
+            self.pending_physical_samples_read += samples_read_if_subsequent_step as u64;
+        }
+        for (idx, subset) in self.subsets.iter_mut().enumerate() {
+            if matches_subsets[idx] {
+                subset.track(
+                    point_idx,
+                    all_samples_in_range,
+                    samples_read_if_subsequent_step,
+                    all_samples_in_range,
+                    node_id,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Same accounting as calling [`Self::track_samples_for_range_vector_selector_fast`] for each
+    /// step of a float-only series. `counts[i]` is `(samples in range, samples new since the
+    /// previous step)` for step `i`; the physical read uses the first for step 0 and the second after.
+    pub fn track_float_series_steps(
+        &mut self,
+        counts: &[(i64, i64)],
+        matches_subsets: &[bool],
+        node_id: i64,
+    ) -> Result<(), crate::types::operator::Error> {
+        if matches_subsets.len() != self.subsets.len() {
+            return Err(format!(
+                "expected {} subsets, got {}",
+                self.subsets.len(),
+                matches_subsets.len()
+            )
+            .into());
+        }
+        self.all_series.track_many(counts, node_id)?;
+        let mut physical = 0u64;
+        for (idx, &(count, subseq)) in counts.iter().enumerate() {
+            physical += if idx == 0 { count } else { subseq } as u64;
+        }
+        self.pending_physical_samples_read += physical;
+        if !self.subsets.is_empty() {
+            for (idx, subset) in self.subsets.iter_mut().enumerate() {
+                if matches_subsets[idx] {
+                    subset.track_many(counts, node_id)?;
+                }
             }
         }
         Ok(())
@@ -646,6 +777,7 @@ impl OperatorEvaluationStats {
                 .collect(),
             finalized_samples_read: Vec::new(),
             query_stats: self.query_stats.clone(),
+            pending_physical_samples_read: 0,
             memory_tracker: self.memory_tracker.clone(),
             tracked_bytes: 0,
         }
@@ -700,6 +832,7 @@ impl OperatorEvaluationStats {
                 .collect(),
             finalized_samples_read: Vec::new(),
             query_stats: self.query_stats.clone(),
+            pending_physical_samples_read: 0,
             memory_tracker: self.memory_tracker.clone(),
             tracked_bytes: 0,
         };
@@ -742,6 +875,7 @@ impl OperatorEvaluationStats {
                 .collect(),
             finalized_samples_read: Vec::new(),
             query_stats: self.query_stats.clone(),
+            pending_physical_samples_read: 0,
             memory_tracker: self.memory_tracker.clone(),
             tracked_bytes: 0,
         };
@@ -902,12 +1036,23 @@ impl OperatorEvaluationStats {
             subsets,
             finalized_samples_read: Vec::new(),
             query_stats,
+            pending_physical_samples_read: 0,
             memory_tracker: Some(tracker.clone()),
             tracked_bytes,
         })
     }
 
+    /// Flushes physical samples read counted since the last flush into the shared query stats.
+    pub fn flush_query_stats(&mut self) {
+        if self.pending_physical_samples_read != 0 {
+            self.query_stats
+                .add_physical_samples_read(self.pending_physical_samples_read);
+            self.pending_physical_samples_read = 0;
+        }
+    }
+
     pub fn close(&mut self) {
+        self.flush_query_stats();
         if let Some(tracker) = &self.memory_tracker {
             if self.tracked_bytes > 0 {
                 tracker.decrease_memory_consumption_by_source(

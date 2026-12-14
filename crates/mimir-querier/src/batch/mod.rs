@@ -300,8 +300,15 @@ impl NonOverlappingIterator {
     }
 
     fn cache_fallback_if_needed(&mut self) {
-        self.fallback_hist = None;
-        self.fallback_fhist = None;
+        if self.fallback_hist.is_some() {
+            self.fallback_hist = None;
+        }
+        if self.fallback_fhist.is_some() {
+            self.fallback_fhist = None;
+        }
+        if self.cur_type == ValueType::Float {
+            return;
+        }
         let Some(iter) = self.cur_iter.as_mut() else {
             return;
         };
@@ -369,6 +376,36 @@ impl NonOverlappingIterator {
                 return ValueType::None;
             }
         }
+    }
+
+    fn next_float_batch(&mut self, dst: &mut [(i64, f64)], stop_after_t: i64) -> (usize, ValueType) {
+        let mut n = 0;
+        while n < dst.len() {
+            if self.err.is_none() && self.cur_type == ValueType::Float {
+                if let Some(iter) = self.cur_iter.as_mut() {
+                    let k = iter.fill_float_samples(&mut dst[n..], stop_after_t);
+                    if k > 0 {
+                        n += k;
+                        self.cache_fallback_if_needed();
+                        if dst[n - 1].0 >= stop_after_t {
+                            return (n, ValueType::Float);
+                        }
+                        continue;
+                    }
+                }
+            }
+            let vt = self.advance();
+            if vt != ValueType::Float {
+                return (n, vt);
+            }
+            let sample = self.at();
+            dst[n] = sample;
+            n += 1;
+            if sample.0 >= stop_after_t {
+                return (n, ValueType::Float);
+            }
+        }
+        (n, ValueType::Float)
     }
 
     fn seek_to(&mut self, timestamp: i64) -> ValueType {
@@ -583,6 +620,27 @@ impl SeriesIterator for BatchIterator {
             BatchInner::Merged(it) => it.advance(),
         }
     }
+    fn next_float_batch(&mut self, dst: &mut [(i64, f64)], stop_after_t: i64) -> (usize, ValueType) {
+        match &mut self.inner {
+            BatchInner::NonOverlapping(it) => it.next_float_batch(dst, stop_after_t),
+            BatchInner::Merged(_) => {
+                let mut n = 0;
+                while n < dst.len() {
+                    let vt = self.next();
+                    if vt != ValueType::Float {
+                        return (n, vt);
+                    }
+                    let sample = self.at();
+                    dst[n] = sample;
+                    n += 1;
+                    if sample.0 >= stop_after_t {
+                        break;
+                    }
+                }
+                (n, ValueType::Float)
+            }
+        }
+    }
     fn seek(&mut self, timestamp: i64) -> ValueType {
         match &mut self.inner {
             BatchInner::NonOverlapping(it) => it.seek_to(timestamp),
@@ -757,3 +815,108 @@ fn _batch_size_is_used() -> usize {
 }
 #[allow(dead_code)]
 fn _chunk_iterator_is_used(_: Option<Box<dyn ChunkIterator>>) {}
+
+#[cfg(test)]
+mod next_float_batch_tests {
+    use super::*;
+    use mimir_storage::chunk::{new_for_encoding, Encoding};
+
+    fn float_chunk(from: i64, count: usize) -> ChunkSlice {
+        let mut data = new_for_encoding(Encoding::PrometheusXorChunk).unwrap();
+        for i in 0..count {
+            let ts = from + i as i64 * 1000;
+            data.add(SamplePair {
+                timestamp: ts,
+                value: (ts as f64).sqrt(),
+            })
+            .unwrap();
+        }
+        ChunkSlice::new(from, from + (count as i64 - 1) * 1000, data)
+    }
+
+    fn histogram_chunk(from: i64, count: usize) -> ChunkSlice {
+        let mut data = new_for_encoding(Encoding::PrometheusHistogramChunk).unwrap();
+        for i in 0..count {
+            let h = mimir_tsdb::chunkenc::Histogram {
+                count: i as u64,
+                sum: i as f64,
+                zero_threshold: 0.001,
+                positive_spans: vec![mimir_tsdb::chunkenc::HistogramSpan {
+                    offset: 0,
+                    length: 1,
+                }],
+                positive_buckets: vec![1],
+                ..Default::default()
+            };
+            data.add_histogram(from + i as i64 * 1000, &h).unwrap();
+        }
+        ChunkSlice::new(from, from + (count as i64 - 1) * 1000, data)
+    }
+
+    type Trace = Vec<(ValueType, i64, u64)>;
+
+    fn reference(chunks: &[ChunkSlice], stop: i64, cap: usize) -> Vec<(usize, ValueType, Trace)> {
+        let mut it = BatchIterator::new(Labels::default(), chunks);
+        let mut out = Vec::new();
+        loop {
+            let mut trace = Vec::new();
+            let mut vt = ValueType::Float;
+            while trace.len() < cap {
+                vt = it.next();
+                if vt != ValueType::Float {
+                    break;
+                }
+                let (t, v) = it.at();
+                trace.push((vt, t, v.to_bits()));
+                if t >= stop {
+                    break;
+                }
+            }
+            let done = vt != ValueType::Float;
+            out.push((trace.len(), vt, trace));
+            if done {
+                return out;
+            }
+            if out.len() > 10_000 {
+                panic!("runaway");
+            }
+        }
+    }
+
+    fn batched(chunks: &[ChunkSlice], stop: i64, cap: usize) -> Vec<(usize, ValueType, Trace)> {
+        let mut it = BatchIterator::new(Labels::default(), chunks);
+        let mut out = Vec::new();
+        let mut dst = vec![(0i64, 0f64); cap];
+        loop {
+            let (n, vt) = it.next_float_batch(&mut dst, stop);
+            let trace = dst[..n]
+                .iter()
+                .map(|&(t, v)| (ValueType::Float, t, v.to_bits()))
+                .collect();
+            out.push((n, vt, trace));
+            if vt != ValueType::Float {
+                return out;
+            }
+        }
+    }
+
+    #[test]
+    fn next_float_batch_matches_next_at() {
+        let layouts: Vec<Vec<ChunkSlice>> = vec![
+            vec![float_chunk(0, 100)],
+            vec![float_chunk(0, 100), float_chunk(100_000, 7), float_chunk(107_000, 130)],
+            vec![float_chunk(0, 30), histogram_chunk(30_000, 20), float_chunk(50_000, 30)],
+            vec![histogram_chunk(0, 5)],
+            vec![float_chunk(0, 100), float_chunk(50_000, 100)],
+        ];
+        for chunks in &layouts {
+            for cap in [1usize, 5, 12, 64] {
+                for stop in [i64::MIN, 40_000, i64::MAX] {
+                    let want = reference(chunks, stop, cap);
+                    let got = batched(chunks, stop, cap);
+                    assert_eq!(want, got, "cap={cap} stop={stop}");
+                }
+            }
+        }
+    }
+}

@@ -14,7 +14,7 @@ use mimir_proto::cortexpb::{
     Exemplar, Histogram, LabelPair, MetricMetadata, Sample, TimeSeries, WriteRequest, WriteResponse,
 };
 use mimir_proto::ingesterpb::{LabelValueSeriesCount, LabelValues, LabelValuesCardinalityResponse};
-use mimir_proto::sharding::{shard_by_all_labels, shard_by_metric_name};
+use mimir_proto::sharding::shard_by_metric_name;
 use mimir_ring::partition_ring::{ActivePartitionBatchRing, PartitionRing as IngestPartitionRing};
 use mimir_ring::ring::batch::{do_batch, DoBatchRing};
 use mimir_ring::ring::replication_set_tracker::{BoxDynError, RingContext};
@@ -47,8 +47,7 @@ use crate::rate_strategy::{
 use crate::reactivelimiter::DistributorReactiveLimiter;
 use crate::request::Request;
 use crate::validate::{
-    clean_and_validate_metadata, new_validation_config, validate_exemplar,
-    validate_exemplar_timestamp, validate_labels, validate_sample, validate_sample_histogram,
+    clean_and_validate_metadata, validate_exemplar, validate_exemplar_timestamp,
     ExemplarValidationMetrics, LabelValidationConfig, LabelValueTooLongSummaries,
     MetadataValidationMetrics, SampleValidationMetrics, ValidationConfig, ValidationResult,
     REASON_DUPLICATE_TIMESTAMP,
@@ -359,6 +358,36 @@ pub trait PartitionWriter: Send + Sync {
         tenant_id: &'a str,
         requests: Vec<PartitionWriteRequestOwned>,
     ) -> futures::future::BoxFuture<'a, Result<(), BoxDynError>>;
+
+    fn supports_borrowed_write(&self) -> bool {
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_borrowed_partitions(
+        &self,
+        _topic: &str,
+        _tenant_id: &str,
+        _req: &mimir_proto::zerocopy::BorrowedWriteRequest<'_, '_>,
+        _slices: &[mimir_storage::ingest::BorrowedPartitionSlice<'_>],
+        _initial_metadata_index: usize,
+        _labels_prevalidated_utf8: bool,
+    ) -> Result<mimir_storage::ingest::PreparedPartitionBatch, BoxDynError> {
+        Err(Arc::new(MessageError(
+            "partition writer does not support borrowed writes".to_string(),
+        )))
+    }
+
+    fn produce_prepared_batch<'a>(
+        &'a self,
+        _batch: mimir_storage::ingest::PreparedPartitionBatch,
+    ) -> futures::future::BoxFuture<'a, Result<(), BoxDynError>> {
+        Box::pin(async {
+            Err(Arc::new(MessageError(
+                "partition writer does not support borrowed writes".to_string(),
+            )) as BoxDynError)
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -370,6 +399,23 @@ pub struct PartitionWriteRequestOwned {
 /// One `WriteRequest::for_indexes` per partition. An unshared request has its series and metadata
 /// moved into the partition requests instead of deep-cloned (Go's `ForIndexes` copies pointers);
 /// the resulting requests are identical either way.
+/// Unrolled FNV-1 (multiply, then xor), identical to `mimir_proto::sharding::hash_add_32`.
+#[inline(always)]
+pub(crate) fn fnv1_add_bytes(mut h: u32, bytes: &[u8]) -> u32 {
+    const PRIME: u32 = mimir_proto::sharding::FNV_PRIME_32;
+    let (chunks, remainder) = bytes.as_chunks::<4>();
+    for chunk in chunks {
+        h = h.wrapping_mul(PRIME) ^ chunk[0] as u32;
+        h = h.wrapping_mul(PRIME) ^ chunk[1] as u32;
+        h = h.wrapping_mul(PRIME) ^ chunk[2] as u32;
+        h = h.wrapping_mul(PRIME) ^ chunk[3] as u32;
+    }
+    for &b in remainder {
+        h = h.wrapping_mul(PRIME) ^ b as u32;
+    }
+    h
+}
+
 fn partition_write_requests(
     req: Arc<WriteRequest>,
     partition_keys: Vec<PartitionKeys>,
@@ -788,6 +834,119 @@ pub struct DistributorMetrics {
     pub replication_factor: Option<Gauge>,
     pub query_duration: Option<HistogramVec>,
     pub hash_collision_count: Option<Counter>,
+    per_tenant: parking_lot::RwLock<HashMap<String, Arc<PerTenantMetrics>>>,
+}
+
+/// Lazily resolved child handles of the per-user metric vectors, so a push resolves its labels
+/// once instead of once per metric. Children are created on first use, exactly when the
+/// uncached `with_label_values` call would have created them.
+pub struct PerTenantMetrics {
+    user: String,
+    incoming_requests_rw1: std::sync::OnceLock<Option<Counter>>,
+    incoming_requests_rw2: std::sync::OnceLock<Option<Counter>>,
+    incoming_samples: std::sync::OnceLock<Option<Counter>>,
+    incoming_exemplars: std::sync::OnceLock<Option<Counter>>,
+    incoming_metadata: std::sync::OnceLock<Option<Counter>>,
+    incoming_samples_per_request: std::sync::OnceLock<Option<prometheus::Histogram>>,
+    incoming_exemplars_per_request: std::sync::OnceLock<Option<prometheus::Histogram>>,
+    latest_seen_sample_timestamp_per_user: std::sync::OnceLock<Option<Gauge>>,
+    sample_delay: std::sync::OnceLock<Option<prometheus::Histogram>>,
+    received_requests: std::sync::OnceLock<Option<Counter>>,
+    received_samples: std::sync::OnceLock<Option<Counter>>,
+    received_native_histogram_samples: std::sync::OnceLock<Option<Counter>>,
+    received_native_histogram_buckets: std::sync::OnceLock<Option<Counter>>,
+    received_exemplars: std::sync::OnceLock<Option<Counter>>,
+    received_metadata: std::sync::OnceLock<Option<Counter>>,
+}
+
+macro_rules! per_tenant_accessor {
+    ($name:ident, $field:ident, $ty:ty, $vec:ty) => {
+        pub fn $name<'a>(&'a self, metrics: &DistributorMetrics) -> Option<&'a $ty> {
+            self.$field
+                .get_or_init(|| {
+                    let vec: &Option<$vec> = &metrics.$name;
+                    vec.as_ref().map(|v| v.with_label_values(&[self.user.as_str()]))
+                })
+                .as_ref()
+        }
+    };
+}
+
+impl PerTenantMetrics {
+    fn new(user: &str) -> Self {
+        Self {
+            user: user.to_string(),
+            incoming_requests_rw1: Default::default(),
+            incoming_requests_rw2: Default::default(),
+            incoming_samples: Default::default(),
+            incoming_exemplars: Default::default(),
+            incoming_metadata: Default::default(),
+            incoming_samples_per_request: Default::default(),
+            incoming_exemplars_per_request: Default::default(),
+            latest_seen_sample_timestamp_per_user: Default::default(),
+            sample_delay: Default::default(),
+            received_requests: Default::default(),
+            received_samples: Default::default(),
+            received_native_histogram_samples: Default::default(),
+            received_native_histogram_buckets: Default::default(),
+            received_exemplars: Default::default(),
+            received_metadata: Default::default(),
+        }
+    }
+
+    pub fn incoming_requests(&self, metrics: &DistributorMetrics, rw2: bool) -> Option<&Counter> {
+        let (cell, version) = if rw2 {
+            (&self.incoming_requests_rw2, REMOTE_WRITE_VERSION_2)
+        } else {
+            (&self.incoming_requests_rw1, REMOTE_WRITE_VERSION_1)
+        };
+        cell.get_or_init(|| {
+            metrics
+                .incoming_requests
+                .as_ref()
+                .map(|v| v.with_label_values(&[self.user.as_str(), version]))
+        })
+        .as_ref()
+    }
+
+    per_tenant_accessor!(incoming_samples, incoming_samples, Counter, CounterVec);
+    per_tenant_accessor!(incoming_exemplars, incoming_exemplars, Counter, CounterVec);
+    per_tenant_accessor!(incoming_metadata, incoming_metadata, Counter, CounterVec);
+    per_tenant_accessor!(
+        incoming_samples_per_request,
+        incoming_samples_per_request,
+        prometheus::Histogram,
+        HistogramVec
+    );
+    per_tenant_accessor!(
+        incoming_exemplars_per_request,
+        incoming_exemplars_per_request,
+        prometheus::Histogram,
+        HistogramVec
+    );
+    per_tenant_accessor!(
+        latest_seen_sample_timestamp_per_user,
+        latest_seen_sample_timestamp_per_user,
+        Gauge,
+        GaugeVec
+    );
+    per_tenant_accessor!(sample_delay, sample_delay, prometheus::Histogram, HistogramVec);
+    per_tenant_accessor!(received_requests, received_requests, Counter, CounterVec);
+    per_tenant_accessor!(received_samples, received_samples, Counter, CounterVec);
+    per_tenant_accessor!(
+        received_native_histogram_samples,
+        received_native_histogram_samples,
+        Counter,
+        CounterVec
+    );
+    per_tenant_accessor!(
+        received_native_histogram_buckets,
+        received_native_histogram_buckets,
+        Counter,
+        CounterVec
+    );
+    per_tenant_accessor!(received_exemplars, received_exemplars, Counter, CounterVec);
+    per_tenant_accessor!(received_metadata, received_metadata, Counter, CounterVec);
 }
 
 /// Go's three `cortex_distributor_instance_limits` GaugeFuncs: the effective
@@ -1118,16 +1277,31 @@ impl DistributorMetrics {
                 reg.register(Box::new(counter.clone())).ok()?;
                 Some(counter)
             }),
+            per_tenant: parking_lot::RwLock::new(HashMap::new()),
         }
     }
 
-    fn inc(counter: &Option<CounterVec>, labels: &[&str], value: f64) {
+    /// The cached per-user child handles; one map lookup per request.
+    pub fn per_tenant_metrics(&self, user: &str) -> Arc<PerTenantMetrics> {
+        if let Some(cached) = self.per_tenant.read().get(user) {
+            return Arc::clone(cached);
+        }
+        let mut cache = self.per_tenant.write();
+        Arc::clone(
+            cache
+                .entry(user.to_string())
+                .or_insert_with(|| Arc::new(PerTenantMetrics::new(user))),
+        )
+    }
+
+    pub(crate) fn inc(counter: &Option<CounterVec>, labels: &[&str], value: f64) {
         if let Some(counter) = counter {
             counter.with_label_values(labels).inc_by(value);
         }
     }
 
     pub fn delete_user_metrics(&self, user: &str) {
+        self.per_tenant.write().remove(user);
         for counter in [
             &self.received_requests,
             &self.received_samples,
@@ -1709,7 +1883,7 @@ impl Distributor {
         );
     }
 
-    fn decrease_inflight_push_request_counters_by_size(
+    pub(crate) fn decrease_inflight_push_request_counters_by_size(
         &self,
         httpgrpc_request_size: i64,
         write_request_size: i64,
@@ -1763,8 +1937,9 @@ impl Distributor {
 
     pub fn get_series_and_metadata_tokens(user_id: &str, req: &WriteRequest) -> (Vec<u32>, usize) {
         let mut keys = Vec::with_capacity(req.timeseries.len() + req.metadata.len());
+        let user_hash = mimir_proto::sharding::shard_by_user(user_id);
         for series in &req.timeseries {
-            keys.push(token_for_labels(user_id, &series.labels));
+            keys.push(token_for_labels_with_user_hash(user_hash, &series.labels));
         }
         let initial_metadata_index = keys.len();
         for metadata in &req.metadata {
@@ -1864,6 +2039,7 @@ impl Distributor {
         state: &mut RequestState,
     ) -> Result<WriteResponse, ErrorWithStatus> {
         let now_ms = self.now_ms();
+        let tenant_limits = self.limits.for_tenant(user_id);
         let incoming_samples: usize = req
             .timeseries
             .iter()
@@ -1932,8 +2108,14 @@ impl Distributor {
             }
         }
 
-        let mut req = self.apply_push_middlewares(user_id, req)?;
-        let outcome = self.validate_request_with_group(user_id, &mut req, now_ms, &group)?;
+        self.apply_push_middlewares(user_id, &tenant_limits, &mut req);
+        let outcome = self.validate_request_with_limits(
+            user_id,
+            &tenant_limits,
+            &mut req,
+            now_ms,
+            &group,
+        )?;
         if outcome.validated_samples == 0 && outcome.validated_metadata == 0 {
             if let Some(err) = outcome.no_data_error {
                 // Matches upstream's hard validationError: soft=false and no
@@ -1949,11 +2131,10 @@ impl Distributor {
         let first_metadata_error = outcome.first_metadata_error;
         let rejected_samples = outcome.rejected_samples as i64;
 
-        let limits_key = user_id.to_string();
         let total =
             outcome.validated_samples + outcome.validated_exemplars + outcome.validated_metadata;
         let now = std::time::Instant::now();
-        if !self.ingestion_rate_limiter.allow_n(now, &limits_key, total) {
+        if !self.ingestion_rate_limiter.allow_n(now, user_id, total) {
             DistributorMetrics::inc(
                 &self.metrics.discarded_samples_rate_limited,
                 &[user_id, group.as_str()],
@@ -1969,8 +2150,8 @@ impl Distributor {
                 &[user_id],
                 outcome.validated_metadata as f64,
             );
-            let limits = self.limits.for_tenant(user_id);
-            let burst = self.ingestion_rate_limiter.burst(now, &limits_key) as i64;
+            let limits = &tenant_limits;
+            let burst = self.ingestion_rate_limiter.burst(now, user_id) as i64;
             let err: BoxDynError = if total as i64 > burst {
                 Arc::new(IngestionBurstSizeLimitedError::new(burst, total as i64))
             } else {
@@ -1997,10 +2178,7 @@ impl Distributor {
         let write_result: Result<(), ErrorWithStatus> = if !self.cfg.ingest_storage_enabled {
             let subring = self.ingesters_ring.clone().shuffle_shard(
                 user_id,
-                self.limits
-                    .for_tenant(user_id)
-                    .ingestion_tenant_shard_size
-                    .max(0) as usize,
+                tenant_limits.ingestion_tenant_shard_size.max(0) as usize,
             );
             self.send_write_request_to_ingesters(
                 user_id,
@@ -2014,10 +2192,7 @@ impl Distributor {
         } else if self.cfg.ingest_storage_send_to_ingesters {
             let subring = self.ingesters_ring.clone().shuffle_shard(
                 user_id,
-                self.limits
-                    .for_tenant(user_id)
-                    .ingestion_tenant_shard_size
-                    .max(0) as usize,
+                tenant_limits.ingestion_tenant_shard_size.max(0) as usize,
             );
             let ingesters = self.send_write_request_to_ingesters(
                 user_id,
@@ -2115,25 +2290,19 @@ impl Distributor {
     fn apply_push_middlewares(
         &self,
         user_id: &str,
-        req: WriteRequest,
-    ) -> Result<WriteRequest, ErrorWithStatus> {
-        let limits = Arc::clone(&self.limits);
-        let tenant = user_id.to_string();
-        let req = self.run_push_middleware(
-            crate::distributor_middleware::pre_push_relabel_middleware(
-                limits.clone(),
-                Some(tenant.clone()),
-            ),
+        tenant_limits: &mimir_config::LimitsConfig,
+        req: &mut WriteRequest,
+    ) {
+        crate::distributor_middleware::relabel_write_request_in_place(
             req,
-        )?;
-        let req = self.run_push_middleware(
-            crate::distributor_middleware::pre_push_sort_and_filter_middleware(),
-            req,
-        )?;
-        self.run_push_middleware(
-            crate::distributor_middleware::pre_push_merge_middleware(limits, tenant),
-            req,
-        )
+            user_id,
+            &tenant_limits.drop_labels,
+            &tenant_limits.metric_relabel_configs,
+        );
+        crate::distributor_middleware::sort_and_filter_write_request(req);
+        if req.timeseries.len() > 1 && tenant_limits.merge_duplicate_timeseries {
+            crate::distributor_middleware::merge_write_request(req);
+        }
     }
 
     fn apply_max_series_limit(
@@ -2160,21 +2329,6 @@ impl Distributor {
             request.take_request().unwrap_or_default(),
             decision.error,
         ))
-    }
-
-    fn run_push_middleware(
-        &self,
-        middleware: crate::distributor_middleware::PushWrapper,
-        req: WriteRequest,
-    ) -> Result<WriteRequest, ErrorWithStatus> {
-        let push = middleware(Arc::new(|_| Ok(())));
-        let mut request = Request::new_parsed(req, 0);
-        let result = push(&mut request);
-        let owned = request.take_request().unwrap_or_default();
-        match result {
-            Ok(()) => Ok(owned),
-            Err(err) => Err(self.handle_push_error(err.as_ref())),
-        }
     }
 
     fn update_received_metrics(&self, user_id: &str, req: &WriteRequest) {
@@ -2437,9 +2591,25 @@ impl Distributor {
         now_ms: i64,
         group: &str,
     ) -> Result<ValidationOutcome, ErrorWithStatus> {
-        let cfg = new_validation_config(user_id, user_id, &self.limits);
+        let tenant_limits = self.limits.for_tenant(user_id);
+        self.validate_request_with_limits(user_id, &tenant_limits, req, now_ms, group)
+    }
+
+    fn validate_request_with_limits(
+        &self,
+        user_id: &str,
+        tenant_limits: &mimir_config::LimitsConfig,
+        req: &mut WriteRequest,
+        now_ms: i64,
+        group: &str,
+    ) -> Result<ValidationOutcome, ErrorWithStatus> {
+        let cfg = crate::validate::new_validation_config_from_limits(
+            tenant_limits,
+            self.limits.name_validation_scheme(user_id),
+        );
         self.run_validation(
             user_id,
+            tenant_limits,
             req,
             now_ms,
             cfg,
@@ -2453,6 +2623,7 @@ impl Distributor {
     fn run_validation(
         &self,
         user_id: &str,
+        tenant_limits: &mimir_config::LimitsConfig,
         req: &mut WriteRequest,
         now_ms: i64,
         cfg: ValidationConfig,
@@ -2493,10 +2664,14 @@ impl Distributor {
             min_ts
         };
         let max_exemplar_ts = now_ms.saturating_add(cfg.samples.creation_grace_period.as_millis());
-        let native_histograms_enabled = self
-            .limits
-            .for_tenant(user_id)
-            .native_histograms_ingestion_enabled;
+        let native_histograms_enabled = tenant_limits.native_histograms_ingestion_enabled;
+        let sample_delay = self
+            .metrics
+            .sample_delay
+            .as_ref()
+            .map(|h| h.with_label_values(&[user_id]));
+        let max_global_exemplars = tenant_limits.max_global_exemplars_per_user;
+        let max_exemplars_per_series = tenant_limits.max_exemplars_per_series_per_request;
         let mut remove_series = Vec::new();
         let mut outcome = ValidationOutcome::default();
         let mut series_res = ValidationResult::default();
@@ -2507,17 +2682,16 @@ impl Distributor {
             .as_ref()
             .map(|h| h.with_label_values(&[]));
         for idx in 0..req.timeseries.len() {
-            let mut ts = std::mem::take(&mut req.timeseries[idx]);
+            let ts = &mut req.timeseries[idx];
             if let Some(histogram) = &labels_histogram {
                 histogram.observe(ts.labels.len() as f64);
             }
             series_res.reset_counters();
             let first_err;
-            let mut labels = label_adapters(&ts.labels);
-            if !validate_labels(
+            if !crate::validate::validate_label_pairs(
                 &mut series_res,
                 &cfg.labels,
-                &mut labels,
+                &mut ts.labels,
                 skip_label_validation,
                 skip_label_count_validation,
                 Some(&mut value_summaries),
@@ -2528,8 +2702,8 @@ impl Distributor {
                 remove_series.push(idx);
                 first_err = series_res.first_err.take();
             } else {
-                self.validate_samples(&mut series_res, now_ms, &mut ts, &cfg, user_id);
-                self.validate_histograms(&mut series_res, now_ms, &mut ts, &cfg, user_id);
+                Self::validate_samples(&mut series_res, now_ms, ts, &cfg, sample_delay.as_ref());
+                Self::validate_histograms(&mut series_res, now_ms, ts, &cfg, sample_delay.as_ref());
                 if series_res.rejected_samples > 0
                     && ts.samples.is_empty()
                     && ts.histograms.is_empty()
@@ -2537,7 +2711,14 @@ impl Distributor {
                     remove_series.push(idx);
                     first_err = series_res.first_err.take();
                 } else {
-                    self.validate_exemplars(user_id, &mut ts, min_exemplar_ts, max_exemplar_ts);
+                    self.validate_exemplars(
+                        user_id,
+                        max_global_exemplars,
+                        max_exemplars_per_series,
+                        ts,
+                        min_exemplar_ts,
+                        max_exemplar_ts,
+                    );
                     first_err = series_res.first_err.take();
                     outcome.validated_samples += ts.samples.len() + ts.histograms.len();
                     outcome.validated_exemplars += ts.exemplars.len();
@@ -2546,21 +2727,24 @@ impl Distributor {
                     }
                 }
             }
-            if let Some(metrics) = &self.metrics.sample_validation {
-                metrics.update(&series_res.discarded_samples_by_reason, user_id, group);
+            if !series_res.discarded_samples_by_reason.is_empty() {
+                if let Some(metrics) = &self.metrics.sample_validation {
+                    metrics.update(&series_res.discarded_samples_by_reason, user_id, group);
+                }
             }
             outcome.rejected_samples += series_res.rejected_samples as usize;
             if outcome.first_error.is_none() {
                 outcome.first_error = first_err;
             }
-            req.timeseries[idx] = ts;
         }
         if !native_histograms_enabled {
             for ts in &mut req.timeseries {
                 ts.histograms.clear();
             }
         }
-        req.timeseries = remove_indices(std::mem::take(&mut req.timeseries), &remove_series);
+        if !remove_series.is_empty() {
+            req.timeseries = remove_indices(std::mem::take(&mut req.timeseries), &remove_series);
+        }
 
         let mut metadata_remove = Vec::new();
         for idx in 0..req.metadata.len() {
@@ -2579,7 +2763,9 @@ impl Distributor {
             req.metadata[idx] = metadata;
             outcome.validated_metadata += 1;
         }
-        req.metadata = remove_indices(std::mem::take(&mut req.metadata), &metadata_remove);
+        if !metadata_remove.is_empty() {
+            req.metadata = remove_indices(std::mem::take(&mut req.metadata), &metadata_remove);
+        }
 
         if outcome.validated_samples == 0 && outcome.validated_metadata == 0 {
             outcome.no_data_error = outcome
@@ -2591,38 +2777,33 @@ impl Distributor {
     }
 
     fn validate_samples(
-        &self,
         res: &mut ValidationResult,
         now_ms: i64,
         ts: &mut TimeSeries,
         cfg: &ValidationConfig,
-        user_id: &str,
+        observer: Option<&prometheus::Histogram>,
     ) {
         if ts.samples.is_empty() {
             return;
         }
-        let ascending = ts
-            .samples
-            .windows(2)
-            .all(|pair| pair[0].timestamp_ms < pair[1].timestamp_ms);
+        let ascending = ts.samples.len() <= 1
+            || ts
+                .samples
+                .windows(2)
+                .all(|pair| pair[0].timestamp_ms < pair[1].timestamp_ms);
         let mut seen = std::collections::HashSet::new();
         let mut write_idx = 0usize;
-        let mut observer = self
-            .metrics
-            .sample_delay
-            .as_ref()
-            .map(|h| h.with_label_values(&[user_id]));
-        let labels = label_adapters(&ts.labels);
         for idx in 0..ts.samples.len() {
             let sample = ts.samples[idx];
             if !ascending && !seen.insert(sample.timestamp_ms) {
                 res.increment(REASON_DUPLICATE_TIMESTAMP);
                 continue;
             }
-            if let Some(observer) = &mut observer {
+            if let Some(observer) = observer {
                 observer.observe((now_ms - sample.timestamp_ms) as f64 / 1000.0);
             }
-            if !validate_sample(res, now_ms, &cfg.samples, &labels, &sample) {
+            if !crate::validate::validate_sample_pairs(res, now_ms, &cfg.samples, &ts.labels, &sample)
+            {
                 continue;
             }
             ts.samples[write_idx] = sample;
@@ -2632,43 +2813,37 @@ impl Distributor {
     }
 
     fn validate_histograms(
-        &self,
         res: &mut ValidationResult,
         now_ms: i64,
         ts: &mut TimeSeries,
         cfg: &ValidationConfig,
-        user_id: &str,
+        observer: Option<&prometheus::Histogram>,
     ) {
         if ts.histograms.is_empty() {
             return;
         }
-        let ascending = ts
-            .histograms
-            .windows(2)
-            .all(|pair| pair[0].timestamp < pair[1].timestamp);
+        let ascending = ts.histograms.len() <= 1
+            || ts
+                .histograms
+                .windows(2)
+                .all(|pair| pair[0].timestamp < pair[1].timestamp);
         let mut seen = std::collections::HashSet::new();
         let mut write_idx = 0usize;
         let mut updated = false;
-        let mut observer = self
-            .metrics
-            .sample_delay
-            .as_ref()
-            .map(|h| h.with_label_values(&[user_id]));
-        let labels = label_adapters(&ts.labels);
         for idx in 0..ts.histograms.len() {
             if !ascending && !seen.insert(ts.histograms[idx].timestamp) {
                 res.increment(REASON_DUPLICATE_TIMESTAMP);
                 updated = true;
                 continue;
             }
-            if let Some(observer) = &mut observer {
+            if let Some(observer) = observer {
                 observer.observe((now_ms - ts.histograms[idx].timestamp) as f64 / 1000.0);
             }
-            let (changed, valid) = validate_sample_histogram(
+            let (changed, valid) = crate::validate::validate_sample_histogram_pairs(
                 res,
                 now_ms,
                 &cfg.samples,
-                &labels,
+                &ts.labels,
                 &mut ts.histograms[idx],
             );
             if !valid {
@@ -2684,16 +2859,22 @@ impl Distributor {
         }
     }
 
-    fn validate_exemplars(&self, user_id: &str, ts: &mut TimeSeries, min_ts: i64, max_ts: i64) {
-        let max_global = self.limits.max_global_exemplars_per_user(user_id);
+    fn validate_exemplars(
+        &self,
+        user_id: &str,
+        max_global: i64,
+        allowed: i64,
+        ts: &mut TimeSeries,
+        min_ts: i64,
+        max_ts: i64,
+    ) {
+        if ts.exemplars.is_empty() {
+            return;
+        }
         if max_global == 0 {
             ts.exemplars.clear();
             return;
         }
-        let allowed = self
-            .limits
-            .for_tenant(user_id)
-            .max_exemplars_per_series_per_request;
         if allowed > 0 && ts.exemplars.len() as i64 > allowed {
             if let Some(metrics) = &self.metrics.exemplar_validation {
                 metrics
@@ -2709,9 +2890,6 @@ impl Distributor {
         let mut idx = 0usize;
         let mut previous = i64::MIN;
         let mut in_order = true;
-        if ts.exemplars.is_empty() {
-            return;
-        }
         let labels = label_adapters(&ts.labels);
         while idx < ts.exemplars.len() {
             let exemplar = ts.exemplars[idx].clone();
@@ -2917,12 +3095,22 @@ fn remove_indices<T>(items: Vec<T>, remove: &[usize]) -> Vec<T> {
 }
 
 pub fn token_for_labels(user_id: &str, labels: &[LabelPair]) -> u32 {
-    shard_by_all_labels(
-        user_id,
-        labels
-            .iter()
-            .filter_map(|label| Some((label.name_str().ok()?, label.value_str().ok()?))),
-    )
+    token_for_labels_with_user_hash(mimir_proto::sharding::shard_by_user(user_id), labels)
+}
+
+fn token_for_labels_with_user_hash(user_hash: u32, labels: &[LabelPair]) -> u32 {
+    let mut h = user_hash;
+    for label in labels {
+        let name: &[u8] = &label.name;
+        let value: &[u8] = &label.value;
+        if (name.is_ascii() || std::str::from_utf8(name).is_ok())
+            && (value.is_ascii() || std::str::from_utf8(value).is_ok())
+        {
+            h = fnv1_add_bytes(h, name);
+            h = fnv1_add_bytes(h, value);
+        }
+    }
+    h
 }
 
 pub fn token_for_metadata(user_id: &str, metric_name: &str) -> u32 {
@@ -2930,9 +3118,10 @@ pub fn token_for_metadata(user_id: &str, metric_name: &str) -> u32 {
 }
 
 pub fn get_tokens_for_series(user_id: &str, series: &[TimeSeries]) -> Vec<u32> {
+    let user_hash = mimir_proto::sharding::shard_by_user(user_id);
     series
         .iter()
-        .map(|ts| token_for_labels(user_id, &ts.labels))
+        .map(|ts| token_for_labels_with_user_hash(user_hash, &ts.labels))
         .collect()
 }
 

@@ -157,7 +157,8 @@ fn classic_exec_error(err: &classic::engine::EngineError) -> ApiError {
 
 struct Evaluated {
     result_type: &'static str,
-    result: String,
+    result: EncodedValue,
+    take: usize,
     protobuf: Option<protobuf_codec::PromqlResult>,
     warnings: Vec<String>,
     infos: Vec<String>,
@@ -215,11 +216,12 @@ fn handle_query_blocking(module: &Arc<QuerierModule>, tenant: &str, request: &Ap
             ..
         }) => protobuf_success(result, warnings, infos),
         Ok(evaluated) => {
-            let data = format!(
-                "{{\"resultType\":\"{}\",\"result\":{}}}",
-                evaluated.result_type, evaluated.result
-            );
-            api_success(&data, evaluated.warnings, evaluated.infos)
+            let warnings = json::cap_annotations(evaluated.warnings, 10, "warning");
+            let infos = json::cap_annotations(evaluated.infos, 10, "info");
+            let body = evaluated
+                .result
+                .write_data(evaluated.result_type, evaluated.take, &warnings, &infos);
+            super::json_response(200, body)
         }
         Err(err) => err.response(),
     }
@@ -627,7 +629,7 @@ fn evaluate_classic(
     if protobuf {
         let result_type = value.value_type().as_str();
         let pb = classic_protobuf(value);
-        Ok((result_type, EncodedValue::list(Vec::new()), Some(pb), warnings, infos))
+        Ok((result_type, EncodedValue::empty(), Some(pb), warnings, infos))
     } else {
         let (result_type, result) = classic_value(value)?;
         Ok((result_type, result, None, warnings, infos))
@@ -739,7 +741,7 @@ fn evaluate_streaming_with_fallback(
     if protobuf {
         let result_type = res.value.value_type().as_str();
         let pb = streaming_protobuf(res.value);
-        Ok((result_type, EncodedValue::list(Vec::new()), Some(pb), res.warnings, res.infos))
+        Ok((result_type, EncodedValue::empty(), Some(pb), res.warnings, res.infos))
     } else {
         let (result_type, result) = streaming_value(res.value)?;
         Ok((result_type, result, None, res.warnings, res.infos))
@@ -784,7 +786,7 @@ fn evaluate(
     let query = form.get("query");
 
     clear_error_classification();
-    let (result_type, mut result, mut pb, mut warnings, infos) = if module.engine == "prometheus" {
+    let (result_type, result, mut pb, mut warnings, infos) = if module.engine == "prometheus" {
         evaluate_classic(module, tenant, request, range, start, end, step_ms, &opts, query, protobuf)?
     } else {
         evaluate_streaming_with_fallback(
@@ -792,8 +794,9 @@ fn evaluate(
         )?
     };
     let len = pb.as_ref().map_or(result.len, pb_len);
+    let mut take = usize::MAX;
     if limit > 0 && len > limit {
-        result.items.truncate(limit);
+        take = limit;
         if let Some(pb) = pb.as_mut() {
             pb_truncate(pb, limit);
         }
@@ -801,7 +804,8 @@ fn evaluate(
     }
     Ok(Evaluated {
         result_type,
-        result: result.encode(),
+        result,
+        take,
         protobuf: pb,
         warnings,
         infos,
@@ -815,107 +819,161 @@ fn form_now() -> i64 {
         .as_millis() as i64
 }
 
-/// An encoded result value; vectors and matrices keep their items so they can be truncated.
+/// A query result held until the response is written, so it is serialized once, directly into
+/// the final envelope.
+enum RawValue {
+    None,
+    Classic(classic::value::Value),
+    Streaming(mimir_streamingpromql::Value),
+    Scalar(String),
+}
+
 struct EncodedValue {
-    items: Vec<String>,
+    raw: RawValue,
     len: usize,
-    scalar: Option<String>,
 }
 
 impl EncodedValue {
-    fn list(items: Vec<String>) -> Self {
-        Self {
-            len: items.len(),
-            items,
-            scalar: None,
-        }
+    fn empty() -> Self {
+        Self { raw: RawValue::None, len: 0 }
     }
 
     fn single(encoded: String) -> Self {
-        Self {
-            items: Vec::new(),
-            len: 0,
-            scalar: Some(encoded),
+        Self { raw: RawValue::Scalar(encoded), len: 0 }
+    }
+
+    fn classic(value: classic::value::Value) -> Result<Self, ApiError> {
+        Ok(match value {
+            classic::value::Value::Scalar(s) => Self::single(json::scalar(s.t, s.v).map_err(internal)?),
+            classic::value::Value::String(s) => Self::single(json::string_value(s.t, &s.v).map_err(internal)?),
+            v => {
+                let len = match &v {
+                    classic::value::Value::Matrix(m) => m.len(),
+                    classic::value::Value::Vector(v) => v.len(),
+                    _ => 0,
+                };
+                Self { raw: RawValue::Classic(v), len }
+            }
+        })
+    }
+
+    fn streaming(value: mimir_streamingpromql::Value) -> Result<Self, ApiError> {
+        Ok(match value {
+            mimir_streamingpromql::Value::Scalar(s) => Self::single(json::scalar(s.t, s.v).map_err(internal)?),
+            mimir_streamingpromql::Value::String(s) => {
+                Self::single(json::string_value(s.t, &s.v).map_err(internal)?)
+            }
+            v => {
+                let len = match &v {
+                    mimir_streamingpromql::Value::Matrix(m) => m.len(),
+                    mimir_streamingpromql::Value::Vector(v) => v.len(),
+                    _ => 0,
+                };
+                Self { raw: RawValue::Streaming(v), len }
+            }
+        })
+    }
+
+    fn capacity_hint(&self, take: usize) -> usize {
+        match &self.raw {
+            RawValue::None => 0,
+            RawValue::Scalar(s) => s.len(),
+            RawValue::Classic(classic::value::Value::Matrix(m)) => m
+                .iter()
+                .take(take)
+                .map(|s| 96 + (s.floats.len() + s.histograms.len() * 8) * 24)
+                .sum(),
+            RawValue::Classic(classic::value::Value::Vector(v)) => v.len().min(take) * 128,
+            RawValue::Streaming(mimir_streamingpromql::Value::Matrix(m)) => m
+                .iter()
+                .take(take)
+                .map(|s| 96 + (s.floats.len() + s.histograms.len() * 8) * 24)
+                .sum(),
+            RawValue::Streaming(mimir_streamingpromql::Value::Vector(v)) => v.len().min(take) * 128,
+            _ => 0,
         }
     }
 
-    fn encode(self) -> String {
-        match self.scalar {
-            Some(encoded) => encoded,
-            None => format!("[{}]", self.items.join(",")),
+    /// Writes the `result` array (or scalar/string) with at most `take` series/samples.
+    fn write_result(&self, out: &mut String, take: usize) {
+        match &self.raw {
+            RawValue::None => out.push_str("[]"),
+            RawValue::Scalar(s) => out.push_str(s),
+            RawValue::Classic(classic::value::Value::Matrix(series)) => {
+                out.push('[');
+                for (idx, s) in series.iter().take(take).enumerate() {
+                    if idx > 0 {
+                        out.push(',');
+                    }
+                    json::write_series(
+                        out,
+                        &s.metric,
+                        s.floats.iter().map(|p| (p.t, p.f)),
+                        s.histograms.iter().map(|p| (p.t, &p.h)),
+                    );
+                }
+                out.push(']');
+            }
+            RawValue::Classic(classic::value::Value::Vector(samples)) => {
+                out.push('[');
+                for (idx, s) in samples.iter().take(take).enumerate() {
+                    if idx > 0 {
+                        out.push(',');
+                    }
+                    json::write_sample(out, &s.metric, s.t, s.f, s.h.as_ref());
+                }
+                out.push(']');
+            }
+            RawValue::Streaming(mimir_streamingpromql::Value::Matrix(series)) => {
+                let empty = mimir_tsdb::chunkenc::FloatHistogram::default();
+                out.push('[');
+                for (idx, s) in series.iter().take(take).enumerate() {
+                    if idx > 0 {
+                        out.push(',');
+                    }
+                    json::write_series(
+                        out,
+                        &s.metric,
+                        s.floats.iter().map(|p| (p.t, p.f)),
+                        s.histograms.iter().map(|p| (p.t, p.h.as_deref().unwrap_or(&empty))),
+                    );
+                }
+                out.push(']');
+            }
+            RawValue::Streaming(mimir_streamingpromql::Value::Vector(samples)) => {
+                out.push('[');
+                for (idx, s) in samples.iter().take(take).enumerate() {
+                    if idx > 0 {
+                        out.push(',');
+                    }
+                    json::write_sample(out, &s.metric, s.t, s.f, s.h.as_deref());
+                }
+                out.push(']');
+            }
+            RawValue::Classic(_) | RawValue::Streaming(_) => out.push_str("[]"),
         }
+    }
+
+    fn write_data(&self, result_type: &str, take: usize, warnings: &[String], infos: &[String]) -> String {
+        let mut out = String::with_capacity(self.capacity_hint(take) + 128);
+        out.push_str("{\"status\":\"success\",\"data\":{\"resultType\":\"");
+        out.push_str(result_type);
+        out.push_str("\",\"result\":");
+        self.write_result(&mut out, take);
+        out.push('}');
+        json::write_envelope_tail(&mut out, warnings, infos);
+        out
     }
 }
 
 fn classic_value(value: classic::value::Value) -> Result<(&'static str, EncodedValue), ApiError> {
     let result_type = value.value_type().as_str();
-    let encoded = match value {
-        classic::value::Value::Matrix(series) => EncodedValue::list(
-            series
-                .iter()
-                .map(|s| {
-                    let mut out = String::new();
-                    json::write_series(
-                        &mut out,
-                        &s.metric,
-                        s.floats.iter().map(|p| (p.t, p.f)),
-                        s.histograms.iter().map(|p| (p.t, &p.h)),
-                    );
-                    out
-                })
-                .collect(),
-        ),
-        classic::value::Value::Vector(samples) => EncodedValue::list(
-            samples
-                .iter()
-                .map(|s| {
-                    let mut out = String::new();
-                    json::write_sample(&mut out, &s.metric, s.t, s.f, s.h.as_ref());
-                    out
-                })
-                .collect(),
-        ),
-        classic::value::Value::Scalar(s) => EncodedValue::single(json::scalar(s.t, s.v).map_err(internal)?),
-        classic::value::Value::String(s) => EncodedValue::single(json::string_value(s.t, &s.v).map_err(internal)?),
-    };
-    Ok((result_type, encoded))
+    Ok((result_type, EncodedValue::classic(value)?))
 }
 
 fn streaming_value(value: mimir_streamingpromql::Value) -> Result<(&'static str, EncodedValue), ApiError> {
     let result_type = value.value_type().as_str();
-    let empty = mimir_tsdb::chunkenc::FloatHistogram::default();
-    let encoded = match value {
-        mimir_streamingpromql::Value::Matrix(series) => EncodedValue::list(
-            series
-                .iter()
-                .map(|s| {
-                    let mut out = String::new();
-                    json::write_series(
-                        &mut out,
-                        &s.metric,
-                        s.floats.iter().map(|p| (p.t, p.f)),
-                        s.histograms.iter().map(|p| (p.t, p.h.as_deref().unwrap_or(&empty))),
-                    );
-                    out
-                })
-                .collect(),
-        ),
-        mimir_streamingpromql::Value::Vector(samples) => EncodedValue::list(
-            samples
-                .iter()
-                .map(|s| {
-                    let mut out = String::new();
-                    json::write_sample(&mut out, &s.metric, s.t, s.f, s.h.as_deref());
-                    out
-                })
-                .collect(),
-        ),
-        mimir_streamingpromql::Value::Scalar(s) => EncodedValue::single(json::scalar(s.t, s.v).map_err(internal)?),
-        mimir_streamingpromql::Value::String(s) => {
-            EncodedValue::single(json::string_value(s.t, &s.v).map_err(internal)?)
-        }
-    };
-    Ok((result_type, encoded))
+    Ok((result_type, EncodedValue::streaming(value)?))
 }
 
 fn internal(message: String) -> ApiError {

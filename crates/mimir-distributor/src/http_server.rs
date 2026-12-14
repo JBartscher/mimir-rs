@@ -11,9 +11,14 @@ use axum::response::Response;
 use http_body_util::BodyExt as _;
 use axum::routing::{get, post};
 use axum::Router;
-use mimir_proto::cortexpb::WriteRequest;
+use mimir_common::errors::ErrorWithStatus;
+use mimir_proto::cortexpb::{
+    Exemplar, LabelPair, MetricMetadata, TimeSeries, WriteRequest, WriteResponse,
+};
+use mimir_proto::zerocopy::{DecodeOptions, WriteRequestScratch};
 
-use crate::distributor::Distributor;
+use crate::borrowed_kafka_push::{BorrowedFastPath, PreparedPush};
+use crate::distributor::{Distributor, RequestState};
 use crate::errors::DistributorMaxWriteMessageSizeError;
 use crate::push::{PushLimits, PushMetrics, RetryConfig};
 
@@ -29,16 +34,30 @@ pub struct HttpPushHandler {
     pub allow_skip_label_count_validation: bool,
 }
 
+enum PushBody {
+    Stream(Body),
+    Bytes(bytes::Bytes),
+}
+
 impl HttpPushHandler {
     pub async fn push(&self, req: Request<Body>) -> Response {
         let (parts, body) = req.into_parts();
+        self.push_source(&parts.headers, PushBody::Stream(body)).await
+    }
+
+    /// Like [`Self::push`], for a body the caller already read (at most `max_request_size + 1` bytes).
+    pub async fn push_body(&self, headers: &HeaderMap, body: bytes::Bytes) -> Response {
+        self.push_source(headers, PushBody::Bytes(body)).await
+    }
+
+    async fn push_source(&self, headers: &HeaderMap, body: PushBody) -> Response {
         // Go writes a 400 for a malformed Content-Type but does not return: it
         // pushes the body as RW1 and appends any later error to the same body.
-        let (is_rw2, content_type_error) = match is_remote_write_2(&parts.headers) {
+        let (is_rw2, content_type_error) = match is_remote_write_2(headers) {
             Ok(is_rw2) => (is_rw2, None),
             Err(err) => (false, Some(err)),
         };
-        let response = self.push_parsed(&parts.headers, body, is_rw2).await;
+        let response = self.push_parsed(headers, body, is_rw2).await;
         let Some(message) = content_type_error else {
             return response;
         };
@@ -50,7 +69,7 @@ impl HttpPushHandler {
         first.map(Body::from)
     }
 
-    async fn push_parsed(&self, headers: &HeaderMap, body: Body, is_rw2: bool) -> Response {
+    async fn push_parsed(&self, headers: &HeaderMap, body: PushBody, is_rw2: bool) -> Response {
         // Go always reports the written counts for RW2, so every pre-admission
         // rejection (size, Snappy, protobuf, in-flight) carries explicit zeros.
         let rejected = |mut response: Response| {
@@ -76,32 +95,151 @@ impl HttpPushHandler {
                 ));
             }
         }
-        let body = match read_limited(body, self.max_request_size.saturating_add(1)).await {
-            Ok(body) => body,
-            Err(err) => return rejected(go_http_error(400, &format!("read body: {err}"))),
+        let body = match body {
+            PushBody::Bytes(body) => body,
+            PushBody::Stream(body) => {
+                match read_limited(body, self.max_request_size.saturating_add(1)).await {
+                    Ok(body) => body,
+                    Err(err) => return rejected(go_http_error(400, &format!("read body: {err}"))),
+                }
+            }
         };
         let user_id = mimir_common::tenant::extract_org_id_from_http_headers(headers)
             .unwrap_or_default();
-        let mut write_request = match decode_body(is_rw2, &body, self.max_request_size) {
-            Ok(request) => request,
-            Err(response) => return rejected(*response),
+        let (result, state) = if self.distributor.can_use_borrowed_kafka_fast_path() {
+            match self.borrowed_fast_step(headers, &body, is_rw2, &user_id) {
+                FastStep::Rejected(response) => return rejected(*response),
+                FastStep::Early(result, state) => (result, state),
+                FastStep::Prepared(prepared, mut state) => {
+                    let result = self
+                        .distributor
+                        .finish_borrowed_kafka_push(prepared, &mut state)
+                        .await;
+                    (result, state)
+                }
+                FastStep::Fallback(write_request, initial_state) => {
+                    self.distributor
+                        .push_request_with_initial_state(&user_id, write_request, initial_state)
+                        .await
+                }
+            }
+        } else {
+            let mut write_request = match decode_body(is_rw2, &body, self.max_request_size) {
+                Ok(request) => request,
+                Err(response) => return rejected(*response),
+            };
+            let skip_label_name = self.effective_skip_label_name(
+                headers,
+                write_request.skip_label_validation,
+            );
+            let skip_label_count = self.effective_skip_label_count(
+                headers,
+                write_request.skip_label_count_validation,
+            );
+            write_request.skip_label_validation = skip_label_name;
+            write_request.skip_label_count_validation = skip_label_count;
+            let initial_state = RequestState {
+                unmarshal_from_rw2: is_rw2,
+                ..Default::default()
+            };
+            self.distributor
+                .push_request_with_initial_state(&user_id, write_request, initial_state)
+                .await
         };
-        let skip_label_name = self.allow_skip_label_name_validation
-            && write_request.skip_label_validation
-            && header_str(headers, crate::push::SKIP_LABEL_NAME_VALIDATION_HEADER) == Some("true");
-        let skip_label_count = self.allow_skip_label_count_validation
-            && write_request.skip_label_count_validation
-            && header_str(headers, crate::push::SKIP_LABEL_COUNT_VALIDATION_HEADER) == Some("true");
-        write_request.skip_label_validation = skip_label_name;
-        write_request.skip_label_count_validation = skip_label_count;
-        let initial_state = crate::distributor::RequestState {
-            unmarshal_from_rw2: is_rw2,
-            ..Default::default()
-        };
-        let (result, state) = self
-            .distributor
-            .push_request_with_initial_state(&user_id, write_request, initial_state)
-            .await;
+        self.build_response(headers, is_rw2, result, state)
+    }
+
+    fn effective_skip_label_name(&self, headers: &HeaderMap, requested: bool) -> bool {
+        self.allow_skip_label_name_validation
+            && requested
+            && header_str(headers, crate::push::SKIP_LABEL_NAME_VALIDATION_HEADER) == Some("true")
+    }
+
+    fn effective_skip_label_count(&self, headers: &HeaderMap, requested: bool) -> bool {
+        self.allow_skip_label_count_validation
+            && requested
+            && header_str(headers, crate::push::SKIP_LABEL_COUNT_VALIDATION_HEADER) == Some("true")
+    }
+
+    /// Decompresses, decodes and (when eligible) fully prepares the push in thread-local buffers.
+    /// Every thread-local borrow ends before this returns, so callers may await afterwards.
+    fn borrowed_fast_step(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        is_rw2: bool,
+        user_id: &str,
+    ) -> FastStep {
+        SNAPPY_DECODE_BUF.with(|buf_cell| {
+            DECODE_SCRATCH.with(|scratch_cell| {
+                let mut buf = buf_cell.borrow_mut();
+                let mut scratch = scratch_cell.borrow_mut();
+                let step = match crate::push::decompress_snappy_into(
+                    body,
+                    self.max_request_size,
+                    &mut buf,
+                ) {
+                    Err(err) => FastStep::Rejected(bad_request(err.to_string())),
+                    Ok(()) => {
+                        let opts = if is_rw2 {
+                            DecodeOptions::rw2()
+                        } else {
+                            DecodeOptions::classic()
+                        };
+                        match mimir_proto::zerocopy::decode_write_request(&buf, opts, &mut scratch)
+                        {
+                            Err(err) => FastStep::Rejected(bad_request(err.to_string())),
+                            Ok(mut borrowed) => {
+                                borrowed.skip_label_validation = self
+                                    .effective_skip_label_name(headers, borrowed.skip_label_validation);
+                                borrowed.skip_label_count_validation = self
+                                    .effective_skip_label_count(
+                                        headers,
+                                        borrowed.skip_label_count_validation,
+                                    );
+                                let mut state = RequestState {
+                                    unmarshal_from_rw2: is_rw2,
+                                    ..Default::default()
+                                };
+                                match self.distributor.prepare_borrowed_kafka_push(
+                                    user_id,
+                                    &borrowed,
+                                    is_rw2,
+                                    &mut state,
+                                ) {
+                                    BorrowedFastPath::Prepared(prepared) => {
+                                        FastStep::Prepared(prepared, state)
+                                    }
+                                    BorrowedFastPath::EarlyReturn(result) => {
+                                        FastStep::Early(result, state)
+                                    }
+                                    BorrowedFastPath::Fallback => {
+                                        let backing = bytes::Bytes::copy_from_slice(&buf);
+                                        let write_request =
+                                            to_owned_write_request(&backing, &borrowed);
+                                        FastStep::Fallback(write_request, state)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                };
+                scratch.clear_or_shrink(MAX_RETAINED_SCRATCH_BYTES);
+                if buf.capacity() > MAX_RETAINED_SCRATCH_BYTES {
+                    *buf = Vec::new();
+                }
+                step
+            })
+        })
+    }
+
+    fn build_response(
+        &self,
+        headers: &HeaderMap,
+        is_rw2: bool,
+        result: Result<WriteResponse, ErrorWithStatus>,
+        state: RequestState,
+    ) -> Response {
         let mut response = match &result {
             Ok(_) => Response::new(Body::empty()),
             Err(err) => {
@@ -145,6 +283,13 @@ impl HttpPushHandler {
         }
         response
     }
+}
+
+enum FastStep {
+    Rejected(Box<Response>),
+    Early(Result<WriteResponse, ErrorWithStatus>, RequestState),
+    Prepared(PreparedPush, RequestState),
+    Fallback(WriteRequest, RequestState),
 }
 
 /// Go `http.Error`: plain-text body terminated by a newline plus nosniff.
@@ -196,16 +341,108 @@ pub fn is_remote_write_2(headers: &HeaderMap) -> Result<bool, String> {
     crate::push::is_remote_write_2(headers)
 }
 
+thread_local! {
+    static DECODE_SCRATCH: std::cell::RefCell<WriteRequestScratch> =
+        std::cell::RefCell::new(WriteRequestScratch::new());
+    static SNAPPY_DECODE_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Cap on the decode buffers a worker thread keeps between requests, so one huge or dense request
+/// does not pin its buffers for the life of the thread. Applied to allocated capacity, not body size.
+const MAX_RETAINED_SCRATCH_BYTES: usize = 4 * 1024 * 1024;
+
+fn slice_from_backing(backing: &bytes::Bytes, slice: &[u8]) -> bytes::Bytes {
+    if slice.is_empty() {
+        return bytes::Bytes::new();
+    }
+    let start = backing.as_ptr() as usize;
+    let end = start + backing.len();
+    let ptr = slice.as_ptr() as usize;
+    if ptr >= start && ptr + slice.len() <= end {
+        backing.slice_ref(slice)
+    } else {
+        bytes::Bytes::copy_from_slice(slice)
+    }
+}
+
+fn label_pairs_from_backing<'l>(
+    backing: &bytes::Bytes,
+    labels: impl ExactSizeIterator<Item = mimir_proto::zerocopy::BorrowedLabel<'l>>,
+) -> Vec<LabelPair> {
+    labels
+        .map(|l| LabelPair {
+            name: slice_from_backing(backing, l.name),
+            value: slice_from_backing(backing, l.value),
+        })
+        .collect()
+}
+
+fn to_owned_write_request(
+    backing: &bytes::Bytes,
+    borrowed: &mimir_proto::zerocopy::BorrowedWriteRequest<'_, '_>,
+) -> WriteRequest {
+    let timeseries = borrowed
+        .timeseries()
+        .map(|ts| TimeSeries {
+            labels: label_pairs_from_backing(backing, ts.labels()),
+            samples: ts.samples().to_vec(),
+            exemplars: ts
+                .exemplars()
+                .map(|e| Exemplar {
+                    labels: label_pairs_from_backing(backing, e.labels()),
+                    value: e.value(),
+                    timestamp_ms: e.timestamp_ms(),
+                })
+                .collect(),
+            histograms: ts.histograms().map(|h| h.to_owned_histogram()).collect(),
+            created_timestamp: ts.created_timestamp(),
+        })
+        .collect();
+    let metadata = borrowed
+        .metadata()
+        .map(|m| MetricMetadata {
+            r#type: m.metric_type,
+            metric_family_name: m.metric_family_name.to_owned(),
+            help: m.help.to_owned(),
+            unit: m.unit.to_owned(),
+        })
+        .collect();
+    WriteRequest {
+        timeseries,
+        source: borrowed.source,
+        metadata,
+        symbols_rw2: Vec::new(),
+        timeseries_rw2: Vec::new(),
+        skip_label_validation: borrowed.skip_label_validation,
+        skip_label_count_validation: borrowed.skip_label_count_validation,
+    }
+}
+
 fn decode_body(is_rw2: bool, body: &[u8], max_request_size: usize) -> DecodeWriteRequestResult {
-    let body = crate::push::decompress_snappy_from_buffer(body, max_request_size)
+    let decompressed = crate::push::decompress_snappy_from_buffer(body, max_request_size)
         .map_err(|err| bad_request(err.to_string()))?;
-    let mut req = mimir_proto::timeseries::PreallocWriteRequest {
-        unmarshal_from_rw2: is_rw2,
-        ..Default::default()
+    let decompressed = bytes::Bytes::from(decompressed);
+    let opts = if is_rw2 {
+        DecodeOptions::rw2()
+    } else {
+        DecodeOptions::classic()
     };
-    req.unmarshal(&body)
-        .map(|()| req.write_request)
-        .map_err(|err| bad_request(err.to_string()))
+    DECODE_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        let result = decode_write_request_borrowed(&decompressed, opts, &mut scratch)
+            .map_err(|err| bad_request(err.to_string()));
+        scratch.clear_or_shrink(MAX_RETAINED_SCRATCH_BYTES);
+        result
+    })
+}
+
+fn decode_write_request_borrowed(
+    decompressed: &bytes::Bytes,
+    opts: DecodeOptions<'_>,
+    scratch: &mut WriteRequestScratch,
+) -> Result<WriteRequest, mimir_proto::zerocopy::DecodeError> {
+    let borrowed = mimir_proto::zerocopy::decode_write_request(decompressed, opts, scratch)?;
+    Ok(to_owned_write_request(decompressed, &borrowed))
 }
 
 pub fn decode_write_request(headers: &HeaderMap, body: &[u8]) -> DecodeWriteRequestResult {
@@ -261,4 +498,127 @@ pub async fn handle_push(distributor: &Distributor, request: WriteRequest) -> Re
 
 pub fn push_limits(limits: &dyn PushLimits, tenant: &str) -> i64 {
     limits.max_global_exemplars_per_user(tenant)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mimir_proto::cortexpb::Histogram;
+    use mimir_proto::timeseries::PreallocWriteRequest;
+    use prost::Message;
+
+    fn sample_request() -> WriteRequest {
+        WriteRequest {
+            timeseries: vec![
+                TimeSeries {
+                    labels: vec![
+                        LabelPair::from_strs("__name__", "up"),
+                        LabelPair::from_strs("job", "api"),
+                        LabelPair::from_strs("empty", ""),
+                    ],
+                    samples: vec![mimir_proto::cortexpb::Sample { timestamp_ms: 5, value: 1.5 }],
+                    exemplars: vec![Exemplar {
+                        labels: vec![LabelPair::from_strs("trace_id", "abc")],
+                        value: 2.0,
+                        timestamp_ms: 6,
+                    }],
+                    histograms: vec![Histogram { sum: 3.0, timestamp: 7, schema: 2, ..Default::default() }],
+                    created_timestamp: 9,
+                },
+                TimeSeries { labels: vec![LabelPair::from_strs("a", "b")], ..Default::default() },
+            ],
+            metadata: vec![MetricMetadata {
+                r#type: 1,
+                metric_family_name: "up".into(),
+                help: "h".into(),
+                unit: "u".into(),
+            }],
+            source: 1,
+            skip_label_validation: true,
+            skip_label_count_validation: true,
+            ..Default::default()
+        }
+    }
+
+    fn compress(raw: &[u8]) -> Vec<u8> {
+        snap::raw::Encoder::new().compress_vec(raw).unwrap()
+    }
+
+    fn reference(is_rw2: bool, raw: &[u8]) -> WriteRequest {
+        let mut req = PreallocWriteRequest { unmarshal_from_rw2: is_rw2, ..Default::default() };
+        req.unmarshal(raw).unwrap();
+        req.write_request
+    }
+
+    #[test]
+    fn zero_copy_decode_matches_prealloc_rw1() {
+        let raw = sample_request().encode_to_vec();
+        let got = decode_body(false, &compress(&raw), DEFAULT_MAX_REQUEST_SIZE).unwrap();
+        assert_eq!(got, reference(false, &raw));
+    }
+
+    #[test]
+    fn zero_copy_decode_matches_prealloc_rw2() {
+        let mut raw = Vec::new();
+        mimir_proto::zerocopy::encode_write_request_rw2_bytes(&sample_request(), 0, None, &mut raw).unwrap();
+        let got = decode_body(true, &compress(&raw), DEFAULT_MAX_REQUEST_SIZE).unwrap();
+        assert_eq!(got, reference(true, &raw));
+    }
+
+    #[test]
+    fn decode_errors_match() {
+        let raw = [0x0a, 0xff, 0xff];
+        let err = decode_body(false, &compress(&raw), DEFAULT_MAX_REQUEST_SIZE).unwrap_err();
+        let mut req = PreallocWriteRequest::default();
+        let want = req.unmarshal(&raw).unwrap_err().to_string();
+        let body = futures::executor::block_on(axum::body::to_bytes(err.into_body(), usize::MAX)).unwrap();
+        assert!(String::from_utf8_lossy(&body).contains(&want));
+    }
+
+    #[test]
+    fn dense_decode_scratch_is_not_retained_above_cap() {
+        let mut req = WriteRequest::default();
+        for i in 0..200_000 {
+            req.timeseries.push(TimeSeries {
+                labels: vec![
+                    LabelPair::from_strs("__name__", "dense"),
+                    LabelPair::from_strs("i", i.to_string()),
+                ],
+                samples: vec![mimir_proto::cortexpb::Sample { timestamp_ms: 1, value: 1.0 }],
+                ..Default::default()
+            });
+        }
+        let raw = req.encode_to_vec();
+        let mut scratch = WriteRequestScratch::new();
+        {
+            let opts = DecodeOptions::classic();
+            let _ = mimir_proto::zerocopy::decode_write_request(&raw, opts, &mut scratch).unwrap();
+        }
+        assert!(scratch.allocated_bytes() > MAX_RETAINED_SCRATCH_BYTES);
+        scratch.clear_or_shrink(MAX_RETAINED_SCRATCH_BYTES);
+        assert!(scratch.allocated_bytes() <= MAX_RETAINED_SCRATCH_BYTES);
+
+        let small = sample_request().encode_to_vec();
+        {
+            let opts = DecodeOptions::classic();
+            let _ = mimir_proto::zerocopy::decode_write_request(&small, opts, &mut scratch).unwrap();
+        }
+        scratch.clear_or_shrink(MAX_RETAINED_SCRATCH_BYTES);
+        assert!(scratch.allocated_bytes() <= MAX_RETAINED_SCRATCH_BYTES);
+
+        let compressed = compress(&raw);
+        decode_body(false, &compressed, DEFAULT_MAX_REQUEST_SIZE).unwrap();
+        DECODE_SCRATCH.with(|cell| {
+            assert!(cell.borrow().allocated_bytes() <= MAX_RETAINED_SCRATCH_BYTES);
+        });
+    }
+
+    #[test]
+    fn slice_from_backing_handles_foreign_and_empty() {
+        let backing = bytes::Bytes::from_static(b"hello world");
+        assert!(slice_from_backing(&backing, &backing[..0]).is_empty());
+        let inner = slice_from_backing(&backing, &backing[6..]);
+        assert_eq!(inner.as_ptr(), backing[6..].as_ptr());
+        assert_eq!(slice_from_backing(&backing, b"other").as_ref(), b"other");
+    }
 }

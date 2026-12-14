@@ -119,9 +119,13 @@ pub fn split_query_by_interval(
     request: &Request,
     interval: Duration,
 ) -> Result<Vec<Request>, MiddlewareError> {
-    let mut query = request.get_cloned_parsed_query()?;
-    evaluate_at_modifier_function(&mut query, request.get_start(), request.get_end());
-    let split_template = request.with_expr(query)?;
+    let split_template = if request.get_query().contains('@') {
+        let mut query = request.get_cloned_parsed_query()?;
+        evaluate_at_modifier_function(&mut query, request.get_start(), request.get_end());
+        request.with_expr(query)?
+    } else {
+        request.clone()
+    };
     let mut requests = Vec::new();
     let mut start = request.get_start();
     while start <= request.get_end() {
@@ -369,6 +373,41 @@ impl SplitAndCacheMiddleware {
         };
         cache.set_async(hash_cache_key(key), cached.encode_to_vec(), used_ttl);
         let _ = tenant_ids;
+    }
+}
+
+impl SplitAndCacheMiddleware {
+    #[allow(clippy::too_many_arguments)] // Mirrors the Go storeCacheExtents signature.
+    pub fn store_cache_extents_owned(
+        &self,
+        key: &str,
+        extents: Vec<CacheExtent>,
+        now_ms: i64,
+        ttl: Duration,
+        ttl_in_ooo_window: Duration,
+        ooo_window: Duration,
+    ) {
+        let Some(cache) = &self.cache else {
+            return;
+        };
+        let Some(last) = extents.last() else {
+            return;
+        };
+        let used_ttl = get_ttl_for_extent(now_ms, ttl, ttl_in_ooo_window, ooo_window, last);
+        let cached = CachedResponse {
+            key: key.to_string(),
+            extents: extents
+                .into_iter()
+                .map(|extent| mimir_proto::queryrangepb::Extent {
+                    start: extent.start,
+                    end: extent.end,
+                    trace_id: extent.trace_id,
+                    response: extent.response,
+                    query_timestamp_ms: extent.query_timestamp_ms,
+                })
+                .collect(),
+        };
+        cache.set_async(hash_cache_key(key), cached.encode_to_vec(), used_ttl);
     }
 }
 

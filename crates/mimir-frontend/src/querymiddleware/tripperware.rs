@@ -693,6 +693,9 @@ impl super::querysharding::ShardingLimits for ShardingLimitsAdapter {
     fn query_sharding_max_sharded_queries(&self, user_id: &str) -> usize {
         self.0.query_sharding_max_sharded_queries(user_id)
     }
+    fn max_query_parallelism(&self, user_id: &str) -> usize {
+        self.0.max_query_parallelism(user_id)
+    }
 }
 
 fn tenant_ids_or_empty(request: &http::Request<Vec<u8>>) -> Vec<String> {
@@ -808,7 +811,19 @@ impl RoundTripper for MetricsHttpRoundTripper {
                 Arc::new(super::limits::ParallelismLimiter::new(max_parallelism)),
             )
         } else {
-            ctx
+            match ctx
+                .tenant_ids
+                .iter()
+                .map(|tenant| self.limits.max_query_parallelism(tenant))
+                .filter(|limit| *limit > 0)
+                .min()
+            {
+                Some(max_parallelism) => super::querysharding::context_with_shard_fanout_limiter(
+                    &ctx,
+                    Arc::new(super::querysharding::ShardFanoutLimiter::new(max_parallelism)),
+                ),
+                None => ctx,
+            }
         };
         let handler = self.middleware.wrap(self.terminal.clone());
         let response = handler.do_req(&ctx, &decoded)?;
@@ -1266,7 +1281,7 @@ impl MetricsQueryHandler for SplitAndCacheRoundTripper {
             .filter(|limit| *limit > 0)
             .min()
             .unwrap_or(1);
-        split_dispatch::execute(ctx, self.next.as_ref(), &mut states, parallelism, &memory)?;
+        split_dispatch::execute(ctx, self.next.clone(), &mut states, parallelism, &memory)?;
 
         if cache_enabled {
             let helper = SplitAndCacheMiddleware {
@@ -1282,22 +1297,29 @@ impl MetricsQueryHandler for SplitAndCacheRoundTripper {
                 cache: self.cache.clone(),
                 min_cache_extent_ms: DEFAULT_MIN_CACHE_EXTENT_MS,
             };
-            for state in &states {
+            for state in &mut states {
                 if state.cache_key.is_empty() || state.downstream_requests.is_empty() {
                     continue;
                 }
-                let mut extents = state.cached_extents.clone();
+                let mut extents = std::mem::take(&mut state.cached_extents);
                 for (index, downstream) in state.downstream_requests.iter().enumerate() {
-                    let response = roundtrip_to_cache(&state.downstream_responses[index]);
-                    if !results_cache::response_headers_allow_caching(&response) {
+                    let Response::Prometheus(response) = &mut state.downstream_responses[index]
+                    else {
+                        continue;
+                    };
+                    let no_store = response.headers.iter().any(|header| {
+                        header.name.eq_ignore_ascii_case(results_cache::CACHE_CONTROL_HEADER)
+                            && header
+                                .values
+                                .iter()
+                                .any(|value| value == results_cache::NO_STORE_VALUE)
+                    });
+                    if no_store {
                         continue;
                     }
-                    let response = response.without_headers();
-                    if let Ok(extent) =
-                        CacheExtent::from_response(downstream, &response, now_ms, "")
-                    {
-                        extents.push(extent);
-                    }
+                    extents.push(CacheExtent::from_prometheus_response_without_headers(
+                        downstream, response, now_ms, "",
+                    ));
                 }
                 if let Ok(merged) = results_cache::merge_cache_extents_for_request(
                     &state.orig,
@@ -1310,15 +1332,14 @@ impl MetricsQueryHandler for SplitAndCacheRoundTripper {
                         &PrometheusResponseExtractor,
                         merged,
                     ) {
-                        block_on(helper.store_cache_extents(
+                        helper.store_cache_extents_owned(
                             &state.cache_key,
-                            &tenants,
-                            &filtered,
+                            filtered,
                             now_ms,
                             ttl,
                             ttl_ooo,
                             ooo_window,
-                        ));
+                        );
                     }
                 }
             }
@@ -1329,29 +1350,7 @@ impl MetricsQueryHandler for SplitAndCacheRoundTripper {
             responses.extend(state.cached_responses.into_iter().filter_map(cache_to_roundtrip));
             responses.extend(state.downstream_responses);
         }
-        super::codec::merge_response(&responses)
-    }
-}
-
-fn roundtrip_to_cache(response: &Response) -> results_cache::Response {
-    match response {
-        Response::Prometheus(response) => results_cache::Response::Prometheus(response.clone()),
-        Response::Labels(response) => results_cache::Response::Raw {
-            status_code: 200,
-            body: format!(
-                "{{\"status\":\"{}\",\"data\":{:?}}}",
-                response.status, response.data
-            )
-            .into_bytes(),
-        },
-        Response::Series(response) => results_cache::Response::Raw {
-            status_code: 200,
-            body: format!(
-                "{{\"status\":\"{}\",\"data\":{:?}}}",
-                response.status, response.data
-            )
-            .into_bytes(),
-        },
+        super::codec::merge_responses_owned(responses)
     }
 }
 

@@ -144,4 +144,17 @@ impl RangeVectorOperator for DropNameRange {
     fn next_step_samples(&mut self) -> Result<RangeVectorStepData, Error> {
         self.inner.next_step_samples()
     }
+    fn eval_fast_float_series(
+        &mut self,
+        func: crate::types::operator::FastFloatRangeFunc,
+        tracker: &mimir_proto::client::streaming::MemoryConsumptionTracker,
+    ) -> Result<Option<crate::types::data::InstantVectorSeriesData>, Error> {
+        self.inner.eval_fast_float_series(func, tracker)
+    }
+    fn for_each_step_sample(
+        &mut self,
+        f: &mut dyn FnMut(&crate::types::RangeVectorStepView<'_>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.inner.for_each_step_sample(f)
+    }
 }

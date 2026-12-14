@@ -728,6 +728,7 @@ impl Client {
         cb: &mut (dyn FnMut(Item) + Send),
     ) -> Result<(), MemcacheError> {
         let allocator = opts.allocator();
+        let mut line = Vec::new();
         loop {
             if let Some(ctx_err) = ctx.err() {
                 return match self.try_discard_lines(stream).await {
@@ -738,7 +739,7 @@ impl Client {
                 };
             }
 
-            let mut line = Vec::new();
+            line.clear();
             let read = stream.read_until(b'\n', &mut line).await?;
             if read == 0 {
                 return Err(MemcacheError::Other(

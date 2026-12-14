@@ -9,7 +9,6 @@ use axum::response::Response;
 use mimir_distributor::distributor::Distributor;
 use mimir_distributor::query::{CardinalityCountMethod, QueryError, ERR_RESPONSE_TOO_LARGE};
 use mimir_proto::client::compat::PromLabelMatcher;
-use mimir_proto::compat::PromLabels;
 use mimir_querier::cardinality_analysis_handler as handler;
 use mimir_tsdb::matcher::LabelMatcher;
 
@@ -266,17 +265,6 @@ fn decode_active_series_request(form: &Form) -> Result<Vec<LabelMatcher>, String
     extract_selector(form)
 }
 
-fn labels_json(labels: &PromLabels, escape: Escape) -> String {
-    let pairs: Vec<(String, String)> = labels
-        .labels
-        .iter()
-        .map(|l| (l.name.clone(), l.value.clone()))
-        .collect();
-    let mut out = String::new();
-    json::write_label_pairs(&mut out, &pairs, escape);
-    out
-}
-
 /// activeSeriesRequestAcceptsFramed (goautoneg clauses with q > 0).
 fn accepts_framed(request: &ApiRequest) -> bool {
     let accept = request
@@ -336,8 +324,10 @@ pub(crate) async fn handle_active_series(module: &Arc<QuerierModule>, tenant: &s
     };
     if accepts_framed(request) {
         let mut body = Vec::new();
+        let mut frame = String::with_capacity(256);
         for labels in &series {
-            let frame = labels_json(labels, Escape::Std);
+            frame.clear();
+            json::write_prom_labels(&mut frame, labels, Escape::Std);
             if frame.len() > MAX_ACTIVE_SERIES_FRAME_SIZE {
                 if body.is_empty() {
                     return http_error(
@@ -360,12 +350,13 @@ pub(crate) async fn handle_active_series(module: &Arc<QuerierModule>, tenant: &s
         }
         return streaming_response(CONTENT_TYPE_ACTIVE_SERIES_FRAMED, body, false);
     }
-    let mut body = String::from("{\"data\":[");
+    let mut body = String::with_capacity(series.len() * 128 + 16);
+    body.push_str("{\"data\":[");
     for (idx, labels) in series.iter().enumerate() {
         if idx > 0 {
             body.push(',');
         }
-        body.push_str(&labels_json(labels, Escape::Jsoniter));
+        json::write_prom_labels(&mut body, labels, Escape::Jsoniter);
     }
     body.push_str("]}");
     streaming_response("application/json", body.into_bytes(), true)

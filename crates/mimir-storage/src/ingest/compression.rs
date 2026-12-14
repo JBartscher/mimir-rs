@@ -17,6 +17,8 @@ use thiserror::Error;
 
 const XERIAL_MAGIC: &[u8; 8] = b"\x82SNAPPY\x00";
 
+const SNAPPY_COMP_BUF_RETAIN_BYTES: usize = 2 * 1024 * 1024;
+
 /// Maximum decompressed size permitted for a single Kafka RecordBatch (`256 MiB`),
 /// protecting against Snappy varint bombs and Gzip/LZ4/Zstd zip bombs.
 pub const MAX_DECOMPRESSED_KAFKA_BATCH_BYTES: usize = 256 * 1024 * 1024;
@@ -104,14 +106,21 @@ pub fn compress_record_batch(
             Ok(())
         }
         Compression::Snappy => {
-            let start = out.len();
             let max_len = snap::raw::max_compress_len(uncompressed.len());
-            out.resize(start + max_len, 0);
-            let actual = SNAPPY_ENCODER
-                .with(|enc| enc.borrow_mut().compress(uncompressed, &mut out[start..]))
-                .context("snappy compress record batch")?;
-            out.truncate(start + actual);
-            Ok(())
+            SNAPPY_COMP_BUF.with(|buf| -> Result<()> {
+                let mut scratch = buf.borrow_mut();
+                if scratch.len() < max_len {
+                    scratch.resize(max_len, 0);
+                }
+                let actual = SNAPPY_ENCODER
+                    .with(|enc| enc.borrow_mut().compress(uncompressed, &mut scratch[..max_len]))
+                    .context("snappy compress record batch")?;
+                out.extend_from_slice(&scratch[..actual]);
+                if scratch.capacity() > SNAPPY_COMP_BUF_RETAIN_BYTES {
+                    *scratch = Vec::new();
+                }
+                Ok(())
+            })
         }
         Compression::Lz4 => {
             let mut frame_info = FrameInfo::new();
@@ -200,6 +209,7 @@ thread_local! {
         RefCell::new(snap::raw::Decoder::new());
     static SNAPPY_ENCODER: RefCell<snap::raw::Encoder> =
         RefCell::new(snap::raw::Encoder::new());
+    static SNAPPY_COMP_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static ZSTD_DCTX: RefCell<zstd::zstd_safe::DCtx<'static>> =
         RefCell::new(create_zstd_dctx());
 }

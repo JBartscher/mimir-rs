@@ -7,7 +7,7 @@ use mimir_proto::client::streaming::MemoryConsumptionTracker;
 
 use crate::types::{
     operator::Error,
-    pool::{get_series_metadata_slice, LabelsMemoryAccounting},
+    pool::get_series_metadata_slice,
     SeriesMetadata,
 };
 
@@ -16,7 +16,7 @@ use super::storage::StorageSeries;
 const SERIES_BATCH_SIZE: usize = 256;
 
 struct SeriesBatch {
-    series: Vec<Arc<dyn StorageSeries>>,
+    series: Vec<Option<Arc<dyn StorageSeries>>>,
 }
 
 impl SeriesBatch {
@@ -55,7 +55,7 @@ impl SeriesList {
             self.batches.push(SeriesBatch::new());
         }
         if let Some(last) = self.batches.last_mut() {
-            last.series.push(series);
+            last.series.push(Some(series));
         }
         self.length += 1;
     }
@@ -71,14 +71,18 @@ impl SeriesList {
     pub fn to_series_metadata(&self) -> Result<Vec<SeriesMetadata>, Error> {
         let mut metadata = get_series_metadata_slice(self.length, &self.tracker)?;
         for batch in &self.batches {
-            for series in &batch.series {
-                self.tracker
-                    .increase_memory_consumption_for_labels_compat(series.labels())?;
+            let mut batch_bytes: u64 = 0;
+            for series in batch.series.iter().flatten() {
+                batch_bytes += series.labels().byte_size();
                 metadata.push(SeriesMetadata {
                     labels: series.labels().clone(),
                     drop_name: false,
                 });
             }
+            self.tracker.increase_memory_consumption_by_source(
+                batch_bytes,
+                mimir_proto::client::streaming::MemoryConsumptionSource::Labels,
+            )?;
         }
         Ok(metadata)
     }
@@ -87,9 +91,9 @@ impl SeriesList {
         while self.batch_index < self.batches.len() {
             let batch = &mut self.batches[self.batch_index];
             if self.series_index_in_current_batch < batch.series.len() {
-                let series = batch.series[self.series_index_in_current_batch].clone();
+                let series = batch.series[self.series_index_in_current_batch].take();
                 self.series_index_in_current_batch += 1;
-                return Some(series);
+                return series;
             }
             batch.series.clear();
             batch.series.shrink_to_fit();

@@ -118,7 +118,7 @@ async fn test_streaming_chunk_series_happy_path() {
             },
         ],
         context: Arc::clone(&context),
-        already_created: std::sync::Mutex::new(false),
+        already_created: std::sync::atomic::AtomicBool::new(false),
         last_one: false,
     };
 
@@ -164,7 +164,7 @@ async fn test_streaming_chunk_series_stream_reader_returns_error() {
             stream_reader: create_test_stream_reader(Vec::new()),
         }],
         context: test_context(),
-        already_created: std::sync::Mutex::new(false),
+        already_created: std::sync::atomic::AtomicBool::new(false),
         last_one: false,
     };
     let mut iterator = series.iterator();
@@ -188,7 +188,7 @@ async fn test_streaming_chunk_series_create_iterator_twice() {
             }]]),
         }],
         context: test_context(),
-        already_created: std::sync::Mutex::new(false),
+        already_created: std::sync::atomic::AtomicBool::new(false),
         last_one: false,
     };
 

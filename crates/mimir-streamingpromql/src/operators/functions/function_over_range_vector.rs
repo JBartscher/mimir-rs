@@ -22,7 +22,7 @@ pub struct FunctionOverRangeVector {
     pub func: FunctionOverRangeVectorDefinition,
     annotations: Annotations,
     scalar_args_data: Vec<ScalarData>,
-    metric_names: Vec<String>,
+    metric_names: crate::operators::metric_names::MetricNames,
     current_series_index: usize,
     time_range: QueryTimeRange,
     enable_delayed_name_removal: bool,
@@ -51,7 +51,7 @@ impl FunctionOverRangeVector {
             func,
             annotations: Annotations::new(),
             scalar_args_data: Vec::new(),
-            metric_names: Vec::new(),
+            metric_names: Default::default(),
             current_series_index: 0,
             time_range,
             enable_delayed_name_removal,
@@ -68,13 +68,6 @@ impl FunctionOverRangeVector {
         Ok(())
     }
 
-    fn metric_name(&self) -> String {
-        self.metric_names
-            .get(self.current_series_index)
-            .cloned()
-            .unwrap_or_default()
-    }
-
     fn annotation_position(&self) -> PositionRange {
         if self.func.use_first_argument_position_for_annotations {
             if let Some(arg) = self.scalar_args.first() {
@@ -82,12 +75,6 @@ impl FunctionOverRangeVector {
             }
         }
         self.inner.expression_position()
-    }
-
-    fn apply_annotations(&mut self, emitted: Vec<Annotation>) {
-        for annotation in emitted {
-            self.annotations.add(annotation);
-        }
     }
 }
 
@@ -157,10 +144,7 @@ impl crate::types::operator::SeriesOperator for FunctionOverRangeVector {
     ) -> Result<Vec<SeriesMetadata>, Error> {
         self.process_scalar_args()?;
         let metadata = self.inner.series_metadata(matchers, tracker)?;
-        self.metric_names = metadata
-            .iter()
-            .map(|m| m.labels.get("__name__").to_string())
-            .collect();
+        self.metric_names.capture_metric_names(&metadata);
         if let Some(func) = &self.func.series_metadata_function.func {
             return func(
                 metadata,
@@ -173,104 +157,86 @@ impl crate::types::operator::SeriesOperator for FunctionOverRangeVector {
 }
 
 impl InstantVectorOperator for FunctionOverRangeVector {
-    #[allow(clippy::type_complexity)]
     fn next_series(&mut self) -> Result<InstantVectorSeriesData, Error> {
         self.inner.next_series()?;
         let mut data = InstantVectorSeriesData::default();
-        let metric_name = self.metric_name();
-        loop {
-            let step = match self.inner.next_step_samples() {
-                Ok(step) => step,
-                Err(err) if err.is_eos() => {
-                    let annotation_position = self.annotation_position();
-                    if let Some(validate) = &mut self.series_validation_func {
-                        let pos = annotation_position;
-                        let emitted = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-                        {
-                            let emitted_for_closure = std::sync::Arc::clone(&emitted);
-                            let metric_name_for_closure = metric_name.clone();
-                            let emit = move |generator: Box<
-                                dyn Fn(&str, PositionRange) -> Annotation + Send + Sync,
-                            >| {
-                                let mut target = match emitted_for_closure.lock() {
-                                    Ok(target) => target,
-                                    Err(poisoned) => poisoned.into_inner(),
-                                };
-                                target.push(generator(&metric_name_for_closure, pos));
-                            };
-                            validate(&data, &metric_name, &emit);
-                        }
-                        self.apply_annotations(std::mem::take(&mut *match emitted.lock() {
-                            Ok(target) => target,
-                            Err(poisoned) => poisoned.into_inner(),
-                        }));
-                    }
-                    self.current_series_index += 1;
-                    return Ok(data);
-                }
-                Err(err) => return Err(err),
-            };
-            let pos = self.annotation_position();
-            let emitted = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let result = {
-                let emitted_for_closure = std::sync::Arc::clone(&emitted);
-                let metric_name_for_closure = metric_name.clone();
-                let emit = move |generator: Box<
-                    dyn Fn(&str, PositionRange) -> Annotation + Send + Sync,
-                >| {
-                    let mut target = match emitted_for_closure.lock() {
-                        Ok(target) => target,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    target.push(generator(&metric_name_for_closure, pos));
-                };
-                let Some(step_func) = &self.func.step_func else {
-                    return Err(Error::NotSupported(
-                        "missing range vector step function".into(),
-                    ));
-                };
-                step_func(
-                    &step,
-                    &self.scalar_args_data,
-                    self.time_range,
-                    &emit,
-                    &self.memory_consumption_tracker,
-                )
-            };
-            self.apply_annotations(std::mem::take(&mut *match emitted.lock() {
+        let pos = self.annotation_position();
+        let metric_name: &str = self.metric_names.get(self.current_series_index);
+        let emitted: std::sync::Mutex<Vec<Annotation>> = std::sync::Mutex::new(Vec::new());
+        let has_emitted = std::sync::atomic::AtomicBool::new(false);
+        let emit = |generator: super::common::AnnotationGenerator| {
+            let mut target = match emitted.lock() {
                 Ok(target) => target,
                 Err(poisoned) => poisoned.into_inner(),
-            }));
-            let result = result?;
+            };
+            target.push(generator(metric_name, pos));
+            has_emitted.store(true, std::sync::atomic::Ordering::Relaxed);
+        };
+
+        let step_func = self.func.step_func.as_deref();
+        let scalar_args_data = &self.scalar_args_data;
+        let time_range = self.time_range;
+        let tracker = &self.memory_consumption_tracker;
+        let mut fast_done = false;
+        if let Some(fast_func) = self.func.fast_float_func {
+            if let Some(fast) = self
+                .inner
+                .eval_fast_float_series(fast_func, &self.memory_consumption_tracker)?
+            {
+                data = fast;
+                fast_done = true;
+            }
+        }
+        let result = if fast_done {
+            Ok(())
+        } else {
+            self.inner.for_each_step_sample(&mut |step| {
+            let Some(step_func) = step_func else {
+                return Err(Error::NotSupported(
+                    "missing range vector step function".into(),
+                ));
+            };
+            let result = step_func(step, scalar_args_data, time_range, &emit, tracker)?;
             if result.has_float {
                 if data.floats.is_empty() {
-                    let remaining = self
-                        .time_range
+                    let remaining = time_range
                         .step_count
-                        .saturating_sub(self.time_range.point_index(step.step_t).max(0) as usize);
-                    data.floats = crate::types::pool::get_fpoint_slice(
-                        remaining,
-                        &self.memory_consumption_tracker,
-                    )?;
+                        .saturating_sub(time_range.point_index(step.step_t).max(0) as usize);
+                    data.floats = crate::types::pool::get_fpoint_slice(remaining, tracker)?;
                 }
                 data.floats
                     .push(crate::types::data::FPoint::new(step.step_t, result.f));
             }
             if let Some(h) = result.h {
                 if data.histograms.is_empty() {
-                    let remaining = self
-                        .time_range
+                    let remaining = time_range
                         .step_count
-                        .saturating_sub(self.time_range.point_index(step.step_t).max(0) as usize);
-                    data.histograms = crate::types::pool::get_hpoint_slice(
-                        remaining,
-                        &self.memory_consumption_tracker,
-                    )?;
+                        .saturating_sub(time_range.point_index(step.step_t).max(0) as usize);
+                    data.histograms = crate::types::pool::get_hpoint_slice(remaining, tracker)?;
                 }
                 data.histograms
                     .push(crate::types::data::HPoint::new(step.step_t, Some(h)));
             }
+            Ok(())
+            })
+        };
+        if result.is_ok() {
+            if let Some(validate) = &mut self.series_validation_func {
+                validate(&data, metric_name, &emit);
+            }
         }
+        if has_emitted.load(std::sync::atomic::Ordering::Relaxed) {
+            let drained = std::mem::take(&mut *match emitted.lock() {
+                Ok(target) => target,
+                Err(poisoned) => poisoned.into_inner(),
+            });
+            for annotation in drained {
+                self.annotations.add(annotation);
+            }
+        }
+        result?;
+        self.current_series_index += 1;
+        Ok(data)
     }
 }
 

@@ -7,12 +7,24 @@ use mimir_tsdb::matcher::LabelMatcher;
 
 use crate::types::annotations::Annotations;
 use crate::types::data::{
-    InstantVectorSeriesData, QueryTimeRange, RangeVectorStepData, ScalarData, SeriesMetadata,
+    InstantVectorSeriesData, QueryTimeRange, RangeVectorStepData, RangeVectorStepView, ScalarData, SeriesMetadata,
 };
 pub use crate::types::stats::OperatorEvaluationStats;
 
 #[derive(Clone, Debug, Default)]
 pub struct PrepareParams {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FastFloatRangeFunc {
+    Rate,
+    Increase,
+    Delta,
+    CountOverTime,
+    SumOverTime,
+    AvgOverTime,
+    MinOverTime,
+    MaxOverTime,
+}
 
 /// Base interface shared by every MQE operator.
 pub trait Operator: Send {
@@ -45,6 +57,32 @@ pub trait InstantVectorOperator: SeriesOperator {
 pub trait RangeVectorOperator: SeriesOperator {
     fn next_series(&mut self) -> Result<(), Error>;
     fn next_step_samples(&mut self) -> Result<RangeVectorStepData, Error>;
+
+    /// Evaluates `func` over every step of the current series in one fused pass.
+    /// Returns `Ok(None)` when unsupported; the caller then falls back to
+    /// [`Self::for_each_step_sample`] with no state lost.
+    fn eval_fast_float_series(
+        &mut self,
+        func: FastFloatRangeFunc,
+        tracker: &mimir_proto::client::streaming::MemoryConsumptionTracker,
+    ) -> Result<Option<InstantVectorSeriesData>, Error> {
+        let _ = (func, tracker);
+        Ok(None)
+    }
+
+    /// Drives every remaining step of the current series through `f`.
+    fn for_each_step_sample(
+        &mut self,
+        f: &mut dyn FnMut(&RangeVectorStepView<'_>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        loop {
+            match self.next_step_samples() {
+                Ok(step) => f(&step.as_view())?,
+                Err(err) if err.is_eos() => return Ok(()),
+                Err(err) => return Err(err),
+            }
+        }
+    }
 }
 
 pub trait ScalarOperator: Operator {

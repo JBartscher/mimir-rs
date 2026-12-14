@@ -582,7 +582,8 @@ impl Handler {
         request: Request<Vec<u8>>,
         deliver: impl FnOnce(Response<Vec<u8>>) -> R,
     ) -> R {
-        {
+        let cancellation = request.extensions().get::<Cancellation>().cloned();
+        let cancellation_id = {
             let mut state = lock(&self.state);
             if state.stopped {
                 drop(state);
@@ -592,14 +593,13 @@ impl Handler {
                 ));
             }
             state.inflight_requests += 1;
-        }
-        let cancellation_id = request.extensions().get::<Cancellation>().cloned().map(|c| {
-            let mut state = lock(&self.state);
-            let id = state.next_cancellation_id;
-            state.next_cancellation_id += 1;
-            state.inflight_cancellations.insert(id, c);
-            id
-        });
+            cancellation.map(|c| {
+                let id = state.next_cancellation_id;
+                state.next_cancellation_id += 1;
+                state.inflight_cancellations.insert(id, c);
+                id
+            })
+        };
 
         struct InflightGuard<'a> {
             handler: &'a Handler,
@@ -616,7 +616,9 @@ impl Handler {
                     state.inflight_cancellations.remove(&id);
                 }
                 state.inflight_requests -= 1;
-                self.handler.cond.notify_all();
+                if state.stopped && state.inflight_requests == 0 {
+                    self.handler.cond.notify_all();
+                }
             }
         }
         let mut guard = InflightGuard {

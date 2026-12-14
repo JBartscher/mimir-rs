@@ -12,7 +12,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 mod materialized;
-pub(crate) use materialized::evaluate_materialized;
+#[allow(unused_imports)]
+pub(crate) use materialized::{evaluate_materialized, evaluate_materialized_with_expr};
 
 use super::astmapper::{
     astmapper::MapContext,
@@ -214,6 +215,7 @@ pub trait ShardingLimits: Send + Sync {
     fn query_sharding_total_shards(&self, user_id: &str) -> usize;
     fn query_sharding_max_regexp_size_bytes(&self, user_id: &str) -> usize;
     fn query_sharding_max_sharded_queries(&self, user_id: &str) -> usize;
+    fn max_query_parallelism(&self, user_id: &str) -> usize;
 }
 
 impl<T: super::limits::Limits> ShardingLimits for T {
@@ -226,6 +228,64 @@ impl<T: super::limits::Limits> ShardingLimits for T {
     fn query_sharding_max_sharded_queries(&self, user_id: &str) -> usize {
         super::limits::Limits::query_sharding_max_sharded_queries(self, user_id)
     }
+    fn max_query_parallelism(&self, user_id: &str) -> usize {
+        super::limits::Limits::max_query_parallelism(self, user_id)
+    }
+}
+
+const SHARD_FANOUT_LIMITER_KEY: &str = "shard_fanout_limiter";
+
+/// Bounds the shard sub-requests in flight for one query, like Go's
+/// `limitedParallelismRoundTripper` does for every downstream request of a query.
+pub struct ShardFanoutLimiter {
+    available: parking_lot::Mutex<usize>,
+    released: parking_lot::Condvar,
+}
+
+pub struct ShardFanoutPermit<'a>(&'a ShardFanoutLimiter);
+
+impl ShardFanoutLimiter {
+    pub fn new(max_parallelism: usize) -> Self {
+        Self {
+            available: parking_lot::Mutex::new(max_parallelism.max(1)),
+            released: parking_lot::Condvar::new(),
+        }
+    }
+
+    /// Blocks until a permit is free; `None` when `cancel` fires first.
+    fn acquire(&self, cancel: &super::roundtrip::Cancellation) -> Option<ShardFanoutPermit<'_>> {
+        let mut available = self.available.lock();
+        loop {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            if *available > 0 {
+                *available -= 1;
+                return Some(ShardFanoutPermit(self));
+            }
+            self.released
+                .wait_for(&mut available, std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for ShardFanoutPermit<'_> {
+    fn drop(&mut self) {
+        *self.0.available.lock() += 1;
+        self.0.released.notify_one();
+    }
+}
+
+pub(crate) fn context_with_shard_fanout_limiter(
+    ctx: &super::roundtrip::Context,
+    limiter: Arc<ShardFanoutLimiter>,
+) -> super::roundtrip::Context {
+    ctx.clone().with_value(SHARD_FANOUT_LIMITER_KEY, limiter)
+}
+
+fn shard_fanout_limiter(ctx: &super::roundtrip::Context) -> Option<Arc<ShardFanoutLimiter>> {
+    ctx.value::<Arc<ShardFanoutLimiter>>(SHARD_FANOUT_LIMITER_KEY)
+        .map(|limiter| Arc::clone(&*limiter))
 }
 
 /// The squasher a QuerySharder rewrites sharded legs with: embedded queries for the middleware,
@@ -449,8 +509,24 @@ impl MetricsQueryHandler for QueryShardingMiddleware {
         else {
             return self.next.do_req(ctx, req);
         };
-        let sharded_req = req.with_expr(sharded)?;
-        execute_sharded_query(ctx, &sharded_req, self.next.as_ref())
+        if shard_fanout_limiter(ctx).is_some() {
+            return execute_sharded_query_with_expr(ctx, req, &sharded, self.next.clone());
+        }
+        let max_parallelism = tenants
+            .iter()
+            .map(|tenant| self.sharder.limits.max_query_parallelism(tenant))
+            .filter(|limit| *limit > 0)
+            .min();
+        match max_parallelism {
+            Some(max) => {
+                let ctx = context_with_shard_fanout_limiter(
+                    ctx,
+                    Arc::new(ShardFanoutLimiter::new(max)),
+                );
+                execute_sharded_query_with_expr(&ctx, req, &sharded, self.next.clone())
+            }
+            None => execute_sharded_query_with_expr(ctx, req, &sharded, self.next.clone()),
+        }
     }
 }
 
@@ -459,11 +535,70 @@ pub fn execute_sharded_query(
     req: &MetricsQueryRequest,
     next: &dyn MetricsQueryHandler,
 ) -> HandlerResult {
-    let mut entries = Vec::new();
-    let mut headers = Vec::new();
-    let mut warnings = Vec::new();
-    let mut infos = Vec::new();
-    for matchers in extract_selectors(&req.get_cloned_parsed_query()?) {
+    let expr = req.get_cloned_parsed_query()?;
+    execute_sharded_query_inner(ctx, req, &expr, NextHandler::Borrowed(next))
+}
+
+/// Like [`execute_sharded_query`], but reuses the already parsed sharded expression
+/// instead of re-parsing the (potentially huge) embedded queries selector.
+pub(crate) fn execute_sharded_query_with_expr(
+    ctx: &super::roundtrip::Context,
+    req: &MetricsQueryRequest,
+    expr: &Expr,
+    next: Arc<dyn MetricsQueryHandler>,
+) -> HandlerResult {
+    execute_sharded_query_inner(ctx, req, expr, NextHandler::Shared(next))
+}
+
+enum NextHandler<'a> {
+    Shared(Arc<dyn MetricsQueryHandler>),
+    Borrowed(&'a dyn MetricsQueryHandler),
+}
+
+struct ShardRun {
+    req: MetricsQueryRequest,
+    child_ctx: super::roundtrip::Context,
+    cancel: super::roundtrip::Cancellation,
+    first_error: parking_lot::Mutex<Option<MiddlewareError>>,
+    limiter: Option<Arc<ShardFanoutLimiter>>,
+}
+
+impl ShardRun {
+    fn run(&self, query_expr: Expr, next: &dyn MetricsQueryHandler) -> Option<Response> {
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        let _permit = match &self.limiter {
+            Some(limiter) => Some(limiter.acquire(&self.cancel)?),
+            None => None,
+        };
+        match self
+            .req
+            .with_expr(query_expr)
+            .and_then(|sub| next.do_req(&self.child_ctx, &sub))
+        {
+            Ok(response) => Some(response),
+            Err(err) => {
+                let mut first = self.first_error.lock();
+                if first.is_none() {
+                    self.cancel.cancel(err.to_string());
+                    *first = Some(err);
+                }
+                None
+            }
+        }
+    }
+}
+
+fn execute_sharded_query_inner(
+    ctx: &super::roundtrip::Context,
+    req: &MetricsQueryRequest,
+    expr: &Expr,
+    next: NextHandler<'_>,
+) -> HandlerResult {
+    let mut selectors = Vec::new();
+    let mut tasks_input: Vec<(usize, Expr)> = Vec::new();
+    for (selector_index, matchers) in extract_selectors(expr).into_iter().enumerate() {
         if !matchers
             .iter()
             .any(|m| m.name == "__name__" && m.value == EMBEDDED_QUERIES_METRIC_NAME)
@@ -476,24 +611,88 @@ pub fn execute_sharded_query(
             .iter()
             .find(|m| m.name == EMBEDDED_QUERIES_LABEL_NAME)
             .ok_or_else(|| MiddlewareError::internal("missing embedded query"))?;
-        let mut streams = Vec::new();
         for query in JsonCodec::decode(&encoded.value).map_err(MiddlewareError::from)? {
-            let response = next.do_req(ctx, &req.with_expr(query.expr)?)?;
-            let Response::Prometheus(mut response) = response else {
-                return Err(MiddlewareError::internal(
-                    "error invalid response type: expected a Prometheus response",
-                ));
-            };
-            streams.extend(checked_response_data(response.data, &response.error)?.result);
-            headers.append(&mut response.headers);
-            warnings.extend(remove_all_annotation_position_information(
-                &response.warnings,
-            ));
-            infos.extend(remove_all_annotation_position_information(&response.infos));
+            tasks_input.push((selector_index, query.expr));
         }
-        entries.push((matchers, streams));
+        selectors.push(matchers);
     }
-    let mut response = evaluate_materialized(req, entries)?;
+
+    let cancel = super::roundtrip::Cancellation::child_of(ctx.cancellation.as_ref());
+    let run = Arc::new(ShardRun {
+        req: req.clone(),
+        child_ctx: ctx.clone().with_cancellation(cancel.clone()),
+        cancel: cancel.clone(),
+        first_error: parking_lot::Mutex::new(None),
+        limiter: shard_fanout_limiter(ctx),
+    });
+    let parallelism = tasks_input.len().min(32);
+    let selector_indexes: Vec<usize> = tasks_input.iter().map(|(index, _)| *index).collect();
+    let responses: Vec<Option<Response>> = match next {
+        NextHandler::Shared(next) => {
+            let tasks: Vec<Box<dyn FnOnce() -> Option<Response> + Send + 'static>> = tasks_input
+                .into_iter()
+                .map(|(_, query_expr)| {
+                    let (run, next) = (run.clone(), next.clone());
+                    Box::new(move || run.run(query_expr, next.as_ref()))
+                        as Box<dyn FnOnce() -> Option<Response> + Send + 'static>
+                })
+                .collect();
+            super::sharded_queryable::run_shard_tasks(parallelism, tasks)
+        }
+        NextHandler::Borrowed(next) => {
+            let queue = parking_lot::Mutex::new(tasks_input.into_iter().enumerate());
+            let out = parking_lot::Mutex::new(Vec::new());
+            std::thread::scope(|scope| {
+                for _ in 0..parallelism.max(1) {
+                    scope.spawn(|| loop {
+                        let Some((slot, (_, query_expr))) = queue.lock().next() else {
+                            break;
+                        };
+                        let response = run.run(query_expr, next);
+                        out.lock().push((slot, response));
+                    });
+                }
+            });
+            let mut out = out.into_inner();
+            out.sort_by_key(|(slot, _)| *slot);
+            out.into_iter().map(|(_, response)| response).collect()
+        }
+    };
+    if let Some(err) = run.first_error.lock().take() {
+        return Err(err);
+    }
+
+    let mut streams_per_selector: Vec<Vec<SampleStream>> =
+        (0..selectors.len()).map(|_| Vec::new()).collect();
+    let mut headers = Vec::new();
+    let mut warnings = Vec::new();
+    let mut infos = Vec::new();
+    for (selector_index, response) in selector_indexes.iter().zip(responses) {
+        let Some(response) = response else {
+            let cause = cancel
+                .cause()
+                .unwrap_or_else(|| "sharded query canceled".to_string());
+            return Err(super::roundtrip::APIError::new(
+                super::roundtrip::APIErrorType::Canceled,
+                cause,
+            )
+            .into());
+        };
+        let Response::Prometheus(mut response) = response else {
+            return Err(MiddlewareError::internal(
+                "error invalid response type: expected a Prometheus response",
+            ));
+        };
+        streams_per_selector[*selector_index]
+            .extend(checked_response_data(response.data, &response.error)?.result);
+        headers.append(&mut response.headers);
+        warnings.extend(remove_all_annotation_position_information(
+            &response.warnings,
+        ));
+        infos.extend(remove_all_annotation_position_information(&response.infos));
+    }
+    let entries: Vec<_> = selectors.into_iter().zip(streams_per_selector).collect();
+    let mut response = evaluate_materialized_with_expr(req, Some(expr), entries)?;
     if let Response::Prometheus(prom) = &mut response {
         prom.warnings.append(&mut warnings);
         prom.infos.append(&mut infos);
@@ -664,10 +863,12 @@ pub fn get_annotations(annotations: &parking_lot::Mutex<Vec<String>>) -> Vec<Str
 }
 
 pub fn unique_shards_from_queries<'a>(queries: impl Iterator<Item = &'a str>) -> HashSet<String> {
-    let regex = Regex::new(r#"__query_shard__="[^"]+""#)
-        .unwrap_or_else(|_| Regex::new("a^").unwrap_or_else(|_| std::process::abort()));
+    static SHARD_MATCHER: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"__query_shard__="[^"]+""#)
+            .unwrap_or_else(|_| Regex::new("a^").unwrap_or_else(|_| std::process::abort()))
+    });
     queries
-        .filter_map(|query| regex.find(query).map(|m| m.as_str().to_string()))
+        .filter_map(|query| SHARD_MATCHER.find(query).map(|m| m.as_str().to_string()))
         .collect()
 }
 

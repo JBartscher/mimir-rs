@@ -1280,3 +1280,59 @@ fn query_sharding_metrics_count_attempts_successes_and_sharded_queries() {
     let bounds: Vec<f64> = per_query.get_histogram().get_bucket().iter().map(|b| b.get_upper_bound()).collect();
     assert_eq!(bounds, vec![2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0]);
 }
+
+fn max_in_flight_shard_requests(max_query_parallelism: usize) -> (usize, usize) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let middleware = mimir_frontend::querymiddleware::querysharding::new_query_sharding_middleware(
+        Arc::new(sharder(
+            MockLimits {
+                total_shards: 16,
+                max_query_parallelism,
+                ..Default::default()
+            },
+            0,
+        )),
+    );
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_seen = Arc::new(AtomicUsize::new(0));
+    let total = Arc::new(AtomicUsize::new(0));
+    let downstream = {
+        let (in_flight, max_seen, total) = (in_flight.clone(), max_seen.clone(), total.clone());
+        Arc::new(move |_ctx: &Context, _req: &MetricsQueryRequest| {
+            let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            max_seen.fetch_max(now, Ordering::SeqCst);
+            total.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok(mimir_frontend::querymiddleware::roundtrip::new_empty_prometheus_response())
+        }) as Arc<dyn MetricsQueryHandler>
+    };
+    let handler = middleware.wrap(downstream);
+    let request = MetricsQueryRequest::Range(
+        mimir_frontend::querymiddleware::PrometheusRangeQueryRequest {
+            path: "/api/v1/query_range".to_string(),
+            start: 0,
+            end: 1,
+            step: 1,
+            query_expr: Some(parse("sum(metric)")),
+            ..Default::default()
+        },
+    );
+    handler
+        .do_req(&Context::background().with_tenant("test"), &request)
+        .expect("sharded query");
+    (max_seen.load(Ordering::SeqCst), total.load(Ordering::SeqCst))
+}
+
+// Go bounds every downstream request of a query by max_query_parallelism (limitedParallelismRoundTripper).
+#[test]
+fn test_query_sharding_respects_max_query_parallelism() {
+    let (max_seen, total) = max_in_flight_shard_requests(1);
+    assert_eq!(total, 16);
+    assert_eq!(max_seen, 1);
+
+    let (max_seen, total) = max_in_flight_shard_requests(4);
+    assert_eq!(total, 16);
+    assert!(max_seen <= 4, "max in flight {max_seen}");
+    assert!(max_seen > 1, "shards did not run concurrently: {max_seen}");
+}

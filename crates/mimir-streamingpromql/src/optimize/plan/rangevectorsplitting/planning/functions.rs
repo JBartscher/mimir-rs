@@ -145,7 +145,7 @@ fn step_func(
         .step_func
         .as_ref()
         .ok_or_else(|| Error::Message("missing range vector step function".into()))?;
-    f(step, &[], QueryTimeRange::default(), emit, tracker)
+    f(&step.as_view(), &[], QueryTimeRange::default(), emit, tracker)
 }
 
 /// Go `mimirpb.FromFloatHistogramToHistogramProto(0, h)`.

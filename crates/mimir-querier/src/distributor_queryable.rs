@@ -14,7 +14,7 @@ use mimir_proto::client::streaming::{
 };
 use mimir_proto::compat::PromLabels;
 use mimir_proto::ingesterpb::Chunk;
-use mimir_storage::chunk::new_for_encoding_id;
+use mimir_storage::chunk::prometheus_chunk::new_from_encoding_id_and_bytes;
 use mimir_storage::lazyquery::{
     new_empty_search_result_set, new_err_search_result_set, Annotations, Context, LabelHints,
     MetricMetadataFetcher, Querier, Queryable, SearchHints, SearchParams, SearchQuerier,
@@ -574,9 +574,7 @@ impl<D: Distributor + Send + Sync + 'static> MetricMetadataFetcher for Distribut
 pub fn chunks_from_wire(labels: &Labels, chunks: &[Chunk]) -> Result<Vec<ChunkSlice>, String> {
     let mut out = Vec::with_capacity(chunks.len());
     for chunk in chunks {
-        let encoding = new_for_encoding_id(chunk.encoding as u8).map_err(|err| err.to_string())?;
-        let mut data = encoding;
-        data.unmarshal_from_buf(&chunk.data)
+        let data = new_from_encoding_id_and_bytes(chunk.encoding as u8, &chunk.data)
             .map_err(|err| err.to_string())?;
         out.push(ChunkSlice::new(
             chunk.start_timestamp_ms,
@@ -615,7 +613,7 @@ pub struct StreamingChunkSeries {
     pub labels: Labels,
     pub sources: Vec<StreamingSeriesSource>,
     pub context: Arc<StreamingChunkSeriesContext>,
-    pub already_created: Mutex<bool>,
+    pub already_created: std::sync::atomic::AtomicBool,
     pub last_one: bool,
 }
 
@@ -629,7 +627,7 @@ impl StreamingChunkSeries {
             labels,
             sources,
             context,
-            already_created: Mutex::new(false),
+            already_created: std::sync::atomic::AtomicBool::new(false),
             last_one: false,
         }
     }
@@ -640,19 +638,24 @@ impl Series for StreamingChunkSeries {
         self.labels.clone()
     }
 
+    fn labels_byte_size(&self) -> u64 {
+        self.labels.byte_size()
+    }
+
+    fn labels_ref(&self) -> Option<&Labels> {
+        Some(&self.labels)
+    }
+
     fn iterator(&self) -> Box<dyn mimir_storage::series::SeriesIterator> {
-        let mut already_created = self
+        if self
             .already_created
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if *already_created {
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
             return mimir_storage::series::new_err_iterator(format!(
                 "can't create iterator multiple times for the one streaming series ({})",
                 self.labels
             ));
         }
-        *already_created = true;
-        drop(already_created);
 
         let mut unique_chunks = Vec::new();
         let mut total_chunks = 0usize;
@@ -664,7 +667,11 @@ impl Series for StreamingChunkSeries {
                 }
             };
             total_chunks += chunks.len();
-            unique_chunks = accumulate_chunks(unique_chunks, &chunks);
+            if self.sources.len() == 1 {
+                unique_chunks = chunks;
+            } else {
+                unique_chunks = accumulate_chunks(unique_chunks, &chunks);
+            }
         }
 
         self.context
@@ -687,7 +694,7 @@ impl Series for StreamingChunkSeries {
             Ok(chunks) => chunks,
             Err(err) => return mimir_storage::series::new_err_iterator(err),
         };
-        new_chunk_merge_iterator_owned(self.labels.clone(), chunks)
+        new_chunk_merge_iterator_owned(Labels::default(), chunks)
     }
 }
 
@@ -695,6 +702,28 @@ fn block_on_get_chunks(
     reader: &Arc<AsyncMutex<SeriesChunksStreamReader>>,
     series_index: u64,
 ) -> Result<Vec<Chunk>, String> {
+    if let Ok(mut guard) = reader.try_lock() {
+        let mut fut = std::pin::pin!(guard.get_chunks(series_index));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        if let std::task::Poll::Ready(res) = std::future::Future::poll(fut.as_mut(), &mut cx) {
+            return res.map_err(|err| err.to_string());
+        }
+        // Not buffered yet: keep driving the same future so nothing is lost.
+        return match tokio::runtime::Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| futures::executor::block_on(fut))
+                    .map_err(|err| err.to_string())
+            }
+            Ok(_) => std::thread::scope(|scope| {
+                scope
+                    .spawn(|| futures::executor::block_on(fut))
+                    .join()
+                    .map_err(|_| "stream reader thread panicked".to_string())?
+                    .map_err(|err| err.to_string())
+            }),
+            Err(_) => futures::executor::block_on(fut).map_err(|err| err.to_string()),
+        };
+    }
     let reader = Arc::clone(reader);
     let run = move || {
         let mut reader = reader.blocking_lock();
@@ -751,7 +780,7 @@ impl<D> DistributorQuerier<D> {
                 labels: labels_from_prom(&streaming.labels),
                 sources: streaming.sources,
                 context: Arc::clone(&context),
-                already_created: Mutex::new(false),
+                already_created: std::sync::atomic::AtomicBool::new(false),
                 last_one: idx == last,
             }));
         }

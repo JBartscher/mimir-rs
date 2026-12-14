@@ -63,11 +63,128 @@ pub const V2_COMMON_SYMBOLS_LIST: &[&str] = &[
     "default/kubernetes",
 ];
 
+/// Zero-hash lookup of a symbol in [`V2_COMMON_SYMBOLS_LIST`]; returns its index.
+#[inline]
+pub fn v2_common_symbol_ref(s: &[u8]) -> Option<u32> {
+    match s.len() {
+        0 => match s {
+            b"" => Some(0),
+            _ => None,
+        },
+        2 => match s {
+            b"le" => Some(4),
+            _ => None,
+        },
+        3 => match s {
+            b"pod" => Some(18),
+            b"job" => Some(19),
+            _ => None,
+        },
+        4 => match s {
+            b"name" => Some(14),
+            _ => None,
+        },
+        5 => match s {
+            b"image" => Some(15),
+            _ => None,
+        },
+        6 => match s {
+            b"method" => Some(27),
+            _ => None,
+        },
+        7 => match s {
+            b"grafana" => Some(8),
+            b"cluster" => Some(16),
+            _ => None,
+        },
+        8 => match s {
+            b"__name__" => Some(1),
+            b"instance" => Some(20),
+            b"resource" => Some(25),
+            _ => None,
+        },
+        9 => match s {
+            b"component" => Some(5),
+            b"namespace" => Some(17),
+            b"container" => Some(21),
+            b"interface" => Some(23),
+            b"operation" => Some(26),
+            _ => None,
+        },
+        10 => match s {
+            b"replicaset" => Some(22),
+            _ => None,
+        },
+        11 => match s {
+            b"asserts_env" => Some(9),
+            b"status_code" => Some(24),
+            b"kube-system" => Some(28),
+            _ => None,
+        },
+        12 => match s {
+            b"<aggregated>" => Some(3),
+            _ => None,
+        },
+        13 => match s {
+            b"node-exporter" => Some(30),
+            _ => None,
+        },
+        14 => match s {
+            b"asserts_source" => Some(11),
+            _ => None,
+        },
+        15 => match s {
+            b"__aggregation__" => Some(2),
+            _ => None,
+        },
+        18 => match s {
+            b"default/kubernetes" => Some(35),
+            _ => None,
+        },
+        19 => match s {
+            b"asserts_entity_type" => Some(12),
+            b"kube-system/kubelet" => Some(32),
+            _ => None,
+        },
+        20 => match s {
+            b"asserts_request_type" => Some(13),
+            b"kube-system/cadvisor" => Some(29),
+            _ => None,
+        },
+        23 => match s {
+            b"asserts_request_context" => Some(10),
+            _ => None,
+        },
+        26 => match s {
+            b"kube-system/node-local-dns" => Some(33),
+            _ => None,
+        },
+        27 => match s {
+            b"node-exporter/node-exporter" => Some(31),
+            _ => None,
+        },
+        37 => match s {
+            b"kube-state-metrics/kube-state-metrics" => Some(34),
+            _ => None,
+        },
+        38 => match s {
+            b"cortex_request_duration_seconds_bucket" => Some(6),
+            _ => None,
+        },
+        41 => match s {
+            b"storage_operation_duration_seconds_bucket" => Some(7),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Shared, immutable pre-loaded symbols table for RW2/Kafka-v2 encoding & decoding.
 #[derive(Debug, Clone)]
 pub struct CommonSymbols {
     symbols: Vec<String>,
     map: HashMap<String, u32>,
+    is_v2_static: bool,
 }
 
 impl CommonSymbols {
@@ -77,7 +194,11 @@ impl CommonSymbols {
         for (idx, s) in symbols.iter().enumerate() {
             map.insert(s.clone(), idx as u32);
         }
-        Self { symbols, map }
+        Self {
+            symbols,
+            map,
+            is_v2_static: false,
+        }
     }
 
     pub fn from_static(symbols: &[&str]) -> Self {
@@ -91,6 +212,9 @@ impl CommonSymbols {
 
     #[inline]
     pub fn get_ref(&self, s: &str) -> Option<u32> {
+        if self.is_v2_static {
+            return v2_common_symbol_ref(s.as_bytes());
+        }
         self.map.get(s).copied()
     }
 
@@ -103,7 +227,11 @@ impl CommonSymbols {
 /// Returns the static `CommonSymbols` instance matching `ingest.V2CommonSymbols`.
 pub fn v2_common_symbols() -> &'static CommonSymbols {
     static V2: OnceLock<CommonSymbols> = OnceLock::new();
-    V2.get_or_init(|| CommonSymbols::from_static(V2_COMMON_SYMBOLS_LIST))
+    V2.get_or_init(|| {
+        let mut cs = CommonSymbols::from_static(V2_COMMON_SYMBOLS_LIST);
+        cs.is_v2_static = true;
+        cs
+    })
 }
 
 /// Optimized symbol table matching `mimirpb.FastSymbolsTable` in `pkg/mimirpb/symbols.go`.
@@ -357,6 +485,22 @@ mod tests {
 
         s.symbolize("51st");
         assert_eq!(s.cap_lower_bound(), 51);
+    }
+
+    #[test]
+    fn test_v2_common_symbol_ref_matches_list() {
+        assert_eq!(V2_COMMON_SYMBOLS_LIST.len(), 36);
+        let slow = CommonSymbols::from_static(V2_COMMON_SYMBOLS_LIST);
+        for (idx, sym) in V2_COMMON_SYMBOLS_LIST.iter().enumerate() {
+            assert_eq!(v2_common_symbol_ref(sym.as_bytes()), Some(idx as u32), "{sym}");
+            assert_eq!(v2_common_symbols().get_ref(sym), Some(idx as u32));
+            assert_eq!(slow.get_ref(sym), Some(idx as u32));
+        }
+        for miss in ["x", "__name", "__name__x", "Cluster", "default/kubernetes ", "\u{ff}"] {
+            assert_eq!(v2_common_symbol_ref(miss.as_bytes()), None, "{miss}");
+            assert_eq!(v2_common_symbols().get_ref(miss), None);
+        }
+        assert_eq!(v2_common_symbol_ref(&[0xff, 0xfe]), None);
     }
 
     #[test]

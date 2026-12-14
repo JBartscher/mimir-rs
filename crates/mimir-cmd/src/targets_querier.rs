@@ -1666,12 +1666,14 @@ impl Drop for StreamingQuerier {
 
 struct LazyStorageSeries {
     series: Arc<dyn mimir_storage::series::Series>,
-    labels: Labels,
+    cached_labels: Option<Labels>,
 }
 
 impl StorageSeries for LazyStorageSeries {
     fn labels(&self) -> &Labels {
-        &self.labels
+        self.series
+            .labels_ref()
+            .unwrap_or_else(|| self.cached_labels.as_ref().expect("labels cached"))
     }
 
     fn samples(&self) -> &[StorageSample] {
@@ -1721,6 +1723,19 @@ impl StorageSeriesIterator for LazyStorageSeriesIterator {
     ) -> mimir_streamingpromql::operators::selectors::iterator::ValueType {
         self.current_type = Self::map_value_type(self.inner.seek(timestamp));
         self.current_type
+    }
+
+    fn next_float_batch(
+        &mut self,
+        dst: &mut [(i64, f64)],
+        stop_after_t: i64,
+    ) -> (
+        usize,
+        mimir_streamingpromql::operators::selectors::iterator::ValueType,
+    ) {
+        let (n, vt) = self.inner.next_float_batch(dst, stop_after_t);
+        self.current_type = Self::map_value_type(vt);
+        (n, self.current_type)
     }
 
     fn at_t(&self) -> i64 {
@@ -1776,8 +1791,15 @@ impl StorageSeriesSet for LazyStorageSeriesSet {
     fn next(&mut self) -> bool {
         if self.inner.next() {
             self.current = self.inner.at().map(|series| {
-                let labels = series.labels();
-                Arc::new(LazyStorageSeries { series, labels }) as Arc<dyn StorageSeries>
+                let cached_labels = if series.labels_ref().is_none() {
+                    Some(series.labels())
+                } else {
+                    None
+                };
+                Arc::new(LazyStorageSeries {
+                    series,
+                    cached_labels,
+                }) as Arc<dyn StorageSeries>
             });
             true
         } else {

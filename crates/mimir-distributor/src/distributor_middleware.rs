@@ -1170,31 +1170,43 @@ pub fn pre_push_relabel_middleware(
                 return next(req);
             }
             let body = request_body_mut(req)?;
-            let mut remove = Vec::new();
-            for (idx, ts) in body.timeseries.iter_mut().enumerate() {
-                if !relabel_configs.is_empty() {
-                    let Some(mut relabeled) =
-                        apply_relabel_configs(&ts.labels, user_id, &relabel_configs)
-                    else {
-                        remove.push(idx);
-                        continue;
-                    };
-                    ts.labels = std::mem::take(&mut relabeled);
-                }
-                for label in &drop_labels {
-                    ts.labels
-                        .retain(|candidate| candidate.name_str().ok() != Some(label.as_str()));
-                }
-                if ts.labels.is_empty() {
-                    remove.push(idx);
-                }
-            }
-            for idx in remove.into_iter().rev() {
-                body.timeseries.remove(idx);
-            }
+            relabel_write_request_in_place(body, user_id, &drop_labels, &relabel_configs);
             next(req)
         })
     })
+}
+
+/// In-place body of [`pre_push_relabel_middleware`].
+pub fn relabel_write_request_in_place(
+    body: &mut WriteRequest,
+    user_id: &str,
+    drop_labels: &[String],
+    relabel_configs: &[mimir_config::MetricRelabelConfig],
+) {
+    if drop_labels.is_empty() && relabel_configs.is_empty() {
+        return;
+    }
+    let mut remove = Vec::new();
+    for (idx, ts) in body.timeseries.iter_mut().enumerate() {
+        if !relabel_configs.is_empty() {
+            let Some(mut relabeled) = apply_relabel_configs(&ts.labels, user_id, relabel_configs)
+            else {
+                remove.push(idx);
+                continue;
+            };
+            ts.labels = std::mem::take(&mut relabeled);
+        }
+        for label in drop_labels {
+            ts.labels
+                .retain(|candidate| candidate.name_str().ok() != Some(label.as_str()));
+        }
+        if ts.labels.is_empty() {
+            remove.push(idx);
+        }
+    }
+    for idx in remove.into_iter().rev() {
+        body.timeseries.remove(idx);
+    }
 }
 
 /// Sorts label names and removes empty label values from every series, then
@@ -1203,14 +1215,27 @@ pub fn pre_push_sort_and_filter_middleware() -> PushWrapper {
     Arc::new(move |next| {
         with_cleanup(next, move |next, req| {
             let body = request_body_mut(req)?;
-            for ts in &mut body.timeseries {
-                ts.labels.retain(|label| !label.value.is_empty());
-                ts.labels.sort_by(|a, b| a.name.cmp(&b.name));
-            }
-            body.timeseries.retain(|ts| !ts.labels.is_empty());
+            sort_and_filter_write_request(body);
             next(req)
         })
     })
+}
+
+/// In-place body of [`pre_push_sort_and_filter_middleware`]; only touches series that need it.
+pub fn sort_and_filter_write_request(body: &mut WriteRequest) {
+    let mut any_empty_series = false;
+    for ts in &mut body.timeseries {
+        if ts.labels.iter().any(|label| label.value.is_empty()) {
+            ts.labels.retain(|label| !label.value.is_empty());
+        }
+        if !ts.labels.is_sorted_by(|a, b| a.name <= b.name) {
+            ts.labels.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        any_empty_series |= ts.labels.is_empty();
+    }
+    if any_empty_series {
+        body.timeseries.retain(|ts| !ts.labels.is_empty());
+    }
 }
 
 // ---------------------------------------------------------------------------

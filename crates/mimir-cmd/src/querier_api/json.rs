@@ -19,22 +19,52 @@ pub(crate) fn write_string(out: &mut String, s: &str, escape: Escape) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let html = escape != Escape::StdNoHtml;
     out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' if escape != Escape::Jsoniter => out.push_str("\\b"),
-            '\u{c}' if escape != Escape::Jsoniter => out.push_str("\\f"),
-            '<' | '>' | '&' if html => push_u00(out, ch as u8, HEX),
-            c if (c as u32) < 0x20 => push_u00(out, c as u8, HEX),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            c => out.push(c),
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let special = b < 0x20
+            || b == b'"'
+            || b == b'\\'
+            || (html && (b == b'<' || b == b'>' || b == b'&'))
+            || b >= 0x80;
+        if !special {
+            i += 1;
+            continue;
         }
+        if b >= 0x80 {
+            let ch = s[i..].chars().next().unwrap_or('\u{fffd}');
+            let len = ch.len_utf8();
+            let rep = match ch {
+                '\u{2028}' => "\\u2028",
+                '\u{2029}' => "\\u2029",
+                _ => {
+                    i += len;
+                    continue;
+                }
+            };
+            out.push_str(&s[start..i]);
+            out.push_str(rep);
+            i += len;
+            start = i;
+            continue;
+        }
+        out.push_str(&s[start..i]);
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0x8 if escape != Escape::Jsoniter => out.push_str("\\b"),
+            0xc if escape != Escape::Jsoniter => out.push_str("\\f"),
+            _ => push_u00(out, b, HEX),
+        }
+        i += 1;
+        start = i;
     }
+    out.push_str(&s[start..]);
     out.push('"');
 }
 
@@ -88,36 +118,96 @@ fn special_float(f: f64) -> Option<&'static str> {
     }
 }
 
+struct StackBuf {
+    buf: [u8; 64],
+    len: usize,
+}
+
+impl std::fmt::Write for StackBuf {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.len + s.len();
+        if end > self.buf.len() {
+            return Err(std::fmt::Error);
+        }
+        self.buf[self.len..end].copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+fn write_float_e(out: &mut String, f: f64) {
+    use std::fmt::Write;
+    let mut sb = StackBuf { buf: [0; 64], len: 0 };
+    if write!(sb, "{f:e}").is_err() {
+        out.push_str(&format_float_e(f));
+        return;
+    }
+    let s = std::str::from_utf8(&sb.buf[..sb.len]).unwrap_or("0e0");
+    let (mantissa, exp) = s.split_once('e').unwrap_or((s, "0"));
+    let (sign, digits) = match exp.strip_prefix('-') {
+        Some(rest) => ('-', rest),
+        None => ('+', exp),
+    };
+    out.push_str(mantissa);
+    out.push('e');
+    out.push(sign);
+    if digits.len() < 2 {
+        out.push('0');
+    }
+    out.push_str(digits);
+}
+
+fn push_u64(out: &mut String, mut n: u64) {
+    let mut buf = [0u8; 20];
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.push_str(std::str::from_utf8(&buf[pos..]).unwrap_or("0"));
+}
+
 /// `jsonutil.MarshalFloat`: quoted, `'f'` format unless the magnitude needs `'e'`.
 pub(crate) fn write_marshal_float(out: &mut String, f: f64) {
+    use std::fmt::Write;
     out.push('"');
-    let abs = f.abs();
-    if abs != 0.0 && (abs < 1e-6 || abs >= 1e21) {
-        out.push_str(&format_float_e(f));
+    if let Some(special) = special_float(f) {
+        out.push_str(special);
+    } else if f == 0.0 {
+        out.push_str(if f.is_sign_negative() { "-0" } else { "0" });
     } else {
-        out.push_str(&format_float_f(f));
+        let abs = f.abs();
+        if abs < 1e-6 || abs >= 1e21 {
+            write_float_e(out, f);
+        } else if f.fract() == 0.0 && abs < 9_007_199_254_740_992.0 {
+            if f < 0.0 {
+                out.push('-');
+            }
+            push_u64(out, abs as u64);
+        } else {
+            let _ = write!(out, "{f}");
+        }
     }
     out.push('"');
 }
 
 /// `jsonutil.MarshalTimestamp`: milliseconds rendered as seconds with up to three decimals.
 pub(crate) fn write_timestamp(out: &mut String, t: i64) {
-    let mut t = t as i128;
+    let abs = t.unsigned_abs();
     if t < 0 {
         out.push('-');
-        t = -t;
     }
-    out.push_str(&(t / 1000).to_string());
-    let fraction = t % 1000;
+    push_u64(out, abs / 1000);
+    let fraction = abs % 1000;
     if fraction != 0 {
         out.push('.');
-        if fraction < 100 {
-            out.push('0');
-        }
-        if fraction < 10 {
-            out.push('0');
-        }
-        out.push_str(&fraction.to_string());
+        out.push((b'0' + (fraction / 100) as u8) as char);
+        out.push((b'0' + (fraction / 10 % 10) as u8) as char);
+        out.push((b'0' + (fraction % 10) as u8) as char);
     }
 }
 
@@ -136,6 +226,19 @@ pub(crate) fn write_labels(out: &mut String, labels: &Labels, escape: Escape) {
         write_string(out, name, escape);
         out.push(':');
         write_string(out, value, escape);
+    }
+    out.push('}');
+}
+
+pub(crate) fn write_prom_labels(out: &mut String, labels: &mimir_proto::compat::PromLabels, escape: Escape) {
+    out.push('{');
+    for (idx, l) in labels.labels.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        write_string(out, &l.name, escape);
+        out.push(':');
+        write_string(out, &l.value, escape);
     }
     out.push('}');
 }
@@ -176,7 +279,7 @@ pub(crate) fn write_histogram(out: &mut String, h: &FloatHistogram) {
             (false, false) => 2,
         };
         out.push('[');
-        out.push_str(&boundaries.to_string());
+        out.push((b'0' + boundaries as u8) as char);
         out.push(',');
         write_marshal_float(out, bucket.lower);
         out.push(',');
@@ -286,6 +389,13 @@ pub(crate) fn success_envelope(data: &str, warnings: &[String], infos: &[String]
     write_string_list_field(&mut out, "infos", infos);
     out.push('}');
     out
+}
+
+/// `warnings` / `infos` fields plus the closing brace of the success envelope.
+pub(crate) fn write_envelope_tail(out: &mut String, warnings: &[String], infos: &[String]) {
+    write_string_list_field(out, "warnings", warnings);
+    write_string_list_field(out, "infos", infos);
+    out.push('}');
 }
 
 fn write_string_list_field(out: &mut String, key: &str, values: &[String]) {

@@ -15,7 +15,7 @@ use mimir_streamingpromql::operators::functions::extended_histogram_rate::{
 };
 use mimir_streamingpromql::operators::functions::native_histograms::native_histogram_error_result;
 use mimir_streamingpromql::types::ring::{HPointRingBuffer, HPointRingBufferView};
-use mimir_streamingpromql::types::HPoint;
+use mimir_streamingpromql::types::{HPoint, HSlices};
 use mimir_tsdb::chunkenc::{
     CounterResetHint, FloatHistogram, HistogramErrorKind, HistogramValidationError,
     CUSTOM_BUCKETS_SCHEMA,
@@ -55,7 +55,7 @@ fn view(points: Vec<HPoint>) -> (HPointRingBuffer, HPointRingBufferView) {
 }
 
 #[allow(clippy::type_complexity)]
-fn record() -> (Arc<std::sync::Mutex<Vec<String>>>, Box<EmitAnnotation>) {
+fn record() -> (Arc<std::sync::Mutex<Vec<String>>>, Box<EmitAnnotation<'static>>) {
     let msgs = Arc::new(std::sync::Mutex::new(Vec::new()));
     let out = Arc::clone(&msgs);
     let emit: mimir_streamingpromql::types::functions::EmitAnnotationFunc = Box::new(
@@ -152,7 +152,7 @@ fn test_validate_histogram_range() {
             ))),
         ),
     ]);
-    assert!(validate_histogram_range(&v, 0, v.count() - 1, true, &emit));
+    assert!(validate_histogram_range(&HSlices::from(&v), 0, v.count() - 1, true, &emit));
     assert!(msgs.lock().unwrap().is_empty());
 }
 
@@ -187,7 +187,7 @@ fn test_correct_for_counter_resets_histogram() {
         ),
     ]);
     let (correction, ok) = correct_for_counter_resets_histogram(
-        &v,
+        &HSlices::from(&v),
         0,
         2,
         v.point_at(0).h.as_deref().unwrap(),
@@ -224,7 +224,7 @@ fn test_extended_histogram_rate() {
             ))),
         ),
     ]);
-    let result = extended_histogram_rate(&v, 0, 10, 0.01, true, false, false, &emit)
+    let result = extended_histogram_rate(&HSlices::from(&v), 0, 10, 0.01, true, false, false, &emit)
         .unwrap()
         .unwrap();
     assert_eq!(result.count, 20.0);

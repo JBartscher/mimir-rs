@@ -15,6 +15,214 @@ use super::astmapper::embedded::{
 };
 use super::roundtrip::{MetricsQueryHandler, MetricsQueryRequest, MiddlewareError};
 
+type EmbeddedTask = Box<dyn FnOnce() -> Result<Vec<SampleStream>, String> + Send + 'static>;
+type PoolTask = Box<dyn FnOnce() + Send + 'static>;
+type Panic = Box<dyn std::any::Any + Send + 'static>;
+
+struct PoolState {
+    queue: std::collections::VecDeque<PoolTask>,
+    idle: usize,
+    threads: usize,
+}
+
+struct PoolShared {
+    state: parking_lot::Mutex<PoolState>,
+    wake: parking_lot::Condvar,
+}
+
+/// Persistent, lazily grown worker pool. The calling thread always participates in
+/// its own batch, so a batch makes progress even when every pool thread is busy.
+pub(crate) struct WorkerPool {
+    name: &'static str,
+    shared: Arc<PoolShared>,
+    max_threads: usize,
+    min_idle: usize,
+}
+
+struct BatchInner<T> {
+    jobs: std::collections::VecDeque<(usize, Box<dyn FnOnce() -> T + Send + 'static>)>,
+    results: Vec<Option<Result<T, Panic>>>,
+    running: usize,
+    open: bool,
+}
+
+struct Batch<T> {
+    inner: parking_lot::Mutex<BatchInner<T>>,
+    done: parking_lot::Condvar,
+}
+
+impl<T> Batch<T> {
+    fn work(&self) {
+        loop {
+            let (index, job) = {
+                let mut inner = self.inner.lock();
+                if !inner.open {
+                    return;
+                }
+                let Some(next) = inner.jobs.pop_front() else {
+                    return;
+                };
+                inner.running += 1;
+                next
+            };
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+            let mut inner = self.inner.lock();
+            inner.results[index] = Some(outcome);
+            inner.running -= 1;
+            if inner.running == 0 && inner.jobs.is_empty() {
+                self.done.notify_all();
+            }
+        }
+    }
+}
+
+impl WorkerPool {
+    #[expect(dead_code)]
+    pub(crate) fn new(name: &'static str) -> Self {
+        let max_threads = std::thread::available_parallelism()
+            .map(|n| n.get() * 4)
+            .unwrap_or(32)
+            .clamp(32, 128);
+        Self::with_limits(name, max_threads, max_threads)
+    }
+
+    pub(crate) fn with_limits(name: &'static str, min_idle: usize, max_threads: usize) -> Self {
+        Self {
+            min_idle,
+            name,
+            shared: Arc::new(PoolShared {
+                state: parking_lot::Mutex::new(PoolState {
+                    queue: Default::default(),
+                    idle: 0,
+                    threads: 0,
+                }),
+                wake: parking_lot::Condvar::new(),
+            }),
+            max_threads,
+        }
+    }
+
+    fn submit(&self, task: PoolTask) {
+        let min_idle = self.min_idle;
+        let mut state = self.shared.state.lock();
+        state.queue.push_back(task);
+        if state.queue.len() > state.idle && state.threads < self.max_threads {
+            state.threads += 1;
+            let shared = self.shared.clone();
+            let spawned = std::thread::Builder::new()
+                .name(self.name.to_string())
+                .spawn(move || Self::worker_loop(&shared, min_idle));
+            if spawned.is_err() {
+                state.threads -= 1;
+            }
+        }
+        drop(state);
+        self.shared.wake.notify_one();
+    }
+
+    fn worker_loop(shared: &PoolShared, min_idle: usize) {
+        let mut state = shared.state.lock();
+        loop {
+            while let Some(task) = state.queue.pop_front() {
+                drop(state);
+                task();
+                state = shared.state.lock();
+            }
+            state.idle += 1;
+            if state.threads > min_idle {
+                let timed_out = shared
+                    .wake
+                    .wait_for(&mut state, std::time::Duration::from_secs(30))
+                    .timed_out();
+                state.idle -= 1;
+                if timed_out && state.queue.is_empty() && state.threads > min_idle {
+                    state.threads -= 1;
+                    return;
+                }
+            } else {
+                shared.wake.wait(&mut state);
+                state.idle -= 1;
+            }
+        }
+    }
+
+    /// Runs `tasks` with at most `parallelism` concurrent workers (the caller included)
+    /// and returns the outcomes in task order. Returns only once no task can run anymore.
+    pub(crate) fn run_catching<T: Send + 'static>(
+        &self,
+        parallelism: usize,
+        tasks: Vec<Box<dyn FnOnce() -> T + Send + 'static>>,
+    ) -> Vec<Result<T, Panic>> {
+        let count = tasks.len();
+        if count <= 1 || parallelism <= 1 {
+            return tasks
+                .into_iter()
+                .map(|task| std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)))
+                .collect();
+        }
+        let batch = Arc::new(Batch {
+            inner: parking_lot::Mutex::new(BatchInner {
+                jobs: tasks.into_iter().enumerate().collect(),
+                results: (0..count).map(|_| None).collect(),
+                running: 0,
+                open: true,
+            }),
+            done: parking_lot::Condvar::new(),
+        });
+        let runtime = tokio::runtime::Handle::try_current().ok();
+        for _ in 1..count.min(parallelism) {
+            let ticket: Arc<Batch<T>> = batch.clone();
+            let runtime = runtime.clone();
+            let task: PoolTask = Box::new(move || {
+                let _entered = runtime.as_ref().map(|rt| rt.enter());
+                ticket.work();
+            });
+            self.submit(task);
+        }
+        batch.work();
+        let mut inner = batch.inner.lock();
+        while inner.running > 0 {
+            batch.done.wait(&mut inner);
+        }
+        inner.open = false;
+        inner.jobs.clear();
+        std::mem::take(&mut inner.results)
+            .into_iter()
+            .map(|r| r.unwrap_or_else(|| Err(Box::new("worker pool task did not run") as Panic)))
+            .collect()
+    }
+
+    pub(crate) fn run<T: Send + 'static>(
+        &self,
+        parallelism: usize,
+        tasks: Vec<Box<dyn FnOnce() -> T + Send + 'static>>,
+    ) -> Vec<T> {
+        self.run_catching(parallelism, tasks)
+            .into_iter()
+            .map(|r| r.unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    }
+}
+
+pub(crate) static SHARD_POOL: std::sync::LazyLock<WorkerPool> =
+    std::sync::LazyLock::new(|| {
+        let cpus = std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(8);
+        WorkerPool::with_limits(
+            "frontend-shard",
+            cpus.clamp(4, 16),
+            (cpus * 2).clamp(16, 64),
+        )
+    });
+
+pub(crate) fn run_shard_tasks<T: Send + 'static>(
+    parallelism: usize,
+    tasks: Vec<Box<dyn FnOnce() -> T + Send + 'static>>,
+) -> Vec<T> {
+    SHARD_POOL.run(parallelism, tasks)
+}
+
 pub const STALE_NAN_BITS: u64 = 0x7ff0_0000_0000_0002;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -174,12 +382,12 @@ impl ShardedQuerier {
     }
 
     fn handle_embedded_queries(&self, queries: &[EmbeddedQuery], step_ms: i64) -> SeriesSet {
-        let results: Vec<Result<Vec<SampleStream>, String>> = std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(queries.len());
-            for query in queries {
+        let tasks: Vec<EmbeddedTask> = queries
+            .iter()
+            .map(|query| {
                 let req = self.req.with_expr(query.expr.clone());
                 let handler = self.handler.clone();
-                handles.push(scope.spawn(move || {
+                Box::new(move || {
                     let req = req.map_err(|err| err.to_string())?;
                     let response = handler
                         .do_req(&Default::default(), &req)
@@ -188,17 +396,14 @@ impl ShardedQuerier {
                         return Err("expected a Prometheus response".to_string());
                     };
                     response_to_samples(prom_response)
-                }));
-            }
-            handles
-                .into_iter()
-                .map(|handle| {
-                    handle
-                        .join()
-                        .unwrap_or_else(|_| Err("embedded query panicked".to_string()))
-                })
-                .collect()
-        });
+                }) as EmbeddedTask
+            })
+            .collect();
+        let results: Vec<Result<Vec<SampleStream>, String>> = SHARD_POOL
+            .run_catching(queries.len().min(32), tasks)
+            .into_iter()
+            .map(|outcome| outcome.unwrap_or_else(|_| Err("embedded query panicked".to_string())))
+            .collect();
         let mut streams = Vec::with_capacity(results.len());
         for result in results {
             match result {

@@ -15,6 +15,7 @@ use mimir_common::native_histogram::{
 use mimir_config::KafkaConfig;
 use mimir_proto::cortexpb;
 use mimir_proto::prost::Message;
+use mimir_proto::zerocopy::BorrowedWriteRequest;
 use parking_lot::RwLock;
 use prometheus::{Counter, Histogram, HistogramOpts, Opts, Registry};
 use thiserror::Error;
@@ -729,6 +730,119 @@ impl Writer {
 
         produce_results_err(&results)
     }
+
+    /// Serializes the given partition slices of a borrowed request straight to Kafka records,
+    /// without materializing a `cortexpb::WriteRequest`.
+    pub fn prepare_borrowed_partitions(
+        &self,
+        topic: &str,
+        user_id: &str,
+        req: &BorrowedWriteRequest<'_, '_>,
+        slices: &[BorrowedPartitionSlice<'_>],
+        initial_metadata_index: usize,
+        labels_prevalidated_utf8: bool,
+    ) -> Result<PreparedPartitionBatch, WriterError> {
+        let Some(client) = self.client.read().clone() else {
+            return Err(WriterError::NotRunning);
+        };
+
+        let start_time = Instant::now();
+        let mut records = Vec::new();
+        let mut request_size_bytes = 0usize;
+
+        for slice in slices {
+            if slice.indexes.is_empty() {
+                continue;
+            }
+            let (recs, req_size_bytes) = self.serializer.borrowed_to_records(
+                topic,
+                slice.partition_id,
+                user_id,
+                req,
+                slice.indexes,
+                initial_metadata_index,
+                self.max_record_size_bytes,
+                labels_prevalidated_utf8,
+            )?;
+            self.metrics.records_per_request.observe(recs.len() as f64);
+            for r in recs {
+                records.push(WriterRecord {
+                    topic: r.topic,
+                    partition: r.partition,
+                    key: r.key,
+                    value: r.value,
+                    headers: r.headers,
+                    timestamp_ms: None,
+                    offset: 0,
+                });
+            }
+            request_size_bytes += req_size_bytes;
+        }
+        self.metrics
+            .serialize_duration
+            .observe(start_time.elapsed().as_secs_f64());
+
+        Ok(PreparedPartitionBatch {
+            records,
+            request_size_bytes,
+            start_time,
+            client,
+        })
+    }
+
+    pub async fn produce_prepared_batch(
+        &self,
+        ctx: &ProduceContext,
+        batch: PreparedPartitionBatch,
+    ) -> Result<(), WriterError> {
+        let PreparedPartitionBatch {
+            records,
+            request_size_bytes,
+            start_time,
+            client,
+        } = batch;
+        if records.is_empty() {
+            return Ok(());
+        }
+
+        let total_records = records.len();
+        let results = client.produce_sync(ctx, records).await;
+
+        let (succ_count, succ_bytes) = successful_produce_records_stats(&results);
+        if succ_count == total_records {
+            self.metrics
+                .latency
+                .with_label_values(&["success"])
+                .observe(start_time.elapsed().as_secs_f64());
+            self.metrics.sent_bytes_total.inc_by(succ_bytes as f64);
+            self.metrics
+                .input_bytes_total
+                .inc_by(request_size_bytes as f64);
+        } else {
+            self.metrics
+                .latency
+                .with_label_values(&["failure"])
+                .observe(start_time.elapsed().as_secs_f64());
+        }
+
+        produce_results_err(&results)
+    }
+}
+
+/// A partition's subset of a borrowed write request: indices into the series
+/// (`0..initial_metadata_index`) and metadata (`initial_metadata_index..`) items.
+#[derive(Debug, Clone, Copy)]
+pub struct BorrowedPartitionSlice<'a> {
+    pub partition_id: i32,
+    pub indexes: &'a [usize],
+}
+
+/// Serialized records ready to produce; holds no borrows of the request it came from.
+pub struct PreparedPartitionBatch {
+    records: Vec<WriterRecord>,
+    request_size_bytes: usize,
+    start_time: Instant,
+    client: Arc<KafkaProducer>,
 }
 
 pub fn is_write_request_empty(req: &cortexpb::WriteRequest) -> bool {

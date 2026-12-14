@@ -5,7 +5,9 @@
 
 use std::sync::Arc;
 
-use mimir_storage::ingest::{PartitionWriteRequest, ProduceContext, Writer};
+use mimir_storage::ingest::{
+    BorrowedPartitionSlice, PartitionWriteRequest, PreparedPartitionBatch, ProduceContext, Writer,
+};
 
 use crate::distributor::{PartitionWriteRequestOwned, PartitionWriter};
 use mimir_ring::ring::replication_set_tracker::BoxDynError;
@@ -62,5 +64,42 @@ impl PartitionWriter for KafkaPartitionWriter {
         requests: Vec<PartitionWriteRequestOwned>,
     ) -> futures::future::BoxFuture<'a, Result<(), BoxDynError>> {
         Box::pin(self.write_owned(topic, tenant_id, requests))
+    }
+
+    fn supports_borrowed_write(&self) -> bool {
+        true
+    }
+
+    fn prepare_borrowed_partitions(
+        &self,
+        topic: &str,
+        tenant_id: &str,
+        req: &mimir_proto::zerocopy::BorrowedWriteRequest<'_, '_>,
+        slices: &[BorrowedPartitionSlice<'_>],
+        initial_metadata_index: usize,
+        labels_prevalidated_utf8: bool,
+    ) -> Result<PreparedPartitionBatch, BoxDynError> {
+        self.writer
+            .prepare_borrowed_partitions(
+                topic,
+                tenant_id,
+                req,
+                slices,
+                initial_metadata_index,
+                labels_prevalidated_utf8,
+            )
+            .map_err(|err| Arc::new(err) as BoxDynError)
+    }
+
+    fn produce_prepared_batch<'a>(
+        &'a self,
+        batch: PreparedPartitionBatch,
+    ) -> futures::future::BoxFuture<'a, Result<(), BoxDynError>> {
+        Box::pin(async move {
+            self.writer
+                .produce_prepared_batch(&ProduceContext::background(), batch)
+                .await
+                .map_err(|err| Arc::new(err) as BoxDynError)
+        })
     }
 }

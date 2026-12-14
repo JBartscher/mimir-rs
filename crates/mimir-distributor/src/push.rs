@@ -664,6 +664,34 @@ pub fn decompress_snappy_from_buffer(body: &[u8], max_size: usize) -> Result<Vec
     })
 }
 
+/// Like [`decompress_snappy_from_buffer`], decoding into the caller's reusable buffer.
+pub fn decompress_snappy_into(
+    body: &[u8],
+    max_size: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), PushError> {
+    let decoded_len = go_snappy_decoded_len(body).ok_or_else(|| {
+        Box::new(crate::errors::MessageError(format!(
+            "getting snappy decoded length: {GO_SNAPPY_ERR_CORRUPT}"
+        ))) as PushError
+    })?;
+    if decoded_len > max_size {
+        return Err(Box::new(DistributorMaxWriteMessageSizeError {
+            compressed: 0,
+            actual: decoded_len,
+            limit: max_size,
+        }));
+    }
+    out.clear();
+    out.resize(decoded_len, 0);
+    match snap::raw::Decoder::new().decompress(body, out) {
+        Ok(n) if n == decoded_len => Ok(()),
+        _ => Err(Box::new(crate::errors::MessageError(format!(
+            "decompress snappy: {GO_SNAPPY_ERR_CORRUPT}"
+        )))),
+    }
+}
+
 const GO_SNAPPY_ERR_CORRUPT: &str = "snappy: corrupt input";
 
 /// `snappy.DecodedLen`: `binary.Uvarint` must consume at least one byte and
