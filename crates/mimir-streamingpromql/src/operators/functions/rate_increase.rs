@@ -16,7 +16,7 @@ use crate::types::annotations::{
     new_native_histogram_not_gauge_warning,
 };
 use crate::types::data::{FPoint, HPoint};
-use crate::types::operator::Error;
+use crate::types::operator::{Error, FastFloatRangeFunc};
 
 fn handle_native_histogram_error(
     err: Error,
@@ -36,13 +36,20 @@ fn handle_native_histogram_error(
 pub fn rate_definition(is_rate: bool) -> FunctionOverRangeVectorDefinition {
     let mut def = FunctionOverRangeVectorDefinition::new(rate_step(is_rate))
         .with_validation_factory(Arc::new(rate_series_validator))
+        .with_fast_float_func(if is_rate {
+            FastFloatRangeFunc::Rate
+        } else {
+            FastFloatRangeFunc::Increase
+        })
         .with_series_names();
     def.series_metadata_function = drop_series_name_definition();
     def
 }
 
 pub fn delta_definition() -> FunctionOverRangeVectorDefinition {
-    let mut def = FunctionOverRangeVectorDefinition::new(delta_step()).with_series_names();
+    let mut def = FunctionOverRangeVectorDefinition::new(delta_step())
+        .with_fast_float_func(FastFloatRangeFunc::Delta)
+        .with_series_names();
     def.series_metadata_function = drop_series_name_definition();
     def
 }
@@ -71,7 +78,15 @@ fn rate_step(is_rate: bool) -> Arc<RangeVectorStepFunction> {
                 .as_ref()
                 .map(|f| f.points())
                 .unwrap_or((&[], &[]));
-            let (first, last, delta) = calculate_float_delta(head, tail);
+            let monotonic = step
+                .floats
+                .as_ref()
+                .is_some_and(|f| f.is_monotonic_non_decreasing());
+            let (first, last, delta) = if monotonic {
+                calculate_monotonic_float_delta(head, tail)
+            } else {
+                calculate_float_delta(head, tail)
+            };
             let value = calculate_float_rate(
                 true,
                 is_rate,
@@ -253,6 +268,19 @@ fn delta_step() -> Arc<RangeVectorStepFunction> {
     })
 }
 
+/// O(1) equivalent of [`calculate_float_delta`] for points known to be non-decreasing
+/// (no NaN, hence no counter resets).
+#[inline]
+pub fn calculate_monotonic_float_delta(head: &[FPoint], tail: &[FPoint]) -> (FPoint, FPoint, f64) {
+    let first = head[0];
+    let last = if tail.is_empty() {
+        head[head.len() - 1]
+    } else {
+        tail[tail.len() - 1]
+    };
+    (first, last, last.f - first.f)
+}
+
 pub fn calculate_float_delta(head: &[FPoint], tail: &[FPoint]) -> (FPoint, FPoint, f64) {
     let first = head[0];
     let rest = &head[1..];
@@ -263,7 +291,13 @@ pub fn calculate_float_delta(head: &[FPoint], tail: &[FPoint]) -> (FPoint, FPoin
     };
     let mut delta = last.f - first.f;
     let mut previous = first.f;
-    for p in rest.iter().chain(tail) {
+    for p in rest {
+        if p.f < previous {
+            delta += previous;
+        }
+        previous = p.f;
+    }
+    for p in tail {
         if p.f < previous {
             delta += previous;
         }
@@ -292,21 +326,88 @@ pub fn calculate_float_rate(
             delta
         };
     }
-    let mut duration_to_start = (first.t - range_start) as f64 / 1000.0;
-    let mut duration_to_end = (range_end - last.t) as f64 / 1000.0;
-    let sampled_interval = (last.t - first.t) as f64 / 1000.0;
-    let average = sampled_interval / (count as f64 - 1.0);
-    let threshold = average * 1.1;
-    if duration_to_start >= threshold {
-        duration_to_start = average / 2.0;
+    calculate_float_rate_fast(
+        is_counter,
+        is_rate,
+        range_start,
+        range_end,
+        range_seconds,
+        first,
+        last,
+        delta,
+        count,
+    )
+}
+
+/// Same as [`calculate_float_delta`] over a single contiguous slice, returning only the delta.
+#[inline]
+pub fn calculate_float_delta_slice(points: &[FPoint]) -> f64 {
+    let first = points[0];
+    let last = points[points.len() - 1];
+    let mut delta = last.f - first.f;
+    let mut previous = first.f;
+    for p in &points[1..] {
+        if p.f < previous {
+            delta += previous;
+        }
+        previous = p.f;
     }
-    if is_counter && delta > 0.0 && first.f >= 0.0 {
-        let duration_to_zero = sampled_interval * (first.f / delta);
-        if duration_to_zero < duration_to_start {
-            duration_to_start = duration_to_zero;
+    delta
+}
+
+/// Bit-for-bit identical to the straightforward extrapolation; the guards only skip divisions
+/// whose outcome is decided with a wide safety margin.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub fn calculate_float_rate_fast(
+    is_counter: bool,
+    is_rate: bool,
+    range_start: i64,
+    range_end: i64,
+    range_seconds: f64,
+    first: &FPoint,
+    last: &FPoint,
+    delta: f64,
+    count: usize,
+) -> f64 {
+    let mut duration_to_start = if first.t == range_start {
+        0.0
+    } else {
+        (first.t - range_start) as f64 / 1000.0
+    };
+    let mut duration_to_end = if range_end == last.t {
+        0.0
+    } else {
+        (range_end - last.t) as f64 / 1000.0
+    };
+    let sampled_interval = (last.t - first.t) as f64 / 1000.0;
+    let count_m1 = (count as f64) - 1.0;
+    let guard = sampled_interval * 1.099;
+    let need_threshold =
+        duration_to_start * count_m1 >= guard || duration_to_end * count_m1 >= guard;
+    let mut average = 0.0;
+    let mut threshold = 0.0;
+    if need_threshold {
+        average = sampled_interval / count_m1;
+        threshold = average * 1.1;
+        if duration_to_start >= threshold {
+            duration_to_start = average / 2.0;
         }
     }
-    if duration_to_end >= threshold {
+    if is_counter && delta > 0.0 && first.f >= 0.0 {
+        let decided_not_smaller = duration_to_start == 0.0
+            || (delta > 1e-200
+                && delta < 1e200
+                && first.f < 1e200
+                && sampled_interval * first.f >= duration_to_start * delta * 1.0001);
+        if !decided_not_smaller {
+            let duration_to_zero = sampled_interval * (first.f / delta);
+            if duration_to_zero < duration_to_start {
+                duration_to_start = duration_to_zero;
+            }
+        }
+    }
+    if need_threshold && duration_to_end >= threshold {
         duration_to_end = average / 2.0;
     }
     let mut factor = (sampled_interval + duration_to_start + duration_to_end) / sampled_interval;
@@ -464,4 +565,48 @@ fn _unused(err: HistogramValidationError, tracker: &MemoryConsumptionTracker) {
     let _ = native_histogram_error_result;
     let _ = tracker;
     let _ = err;
+}
+
+#[cfg(test)]
+mod monotonic_delta_tests {
+    use super::*;
+
+    fn pts(v: &[f64]) -> Vec<FPoint> {
+        v.iter()
+            .enumerate()
+            .map(|(i, f)| FPoint::new(i as i64 * 1000, *f))
+            .collect()
+    }
+
+    #[test]
+    fn monotonic_fast_path_matches_general() {
+        for vals in [
+            vec![1.0, 1.0, 2.5, 7.0, 7.0, 1e300],
+            vec![0.0, f64::INFINITY],
+            vec![-3.0, -2.0, 0.0],
+        ] {
+            let p = pts(&vals);
+            for split in 0..p.len() {
+                let (h, t) = p.split_at(split.max(1));
+                let a = calculate_float_delta(h, t);
+                let b = calculate_monotonic_float_delta(h, t);
+                assert_eq!(a.0, b.0);
+                assert_eq!(a.1, b.1);
+                assert_eq!(a.2.to_bits(), b.2.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn reset_and_nan_are_not_monotonic() {
+        let t = MemoryConsumptionTracker::unlimited();
+        let mut b = crate::types::FPointRingBuffer::new(Arc::new(MemoryConsumptionTracker::unlimited()));
+        for (i, v) in [1.0, 5.0, 2.0, 4.0].iter().enumerate() {
+            b.append(FPoint::new(i as i64, *v), &t).unwrap();
+        }
+        assert!(!b.is_monotonic_non_decreasing());
+        let (h, tl) = b.slices_all();
+        let (_, _, d) = calculate_float_delta(h, tl);
+        assert_eq!(d, 3.0 + 5.0);
+    }
 }

@@ -2026,3 +2026,106 @@ mod cancellation {
         }
     }
 }
+
+fn ref_write_string(s: &str, escape: json::Escape) -> String {
+    let html = escape != json::Escape::StdNoHtml;
+    let mut out = String::from("\"");
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' if escape != json::Escape::Jsoniter => out.push_str("\\b"),
+            '\u{c}' if escape != json::Escape::Jsoniter => out.push_str("\\f"),
+            '<' | '>' | '&' if html => out.push_str(&format!("\\u00{:02x}", ch as u8)),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u00{:02x}", c as u32)),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[test]
+fn write_string_matches_char_loop_reference() {
+    let inputs = [
+        "", "plain_ascii", "a\"b\\c", "<a href=\"x\">&</a>", "tab\there\nnl\rcr\u{8}\u{c}\u{1}\u{1f}",
+        "h\u{e9}llo w\u{f6}rld", "\u{2028}x\u{2029}", "\u{1F600} emoji", "mix\u{2028}<\u{e9}\"end",
+    ];
+    for escape in [json::Escape::Jsoniter, json::Escape::Std, json::Escape::StdNoHtml] {
+        for s in inputs {
+            let mut out = String::new();
+            json::write_string(&mut out, s, escape);
+            assert_eq!(out, ref_write_string(s, escape), "{s:?}");
+        }
+    }
+}
+
+#[test]
+fn write_timestamp_matches_reference() {
+    for t in [0i64, 1, 9, 10, 99, 100, 999, 1000, 1001, 1010, 1500, -1, -1500, -1000, 123_456_789, i64::MAX, i64::MIN] {
+        let mut out = String::new();
+        json::write_timestamp(&mut out, t);
+        let mut r = String::new();
+        let mut v = t as i128;
+        if v < 0 {
+            r.push('-');
+            v = -v;
+        }
+        r.push_str(&(v / 1000).to_string());
+        let f = v % 1000;
+        if f != 0 {
+            r.push_str(&format!(".{f:03}"));
+        }
+        assert_eq!(out, r, "{t}");
+    }
+}
+
+#[test]
+fn write_marshal_float_matches_reference() {
+    let values = [
+        0.0, -0.0, 1.0, -1.0, 42.0, -42.0, 1.5, -1.5, 0.1, 1e-6, 9.99e-7, 1.2e-7, -1.2e-7, 1e20, 1e21, -1e21, 1.5e300,
+        5e-324, 9_007_199_254_740_991.0, 9_007_199_254_740_992.0, 123_456_789_012.0, f64::NAN, f64::INFINITY,
+        f64::NEG_INFINITY, f64::MAX, f64::MIN_POSITIVE,
+    ];
+    for f in values {
+        let abs = f.abs();
+        let expected = if abs != 0.0 && (abs < 1e-6 || abs >= 1e21) {
+            json::format_float_e(f)
+        } else {
+            json::format_float_f(f)
+        };
+        let mut out = String::new();
+        json::write_marshal_float(&mut out, f);
+        assert_eq!(out, format!("\"{expected}\""), "{f:e}");
+    }
+    let mut out = String::new();
+    json::write_marshal_float(&mut out, -0.0);
+    assert_eq!(out, "\"-0\"");
+}
+
+#[test]
+fn write_prom_labels_matches_write_label_pairs() {
+    let labels = mimir_proto::compat::PromLabels::from_strings(&["__name__", "m<", "a", "b\"\u{2028}"]);
+    let pairs: Vec<(String, String)> = labels.labels.iter().map(|l| (l.name.clone(), l.value.clone())).collect();
+    for escape in [json::Escape::Jsoniter, json::Escape::Std] {
+        let mut a = String::new();
+        let mut b = String::new();
+        json::write_prom_labels(&mut a, &labels, escape);
+        json::write_label_pairs(&mut b, &pairs, escape);
+        assert_eq!(a, b);
+    }
+}
+
+#[test]
+fn envelope_tail_matches_success_envelope() {
+    let w = vec!["w\"1".to_string()];
+    let i = vec!["i1".to_string(), "i2".to_string()];
+    let mut out = String::from("{\"status\":\"success\",\"data\":[1]");
+    json::write_envelope_tail(&mut out, &w, &i);
+    assert_eq!(out, json::success_envelope("[1]", &w, &i));
+}

@@ -14,7 +14,7 @@ pub use annotations::{Annotation, Annotations};
 pub use data::{
     append_hpoint_copies, append_series_metadata, has_duplicate_series, FPoint, HPoint,
     InstantVectorSeriesData, InstantVectorSeriesDataIterator, NextSample, QueryTimeRange,
-    RangeVectorStepData, ScalarData, SeriesMetadata,
+    FSlices, HSlices, RangeVectorStepData, RangeVectorStepView, ScalarData, SeriesMetadata,
 };
 pub use functions::{AnnotationGenerator, EmitAnnotationFunc};
 pub use operator::{

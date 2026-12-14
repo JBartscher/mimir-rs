@@ -86,6 +86,9 @@ impl Operator for InstantVectorSelector {
     }
 
     fn finished_reading(&mut self) -> Result<(), Error> {
+        if let Some(stats) = &mut self.evaluation_stats {
+            stats.flush_query_stats();
+        }
         self.memoized_iterator = None;
         self.selector.finished_reading();
         self.selector.close();
@@ -93,10 +96,11 @@ impl Operator for InstantVectorSelector {
     }
 
     fn finalize(&mut self) -> Result<(OperatorEvaluationStats, Annotations), Error> {
-        let stats = self
+        let mut stats = self
             .evaluation_stats
             .take()
             .ok_or_else(|| Error::from("not prepared"))?;
+        stats.flush_query_stats();
         Ok((stats, self.annotations.clone()))
     }
 }
@@ -160,7 +164,17 @@ impl InstantVectorOperator for InstantVectorSelector {
     fn next_series(&mut self) -> Result<InstantVectorSeriesData, Error> {
         let series_index = self.current_series_index;
         self.current_series_index += 1;
-        let (series, matches_subsets) = self.selector.next_series()?;
+        let (series, matches_subsets) = match self.selector.next_series() {
+            Ok(next) => next,
+            Err(err) => {
+                if err.is_eos() {
+                    if let Some(stats) = &mut self.evaluation_stats {
+                        stats.flush_query_stats();
+                    }
+                }
+                return Err(err);
+            }
+        };
         self.subset_matches = matches_subsets;
 
         let iterator =

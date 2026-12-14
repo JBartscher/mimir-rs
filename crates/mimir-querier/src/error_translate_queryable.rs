@@ -671,6 +671,14 @@ impl Series for ErrorTranslateSeries {
         self.inner.labels()
     }
 
+    fn labels_byte_size(&self) -> u64 {
+        self.inner.labels_byte_size()
+    }
+
+    fn labels_ref(&self) -> Option<&Labels> {
+        self.inner.labels_ref()
+    }
+
     fn iterator(&self) -> Box<dyn SeriesIterator> {
         Box::new(ErrorTranslateSeriesIterator {
             inner: self.inner.iterator(),
@@ -695,6 +703,10 @@ impl SeriesIterator for ErrorTranslateSeriesIterator {
 
     fn at(&self) -> (i64, f64) {
         self.inner.at()
+    }
+
+    fn next_float_batch(&mut self, dst: &mut [(i64, f64)], stop_after_t: i64) -> (usize, ValueType) {
+        self.inner.next_float_batch(dst, stop_after_t)
     }
 
     fn at_histogram(&self) -> (i64, mimir_proto::compat::PromHistogram) {

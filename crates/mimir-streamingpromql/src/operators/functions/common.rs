@@ -8,7 +8,7 @@ use mimir_tsdb::chunkenc::FloatHistogram;
 
 use crate::types::annotations::{Annotation, AnnotationKind, Error};
 use crate::types::data::{
-    InstantVectorSeriesData, QueryTimeRange, RangeVectorStepData, ScalarData, SeriesMetadata,
+    InstantVectorSeriesData, QueryTimeRange, RangeVectorStepView, ScalarData, SeriesMetadata,
 };
 use crate::types::pool::{put_hpoint_slice, put_series_metadata_slice, LabelsMemoryAccounting};
 
@@ -95,10 +95,10 @@ impl RangeVectorStepResult {
 }
 
 pub type AnnotationGenerator = Box<dyn Fn(&str, PositionRange) -> Annotation + Send + Sync>;
-pub type EmitAnnotation = dyn Fn(AnnotationGenerator) + Send + Sync;
+pub type EmitAnnotation<'a> = dyn Fn(AnnotationGenerator) + Send + Sync + 'a;
 
 pub type RangeVectorStepFunction = dyn Fn(
-        &RangeVectorStepData,
+        &RangeVectorStepView<'_>,
         &[ScalarData],
         QueryTimeRange,
         &EmitAnnotation,
@@ -118,6 +118,7 @@ pub struct FunctionOverRangeVectorDefinition {
     pub series_metadata_function: SeriesMetadataFunctionDefinition,
     pub needs_series_names_for_annotations: bool,
     pub use_first_argument_position_for_annotations: bool,
+    pub fast_float_func: Option<crate::types::operator::FastFloatRangeFunc>,
 }
 
 impl std::fmt::Debug for FunctionOverRangeVectorDefinition {
@@ -158,6 +159,11 @@ impl FunctionOverRangeVectorDefinition {
         factory: Arc<dyn Fn() -> Box<RangeVectorSeriesValidationFunction> + Send + Sync>,
     ) -> Self {
         self.series_validation_func_factory = Some(factory);
+        self
+    }
+
+    pub fn with_fast_float_func(mut self, func: crate::types::operator::FastFloatRangeFunc) -> Self {
+        self.fast_float_func = Some(func);
         self
     }
 

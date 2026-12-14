@@ -16,52 +16,118 @@ pub struct RingStorage<T> {
     points: Vec<T>,
 }
 
+/// Owned: single-owner storage, no atomics on mutation. Shared: promoted only when a view
+/// is created, so views can hold a snapshot.
+#[derive(Clone, Debug)]
+enum RingBacking<T> {
+    Owned(Vec<T>),
+    Shared(Arc<RingStorage<T>>),
+}
+
+impl<T> Default for RingBacking<T> {
+    fn default() -> Self {
+        Self::Owned(Vec::new())
+    }
+}
+
+impl<T: Clone> Deref for RingBacking<T> {
+    type Target = Vec<T>;
+
+    #[inline]
+    fn deref(&self) -> &Vec<T> {
+        match self {
+            Self::Owned(v) => v,
+            Self::Shared(a) => &a.points,
+        }
+    }
+}
+
+impl<T: Clone> DerefMut for RingBacking<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        match self {
+            Self::Owned(v) => v,
+            Self::Shared(a) => &mut Arc::make_mut(a).points,
+        }
+    }
+}
+
+impl<T: Clone> RingBacking<T> {
+    #[inline]
+    fn set(&mut self, points: Vec<T>) {
+        *self = Self::Owned(points);
+    }
+
+    fn share(&mut self) -> Arc<RingStorage<T>> {
+        if let Self::Owned(v) = self {
+            let points = std::mem::take(v);
+            *self = Self::Shared(Arc::new(RingStorage { points }));
+        }
+        match self {
+            Self::Shared(a) => Arc::clone(a),
+            Self::Owned(_) => unreachable!(),
+        }
+    }
+
+    fn try_demote(&mut self) -> bool {
+        match std::mem::take(self) {
+            Self::Shared(arc) => match Arc::try_unwrap(arc) {
+                Ok(storage) => {
+                    *self = Self::Owned(storage.points);
+                    true
+                }
+                Err(arc) => {
+                    *self = Self::Shared(arc);
+                    false
+                }
+            },
+            owned => {
+                *self = owned;
+                false
+            }
+        }
+    }
+}
+
+fn shared_dirty(dirty: &mut Option<Arc<AtomicI64>>, generation: i64) -> Arc<AtomicI64> {
+    Arc::clone(dirty.get_or_insert_with(|| Arc::new(AtomicI64::new(generation))))
+}
+
 #[derive(Clone, Debug)]
 pub struct FPointRingBuffer {
-    storage: Arc<RingStorage<FPoint>>,
+    backing: RingBacking<FPoint>,
     pub(crate) first_index: usize,
     pub(crate) size: usize,
     pub(crate) generation: i64,
-    dirty_generation: Arc<AtomicI64>,
-}
-
-impl Deref for FPointRingBuffer {
-    type Target = RingStorage<FPoint>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.storage
-    }
-}
-
-impl DerefMut for FPointRingBuffer {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        Arc::make_mut(&mut self.storage)
-    }
+    dirty_generation: Option<Arc<AtomicI64>>,
+    is_monotonic_non_decreasing: bool,
 }
 
 impl FPointRingBuffer {
     pub fn new(_tracker: Arc<MemoryConsumptionTracker>) -> Self {
         Self {
-            storage: Arc::new(RingStorage::default()),
+            backing: RingBacking::default(),
             first_index: 0,
             size: 0,
             generation: 0,
-            dirty_generation: Arc::new(AtomicI64::new(0)),
+            dirty_generation: None,
+            is_monotonic_non_decreasing: true,
         }
     }
 
     fn bump_generation(&mut self) {
         self.generation += 1;
-        self.dirty_generation
-            .store(self.generation, Ordering::Relaxed);
+        if let Some(dg) = &self.dirty_generation {
+            dg.store(self.generation, Ordering::Relaxed);
+        }
     }
 
     fn points_vec(&self) -> &Vec<FPoint> {
-        &self.storage.points
+        &self.backing
     }
 
     fn points_mut(&mut self) -> &mut Vec<FPoint> {
-        &mut Arc::make_mut(&mut self.storage).points
+        &mut self.backing
     }
 
     fn replace_points(&mut self, points: Vec<FPoint>, tracker: &MemoryConsumptionTracker) {
@@ -82,7 +148,7 @@ impl FPointRingBuffer {
         tracker: &MemoryConsumptionTracker,
     ) -> Result<(), crate::types::operator::Error> {
         let new_requested_size = self.size + additional_points;
-        if new_requested_size <= self.points.len() {
+        if new_requested_size <= self.backing.len() {
             return Ok(());
         }
         let new_size = new_requested_size
@@ -99,7 +165,7 @@ impl FPointRingBuffer {
             .into());
         }
         new_slice.resize(new_slice.capacity(), FPoint::default());
-        let old_len = self.points.len();
+        let old_len = self.backing.len();
         let mut points_at_end = old_len.saturating_sub(self.first_index);
         let mut head_offset = 0;
         let mut new_first_index = 0;
@@ -110,12 +176,12 @@ impl FPointRingBuffer {
         }
         if old_len > 0 {
             for i in 0..(old_len - self.first_index) {
-                new_slice[head_offset + i] = self.points[self.first_index + i];
+                new_slice[head_offset + i] = self.backing[self.first_index + i];
             }
             let mask = old_len - 1;
             let wrapped_end = (self.first_index + self.size) & mask;
             new_slice[points_at_end..points_at_end + wrapped_end]
-                .copy_from_slice(&self.points[..wrapped_end]);
+                .copy_from_slice(&self.backing[..wrapped_end]);
         }
         self.first_index = new_first_index;
         self.replace_points(new_slice, tracker);
@@ -123,13 +189,17 @@ impl FPointRingBuffer {
     }
 
     pub fn discard_points_at_or_before(&mut self, t: i64) {
+        let mut discarded = false;
         while self.size > 0 && self.points_vec()[self.first_index].t <= t {
-            self.bump_generation();
+            discarded = true;
             self.first_index += 1;
             self.size -= 1;
-            if self.first_index >= self.points.len() {
+            if self.first_index >= self.backing.len() {
                 self.first_index = 0;
             }
+        }
+        if discarded {
+            self.bump_generation();
         }
         if self.size == 0 {
             self.first_index = 0;
@@ -148,7 +218,7 @@ impl FPointRingBuffer {
             self.bump_generation();
             self.first_index += 1;
             self.size -= 1;
-            if self.first_index >= self.points.len() {
+            if self.first_index >= self.backing.len() {
                 self.first_index = 0;
             }
         }
@@ -167,6 +237,7 @@ impl FPointRingBuffer {
         }
         let idx = (self.first_index + self.size - 1) & (self.points_vec().len() - 1);
         self.points_mut()[idx] = point;
+        self.is_monotonic_non_decreasing = false;
         self.bump_generation();
         let _ = tracker;
         Ok(())
@@ -185,6 +256,7 @@ impl FPointRingBuffer {
         }
         let index = self.first_index;
         self.points_mut()[index] = point;
+        self.is_monotonic_non_decreasing = false;
         self.bump_generation();
         let _ = tracker;
         Ok(())
@@ -202,6 +274,7 @@ impl FPointRingBuffer {
         let index = self.first_index;
         self.points_mut()[index] = point;
         self.size += 1;
+        self.is_monotonic_non_decreasing = false;
         self.bump_generation();
         Ok(())
     }
@@ -211,8 +284,18 @@ impl FPointRingBuffer {
         point: FPoint,
         tracker: &MemoryConsumptionTracker,
     ) -> Result<(), crate::types::operator::Error> {
-        if self.size == self.points.len() {
+        if self.size == self.backing.len() {
             self.resize_if_required(1, false, tracker)?;
+        }
+        if self.is_monotonic_non_decreasing {
+            let monotonic = if self.size == 0 {
+                !point.f.is_nan()
+            } else {
+                point.f >= self.point_at_internal(self.size - 1).f
+            };
+            if !monotonic {
+                self.is_monotonic_non_decreasing = false;
+            }
         }
         let next_index = (self.first_index + self.size) & (self.points_vec().len() - 1);
         self.points_mut()[next_index] = point;
@@ -229,27 +312,37 @@ impl FPointRingBuffer {
             return Ok(());
         }
         self.resize_if_required(points.len(), false, tracker)?;
+        self.is_monotonic_non_decreasing = false;
         for point in points {
-            let next_index = (self.first_index + self.size) & (self.points.len() - 1);
-            self.points[next_index] = *point;
+            let next_index = (self.first_index + self.size) & (self.backing.len() - 1);
+            self.backing[next_index] = *point;
             self.size += 1;
         }
         Ok(())
     }
 
-    fn make_view(&self, offset: usize, size: usize, generation: i64) -> FPointRingBufferView {
+    fn make_view(&mut self, offset: usize, size: usize, generation: i64) -> FPointRingBufferView {
+        let storage = self.backing.share();
+        let dirty_generation = shared_dirty(&mut self.dirty_generation, self.generation);
         FPointRingBufferView {
-            storage: Arc::clone(&self.storage),
+            storage,
             offset,
             size,
             base_index: self.first_index,
             generation,
-            dirty_generation: Arc::clone(&self.dirty_generation),
+            dirty_generation,
         }
     }
 
     pub fn empty_view(&self) -> FPointRingBufferView {
-        self.make_view(0, 0, -1)
+        FPointRingBufferView {
+            storage: Arc::new(RingStorage::default()),
+            offset: 0,
+            size: 0,
+            base_index: self.first_index,
+            generation: -1,
+            dirty_generation: Arc::new(AtomicI64::new(0)),
+        }
     }
 
     pub fn view_until_searching_forwards(
@@ -319,11 +412,16 @@ impl FPointRingBuffer {
     }
 
     pub fn points(&self) -> &[FPoint] {
-        &self.points
+        &self.backing
     }
 
     pub fn first_index(&self) -> usize {
         self.first_index
+    }
+
+    #[inline]
+    pub fn is_monotonic_non_decreasing(&self) -> bool {
+        self.is_monotonic_non_decreasing
     }
 
     pub fn size(&self) -> usize {
@@ -340,24 +438,59 @@ impl FPointRingBuffer {
 
     pub fn count_between(&self, min_t: i64, max_t: i64) -> usize {
         let count_to_max_t = self.count_until(max_t);
-        let mut count_at_or_before_min_t = 0;
-        while count_at_or_before_min_t < count_to_max_t
-            && self.point_at_internal(count_at_or_before_min_t).t <= min_t
-        {
-            count_at_or_before_min_t += 1;
+        self.count_between_with_end(min_t, count_to_max_t)
+    }
+
+    /// Counts points in (min_t, ...] among the first `count_to_max_t` points, searching backwards.
+    #[inline]
+    pub fn count_between_with_end(&self, min_t: i64, count_to_max_t: usize) -> usize {
+        let mut start = count_to_max_t;
+        while start > 0 && self.point_at_internal(start - 1).t > min_t {
+            start -= 1;
         }
-        count_to_max_t - count_at_or_before_min_t
+        count_to_max_t - start
+    }
+
+    pub fn slices_of(&self, size: usize) -> (&[FPoint], &[FPoint]) {
+        if size == 0 {
+            return (&[], &[]);
+        }
+        let points = &self.backing;
+        let start_index = self.first_index & (points.len() - 1);
+        let end_of_head_segment = start_index + size;
+        if end_of_head_segment > points.len() {
+            (
+                &points[start_index..],
+                &points[..end_of_head_segment - points.len()],
+            )
+        } else {
+            (&points[start_index..end_of_head_segment], &[])
+        }
+    }
+
+    /// Arc-free equivalent of `view_until_searching_backwards(max_t).points()`.
+    pub fn slices_until_searching_backwards(&self, max_t: i64) -> (&[FPoint], &[FPoint]) {
+        self.slices_of(self.count_until(max_t))
+    }
+
+    /// Arc-free equivalent of `view_all().points()`.
+    pub fn slices_all(&self) -> (&[FPoint], &[FPoint]) {
+        self.slices_of(self.size)
     }
 
     pub fn reset(&mut self) {
         self.bump_generation();
         self.first_index = 0;
         self.size = 0;
+        self.is_monotonic_non_decreasing = true;
+        if self.backing.try_demote() {
+            self.dirty_generation = None;
+        }
     }
 
     pub fn release(&mut self, tracker: &MemoryConsumptionTracker) {
         self.reset();
-        put_fpoint_slice(&mut self.points, tracker);
+        put_fpoint_slice(&mut self.backing, tracker);
     }
 
     pub fn use_slice(
@@ -372,11 +505,12 @@ impl FPointRingBuffer {
             )
             .into());
         }
-        put_fpoint_slice(&mut self.points, tracker);
+        put_fpoint_slice(&mut self.backing, tracker);
         self.bump_generation();
         let size = points.len();
+        self.is_monotonic_non_decreasing = false;
         points.resize(points.capacity(), FPoint::default());
-        self.points = points;
+        self.backing.set(points);
         self.first_index = 0;
         self.size = size;
         Ok(())
@@ -398,17 +532,18 @@ impl FPointRingBuffer {
             )
             .into());
         }
-        put_fpoint_slice(&mut self.points, tracker);
+        put_fpoint_slice(&mut self.backing, tracker);
         self.bump_generation();
+        self.is_monotonic_non_decreasing = false;
         points.resize(points.capacity(), FPoint::default());
-        self.points = points;
+        self.backing.set(points);
         self.first_index = 0;
         self.size = len;
         Ok(())
     }
 
     pub fn close(&mut self, tracker: &MemoryConsumptionTracker) {
-        put_fpoint_slice(&mut self.points, tracker);
+        put_fpoint_slice(&mut self.backing, tracker);
     }
 }
 
@@ -528,7 +663,7 @@ impl FPointRingBufferView {
         let mut buffer = FPointRingBuffer::new(Arc::new(MemoryConsumptionTracker::unlimited()));
         buffer.use_points(points, tracker)?;
         buffer.generation = self.generation;
-        buffer.dirty_generation = Arc::new(AtomicI64::new(self.generation));
+        buffer.dirty_generation = Some(Arc::new(AtomicI64::new(self.generation)));
         let view = buffer.view_all(None);
         Ok((view, buffer))
     }
@@ -536,46 +671,33 @@ impl FPointRingBufferView {
 
 #[derive(Clone, Debug)]
 pub struct HPointRingBuffer {
-    storage: Arc<RingStorage<HPoint>>,
+    backing: RingBacking<HPoint>,
     pub(crate) first_index: usize,
     pub(crate) size: usize,
     pub(crate) generation: i64,
-    dirty_generation: Arc<AtomicI64>,
-}
-
-impl Deref for HPointRingBuffer {
-    type Target = RingStorage<HPoint>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.storage
-    }
-}
-
-impl DerefMut for HPointRingBuffer {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        Arc::make_mut(&mut self.storage)
-    }
+    dirty_generation: Option<Arc<AtomicI64>>,
 }
 
 impl HPointRingBuffer {
     pub fn new(_tracker: Arc<MemoryConsumptionTracker>) -> Self {
         Self {
-            storage: Arc::new(RingStorage::default()),
+            backing: RingBacking::default(),
             first_index: 0,
             size: 0,
             generation: 0,
-            dirty_generation: Arc::new(AtomicI64::new(0)),
+            dirty_generation: None,
         }
     }
 
     fn bump_generation(&mut self) {
         self.generation += 1;
-        self.dirty_generation
-            .store(self.generation, Ordering::Relaxed);
+        if let Some(dg) = &self.dirty_generation {
+            dg.store(self.generation, Ordering::Relaxed);
+        }
     }
 
     fn points_vec(&self) -> &Vec<HPoint> {
-        &self.storage.points
+        &self.backing
     }
 
     #[inline]
@@ -589,13 +711,17 @@ impl HPointRingBuffer {
     }
 
     pub fn discard_points_at_or_before(&mut self, t: i64) {
+        let mut discarded = false;
         while self.size > 0 && self.points_vec()[self.first_index].t <= t {
-            self.bump_generation();
+            discarded = true;
             self.first_index += 1;
             self.size -= 1;
-            if self.first_index >= self.points.len() {
+            if self.first_index >= self.backing.len() {
                 self.first_index = 0;
             }
+        }
+        if discarded {
+            self.bump_generation();
         }
         if self.size == 0 {
             self.first_index = 0;
@@ -607,7 +733,7 @@ impl HPointRingBuffer {
             self.bump_generation();
             self.first_index += 1;
             self.size -= 1;
-            if self.first_index >= self.points.len() {
+            if self.first_index >= self.backing.len() {
                 self.first_index = 0;
             }
         }
@@ -624,19 +750,28 @@ impl HPointRingBuffer {
         Ok(())
     }
 
-    fn make_view(&self, offset: usize, size: usize, generation: i64) -> HPointRingBufferView {
+    fn make_view(&mut self, offset: usize, size: usize, generation: i64) -> HPointRingBufferView {
+        let storage = self.backing.share();
+        let dirty_generation = shared_dirty(&mut self.dirty_generation, self.generation);
         HPointRingBufferView {
-            storage: Arc::clone(&self.storage),
+            storage,
             offset,
             size,
             base_index: self.first_index,
             generation,
-            dirty_generation: Arc::clone(&self.dirty_generation),
+            dirty_generation,
         }
     }
 
     pub fn empty_view(&self) -> HPointRingBufferView {
-        self.make_view(0, 0, -1)
+        HPointRingBufferView {
+            storage: Arc::new(RingStorage::default()),
+            offset: 0,
+            size: 0,
+            base_index: self.first_index,
+            generation: -1,
+            dirty_generation: Arc::new(AtomicI64::new(0)),
+        }
     }
 
     pub fn view_until_searching_forwards(
@@ -711,11 +846,11 @@ impl HPointRingBuffer {
     }
 
     pub fn points(&self) -> &[HPoint] {
-        &self.points
+        &self.backing
     }
 
     pub fn points_mut(&mut self) -> &mut [HPoint] {
-        &mut self.points
+        &mut self.backing
     }
 
     pub fn first_index(&self) -> usize {
@@ -730,7 +865,7 @@ impl HPointRingBuffer {
         &mut self,
         tracker: &MemoryConsumptionTracker,
     ) -> Result<usize, crate::types::operator::Error> {
-        if self.size == self.points.len() {
+        if self.size == self.backing.len() {
             let mut new_size = self.size * 2;
             if new_size == 0 {
                 new_size = 2;
@@ -747,20 +882,20 @@ impl HPointRingBuffer {
             new_slice.resize(new_slice.capacity(), HPoint::default());
             for i in 0..self.size {
                 new_slice[i] =
-                    self.points[(self.first_index + i) & (self.points.len() - 1)].clone();
+                    self.backing[(self.first_index + i) & (self.backing.len() - 1)].clone();
             }
-            for point in self.points.iter_mut() {
+            for point in self.backing.iter_mut() {
                 *point = HPoint::default();
             }
-            put_hpoint_slice(&mut self.points, tracker);
-            self.points = new_slice;
+            put_hpoint_slice(&mut self.backing, tracker);
+            self.backing.set(new_slice);
             self.first_index = 0;
             self.bump_generation();
         }
-        if self.points.is_empty() {
+        if self.backing.is_empty() {
             return Err("ring buffer has no backing storage".into());
         }
-        let next_index = (self.first_index + self.size) & (self.points.len() - 1);
+        let next_index = (self.first_index + self.size) & (self.backing.len() - 1);
         self.size += 1;
         Ok(next_index)
     }
@@ -786,24 +921,58 @@ impl HPointRingBuffer {
 
     pub fn count_between(&self, min_t: i64, max_t: i64) -> usize {
         let count_to_max_t = self.count_until(max_t);
-        let mut count_at_or_before_min_t = 0;
-        while count_at_or_before_min_t < count_to_max_t
-            && self.point_ref_internal(count_at_or_before_min_t).t <= min_t
-        {
-            count_at_or_before_min_t += 1;
+        let mut start = count_to_max_t;
+        while start > 0 && self.point_ref_internal(start - 1).t > min_t {
+            start -= 1;
         }
-        count_to_max_t - count_at_or_before_min_t
+        count_to_max_t - start
+    }
+
+    fn slices_of(&self, size: usize) -> (&[HPoint], &[HPoint]) {
+        if size == 0 {
+            return (&[], &[]);
+        }
+        let points = &self.backing;
+        let start_index = self.first_index & (points.len() - 1);
+        let end_of_head_segment = start_index + size;
+        if end_of_head_segment > points.len() {
+            (
+                &points[start_index..],
+                &points[..end_of_head_segment - points.len()],
+            )
+        } else {
+            (&points[start_index..end_of_head_segment], &[])
+        }
+    }
+
+    /// Arc-free equivalent of `view_until_searching_backwards(max_t).points()`.
+    pub fn slices_until_searching_backwards(&self, max_t: i64) -> (&[HPoint], &[HPoint]) {
+        if self.size == 0 {
+            return (&[], &[]);
+        }
+        self.slices_of(self.count_until(max_t))
+    }
+
+    /// Arc-free equivalent of `view_all().points()`.
+    pub fn slices_all(&self) -> (&[HPoint], &[HPoint]) {
+        if self.size == 0 {
+            return (&[], &[]);
+        }
+        self.slices_of(self.size)
     }
 
     pub fn reset(&mut self) {
         self.bump_generation();
         self.first_index = 0;
         self.size = 0;
+        if self.backing.try_demote() {
+            self.dirty_generation = None;
+        }
     }
 
     pub fn release(&mut self, tracker: &MemoryConsumptionTracker) {
         self.reset();
-        put_hpoint_slice(&mut self.points, tracker);
+        put_hpoint_slice(&mut self.backing, tracker);
     }
 
     pub fn use_points(
@@ -819,17 +988,17 @@ impl HPointRingBuffer {
             )
             .into());
         }
-        put_hpoint_slice(&mut self.points, tracker);
+        put_hpoint_slice(&mut self.backing, tracker);
         self.bump_generation();
         points.resize(points.capacity(), HPoint::default());
-        self.points = points;
+        self.backing.set(points);
         self.first_index = 0;
         self.size = len;
         Ok(())
     }
 
     pub fn close(&mut self, tracker: &MemoryConsumptionTracker) {
-        put_hpoint_slice(&mut self.points, tracker);
+        put_hpoint_slice(&mut self.backing, tracker);
     }
 
     pub fn equivalent_float_sample_count_until(&self, max_t: i64) -> i64 {
@@ -1018,8 +1187,67 @@ impl HPointRingBufferView {
         let mut buffer = HPointRingBuffer::new(Arc::new(MemoryConsumptionTracker::unlimited()));
         buffer.use_points(points, tracker)?;
         buffer.generation = self.generation;
-        buffer.dirty_generation = Arc::new(AtomicI64::new(self.generation));
+        buffer.dirty_generation = Some(Arc::new(AtomicI64::new(self.generation)));
         let view = buffer.view_all(None);
         Ok((view, buffer))
+    }
+}
+
+#[cfg(test)]
+mod monotonic_tests {
+    use super::*;
+
+    fn buf() -> FPointRingBuffer {
+        FPointRingBuffer::new(Arc::new(MemoryConsumptionTracker::unlimited()))
+    }
+
+    fn tr() -> MemoryConsumptionTracker {
+        MemoryConsumptionTracker::unlimited()
+    }
+
+    #[test]
+    fn monotonic_tracking() {
+        let t = tr();
+        let mut b = buf();
+        assert!(b.is_monotonic_non_decreasing());
+        for (i, v) in [1.0, 1.0, 2.0, 5.0].iter().enumerate() {
+            b.append(FPoint::new(i as i64, *v), &t).unwrap();
+        }
+        assert!(b.is_monotonic_non_decreasing());
+        b.append(FPoint::new(10, 3.0), &t).unwrap();
+        assert!(!b.is_monotonic_non_decreasing());
+        b.reset();
+        assert!(b.is_monotonic_non_decreasing());
+        b.append(FPoint::new(1, f64::NAN), &t).unwrap();
+        assert!(!b.is_monotonic_non_decreasing());
+        b.reset();
+        b.append(FPoint::new(1, 1.0), &t).unwrap();
+        b.append(FPoint::new(2, f64::NAN), &t).unwrap();
+        assert!(!b.is_monotonic_non_decreasing());
+        b.reset();
+        b.append(FPoint::new(1, 1.0), &t).unwrap();
+        b.replace_last(FPoint::new(1, 2.0), &t).unwrap();
+        assert!(!b.is_monotonic_non_decreasing());
+    }
+
+    #[test]
+    fn views_keep_snapshot_and_reset_demotes() {
+        let t = tr();
+        let mut b = buf();
+        b.append(FPoint::new(1, 1.0), &t).unwrap();
+        b.append(FPoint::new(2, 2.0), &t).unwrap();
+        let view = b.view_all(None);
+        assert!(!view.is_dirty());
+        b.append(FPoint::new(3, 3.0), &t).unwrap();
+        b.discard_points_at_or_before(1);
+        assert!(view.is_dirty());
+        assert_eq!(view.count(), 2);
+        assert_eq!(view.first().t, 1);
+        drop(view);
+        b.reset();
+        assert!(matches!(b.backing, RingBacking::Owned(_)));
+        assert!(b.dirty_generation.is_none());
+        b.append(FPoint::new(5, 1.0), &t).unwrap();
+        assert_eq!(b.count(), 1);
     }
 }

@@ -126,4 +126,17 @@ impl RangeVectorOperator for NoOpRange {
     fn next_step_samples(&mut self) -> Result<RangeVectorStepData, Error> {
         Err(EOS)
     }
+    fn eval_fast_float_series(
+        &mut self,
+        _func: crate::types::operator::FastFloatRangeFunc,
+        _tracker: &mimir_proto::client::streaming::MemoryConsumptionTracker,
+    ) -> Result<Option<crate::types::data::InstantVectorSeriesData>, Error> {
+        Ok(None)
+    }
+    fn for_each_step_sample(
+        &mut self,
+        _f: &mut dyn FnMut(&crate::types::RangeVectorStepView<'_>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
 }

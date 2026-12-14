@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use mimir_proto::client::streaming::{
     memory_consumption_tracker_from_context, scope_series_labels_deduplicator,
-    SeriesDeduplicatorMetrics,
+    QueryContextSnapshot, SeriesDeduplicatorMetrics,
 };
 use mimir_proto::cortexpb::MetricMetadata;
 use mimir_storage::lazyquery::{
@@ -228,11 +228,12 @@ impl Querier for MemoryTrackingQuerier {
             Ok(tracker) => tracker,
             Err(err) => return error_series_set(err),
         };
-        let metrics = self.metrics.clone();
-        let inner = scope_series_labels_deduplicator(metrics.clone(), || {
-            self.inner.select(ctx, sort_series, hints, matchers)
+        let (inner, snapshot) = scope_series_labels_deduplicator(self.metrics.clone(), || {
+            let snapshot = QueryContextSnapshot::capture();
+            let inner = self.inner.select(ctx, sort_series, hints, matchers);
+            (inner, snapshot)
         });
-        let scoped: Box<dyn SeriesSet> = Box::new(ScopedDeduplicatorSeriesSet { inner, metrics });
+        let scoped: Box<dyn SeriesSet> = Box::new(ScopedDeduplicatorSeriesSet { inner, snapshot });
         new_memory_tracking_series_set(scoped, tracker)
     }
 
@@ -317,16 +318,18 @@ fn error_series_set(err: impl Into<String>) -> Box<dyn SeriesSet> {
 
 struct ScopedDeduplicatorSeriesSet {
     inner: Box<dyn SeriesSet>,
-    metrics: SeriesDeduplicatorMetrics,
+    snapshot: QueryContextSnapshot,
 }
 
 impl SeriesSet for ScopedDeduplicatorSeriesSet {
     fn next(&mut self) -> bool {
-        scope_series_labels_deduplicator(self.metrics.clone(), || self.inner.next())
+        let Self { inner, snapshot } = self;
+        snapshot.sync_scope(|| inner.next())
     }
 
     fn at(&mut self) -> Option<Arc<dyn Series>> {
-        scope_series_labels_deduplicator(self.metrics.clone(), || self.inner.at())
+        let Self { inner, snapshot } = self;
+        snapshot.sync_scope(|| inner.at())
     }
 
     fn err(&self) -> Option<String> {

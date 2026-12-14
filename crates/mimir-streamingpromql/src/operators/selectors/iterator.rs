@@ -85,6 +85,37 @@ impl SeriesIterator {
         }
     }
 
+    /// See [`StorageSeriesIterator::next_float_batch`].
+    pub fn next_float_batch(
+        &mut self,
+        dst: &mut [(i64, f64)],
+        stop_after_t: i64,
+    ) -> (usize, ValueType) {
+        self.last_is_current = false;
+        match &mut self.source {
+            SeriesIteratorSource::Slice { series, index } => {
+                let samples = series.samples();
+                let mut n = 0;
+                while n < dst.len() {
+                    *index += 1;
+                    match samples.get(*index as usize) {
+                        None => return (n, ValueType::None),
+                        Some(StorageSample::Float(FPoint { t, f })) => {
+                            dst[n] = (*t, *f);
+                            n += 1;
+                            if *t >= stop_after_t {
+                                return (n, ValueType::Float);
+                            }
+                        }
+                        Some(StorageSample::Histogram(_)) => return (n, ValueType::FloatHistogram),
+                    }
+                }
+                (n, ValueType::Float)
+            }
+            SeriesIteratorSource::Lazy(iter) => iter.next_float_batch(dst, stop_after_t),
+        }
+    }
+
     pub fn seek(&mut self, timestamp: i64) -> ValueType {
         self.last_is_current = false;
         match &mut self.source {

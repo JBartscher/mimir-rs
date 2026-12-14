@@ -1,11 +1,11 @@
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/operators/aggregations/aggregation.go.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 
 use mimir_promql::lex::ItemType;
 use mimir_promql::posrange::PositionRange;
-use mimir_tsdb::labels::METRIC_NAME;
 
 use crate::types::annotations::{Annotation, Annotations, Error};
 use crate::types::data::{InstantVectorSeriesData, QueryTimeRange, ScalarData, SeriesMetadata};
@@ -17,6 +17,30 @@ use super::common::{
     factory_for, group_labels_bytes_func, group_labels_func, AggregationGroup,
     AggregationGroupFactory,
 };
+
+#[derive(Default)]
+struct Xxh3Hasher(u64);
+
+impl Hasher for Xxh3Hasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.0 = xxhash_rust::xxh3::xxh3_64(bytes);
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Xxh3BuildHasher;
+
+impl BuildHasher for Xxh3BuildHasher {
+    type Hasher = Xxh3Hasher;
+
+    fn build_hasher(&self) -> Xxh3Hasher {
+        Xxh3Hasher::default()
+    }
+}
 
 struct Group {
     remaining_series_count: usize,
@@ -39,7 +63,7 @@ pub struct Aggregator {
     remaining_groups: Vec<usize>,
     next_group_idx: usize,
     current_series_index: usize,
-    metric_names: Vec<String>,
+    metric_names: crate::operators::metric_names::MetricNames,
     have_emitted_mixed_floats_and_histograms_warning: bool,
 }
 
@@ -69,7 +93,7 @@ impl Aggregator {
             remaining_groups: Vec::new(),
             next_group_idx: 0,
             current_series_index: 0,
-            metric_names: Vec::new(),
+            metric_names: Default::default(),
             have_emitted_mixed_floats_and_histograms_warning: false,
         })
     }
@@ -95,13 +119,16 @@ impl Aggregator {
         if inner_series.is_empty() {
             return Ok(Vec::new());
         }
-        self.metric_names = inner_series
-            .iter()
-            .map(|series| series.labels.get(METRIC_NAME).to_string())
-            .collect();
+        self.metric_names.capture_metric_names(inner_series);
 
-        let mut groups: HashMap<Vec<u8>, usize> = HashMap::new();
-        let group_key = self.group_labels_bytes_func();
+        let mut groups: HashMap<Vec<u8>, usize, Xxh3BuildHasher> =
+            HashMap::with_hasher(Xxh3BuildHasher);
+        let mut sorted_grouping = self.grouping.clone();
+        sorted_grouping.sort();
+        let grouping_names: Vec<&str> = sorted_grouping.iter().map(String::as_str).collect();
+        let without = self.without;
+        let no_grouping = grouping_names.is_empty();
+        let mut key_scratch: Vec<u8> = Vec::new();
         let group_labels = self.group_labels_func();
         self.remaining_inner_series_to_group.clear();
         self.remaining_inner_series_to_group
@@ -112,8 +139,19 @@ impl Aggregator {
         let first_group = self.groups.len();
         let mut group_metadata: Vec<SeriesMetadata> = Vec::new();
         for (series_idx, series) in inner_series.iter().enumerate() {
-            let key = group_key(&series.labels);
-            let group_idx = match groups.get(&key) {
+            key_scratch.clear();
+            if !no_grouping {
+                if without {
+                    series
+                        .labels
+                        .bytes_without_labels(&mut key_scratch, &grouping_names);
+                } else {
+                    series
+                        .labels
+                        .bytes_with_labels(&mut key_scratch, &grouping_names);
+                }
+            }
+            let group_idx = match groups.get(key_scratch.as_slice()) {
                 Some(idx) => *idx,
                 None => {
                     let idx = self.groups.len();
@@ -126,7 +164,7 @@ impl Aggregator {
                         labels: group_labels(&series.labels),
                         drop_name: series.drop_name,
                     });
-                    groups.insert(key, idx);
+                    groups.insert(key_scratch.clone(), idx);
                     idx
                 }
             };
@@ -220,11 +258,7 @@ impl Aggregator {
     }
 
     fn emit_annotation(&self) -> EmitAnnotationFunc {
-        let metric = self
-            .metric_names
-            .get(self.current_series_index)
-            .cloned()
-            .unwrap_or_default();
+        let metric = self.metric_names.get(self.current_series_index).to_string();
         let pos = self.inner_expression_position;
         Box::new(move |generator| {
             let annotation = generator(&metric, pos);

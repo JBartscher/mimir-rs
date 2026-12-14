@@ -16,8 +16,8 @@ use crate::types::annotations::{
     new_mixed_floats_histograms_warning, new_native_histogram_not_counter_warning,
     new_native_histogram_not_gauge_warning, new_start_time_overlap_warning,
 };
-use crate::types::data::{FPoint, HPoint, RangeVectorStepData};
-use crate::types::operator::Error;
+use crate::types::data::{FPoint, HPoint, RangeVectorStepData, RangeVectorStepView};
+use crate::types::operator::{Error, FastFloatRangeFunc};
 
 pub fn emit_compat(
     emit_annotation: &EmitAnnotation,
@@ -76,8 +76,17 @@ fn simple_range(
     def
 }
 
+fn simple_range_fast(
+    func: FastFloatRangeFunc,
+    step_func: Arc<super::common::RangeVectorStepFunction>,
+    drop_name: bool,
+) -> FunctionOverRangeVectorDefinition {
+    simple_range(step_func, drop_name).with_fast_float_func(func)
+}
+
 pub fn count_over_time_definition() -> FunctionOverRangeVectorDefinition {
-    simple_range(
+    simple_range_fast(
+        FastFloatRangeFunc::CountOverTime,
         Arc::new(|step, _, _, _, _| {
             let f = step.floats.as_ref().map(|v| v.count()).unwrap_or(0);
             let h = step.histograms.as_ref().map(|v| v.count()).unwrap_or(0);
@@ -147,25 +156,29 @@ pub fn present_over_time_definition() -> FunctionOverRangeVectorDefinition {
     )
 }
 
-fn for_each_float(step: &RangeVectorStepData, mut f: impl FnMut(FPoint)) {
+fn for_each_float(step: &RangeVectorStepView<'_>, mut f: impl FnMut(FPoint)) {
     if let Some(view) = &step.floats {
         let (head, tail) = view.points();
-        for p in head.iter().chain(tail) {
+        for p in head {
+            f(*p);
+        }
+        for p in tail {
             f(*p);
         }
     }
 }
 
-fn float_count(step: &RangeVectorStepData) -> usize {
+fn float_count(step: &RangeVectorStepView<'_>) -> usize {
     step.floats.as_ref().map(|v| v.count()).unwrap_or(0)
 }
 
-fn hist_count(step: &RangeVectorStepData) -> usize {
+fn hist_count(step: &RangeVectorStepView<'_>) -> usize {
     step.histograms.as_ref().map(|v| v.count()).unwrap_or(0)
 }
 
 pub fn max_over_time_definition() -> FunctionOverRangeVectorDefinition {
-    simple_range(
+    simple_range_fast(
+        FastFloatRangeFunc::MaxOverTime,
         Arc::new(|step, _, _, emit, _| {
             let mut values = Vec::new();
             for_each_float(step, |p| values.push(p));
@@ -188,7 +201,8 @@ pub fn max_over_time_definition() -> FunctionOverRangeVectorDefinition {
 }
 
 pub fn min_over_time_definition() -> FunctionOverRangeVectorDefinition {
-    simple_range(
+    simple_range_fast(
+        FastFloatRangeFunc::MinOverTime,
         Arc::new(|step, _, _, emit, _| {
             let mut values = Vec::new();
             for_each_float(step, |p| values.push(p));
@@ -211,7 +225,7 @@ pub fn min_over_time_definition() -> FunctionOverRangeVectorDefinition {
 }
 
 fn ts_over_time(
-    step: &RangeVectorStepData,
+    step: &RangeVectorStepView<'_>,
     emit: &EmitAnnotation,
     is_min: bool,
 ) -> Result<RangeVectorStepResult, Error> {
@@ -293,7 +307,8 @@ pub fn ts_of_first_over_time_definition() -> FunctionOverRangeVectorDefinition {
 }
 
 pub fn sum_over_time_definition() -> FunctionOverRangeVectorDefinition {
-    simple_range(
+    simple_range_fast(
+        FastFloatRangeFunc::SumOverTime,
         Arc::new(|step, _, _, emit, _| {
             let f_count = float_count(step);
             let h_count = hist_count(step);
@@ -465,7 +480,8 @@ pub fn kahan_avg_histograms(
 }
 
 pub fn avg_over_time_definition() -> FunctionOverRangeVectorDefinition {
-    simple_range(
+    simple_range_fast(
+        FastFloatRangeFunc::AvgOverTime,
         Arc::new(|step, _, _, emit, _| {
             let f_count = float_count(step);
             let h_count = hist_count(step);
@@ -479,7 +495,7 @@ pub fn avg_over_time_definition() -> FunctionOverRangeVectorDefinition {
             if f_count > 0 {
                 let mut values = Vec::new();
                 for_each_float(step, |p| values.push(p.f));
-                return Ok(RangeVectorStepResult::float(avg_floats(&values)));
+                return Ok(RangeVectorStepResult::float(avg_floats(values.iter().copied())));
             }
             let (head, tail) = step
                 .histograms
@@ -496,13 +512,13 @@ pub fn avg_over_time_definition() -> FunctionOverRangeVectorDefinition {
     )
 }
 
-fn avg_floats(values: &[f64]) -> f64 {
+pub(crate) fn avg_floats(values: impl IntoIterator<Item = f64>) -> f64 {
     let mut sum = 0.0;
     let mut c = 0.0;
     let mut count = 0.0;
     let mut avg_so_far = 0.0;
     let mut incremental = false;
-    for &f in values {
+    for f in values {
         count += 1.0;
         if !incremental {
             let (new_sum, new_c) = crate::floats::kahan_sum_inc(f, sum, c);

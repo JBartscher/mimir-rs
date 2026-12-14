@@ -40,6 +40,31 @@ pub trait StorageSeriesIterator: Send {
     fn err(&self) -> Option<Error> {
         None
     }
+    /// Reads consecutive float samples into `dst`, stopping right after writing a sample with
+    /// `t >= stop_after_t`, when `dst` is full, or when the next sample is not a float.
+    /// Returns `ValueType::Float` if stopped for the first two reasons, `None` at the end of
+    /// the series, or `FloatHistogram` with the iterator positioned on that histogram.
+    fn next_float_batch(
+        &mut self,
+        dst: &mut [(i64, f64)],
+        stop_after_t: i64,
+    ) -> (usize, super::iterator::ValueType) {
+        let mut n = 0;
+        while n < dst.len() {
+            match self.next() {
+                super::iterator::ValueType::Float => {
+                    let (t, f) = self.at();
+                    dst[n] = (t, f);
+                    n += 1;
+                    if t >= stop_after_t {
+                        return (n, super::iterator::ValueType::Float);
+                    }
+                }
+                other => return (n, other),
+            }
+        }
+        (n, super::iterator::ValueType::Float)
+    }
 }
 
 pub trait StorageSeries: Send + Sync {

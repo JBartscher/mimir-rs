@@ -38,6 +38,14 @@ pub type HistogramProto = cortexpb::Histogram;
 pub trait Series: Send + Sync {
     fn labels(&self) -> Labels;
     fn iterator(&self) -> Box<dyn SeriesIterator>;
+
+    fn labels_byte_size(&self) -> u64 {
+        self.labels().byte_size()
+    }
+
+    fn labels_ref(&self) -> Option<&Labels> {
+        None
+    }
 }
 
 /// Prometheus `chunkenc.Iterator` specialized for the in-memory series types.
@@ -45,6 +53,27 @@ pub trait SeriesIterator: Send {
     fn next(&mut self) -> ValueType;
     fn seek(&mut self, timestamp: i64) -> ValueType;
     fn at(&self) -> (i64, f64);
+
+    /// Pulls consecutive float samples into `dst`, stopping right after a sample with
+    /// `t >= stop_after_t`. Returns the count and the type that ended the run; a non-float
+    /// type leaves the iterator positioned on that sample.
+    fn next_float_batch(&mut self, dst: &mut [(i64, f64)], stop_after_t: i64) -> (usize, ValueType) {
+        let mut n = 0;
+        while n < dst.len() {
+            let vt = self.next();
+            if vt != ValueType::Float {
+                return (n, vt);
+            }
+            let sample = self.at();
+            dst[n] = sample;
+            n += 1;
+            if sample.0 >= stop_after_t {
+                break;
+            }
+        }
+        (n, ValueType::Float)
+    }
+
     fn at_histogram(&self) -> (i64, PromHistogram);
     fn at_float_histogram(&self) -> (i64, PromFloatHistogram);
     fn at_tsdb_float_histogram(&self) -> (i64, mimir_tsdb::chunkenc::FloatHistogram) {
@@ -102,24 +131,27 @@ pub trait SeriesSet: Send {
 
 /// In-memory `storage.SeriesSet`, sorted by labels.
 pub struct ConcreteSeriesSet {
-    cur: isize,
-    series: Vec<Arc<dyn Series>>,
+    iter: std::vec::IntoIter<Arc<dyn Series>>,
+    current: Option<Arc<dyn Series>>,
 }
 
 impl ConcreteSeriesSet {
     pub fn from_sorted_series(series: Vec<Arc<dyn Series>>) -> Self {
-        Self { cur: -1, series }
+        Self {
+            iter: series.into_iter(),
+            current: None,
+        }
     }
 }
 
 impl SeriesSet for ConcreteSeriesSet {
     fn next(&mut self) -> bool {
-        self.cur += 1;
-        self.cur < self.series.len() as isize
+        self.current = self.iter.next();
+        self.current.is_some()
     }
 
     fn at(&mut self) -> Option<Arc<dyn Series>> {
-        self.series.get(self.cur as usize).cloned()
+        self.current.clone()
     }
 
     fn err(&self) -> Option<String> {
@@ -195,6 +227,14 @@ impl ConcreteSeries {
 impl Series for ConcreteSeries {
     fn labels(&self) -> Labels {
         self.labels.clone()
+    }
+
+    fn labels_byte_size(&self) -> u64 {
+        self.labels.byte_size()
+    }
+
+    fn labels_ref(&self) -> Option<&Labels> {
+        Some(&self.labels)
     }
 
     fn iterator(&self) -> Box<dyn SeriesIterator> {
