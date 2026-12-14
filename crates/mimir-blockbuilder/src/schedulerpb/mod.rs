@@ -153,7 +153,12 @@ pub const SERVICE_NAME: &str = "schedulerpb.BlockBuilderScheduler";
 pub struct BlockBuilderSchedulerClient<T> {
     inner: T,
     cluster_label: String,
+    max_decoding_message_size: usize,
+    max_encoding_message_size: usize,
 }
+
+/// Mimir's default `grpc_client_config.max_recv_msg_size` / `max_send_msg_size`.
+pub const DEFAULT_MAX_MESSAGE_SIZE: usize = 100 << 20;
 
 #[async_trait::async_trait]
 pub trait SchedulerServiceClient: Send + Sync + 'static {
@@ -177,6 +182,8 @@ impl BlockBuilderSchedulerClient<tonic::transport::Channel> {
         Ok(Self {
             inner: conn,
             cluster_label: String::new(),
+            max_decoding_message_size: DEFAULT_MAX_MESSAGE_SIZE,
+            max_encoding_message_size: DEFAULT_MAX_MESSAGE_SIZE,
         })
     }
 }
@@ -193,7 +200,16 @@ where
         Self {
             inner,
             cluster_label: String::new(),
+            max_decoding_message_size: DEFAULT_MAX_MESSAGE_SIZE,
+            max_encoding_message_size: DEFAULT_MAX_MESSAGE_SIZE,
         }
+    }
+
+    /// Sets the per-call message size limits (dskit `MaxCallRecvMsgSize` / `MaxCallSendMsgSize`).
+    pub fn with_max_message_sizes(mut self, max_recv: usize, max_send: usize) -> Self {
+        self.max_decoding_message_size = max_recv;
+        self.max_encoding_message_size = max_send;
+        self
     }
 
     /// Sets the cluster validation label sent as the `x-cluster` request header.
@@ -217,7 +233,9 @@ where
         &mut self,
         request: AssignJobRequest,
     ) -> Result<AssignJobResponse, tonic::Status> {
-        let mut grpc = tonic::client::Grpc::new(self.inner.clone());
+        let mut grpc = tonic::client::Grpc::new(self.inner.clone())
+            .max_decoding_message_size(self.max_decoding_message_size)
+            .max_encoding_message_size(self.max_encoding_message_size);
         grpc.ready()
             .await
             .map_err(|e| tonic::Status::unknown(format!("Service was not ready: {}", e.into())))?;
@@ -237,7 +255,9 @@ where
         &mut self,
         request: UpdateJobRequest,
     ) -> Result<UpdateJobResponse, tonic::Status> {
-        let mut grpc = tonic::client::Grpc::new(self.inner.clone());
+        let mut grpc = tonic::client::Grpc::new(self.inner.clone())
+            .max_decoding_message_size(self.max_decoding_message_size)
+            .max_encoding_message_size(self.max_encoding_message_size);
         grpc.ready()
             .await
             .map_err(|e| tonic::Status::unknown(format!("Service was not ready: {}", e.into())))?;
@@ -269,6 +289,14 @@ pub trait BlockBuilderSchedulerServer: Send + Sync + 'static {
 #[derive(Debug)]
 pub struct BlockBuilderSchedulerGrpcServer<T> {
     inner: Arc<T>,
+}
+
+impl<T> Clone for BlockBuilderSchedulerGrpcServer<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
 }
 
 impl<T> BlockBuilderSchedulerGrpcServer<T> {

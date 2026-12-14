@@ -10,7 +10,13 @@ use mimir_common::tracing::{
 };
 
 const MAX_HEADERS_AS_SPAN_ATTRIBUTES: usize = 100;
-const ALWAYS_EXCLUDED_HEADERS: [&str; 3] = ["Cookie", "X-Csrf-Token", "Authorization"];
+const ALWAYS_EXCLUDED_HEADERS: [&str; 5] = [
+    "Cookie",
+    "X-Csrf-Token",
+    "Authorization",
+    "X-Grafana-Id",
+    "X-Access-Token",
+];
 
 pub fn service_name() -> String {
     for key in ["OTEL_SERVICE_NAME", "JAEGER_SERVICE_NAME"] {
@@ -207,6 +213,24 @@ mod tests {
             find("http.header.X-Public")
         );
         assert!(find("http.header.Authorization").is_none());
+    }
+
+    #[test]
+    fn mandatory_excluded_headers_never_export_raw_values() {
+        let opts = TraceOptions::new(false, true, "");
+        let mut headers = HeaderMap::new();
+        for name in ["x-access-token", "x-grafana-id", "x-csrf-token", "cookie", "authorization"] {
+            headers.insert(name, HeaderValue::from_static("raw-secret-value"));
+        }
+        let attrs = header_attributes(&headers, &opts.excluded_headers);
+        assert_eq!(attrs.len(), 5);
+        for attr in &attrs {
+            assert!(attr.key.ends_with(".present"), "{}", attr.key);
+            assert_eq!(attr.value, SpanAttrValue::String("true".to_string()));
+        }
+        assert!(attrs.iter().any(|a| a.key == "http.header.X-Access-Token.present"));
+        assert!(attrs.iter().any(|a| a.key == "http.header.X-Grafana-Id.present"));
+        assert!(!format!("{attrs:?}").contains("raw-secret-value"));
     }
 
     #[test]

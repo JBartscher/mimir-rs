@@ -16,14 +16,19 @@ use super::TenantContext;
 
 type LabelQueryResult = (Vec<String>, Vec<String>);
 
-/// Runs `f` for every job on at most `max_concurrency` worker threads (0 or 1 run
-/// sequentially), returning the results in job order.
+/// Runs `f` for every job on at most `max_concurrency` worker threads, returning the results
+/// in job order. Like dskit `concurrency.ForEachJob`, `max_concurrency == 0` means one worker per
+/// job (unbounded).
 pub fn run_bounded<T, F>(jobs: &[String], max_concurrency: usize, f: F) -> Vec<T>
 where
     T: Send,
     F: Fn(&String) -> T + Sync,
 {
-    let workers = max_concurrency.min(jobs.len());
+    let workers = if max_concurrency == 0 {
+        jobs.len()
+    } else {
+        max_concurrency.min(jobs.len())
+    };
     if workers <= 1 {
         return jobs.iter().map(f).collect();
     }
@@ -60,7 +65,7 @@ pub fn default_multi_tenant_select_func(
 ) -> Box<dyn SeriesSet> {
     super::tracing_hooks::record_tenant_span("mergeQuerier.Select", ctx);
     let max_concurrency = if super::tracing_hooks::is_capturing() {
-        0
+        1
     } else {
         max_concurrency
     };
@@ -157,7 +162,7 @@ impl FederatedMergeQueryable {
     /// `bypassWithSingleID` of NewMergeQueryable. With `false`, a single-tenant request still goes
     /// through the merge path, so the id label is added and synthetic id matchers are honoured
     /// (the ruler's federated queryable).
-    /// `-tenant-federation.max-concurrent`: workers used per federated query (0 = sequential).
+    /// `-tenant-federation.max-concurrent`: workers used per federated query (0 = unbounded).
     pub fn with_max_concurrency(mut self, max_concurrency: usize) -> Self {
         self.max_concurrency = max_concurrency;
         self
@@ -676,7 +681,7 @@ mod run_bounded_tests {
 
     #[test]
     fn preserves_order_and_bounds_parallelism() {
-        for limit in [0usize, 1, 3] {
+        for limit in [1usize, 3] {
             let running = AtomicUsize::new(0);
             let peak = AtomicUsize::new(0);
             let out = run_bounded(&jobs(12), limit, |id| {
@@ -687,8 +692,23 @@ mod run_bounded_tests {
                 id.clone()
             });
             assert_eq!(out, jobs(12));
-            assert!(peak.load(Ordering::SeqCst) <= limit.max(1), "limit {limit}");
+            assert!(peak.load(Ordering::SeqCst) <= limit, "limit {limit}");
         }
+    }
+
+    #[test]
+    fn zero_max_concurrency_is_unbounded() {
+        let running = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let out = run_bounded(&jobs(6), 0, |id| {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            running.fetch_sub(1, Ordering::SeqCst);
+            id.clone()
+        });
+        assert_eq!(out, jobs(6));
+        assert_eq!(peak.load(Ordering::SeqCst), 6);
     }
 
     #[test]

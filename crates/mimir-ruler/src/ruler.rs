@@ -223,7 +223,7 @@ impl GrpcRulerClientPool {
         }
     }
 
-    pub fn endpoint(&self, addr: &str) -> Result<tonic::transport::Endpoint, String> {
+    pub fn endpoint(&self, addr: &str) -> Result<mimir_common::grpc::GrpcEndpoint, String> {
         self.grpc_config.build_endpoint(addr)
     }
 

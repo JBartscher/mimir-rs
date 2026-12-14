@@ -111,10 +111,20 @@ impl GrpcClientConfig {
         &self,
         endpoint: tonic::transport::Endpoint,
     ) -> Result<tonic::transport::Endpoint, String> {
+        let keepalive_time = if self.keepalive_time.is_zero() {
+            Duration::from_secs(20)
+        } else {
+            self.keepalive_time
+        };
+        let keepalive_timeout = if self.keepalive_timeout.is_zero() {
+            Duration::from_secs(10)
+        } else {
+            self.keepalive_timeout
+        };
         let mut endpoint = endpoint
-            .tcp_keepalive(Some(self.keepalive_time))
-            .http2_keep_alive_interval(self.keepalive_time)
-            .keep_alive_timeout(self.keepalive_timeout)
+            .tcp_keepalive(Some(keepalive_time))
+            .http2_keep_alive_interval(keepalive_time)
+            .keep_alive_timeout(keepalive_timeout)
             .keep_alive_while_idle(true);
         if self.connect_timeout > Duration::ZERO {
             endpoint = endpoint.connect_timeout(self.connect_timeout);

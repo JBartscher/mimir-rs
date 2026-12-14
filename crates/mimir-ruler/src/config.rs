@@ -210,7 +210,10 @@ impl GrpcClientConfig {
         }
     }
 
-    pub fn build_endpoint(&self, address: &str) -> Result<tonic::transport::Endpoint, String> {
+    pub fn build_endpoint(
+        &self,
+        address: &str,
+    ) -> Result<mimir_common::grpc::GrpcEndpoint, String> {
         self.to_grpc_client_settings().connect(address)
     }
 }

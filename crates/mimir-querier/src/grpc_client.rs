@@ -10,11 +10,12 @@ use tonic::transport::{Channel, Endpoint};
 /// Builds an endpoint carrying the keepalive, window-size and connect-timeout settings.
 /// TLS is not configured here: the connector from [`channel`] terminates it.
 pub fn endpoint(address: &str, cfg: &Config) -> Result<Endpoint, String> {
+    let keepalive = cfg.keepalive_params();
     let mut endpoint = Endpoint::from_shared(format!("http://{address}"))
         .map_err(|err| format!("invalid gRPC address {address}: {err}"))?
-        .tcp_keepalive(Some(cfg.keepalive_time))
-        .http2_keep_alive_interval(cfg.keepalive_time)
-        .keep_alive_timeout(cfg.keepalive_timeout)
+        .tcp_keepalive(Some(keepalive.time))
+        .http2_keep_alive_interval(keepalive.time)
+        .keep_alive_timeout(keepalive.timeout)
         .keep_alive_while_idle(true);
     if cfg.connect_timeout > Duration::ZERO {
         endpoint = endpoint.connect_timeout(cfg.connect_timeout);
@@ -85,6 +86,19 @@ mod tests {
         };
         let err = channel("127.0.0.1:1", &cfg).unwrap_err();
         assert!(err.contains("invalid TLS configuration"), "{err}");
+    }
+
+    #[test]
+    fn zero_keepalive_falls_back_to_go_defaults() {
+        let cfg = Config {
+            keepalive_time: Duration::ZERO,
+            keepalive_timeout: Duration::ZERO,
+            ..Config::default()
+        };
+        let keepalive = cfg.keepalive_params();
+        assert_eq!(keepalive.time, Duration::from_secs(20));
+        assert_eq!(keepalive.timeout, Duration::from_secs(10));
+        endpoint("127.0.0.1:1", &cfg).expect("endpoint with zero keepalive");
     }
 
     #[test]

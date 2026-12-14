@@ -1019,6 +1019,21 @@ fn alertmanager_client_config_with_deprecated(
     alertmanager_client_config(tenant)
 }
 
+/// Go `DeprecatedNotifier.IsDefault()`: the deprecated block only applies when it differs from
+/// `DefaultNotifierConfig`, whose `TLSEnabled` is false (unlike the per-tenant limits default).
+fn deprecated_notifier_config(
+    cfg: &MimirConfig,
+) -> Result<Option<mimir_config::limits::RulerAlertmanagerClientConfig>> {
+    let val = crate::targets::effective_value(cfg, "ruler", &["alertmanager_client"])?;
+    let parsed: mimir_config::limits::RulerAlertmanagerClientConfig = serde_yaml::from_value(val)
+        .map_err(|e| anyhow!("invalid ruler.alertmanager_client config: {e}"))?;
+    let default_notifier = mimir_config::limits::RulerAlertmanagerClientConfig {
+        tls_enabled: false,
+        ..Default::default()
+    };
+    Ok((parsed != default_notifier).then_some(parsed))
+}
+
 fn alertmanager_client_config(
     cfg: mimir_config::limits::RulerAlertmanagerClientConfig,
 ) -> mimir_ruler::notifier::AlertmanagerClientConfig {
@@ -1162,13 +1177,7 @@ pub(crate) async fn init(
     let _ = logger;
     let notifier_overrides = overrides.clone();
     let deprecated_alertmanager_url = extra_str(cfg, &["ruler", "alertmanager_url"], "", "");
-    let deprecated_notifier: Option<mimir_config::limits::RulerAlertmanagerClientConfig> = {
-        let val = crate::targets::effective_value(cfg, "ruler", &["alertmanager_client"])?;
-        let parsed: mimir_config::limits::RulerAlertmanagerClientConfig =
-            serde_yaml::from_value(val)
-                .map_err(|e| anyhow!("invalid ruler.alertmanager_client config: {e}"))?;
-        (parsed != mimir_config::limits::RulerAlertmanagerClientConfig::default()).then_some(parsed)
-    };
+    let deprecated_notifier = deprecated_notifier_config(cfg)?;
     let notifier = mimir_ruler::notifier::AlertmanagerNotifier::new(
         mimir_ruler::notifier::NotifierOptions {
             queue_capacity: rc.notification_queue_capacity,
@@ -2046,6 +2055,39 @@ mod tests {
         dep.basic_auth_username = "user".into();
         let c = alertmanager_client_config_with_deprecated(C::default(), "http://am.example.com", Some(&dep));
         assert_eq!(c.notifier.basic_auth.username, "user");
+    }
+
+    #[test]
+    fn unset_deprecated_alertmanager_client_keeps_tenant_tls_enabled() {
+        use mimir_config::limits::RulerAlertmanagerClientConfig as C;
+        let cfg = cfg_from_yaml("ruler:\n  alertmanager_url: http://am.example.com\n");
+        let dep = deprecated_notifier_config(&cfg).unwrap();
+        assert!(dep.is_none(), "unset deprecated block must not override tenants: {dep:?}");
+        assert!(C::default().tls_enabled);
+        let c = alertmanager_client_config_with_deprecated(
+            C::default(),
+            "http://am.example.com",
+            dep.as_ref(),
+        );
+        assert!(c.notifier.tls_enabled);
+    }
+
+    #[test]
+    fn explicit_deprecated_alertmanager_client_tls_enabled_is_honored() {
+        use mimir_config::limits::RulerAlertmanagerClientConfig as C;
+        let cfg = cfg_from_yaml("ruler:\n  alertmanager_client:\n    tls_enabled: true\n");
+        let dep = deprecated_notifier_config(&cfg).unwrap();
+        let dep = dep.expect("explicit tls_enabled: true differs from the Go default notifier");
+        assert!(dep.tls_enabled);
+        let c = alertmanager_client_config_with_deprecated(C::default(), "", Some(&dep));
+        assert!(c.notifier.tls_enabled);
+
+        let cfg = cfg_from_yaml("ruler:\n  alertmanager_client:\n    basic_auth_username: user\n");
+        let dep = deprecated_notifier_config(&cfg).unwrap().expect("non-default block");
+        assert!(!dep.tls_enabled);
+        let c = alertmanager_client_config_with_deprecated(C::default(), "", Some(&dep));
+        assert_eq!(c.notifier.basic_auth.username, "user");
+        assert!(!c.notifier.tls_enabled);
     }
 
     #[test]

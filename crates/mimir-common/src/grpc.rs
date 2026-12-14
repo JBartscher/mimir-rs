@@ -96,8 +96,55 @@ impl Default for GrpcClientSettings {
     }
 }
 
+/// Go's `defaultKeepaliveTime` / `defaultKeepaliveTimeout` from dskit grpcclient.
+pub const DEFAULT_KEEPALIVE_TIME: Duration = Duration::from_secs(20);
+pub const DEFAULT_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A tonic endpoint paired with the connector that terminates TLS, so the resolved
+/// `rustls::ClientConfig` (CA roots, min version, cipher suites, skip-verify, client
+/// identity, server name) is what actually runs the handshake.
+pub struct GrpcEndpoint {
+    endpoint: tonic::transport::Endpoint,
+    connector: crate::grpc_connector::GrpcConnector,
+}
+
+impl GrpcEndpoint {
+    pub fn uri(&self) -> &tonic::transport::Uri {
+        self.endpoint.uri()
+    }
+
+    pub fn tls_enabled(&self) -> bool {
+        self.connector.tls_enabled()
+    }
+
+    pub fn connect_lazy(self) -> tonic::transport::Channel {
+        self.endpoint.connect_with_connector_lazy(self.connector)
+    }
+
+    pub async fn connect(self) -> Result<tonic::transport::Channel, tonic::transport::Error> {
+        self.endpoint.connect_with_connector(self.connector).await
+    }
+}
+
 impl GrpcClientSettings {
-    pub fn tls_client_config(&self) -> Result<tonic::transport::ClientTlsConfig, String> {
+    /// Keepalive parameters with Go's fallback for non-positive values
+    /// (dskit `grpcclient.Config.keepaliveParams`).
+    pub fn keepalive_params(&self) -> (Duration, Duration) {
+        let time = if self.keepalive_time.is_zero() {
+            DEFAULT_KEEPALIVE_TIME
+        } else {
+            self.keepalive_time
+        };
+        let timeout = if self.keepalive_timeout.is_zero() {
+            DEFAULT_KEEPALIVE_TIMEOUT
+        } else {
+            self.keepalive_timeout
+        };
+        (time, timeout)
+    }
+
+    /// Builds the TLS-aware connector from the resolved dskit TLS settings.
+    pub fn connector(&self) -> Result<crate::grpc_connector::GrpcConnector, String> {
         let tls = crate::tls::ClientConfig {
             cert_path: self.tls_cert_path.clone(),
             key_path: self.tls_key_path.clone(),
@@ -107,67 +154,40 @@ impl GrpcClientSettings {
             cipher_suites: self.tls_cipher_suites.clone(),
             min_version: self.tls_min_version.clone(),
         };
-        let resolved = tls.get_tls_config().map_err(|e| e.to_string())?;
-        let mut config = tonic::transport::ClientTlsConfig::new()
-            .with_enabled_roots()
-            .assume_http2(true);
-        if let Some(server_name) = resolved.server_name {
-            config = config.domain_name(server_name.to_str().to_string());
-        }
-        if !self.tls_ca_path.is_empty() {
-            let pem = std::fs::read(&self.tls_ca_path).map_err(|e| {
-                format!("failed to read TLS CA certificate {}: {e}", self.tls_ca_path)
-            })?;
-            config = config.ca_certificate(tonic::transport::Certificate::from_pem(pem));
-        }
-        if !self.tls_cert_path.is_empty() {
-            let cert = std::fs::read(&self.tls_cert_path).map_err(|e| {
-                format!(
-                    "failed to read TLS client certificate {}: {e}",
-                    self.tls_cert_path
-                )
-            })?;
-            let key = std::fs::read(&self.tls_key_path).map_err(|e| {
-                format!("failed to read TLS client key {}: {e}", self.tls_key_path)
-            })?;
-            config = config.identity(tonic::transport::Identity::from_pem(cert, key));
-        }
-        Ok(config)
+        crate::grpc_connector::connector_for(tls, self.tls_enabled, self.connect_timeout)
     }
 
-    /// Applies these settings to a tonic endpoint (connect timeout, keepalive, HTTP/2
-    /// windows and TLS). Callers may add a per-RPC timeout on top.
+    /// Applies these settings to a tonic endpoint (connect timeout, keepalive and HTTP/2
+    /// windows). TLS is terminated by the connector from [`Self::connector`].
     pub fn apply_to_endpoint(
         &self,
         endpoint: tonic::transport::Endpoint,
-    ) -> Result<tonic::transport::Endpoint, String> {
-        let mut endpoint = endpoint
+    ) -> tonic::transport::Endpoint {
+        let (keepalive_time, keepalive_timeout) = self.keepalive_params();
+        endpoint
             .connect_timeout(self.connect_timeout)
-            .tcp_keepalive(Some(self.keepalive_time))
-            .http2_keep_alive_interval(self.keepalive_time)
-            .keep_alive_timeout(self.keepalive_timeout)
+            .tcp_keepalive(Some(keepalive_time))
+            .http2_keep_alive_interval(keepalive_time)
+            .keep_alive_timeout(keepalive_timeout)
             .keep_alive_while_idle(true)
             .initial_stream_window_size(Some(self.initial_stream_window_size))
-            .initial_connection_window_size(Some(self.initial_connection_window_size));
-        if self.tls_enabled {
-            endpoint = endpoint
-                .tls_config(self.tls_client_config()?)
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(endpoint)
+            .initial_connection_window_size(Some(self.initial_connection_window_size))
     }
 
-    pub fn connect(&self, address: &str) -> Result<tonic::transport::Endpoint, String> {
-        let url = if address.starts_with("http://") || address.starts_with("https://") {
-            address.to_string()
-        } else if self.tls_enabled {
-            format!("https://{address}")
-        } else {
-            format!("http://{address}")
-        };
-        let endpoint = tonic::transport::Endpoint::from_shared(url)
+    pub fn connect(&self, address: &str) -> Result<GrpcEndpoint, String> {
+        let address = address
+            .strip_prefix("http://")
+            .or_else(|| address.strip_prefix("https://"))
+            .unwrap_or(address);
+        let endpoint = tonic::transport::Endpoint::from_shared(format!("http://{address}"))
             .map_err(|e| format!("invalid gRPC endpoint {address}: {e}"))?;
-        self.apply_to_endpoint(endpoint)
+        let connector = self
+            .connector()
+            .map_err(|e| format!("invalid TLS configuration for {address}: {e}"))?;
+        Ok(GrpcEndpoint {
+            endpoint: self.apply_to_endpoint(endpoint),
+            connector,
+        })
     }
 
     /// Wraps `inner` so calls use `grpc_compression` and the message size limits like

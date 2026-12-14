@@ -819,6 +819,10 @@ impl SchedulerRpcClient {
         let client = crate::schedulerpb::BlockBuilderSchedulerClient::new(
             self.settings.compression_channel(channel),
         )
+        .with_max_message_sizes(
+            self.settings.max_recv_msg_size,
+            self.settings.max_send_msg_size,
+        )
         .with_cluster_label(self.cluster_label.clone());
         *self.client.lock() = Some(client.clone());
         Ok(client)
