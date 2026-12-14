@@ -800,7 +800,7 @@ impl<D: Distributor> DistributorExemplarQuerier<D> {
     }
 }
 
-impl<D: Distributor> crate::tenantfederation::merge_exemplar_queryable::ExemplarQuerier
+impl<D: Distributor + Send + Sync> crate::tenantfederation::merge_exemplar_queryable::ExemplarQuerier
     for DistributorExemplarQuerier<D>
 {
     fn select(

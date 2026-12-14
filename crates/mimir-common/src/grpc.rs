@@ -175,6 +175,11 @@ impl GrpcClientSettings {
     }
 
     pub fn connect(&self, address: &str) -> Result<GrpcEndpoint, String> {
+        if address.starts_with("https://") && !self.tls_enabled {
+            return Err(format!(
+                "invalid TLS configuration for {address}: https target requires TLS to be enabled; refusing plaintext connection"
+            ));
+        }
         let address = address
             .strip_prefix("http://")
             .or_else(|| address.strip_prefix("https://"))

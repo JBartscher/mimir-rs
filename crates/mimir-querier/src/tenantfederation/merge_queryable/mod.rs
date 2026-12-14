@@ -16,19 +16,26 @@ use super::TenantContext;
 
 type LabelQueryResult = (Vec<String>, Vec<String>);
 
-/// Runs `f` for every job on at most `max_concurrency` worker threads, returning the results
-/// in job order. Like dskit `concurrency.ForEachJob`, `max_concurrency == 0` means one worker per
-/// job (unbounded).
-pub fn run_bounded<T, F>(jobs: &[String], max_concurrency: usize, f: F) -> Vec<T>
+/// Hard cap on OS threads one `run_bounded` call spawns, so overlapping federated queries with
+/// `max_concurrency == 0` (or a huge explicit limit) cannot exhaust the process/container pid limit.
+pub const MAX_RUN_BOUNDED_WORKERS: usize = 64;
+
+/// Runs `f` for every job on at most `max_concurrency` worker threads (never more than
+/// [`MAX_RUN_BOUNDED_WORKERS`]), returning the results in job order. Like dskit
+/// `concurrency.ForEachJob`, `max_concurrency == 0` means no explicit limit; the workers then share
+/// the jobs instead of getting one OS thread per job.
+pub fn run_bounded<J, T, F>(jobs: &[J], max_concurrency: usize, f: F) -> Vec<T>
 where
+    J: Sync,
     T: Send,
-    F: Fn(&String) -> T + Sync,
+    F: Fn(&J) -> T + Sync,
 {
-    let workers = if max_concurrency == 0 {
-        jobs.len()
+    let limit = if max_concurrency == 0 {
+        MAX_RUN_BOUNDED_WORKERS
     } else {
-        max_concurrency.min(jobs.len())
+        max_concurrency.min(MAX_RUN_BOUNDED_WORKERS)
     };
+    let workers = limit.min(jobs.len());
     if workers <= 1 {
         return jobs.iter().map(f).collect();
     }
@@ -709,6 +716,40 @@ mod run_bounded_tests {
         });
         assert_eq!(out, jobs(6));
         assert_eq!(peak.load(Ordering::SeqCst), 6);
+    }
+
+    #[test]
+    fn zero_max_concurrency_does_not_spawn_one_thread_per_job() {
+        let jobs = jobs(1000);
+        let running = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let threads = parking_lot::Mutex::new(std::collections::HashSet::new());
+        let out = run_bounded(&jobs, 0, |id| {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            threads.lock().insert(std::thread::current().id());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            running.fetch_sub(1, Ordering::SeqCst);
+            id.clone()
+        });
+        assert_eq!(out, jobs);
+        assert!(peak.load(Ordering::SeqCst) > 1, "jobs must still run concurrently");
+        let spawned = threads.lock().len();
+        assert!(
+            spawned <= super::MAX_RUN_BOUNDED_WORKERS,
+            "spawned {spawned} worker threads for 1000 jobs"
+        );
+    }
+
+    #[test]
+    fn explicit_max_concurrency_is_capped_by_worker_limit() {
+        let jobs = jobs(300);
+        let threads = parking_lot::Mutex::new(std::collections::HashSet::new());
+        run_bounded(&jobs, 10_000, |_| {
+            threads.lock().insert(std::thread::current().id());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        });
+        assert!(threads.lock().len() <= super::MAX_RUN_BOUNDED_WORKERS);
     }
 
     #[test]

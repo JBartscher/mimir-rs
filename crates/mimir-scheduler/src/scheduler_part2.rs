@@ -533,6 +533,11 @@ impl crate::scheduler::Scheduler {
                 return "other".to_string();
             }
         };
+        // The frontend callback address is always host:port; the connector's HTTP default
+        // ports must not turn a portless address into a dial to port 80.
+        if !frontend_addr_has_explicit_port(&req.frontend_addr) {
+            return "unavailable".to_string();
+        }
         let channel = match tonic::transport::Endpoint::from_shared(format!(
             "http://{}",
             req.frontend_addr
@@ -1428,3 +1433,24 @@ pub fn querier_response_stream(
 
 #[allow(dead_code)]
 fn _unused(_: HashMap<String, String>, _: LogLevel, _: &dyn Logger, _: SpanAttrValue) {}
+
+fn frontend_addr_has_explicit_port(frontend_addr: &str) -> bool {
+    format!("http://{frontend_addr}")
+        .parse::<tonic::transport::Uri>()
+        .is_ok_and(|uri| uri.port_u16().is_some())
+}
+
+#[cfg(test)]
+mod frontend_addr_tests {
+    use super::frontend_addr_has_explicit_port;
+
+    #[test]
+    fn frontend_callback_address_requires_an_explicit_port() {
+        for addr in ["127.0.0.1:9095", "frontend.svc:9095", "[::1]:9095", "[fc99::9a]:9095"] {
+            assert!(frontend_addr_has_explicit_port(addr), "{addr}");
+        }
+        for addr in ["127.0.0.1", "frontend.svc", "[::1]"] {
+            assert!(!frontend_addr_has_explicit_port(addr), "{addr}");
+        }
+    }
+}

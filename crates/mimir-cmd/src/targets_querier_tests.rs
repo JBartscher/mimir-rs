@@ -1551,7 +1551,100 @@ fn fixed_tenant_rule_queryable(
         tenant: "tenant-src",
         value: 2.0,
     });
-    rule_queryable(engine, classic_engine, streaming_engine, queryable, fallback)
+    rule_queryable(engine, classic_engine, streaming_engine, queryable, fallback, 0)
+}
+
+struct SlowProbeQueryable {
+    running: Arc<std::sync::atomic::AtomicUsize>,
+    peak: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct SlowProbeQuerier {
+    running: Arc<std::sync::atomic::AtomicUsize>,
+    peak: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Queryable for SlowProbeQueryable {
+    fn querier(&self, _mint: i64, _maxt: i64) -> Result<Box<dyn Querier>, String> {
+        Ok(Box::new(SlowProbeQuerier {
+            running: Arc::clone(&self.running),
+            peak: Arc::clone(&self.peak),
+        }))
+    }
+}
+
+impl Querier for SlowProbeQuerier {
+    fn select(
+        &self,
+        _ctx: &LazyContext,
+        _sort: bool,
+        _hints: Option<&SelectHints>,
+        _matchers: &[LabelMatcher],
+    ) -> Box<dyn SeriesSet> {
+        use std::sync::atomic::Ordering;
+        let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(150));
+        self.running.fetch_sub(1, Ordering::SeqCst);
+        Box::new(ConcreteSeriesSet::from_sorted_series(Vec::new()))
+    }
+    fn label_values(
+        &self,
+        _ctx: &LazyContext,
+        _name: &str,
+        _hints: Option<&LabelHints>,
+        _matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
+        Ok((Vec::new(), Annotations::new()))
+    }
+    fn label_names(
+        &self,
+        _ctx: &LazyContext,
+        _hints: Option<&LabelHints>,
+        _matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
+        Ok((Vec::new(), Annotations::new()))
+    }
+    fn close(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn federated_rule_queryable_honors_tenant_federation_max_concurrent() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let sources = vec![
+        "tenant-a".to_string(),
+        "tenant-b".to_string(),
+        "tenant-c".to_string(),
+    ];
+    let mut peaks = Vec::new();
+    for max_concurrent in [1usize, 0] {
+        let running = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let queryable: Arc<dyn Queryable> = Arc::new(SlowProbeQueryable {
+            running: Arc::clone(&running),
+            peak: Arc::clone(&peak),
+        });
+        let classic_engine = Arc::new(classic::Engine::new(classic::engine::EngineOpts::default()));
+        let streaming_engine = Arc::new(
+            StreamingEngine::new(EngineOptions::default(), QueryLimits::default()).unwrap(),
+        );
+        let rq = rule_queryable(
+            "prometheus",
+            classic_engine,
+            streaming_engine,
+            queryable,
+            true,
+            max_concurrent,
+        );
+        rq.instant_query_for_tenant("owner", &sources, "up", 100_000)
+            .await
+            .unwrap();
+        peaks.push(peak.load(Ordering::SeqCst));
+    }
+    assert_eq!(peaks[0], 1, "max_concurrent=1 must serialize federated rule tenants");
+    assert!(peaks[1] > 1, "max_concurrent=0 must run federated rule tenants concurrently");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1711,6 +1804,7 @@ async fn local_ruler_federated_source_tenants_and_alerts_for_state_restore() {
             Arc::clone(&streaming_engine),
             Arc::clone(&wrapped),
             true,
+            0,
         );
 
         // 1. Federated evaluation queries normalized source_tenants ("tenant-a|tenant-b"), not owner.

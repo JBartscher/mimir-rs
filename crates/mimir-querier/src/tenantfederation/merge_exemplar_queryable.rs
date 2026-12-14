@@ -11,7 +11,8 @@ use crate::tenantfederation::{
 use mimir_tsdb::labels::Label;
 use mimir_tsdb::matcher::LabelMatcher;
 
-pub trait ExemplarQuerier {
+/// `Sync` because tenant selects run concurrently, bounded by `-tenant-federation.max-concurrent`.
+pub trait ExemplarQuerier: Sync {
     fn select(
         &self,
         start_ms: i64,
@@ -24,6 +25,8 @@ pub struct MergeExemplarQuerier<Q> {
     pub tenants: Vec<String>,
     pub queriers: Vec<Q>,
     pub id_label_name: String,
+    /// `-tenant-federation.max-concurrent`: tenants queried in parallel (0 = no explicit limit).
+    pub max_concurrency: usize,
 }
 
 impl<Q: ExemplarQuerier> MergeExemplarQuerier<Q> {
@@ -35,21 +38,30 @@ impl<Q: ExemplarQuerier> MergeExemplarQuerier<Q> {
     ) -> Result<Vec<QueryResult>, String> {
         let (matched, filtered) =
             filter_tenants_and_rewrite_matchers(&self.id_label_name, &self.tenants, matchers);
+        let jobs: Vec<(&String, &Q)> = self
+            .tenants
+            .iter()
+            .enumerate()
+            .filter(|(_, tenant_id)| matched.contains(*tenant_id))
+            .filter_map(|(idx, tenant_id)| self.queriers.get(idx).map(|q| (tenant_id, q)))
+            .collect();
+        let max_concurrency = if super::tracing_hooks::is_capturing() {
+            1
+        } else {
+            self.max_concurrency
+        };
+        let selected = super::merge_queryable::run_bounded(&jobs, max_concurrency, |(_, querier)| {
+            querier.select(start_ms, end_ms, &filtered)
+        });
         let mut results = Vec::new();
-        for (idx, tenant_id) in self.tenants.iter().enumerate() {
-            if !matched.contains(tenant_id) {
-                continue;
-            }
-            let Some(querier) = self.queriers.get(idx) else {
-                continue;
-            };
-            let tenant_results = querier.select(start_ms, end_ms, &filtered).map_err(|err| {
+        for ((tenant_id, _), tenant_results) in jobs.iter().zip(selected) {
+            let tenant_results = tenant_results.map_err(|err| {
                 format!("unable to run federated exemplar query for {tenant_id}: {err}")
             })?;
             for mut result in tenant_results {
                 result.series_labels = set_labels_retain_existing(
                     &result.series_labels,
-                    &[Label::new(self.id_label_name.clone(), tenant_id.clone())],
+                    &[Label::new(self.id_label_name.clone(), (*tenant_id).clone())],
                 );
                 results.push(result);
             }
@@ -147,6 +159,7 @@ impl<Q, F: ExemplarQueryable<Q>> MergeExemplarQueryable<Q, F> {
             tenants: tenant_ids,
             queriers,
             id_label_name: self.id_label_name.clone(),
+            max_concurrency: self.max_concurrency,
         }))
     }
 }

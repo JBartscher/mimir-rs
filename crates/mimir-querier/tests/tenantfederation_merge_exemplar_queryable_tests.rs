@@ -122,6 +122,7 @@ fn merge_querier(
         tenants: tenants.iter().map(|tenant| (*tenant).to_string()).collect(),
         queriers,
         id_label_name: DEFAULT_TENANT_LABEL.to_string(),
+        max_concurrency: 0,
     }
 }
 
@@ -331,4 +332,71 @@ fn test_merge_exemplar_querier_select() {
             (DEFAULT_TENANT_LABEL, MatchType::RegexMatch, "orig.*"),
         ]
     );
+}
+
+struct ConcurrencyProbeQuerier {
+    running: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    peak: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ExemplarQuerier for ConcurrencyProbeQuerier {
+    fn select(
+        &self,
+        _start_ms: i64,
+        _end_ms: i64,
+        _matchers: &[Vec<LabelMatcher>],
+    ) -> Result<Vec<QueryResult>, String> {
+        use std::sync::atomic::Ordering;
+        let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        self.running.fetch_sub(1, Ordering::SeqCst);
+        Ok(Vec::new())
+    }
+}
+
+struct ConcurrencyProbeQueryable {
+    running: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    peak: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl mimir_querier::tenantfederation::ExemplarQueryable<ConcurrencyProbeQuerier>
+    for ConcurrencyProbeQueryable
+{
+    fn exemplar_querier(&self, _ctx: &TenantContext) -> Result<ConcurrencyProbeQuerier, String> {
+        Ok(ConcurrencyProbeQuerier {
+            running: self.running.clone(),
+            peak: self.peak.clone(),
+        })
+    }
+}
+
+fn probe_peak(max_concurrency: usize) -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let running = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let queryable = MergeExemplarQueryable::new(
+        ConcurrencyProbeQueryable {
+            running: running.clone(),
+            peak: peak.clone(),
+        },
+        false,
+        max_concurrency,
+    );
+    let MergeExemplarQuerierResult::Merged(querier) = queryable
+        .exemplar_querier(&TenantContext::new("t1|t2|t3|t4"))
+        .unwrap()
+    else {
+        panic!("expected merged querier");
+    };
+    querier.select(0, 10, &[]).unwrap();
+    peak.load(Ordering::SeqCst)
+}
+
+#[test]
+fn merge_exemplar_queryable_runs_tenant_selects_concurrently() {
+    assert!(probe_peak(0) > 1, "max_concurrent=0 must not run tenants serially");
+    assert!(probe_peak(2) > 1, "max_concurrent=2 must run tenants in parallel");
+    assert_eq!(probe_peak(1), 1, "max_concurrent=1 must serialize tenants");
 }

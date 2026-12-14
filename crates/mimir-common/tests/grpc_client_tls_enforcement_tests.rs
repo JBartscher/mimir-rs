@@ -131,3 +131,16 @@ fn zero_keepalive_falls_back_to_go_defaults() {
         .connect("127.0.0.1:1")
         .expect("endpoint with zero keepalive");
 }
+
+#[test]
+fn https_address_without_tls_is_refused_instead_of_downgraded_to_plaintext() {
+    let s = GrpcClientSettings::default();
+    assert!(!s.tls_enabled);
+    let err = s
+        .connect("https://127.0.0.1:9095")
+        .err()
+        .expect("https:// with tls_enabled=false must not build an endpoint");
+    assert!(err.contains("requires TLS"), "{err}");
+    s.connect("http://127.0.0.1:9095").expect("plain http target is fine");
+    s.connect("127.0.0.1:9095").expect("bare host:port is fine");
+}

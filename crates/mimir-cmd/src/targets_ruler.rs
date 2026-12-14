@@ -1103,6 +1103,7 @@ pub(crate) async fn init(
                     Arc::clone(streaming),
                     queryable,
                     crate::targets_querier::fallback_enabled(cfg),
+                    crate::targets_querier::tenant_federation_max_concurrent(cfg),
                 )
             }
             _ => {

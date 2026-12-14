@@ -3390,6 +3390,7 @@ pub(crate) fn rule_queryable(
     streaming_engine: Arc<StreamingEngine>,
     queryable: Arc<dyn Queryable>,
     fallback: bool,
+    tenant_federation_max_concurrent: usize,
 ) -> Arc<dyn mimir_ruler::query::RuleQueryable> {
     // bypassForSingleQuerier=false (pkg/mimir/modules.go): a rule with a single source tenant must
     // still get the `__tenant_id__` label and synthetic `__tenant_id__` matcher handling.
@@ -3399,6 +3400,7 @@ pub(crate) fn rule_queryable(
             mimir_querier::tenantfederation::DEFAULT_TENANT_LABEL,
             0,
         )
+        .with_max_concurrency(tenant_federation_max_concurrent)
         .with_bypass_single_tenant(false),
     );
     Arc::new(TenantRuleQueryable {
