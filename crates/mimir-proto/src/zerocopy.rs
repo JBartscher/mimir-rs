@@ -674,6 +674,51 @@ impl WriteRequestScratch {
         self.uses_v2_common_symbols = false;
     }
 
+    /// Bytes currently allocated by the scratch's buffers (capacity, not length).
+    pub fn allocated_bytes(&self) -> usize {
+        use std::mem::size_of;
+        fn vec_bytes<T>(v: &Vec<T>) -> usize {
+            v.capacity() * size_of::<T>()
+        }
+        fn map_bytes<K, V>(m: &HashMap<K, V>) -> usize {
+            m.capacity() * (size_of::<K>() + size_of::<V>() + 1)
+        }
+        vec_bytes(&self.labels)
+            + vec_bytes(&self.samples)
+            + vec_bytes(&self.exemplars)
+            + vec_bytes(&self.exemplar_labels)
+            + vec_bytes(&self.histograms)
+            + vec_bytes(&self.neg_spans)
+            + vec_bytes(&self.pos_spans)
+            + vec_bytes(&self.neg_deltas)
+            + vec_bytes(&self.pos_deltas)
+            + vec_bytes(&self.neg_counts)
+            + vec_bytes(&self.pos_counts)
+            + vec_bytes(&self.custom_values)
+            + vec_bytes(&self.timeseries)
+            + vec_bytes(&self.metadata)
+            + vec_bytes(&self.rw2_symbols)
+            + vec_bytes(&self.rw2_symbols_utf8)
+            + vec_bytes(&self.rw2_label_refs)
+            + vec_bytes(&self.rw2_exemplar_label_refs)
+            + vec_bytes(&self.rw2_deferred_meta)
+            + map_bytes(&self.rw2_lossy_cache)
+            + map_bytes(&self.rw2_common_lossy_cache)
+            + map_bytes(&self.dedup_hashes)
+            + self.dedup_hashes.len() * size_of::<usize>()
+            + vec_bytes(&self.utf8_arena)
+    }
+
+    /// Clears the scratch, or replaces it with a fresh one when it holds more than
+    /// `max_bytes` of allocated capacity, so one oversized request cannot pin its buffers.
+    pub fn clear_or_shrink(&mut self, max_bytes: usize) {
+        if self.allocated_bytes() > max_bytes {
+            *self = Self::new();
+        } else {
+            self.clear();
+        }
+    }
+
     #[inline]
     pub fn metadata_len(&self) -> usize {
         self.metadata.len()

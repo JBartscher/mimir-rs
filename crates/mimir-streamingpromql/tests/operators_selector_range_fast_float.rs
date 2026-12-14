@@ -324,3 +324,95 @@ fn fast_path_is_taken_or_declined_as_expected() {
     assert!(!try_fast(pts, true, 60_000));
     assert!(!try_fast(gen_points(Shape::Monotonic, 9_000, 100, 4), false, 600_000));
 }
+
+fn run_count_over_time(
+    points: Vec<(i64, f64)>,
+    cfg: &Config,
+    limit_bytes: u64,
+) -> (Result<Vec<(i64, u64)>, String>, u64) {
+    let data = [series("1", points)];
+    let storage = Arc::new(
+        MemoryStorage::new(
+            data.iter()
+                .map(|s| Arc::clone(s) as Arc<dyn StorageSeries>)
+                .collect(),
+        )
+        .with_time_range_filtering(),
+    );
+    let time_range = if cfg.start == cfg.end {
+        QueryTimeRange::new_instant(cfg.start)
+    } else {
+        QueryTimeRange::new_range(cfg.start, cfg.end, cfg.step)
+    };
+    let tr = Arc::new(MemoryConsumptionTracker::new(limit_bytes, None));
+    let mut selector = Selector::new(
+        storage,
+        time_range,
+        vec![Matcher::new(MatchType::Equal, "__name__", "metric")],
+        Arc::clone(&tr),
+    );
+    selector.range_ms = cfg.range;
+    selector.offset_ms = cfg.offset;
+    selector.lookback_delta_ms = 300_000;
+    let inner = RangeVectorSelector::new(selector, Arc::clone(&tr), 0);
+    let mut op = FunctionOverRangeVector::new(
+        Box::new(inner),
+        Vec::new(),
+        Arc::clone(&tr),
+        definition(FastFloatRangeFunc::CountOverTime),
+        PositionRange::default(),
+        time_range,
+        false,
+    );
+    let result = (|| {
+        op.prepare(&Default::default(), Arc::clone(&tr)).map_err(|e| e.to_string())?;
+        op.series_metadata(&Vec::new(), Arc::clone(&tr)).map_err(|e| e.to_string())?;
+        let data = op.next_series().map_err(|e| e.to_string())?;
+        Ok(data.floats.iter().map(|p| (p.t, p.f.to_bits())).collect())
+    })();
+    op.close();
+    let peak = tr.peak_estimated_memory_consumption_bytes();
+    (result, peak)
+}
+
+fn dense_points(n: usize) -> Vec<(i64, f64)> {
+    (0..n).map(|i| (1_000 * (i as i64 + 1), i as f64)).collect()
+}
+
+#[test]
+fn fused_range_vector_scratch_is_charged_to_the_memory_limit() {
+    let cfg = Config {
+        start: 4_100_000,
+        end: 4_100_000,
+        step: 0,
+        range: 4_200_000,
+        offset: 0,
+    };
+    let (unlimited, peak) = run_count_over_time(dense_points(4_000), &cfg, 0);
+    assert_eq!(unlimited.unwrap(), vec![(4_100_000, 4_000f64.to_bits())]);
+    assert!(peak >= 4_000 * 16, "scratch not accounted: peak {peak}");
+
+    let (limited, _) = run_count_over_time(dense_points(4_000), &cfg, 8 * 1024);
+    let err = limited.unwrap_err();
+    assert!(
+        err.contains("exceeded the maximum allowed estimated amount of memory"),
+        "{err}"
+    );
+}
+
+#[test]
+fn fallback_replays_prefix_one_window_at_a_time() {
+    let cfg = Config {
+        start: 10_000,
+        end: 7_010_000,
+        step: 7_000_000,
+        range: 5_000,
+        offset: 0,
+    };
+    let want = vec![(10_000, 5f64.to_bits()), (7_010_000, 5f64.to_bits())];
+    let (unlimited, _) = run_count_over_time(dense_points(8_000), &cfg, 0);
+    assert_eq!(unlimited.unwrap(), want);
+
+    let (limited, _) = run_count_over_time(dense_points(8_000), &cfg, 100 * 1024);
+    assert_eq!(limited.unwrap(), want);
+}

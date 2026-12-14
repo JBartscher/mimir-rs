@@ -215,6 +215,7 @@ pub trait ShardingLimits: Send + Sync {
     fn query_sharding_total_shards(&self, user_id: &str) -> usize;
     fn query_sharding_max_regexp_size_bytes(&self, user_id: &str) -> usize;
     fn query_sharding_max_sharded_queries(&self, user_id: &str) -> usize;
+    fn max_query_parallelism(&self, user_id: &str) -> usize;
 }
 
 impl<T: super::limits::Limits> ShardingLimits for T {
@@ -227,6 +228,64 @@ impl<T: super::limits::Limits> ShardingLimits for T {
     fn query_sharding_max_sharded_queries(&self, user_id: &str) -> usize {
         super::limits::Limits::query_sharding_max_sharded_queries(self, user_id)
     }
+    fn max_query_parallelism(&self, user_id: &str) -> usize {
+        super::limits::Limits::max_query_parallelism(self, user_id)
+    }
+}
+
+const SHARD_FANOUT_LIMITER_KEY: &str = "shard_fanout_limiter";
+
+/// Bounds the shard sub-requests in flight for one query, like Go's
+/// `limitedParallelismRoundTripper` does for every downstream request of a query.
+pub struct ShardFanoutLimiter {
+    available: parking_lot::Mutex<usize>,
+    released: parking_lot::Condvar,
+}
+
+pub struct ShardFanoutPermit<'a>(&'a ShardFanoutLimiter);
+
+impl ShardFanoutLimiter {
+    pub fn new(max_parallelism: usize) -> Self {
+        Self {
+            available: parking_lot::Mutex::new(max_parallelism.max(1)),
+            released: parking_lot::Condvar::new(),
+        }
+    }
+
+    /// Blocks until a permit is free; `None` when `cancel` fires first.
+    fn acquire(&self, cancel: &super::roundtrip::Cancellation) -> Option<ShardFanoutPermit<'_>> {
+        let mut available = self.available.lock();
+        loop {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            if *available > 0 {
+                *available -= 1;
+                return Some(ShardFanoutPermit(self));
+            }
+            self.released
+                .wait_for(&mut available, std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for ShardFanoutPermit<'_> {
+    fn drop(&mut self) {
+        *self.0.available.lock() += 1;
+        self.0.released.notify_one();
+    }
+}
+
+pub(crate) fn context_with_shard_fanout_limiter(
+    ctx: &super::roundtrip::Context,
+    limiter: Arc<ShardFanoutLimiter>,
+) -> super::roundtrip::Context {
+    ctx.clone().with_value(SHARD_FANOUT_LIMITER_KEY, limiter)
+}
+
+fn shard_fanout_limiter(ctx: &super::roundtrip::Context) -> Option<Arc<ShardFanoutLimiter>> {
+    ctx.value::<Arc<ShardFanoutLimiter>>(SHARD_FANOUT_LIMITER_KEY)
+        .map(|limiter| Arc::clone(&*limiter))
 }
 
 /// The squasher a QuerySharder rewrites sharded legs with: embedded queries for the middleware,
@@ -450,7 +509,24 @@ impl MetricsQueryHandler for QueryShardingMiddleware {
         else {
             return self.next.do_req(ctx, req);
         };
-        execute_sharded_query_with_expr(ctx, req, &sharded, self.next.clone())
+        if shard_fanout_limiter(ctx).is_some() {
+            return execute_sharded_query_with_expr(ctx, req, &sharded, self.next.clone());
+        }
+        let max_parallelism = tenants
+            .iter()
+            .map(|tenant| self.sharder.limits.max_query_parallelism(tenant))
+            .filter(|limit| *limit > 0)
+            .min();
+        match max_parallelism {
+            Some(max) => {
+                let ctx = context_with_shard_fanout_limiter(
+                    ctx,
+                    Arc::new(ShardFanoutLimiter::new(max)),
+                );
+                execute_sharded_query_with_expr(&ctx, req, &sharded, self.next.clone())
+            }
+            None => execute_sharded_query_with_expr(ctx, req, &sharded, self.next.clone()),
+        }
     }
 }
 
@@ -484,6 +560,7 @@ struct ShardRun {
     child_ctx: super::roundtrip::Context,
     cancel: super::roundtrip::Cancellation,
     first_error: parking_lot::Mutex<Option<MiddlewareError>>,
+    limiter: Option<Arc<ShardFanoutLimiter>>,
 }
 
 impl ShardRun {
@@ -491,6 +568,10 @@ impl ShardRun {
         if self.cancel.is_cancelled() {
             return None;
         }
+        let _permit = match &self.limiter {
+            Some(limiter) => Some(limiter.acquire(&self.cancel)?),
+            None => None,
+        };
         match self
             .req
             .with_expr(query_expr)
@@ -542,6 +623,7 @@ fn execute_sharded_query_inner(
         child_ctx: ctx.clone().with_cancellation(cancel.clone()),
         cancel: cancel.clone(),
         first_error: parking_lot::Mutex::new(None),
+        limiter: shard_fanout_limiter(ctx),
     });
     let parallelism = tasks_input.len().min(32);
     let selector_indexes: Vec<usize> = tasks_input.iter().map(|(index, _)| *index).collect();

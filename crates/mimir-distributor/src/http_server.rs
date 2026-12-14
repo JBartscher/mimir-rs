@@ -189,13 +189,14 @@ impl HttpPushHandler {
                         match mimir_proto::zerocopy::decode_write_request(&buf, opts, &mut scratch)
                         {
                             Err(err) => FastStep::Rejected(bad_request(err.to_string())),
-                            Ok(borrowed) => {
-                                let skip_label_name = self
+                            Ok(mut borrowed) => {
+                                borrowed.skip_label_validation = self
                                     .effective_skip_label_name(headers, borrowed.skip_label_validation);
-                                let skip_label_count = self.effective_skip_label_count(
-                                    headers,
-                                    borrowed.skip_label_count_validation,
-                                );
+                                borrowed.skip_label_count_validation = self
+                                    .effective_skip_label_count(
+                                        headers,
+                                        borrowed.skip_label_count_validation,
+                                    );
                                 let mut state = RequestState {
                                     unmarshal_from_rw2: is_rw2,
                                     ..Default::default()
@@ -204,8 +205,6 @@ impl HttpPushHandler {
                                     user_id,
                                     &borrowed,
                                     is_rw2,
-                                    skip_label_name,
-                                    skip_label_count,
                                     &mut state,
                                 ) {
                                     BorrowedFastPath::Prepared(prepared) => {
@@ -216,11 +215,8 @@ impl HttpPushHandler {
                                     }
                                     BorrowedFastPath::Fallback => {
                                         let backing = bytes::Bytes::copy_from_slice(&buf);
-                                        let mut write_request =
+                                        let write_request =
                                             to_owned_write_request(&backing, &borrowed);
-                                        write_request.skip_label_validation = skip_label_name;
-                                        write_request.skip_label_count_validation =
-                                            skip_label_count;
                                         FastStep::Fallback(write_request, state)
                                     }
                                 }
@@ -228,12 +224,8 @@ impl HttpPushHandler {
                         }
                     }
                 };
-                if buf.len() > MAX_RETAINED_SCRATCH_BODY {
-                    *scratch = WriteRequestScratch::new();
-                } else {
-                    scratch.clear();
-                }
-                if buf.capacity() > MAX_RETAINED_SCRATCH_BODY {
+                scratch.clear_or_shrink(MAX_RETAINED_SCRATCH_BYTES);
+                if buf.capacity() > MAX_RETAINED_SCRATCH_BYTES {
                     *buf = Vec::new();
                 }
                 step
@@ -355,9 +347,9 @@ thread_local! {
     static SNAPPY_DECODE_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Drop the per-thread scratch after decoding bodies this large, so one huge request does not pin
-/// its buffers for the life of the worker thread.
-const MAX_RETAINED_SCRATCH_BODY: usize = 4 * 1024 * 1024;
+/// Cap on the decode buffers a worker thread keeps between requests, so one huge or dense request
+/// does not pin its buffers for the life of the thread. Applied to allocated capacity, not body size.
+const MAX_RETAINED_SCRATCH_BYTES: usize = 4 * 1024 * 1024;
 
 fn slice_from_backing(backing: &bytes::Bytes, slice: &[u8]) -> bytes::Bytes {
     if slice.is_empty() {
@@ -439,11 +431,7 @@ fn decode_body(is_rw2: bool, body: &[u8], max_request_size: usize) -> DecodeWrit
         let mut scratch = cell.borrow_mut();
         let result = decode_write_request_borrowed(&decompressed, opts, &mut scratch)
             .map_err(|err| bad_request(err.to_string()));
-        if decompressed.len() > MAX_RETAINED_SCRATCH_BODY {
-            *scratch = WriteRequestScratch::new();
-        } else {
-            scratch.clear();
-        }
+        scratch.clear_or_shrink(MAX_RETAINED_SCRATCH_BYTES);
         result
     })
 }
@@ -585,6 +573,44 @@ mod tests {
         let want = req.unmarshal(&raw).unwrap_err().to_string();
         let body = futures::executor::block_on(axum::body::to_bytes(err.into_body(), usize::MAX)).unwrap();
         assert!(String::from_utf8_lossy(&body).contains(&want));
+    }
+
+    #[test]
+    fn dense_decode_scratch_is_not_retained_above_cap() {
+        let mut req = WriteRequest::default();
+        for i in 0..200_000 {
+            req.timeseries.push(TimeSeries {
+                labels: vec![
+                    LabelPair::from_strs("__name__", "dense"),
+                    LabelPair::from_strs("i", i.to_string()),
+                ],
+                samples: vec![mimir_proto::cortexpb::Sample { timestamp_ms: 1, value: 1.0 }],
+                ..Default::default()
+            });
+        }
+        let raw = req.encode_to_vec();
+        let mut scratch = WriteRequestScratch::new();
+        {
+            let opts = DecodeOptions::classic();
+            let _ = mimir_proto::zerocopy::decode_write_request(&raw, opts, &mut scratch).unwrap();
+        }
+        assert!(scratch.allocated_bytes() > MAX_RETAINED_SCRATCH_BYTES);
+        scratch.clear_or_shrink(MAX_RETAINED_SCRATCH_BYTES);
+        assert!(scratch.allocated_bytes() <= MAX_RETAINED_SCRATCH_BYTES);
+
+        let small = sample_request().encode_to_vec();
+        {
+            let opts = DecodeOptions::classic();
+            let _ = mimir_proto::zerocopy::decode_write_request(&small, opts, &mut scratch).unwrap();
+        }
+        scratch.clear_or_shrink(MAX_RETAINED_SCRATCH_BYTES);
+        assert!(scratch.allocated_bytes() <= MAX_RETAINED_SCRATCH_BYTES);
+
+        let compressed = compress(&raw);
+        decode_body(false, &compressed, DEFAULT_MAX_REQUEST_SIZE).unwrap();
+        DECODE_SCRATCH.with(|cell| {
+            assert!(cell.borrow().allocated_bytes() <= MAX_RETAINED_SCRATCH_BYTES);
+        });
     }
 
     #[test]

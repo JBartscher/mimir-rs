@@ -21,6 +21,9 @@ use mimir_tsdb::{
     matcher::LabelMatcher,
 };
 
+/// Sample budget of the materialized engine; the direct fast path enforces the same one.
+const MAX_SAMPLES: usize = mimir_promql::engine::engine::DEFAULT_MAX_SAMPLES;
+
 type SelectorKey = Vec<(String, String, String)>;
 fn selector_key(matchers: &[LabelMatcher]) -> SelectorKey {
     let mut key: Vec<_> = matchers
@@ -126,6 +129,7 @@ fn evaluate_with_engine(
         enable_experimental_functions: true,
         enable_binop_fill_modifiers: true,
         enable_unquoted_utf8_names: true,
+        max_samples: MAX_SAMPLES,
         ..Default::default()
     });
     let storage = Arc::new(Materialized(selectors));
@@ -386,12 +390,26 @@ mod fast {
             stream.samples.retain(|s| grid.valid(s));
         }
         streams.retain(|s| !s.samples.is_empty());
+        // The engine charges every selected point, plus the aggregated output on top of it.
+        let selected: usize = streams.iter().map(|s| s.samples.len()).sum();
+        if selected > MAX_SAMPLES {
+            entries[0].1 = streams;
+            return Outcome::Fallback(entries);
+        }
         let result = match aggregate {
             None => streams,
             Some(agg) => {
+                let backup = (selected > MAX_SAMPLES / 2).then(|| streams.clone());
                 let mut out = aggregate_streams(agg.op, &agg.grouping, agg.without, streams);
                 if !instant {
                     sort_streams(&mut out);
+                }
+                let produced: usize = out.iter().map(|s| s.samples.len()).sum();
+                if let Some(backup) = backup {
+                    if selected + produced > MAX_SAMPLES {
+                        entries[0].1 = backup;
+                        return Outcome::Fallback(entries);
+                    }
                 }
                 out
             }
@@ -844,6 +862,9 @@ mod tests {
         fn query_sharding_max_sharded_queries(&self, _: &str) -> usize {
             128
         }
+        fn max_query_parallelism(&self, _: &str) -> usize {
+            14
+        }
     }
 
     #[test]
@@ -920,5 +941,50 @@ mod tests {
             fast::try_evaluate(&req, &expr, vec![(matchers, streams)]),
             fast::Outcome::Fallback(_)
         ));
+    }
+
+    #[test]
+    fn fast_path_enforces_engine_sample_limit() {
+        let dense = |n: usize| -> Vec<SampleStream> {
+            (0..n)
+                .map(|i| {
+                    stream(&[("__name__", "foo"), ("i", &i.to_string())], &[(0, 1.0)])
+                })
+                .collect()
+        };
+        let run = |query: &str, streams: Vec<SampleStream>, fast_path: bool| {
+            let (expr, _) = mimir_promql::promqlext::parse_expr(query);
+            let expr = expr.expect("expr");
+            let matchers = mimir_promql::extract_selectors(&expr).remove(0);
+            let req = requests(&expr).remove(0);
+            let entries = vec![(matchers, streams)];
+            let out = if fast_path {
+                evaluate_materialized_with_expr(&req, Some(&expr), entries)
+            } else {
+                evaluate_materialized(&req, entries)
+            };
+            out.map(normalize).map_err(|e| e.to_string())
+        };
+        let max = MAX_SAMPLES;
+        let mut errors = 0;
+        for (query, n) in [
+            ("foo", max),
+            ("foo", max + 1),
+            ("sum(foo)", max - 1),
+            ("sum(foo)", max),
+            ("sum(foo)", max + 1),
+            ("sum by (i) (foo)", max / 2),
+            ("sum by (i) (foo)", max / 2 + 1),
+            ("max by (i) (foo)", max),
+        ] {
+            let fast = run(query, dense(n), true);
+            let engine = run(query, dense(n), false);
+            assert_eq!(fast, engine, "{query} with {n} series");
+            errors += usize::from(fast.is_err());
+        }
+        assert_eq!(errors, 5);
+        assert!(run("foo", dense(max + 1), true)
+            .unwrap_err()
+            .contains("too many samples"));
     }
 }

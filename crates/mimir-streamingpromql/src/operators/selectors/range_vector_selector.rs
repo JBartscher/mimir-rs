@@ -17,13 +17,56 @@ use crate::operators::functions::range_vectors::avg_floats;
 use crate::operators::functions::rate_increase::{
     calculate_float_delta_slice, calculate_float_rate_fast,
 };
-use crate::types::pool::get_fpoint_slice;
+use crate::types::pool::{get_fpoint_slice, F_POINT_SIZE};
+use mimir_proto::client::streaming::MemoryConsumptionSource;
 use crate::types::operator::FastFloatRangeFunc;
 use crate::types::InstantVectorSeriesData;
 
 use super::extend_range_vector::{ExtendedPointsMode, RevertibleExtendedPointsState};
 use super::iterator::{SeriesIterator, ValueType};
 use super::selector::Selector;
+
+/// Bulk reads give up (and hand their points to the regular buffers) once they hold more than this.
+const BULK_READ_FALLBACK_POINTS: usize = 4096;
+const BULK_READ_BATCH: usize = 256;
+const BULK_READ_MAX_POINTS: usize = BULK_READ_FALLBACK_POINTS + BULK_READ_BATCH;
+const STEP_COUNT_SIZE: u64 = std::mem::size_of::<(i64, i64)>() as u64;
+
+/// Grows `vec` to hold `additional` more elements, charging the new capacity to `tracker` first.
+/// `charged` is the number of bytes of `vec` currently charged.
+fn reserve_tracked<T>(
+    vec: &mut Vec<T>,
+    charged: &mut u64,
+    additional: usize,
+    max_capacity: usize,
+    elem_size: u64,
+    tracker: &MemoryConsumptionTracker,
+) -> Result<(), Error> {
+    let needed = vec.len() + additional;
+    if needed <= vec.capacity() {
+        return Ok(());
+    }
+    let new_capacity = needed.max(vec.capacity().saturating_mul(2).min(max_capacity));
+    let new_bytes = new_capacity as u64 * elem_size;
+    tracker.increase_memory_consumption_by_source(
+        new_bytes.saturating_sub(*charged),
+        MemoryConsumptionSource::FPointSlices,
+    )?;
+    vec.reserve_exact(new_capacity - vec.len());
+    *charged = new_bytes.max(*charged);
+    Ok(())
+}
+
+fn release_tracked<T>(vec: &mut Vec<T>, charged: &mut u64, tracker: &MemoryConsumptionTracker) {
+    *vec = Vec::new();
+    if *charged > 0 {
+        tracker.decrease_memory_consumption_by_source(
+            *charged,
+            MemoryConsumptionSource::FPointSlices,
+        );
+        *charged = 0;
+    }
+}
 
 pub struct RangeVectorSelector {
     pub selector: Selector,
@@ -39,7 +82,19 @@ pub struct RangeVectorSelector {
     has_histograms: bool,
     step_idx: usize,
     scratch_floats: Vec<FPoint>,
+    scratch_floats_charged: u64,
     scratch_counts: Vec<(i64, i64)>,
+    scratch_counts_charged: u64,
+    /// After a bulk read gave up, `scratch_floats[replay_pos..]` holds the points read so far that
+    /// still have to be fed into `floats`, one step at a time.
+    replaying: bool,
+    replay_pos: usize,
+}
+
+impl Drop for RangeVectorSelector {
+    fn drop(&mut self) {
+        self.release_scratch();
+    }
 }
 
 impl std::fmt::Debug for RangeVectorSelector {
@@ -83,8 +138,44 @@ impl RangeVectorSelector {
             has_histograms: false,
             step_idx: 0,
             scratch_floats: Vec::new(),
+            scratch_floats_charged: 0,
             scratch_counts: Vec::new(),
+            scratch_counts_charged: 0,
+            replaying: false,
+            replay_pos: 0,
         }
+    }
+
+    fn release_scratch(&mut self) {
+        let tracker = &self.selector.tracker;
+        release_tracked(&mut self.scratch_floats, &mut self.scratch_floats_charged, tracker);
+        release_tracked(&mut self.scratch_counts, &mut self.scratch_counts_charged, tracker);
+        self.replaying = false;
+        self.replay_pos = 0;
+    }
+
+    /// Feeds the points a given-up bulk read left behind into `floats` as the steps need them:
+    /// points at or before `range_start` are skipped, and feeding stops after the first point at
+    /// or past `range_end`, exactly like `fill_buffer` does with the live iterator.
+    fn replay_prefix(&mut self, range_start: i64, range_end: i64) -> Result<(), Error> {
+        if !self.replaying {
+            return Ok(());
+        }
+        while self.replay_pos < self.scratch_floats.len() {
+            let p = self.scratch_floats[self.replay_pos];
+            self.replay_pos += 1;
+            if p.t <= range_start {
+                continue;
+            }
+            self.floats.append(p, &self.selector.tracker)?;
+            if p.t >= range_end {
+                break;
+            }
+        }
+        if self.replay_pos >= self.scratch_floats.len() {
+            self.release_scratch();
+        }
+        Ok(())
     }
 
     fn fill_buffer(&mut self, range_start: i64, range_end: i64) -> Result<(), Error> {
@@ -149,7 +240,7 @@ impl Operator for RangeVectorSelector {
         self.floats.close(&self.selector.tracker);
         self.histograms.close(&self.selector.tracker);
         self.selector.close();
-        self.scratch_floats = Vec::new();
+        self.release_scratch();
         if let Some(mut stats) = self.evaluation_stats.take() {
             stats.close();
         }
@@ -178,7 +269,7 @@ impl Operator for RangeVectorSelector {
         self.floats.close(&self.selector.tracker);
         self.histograms.close(&self.selector.tracker);
         self.iterator = None;
-        self.scratch_floats = Vec::new();
+        self.release_scratch();
         self.selector.finished_reading();
         self.selector.close();
         Ok(())
@@ -219,6 +310,9 @@ impl RangeVectorOperator for RangeVectorSelector {
         self.histograms.reset();
         self.has_histograms = false;
         self.step_idx = 0;
+        self.scratch_floats.clear();
+        self.replaying = false;
+        self.replay_pos = 0;
         if let Some(state) = &mut self.extended_points_state {
             state.reset();
         }
@@ -266,6 +360,7 @@ impl RangeVectorOperator for RangeVectorSelector {
             || tr.interval_milliseconds <= 0
             || tr.step_count == 0
             || self.step_idx != 0
+            || self.replaying
             || self.iterator.is_none()
             || tr.start_t + (tr.step_count as i64 - 1) * tr.interval_milliseconds != tr.end_t
         {
@@ -280,10 +375,17 @@ impl RangeVectorOperator for RangeVectorSelector {
             None => return Ok(None),
         };
 
+        self.scratch_counts.clear();
+        reserve_tracked(
+            &mut self.scratch_counts,
+            &mut self.scratch_counts_charged,
+            tr.step_count,
+            usize::MAX,
+            STEP_COUNT_SIZE,
+            &self.selector.tracker,
+        )?;
         let pts = self.scratch_floats.as_slice();
         let counts = &mut self.scratch_counts;
-        counts.clear();
-        counts.reserve(tr.step_count);
         let mut out: Vec<FPoint> = Vec::new();
         let range_seconds = range_ms as f64 / 1000.0;
         let steps = StepWindows {
@@ -545,7 +647,7 @@ impl RangeVectorSelector {
     ) -> Result<Option<bool>, Error> {
         self.scratch_floats.clear();
         let mut is_monotonic = true;
-        let mut raw = [(0i64, 0.0f64); 256];
+        let mut raw = [(0i64, 0.0f64); BULK_READ_BATCH];
         let mut fallback_histogram = false;
         {
             let Some(iterator) = self.iterator.as_mut() else {
@@ -554,6 +656,14 @@ impl RangeVectorSelector {
             loop {
                 let (n, status) = iterator.next_float_batch(&mut raw, max_range_end);
                 let mut done = false;
+                reserve_tracked(
+                    &mut self.scratch_floats,
+                    &mut self.scratch_floats_charged,
+                    n,
+                    BULK_READ_MAX_POINTS,
+                    F_POINT_SIZE,
+                    &self.selector.tracker,
+                )?;
                 for &(t, f) in &raw[..n] {
                     if f.to_bits() == mimir_tsdb::chunkenc::STALE_NAN_BITS || t <= min_range_start {
                         continue;
@@ -586,7 +696,7 @@ impl RangeVectorSelector {
                         return Ok(Some(is_monotonic));
                     }
                     ValueType::Float => {
-                        if self.scratch_floats.len() > 4096 {
+                        if self.scratch_floats.len() > BULK_READ_FALLBACK_POINTS {
                             break;
                         }
                     }
@@ -610,10 +720,8 @@ impl RangeVectorSelector {
                 }
             }
         }
-        for p in &self.scratch_floats {
-            self.floats.append(*p, &self.selector.tracker)?;
-        }
-        self.scratch_floats.clear();
+        self.replaying = true;
+        self.replay_pos = 0;
         Ok(None)
     }
 }
@@ -675,6 +783,7 @@ impl RangeVectorSelector {
         if self.has_histograms {
             self.histograms.discard_points_at_or_before(range_start);
         }
+        self.replay_prefix(range_start, range_end)?;
 
         let fill_buffer_required = !((self.floats.count() > 0
             && self.floats.last().t >= range_end)

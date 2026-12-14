@@ -215,13 +215,15 @@ impl Distributor {
 
     /// Synchronous half of the borrowed Kafka push: validation, admission and serialization.
     /// Holds no `await`, so callers may keep thread-local borrows while calling it.
+    ///
+    /// `borrowed.skip_label_validation` / `skip_label_count_validation` are the *effective* flags:
+    /// they drive both validation and the serialized Kafka records, so the caller must already
+    /// have applied the tenant/header policy to them.
     pub fn prepare_borrowed_kafka_push(
         self: &Arc<Self>,
         user_id: &str,
         borrowed: &BorrowedWriteRequest<'_, '_>,
         is_rw2: bool,
-        skip_label_name: bool,
-        skip_label_count: bool,
         state: &mut RequestState,
     ) -> BorrowedFastPath {
         FAST_KEYS.with(|cell| {
@@ -231,8 +233,6 @@ impl Distributor {
                 user_id,
                 borrowed,
                 is_rw2,
-                skip_label_name,
-                skip_label_count,
                 state,
                 &mut keys,
             );
@@ -243,18 +243,18 @@ impl Distributor {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn prepare_borrowed_inner(
         self: &Arc<Self>,
         user_id: &str,
         borrowed: &BorrowedWriteRequest<'_, '_>,
         is_rw2: bool,
-        skip_label_name: bool,
-        skip_label_count: bool,
         state: &mut RequestState,
         keys: &mut Vec<u32>,
     ) -> BorrowedFastPath {
         use BorrowedFastPath::Fallback;
+
+        let skip_label_name = borrowed.skip_label_validation;
+        let skip_label_count = borrowed.skip_label_count_validation;
 
         let tl = self.limits.for_tenant(user_id);
         if !tl.drop_labels.is_empty()
@@ -927,10 +927,10 @@ mod tests {
         } else {
             DecodeOptions::classic()
         };
-        let borrowed = decode_write_request(raw, opts, &mut scratch).expect("decode");
-        let mut owned = borrowed.to_owned_write_request();
-        owned.skip_label_validation = skip_name;
-        owned.skip_label_count_validation = skip_count;
+        let mut borrowed = decode_write_request(raw, opts, &mut scratch).expect("decode");
+        borrowed.skip_label_validation = skip_name;
+        borrowed.skip_label_count_validation = skip_count;
+        let owned = borrowed.to_owned_write_request();
         let mut state = RequestState {
             unmarshal_from_rw2: rw2,
             ..Default::default()
@@ -939,8 +939,6 @@ mod tests {
             "tenant-a",
             &borrowed,
             rw2,
-            skip_name,
-            skip_count,
             &mut state,
         ) {
             BorrowedFastPath::Prepared(_) => Kind::Prepared,
@@ -1000,6 +998,24 @@ mod tests {
         let out = assert_parity("rw1 float", &base_request(false, 0), false, Kind::Prepared, no_tweak).await;
         assert_eq!(out.status, 200, "{out:?}");
         assert!(!out.records.is_empty());
+    }
+
+    #[tokio::test]
+    async fn disallowed_skip_label_validation_is_not_persisted_to_kafka() {
+        for rw2 in [false, true] {
+            let mut skipping = base_request(false, 0);
+            skipping.skip_label_validation = true;
+            skipping.skip_label_count_validation = true;
+            let plain = base_request(false, 0);
+
+            let got = assert_parity("skip flags", &skipping, rw2, Kind::Prepared, no_tweak).await;
+            assert_eq!(got.status, 200, "{got:?}");
+            assert!(!got.records.is_empty());
+
+            let h = harness(true, no_tweak);
+            let want = push(&h, &wire(&plain, rw2), rw2).await;
+            assert_eq!(got.records, want.records, "rw2={rw2}: records must not carry skip flags");
+        }
     }
 
     #[tokio::test]

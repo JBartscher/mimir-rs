@@ -693,6 +693,9 @@ impl super::querysharding::ShardingLimits for ShardingLimitsAdapter {
     fn query_sharding_max_sharded_queries(&self, user_id: &str) -> usize {
         self.0.query_sharding_max_sharded_queries(user_id)
     }
+    fn max_query_parallelism(&self, user_id: &str) -> usize {
+        self.0.max_query_parallelism(user_id)
+    }
 }
 
 fn tenant_ids_or_empty(request: &http::Request<Vec<u8>>) -> Vec<String> {
@@ -808,7 +811,19 @@ impl RoundTripper for MetricsHttpRoundTripper {
                 Arc::new(super::limits::ParallelismLimiter::new(max_parallelism)),
             )
         } else {
-            ctx
+            match ctx
+                .tenant_ids
+                .iter()
+                .map(|tenant| self.limits.max_query_parallelism(tenant))
+                .filter(|limit| *limit > 0)
+                .min()
+            {
+                Some(max_parallelism) => super::querysharding::context_with_shard_fanout_limiter(
+                    &ctx,
+                    Arc::new(super::querysharding::ShardFanoutLimiter::new(max_parallelism)),
+                ),
+                None => ctx,
+            }
         };
         let handler = self.middleware.wrap(self.terminal.clone());
         let response = handler.do_req(&ctx, &decoded)?;
