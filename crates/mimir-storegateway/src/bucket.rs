@@ -24,8 +24,7 @@ use ulid::Ulid;
 use crate::bucket_index_metadata::{BucketIndexBlockMetadataFetcher, BucketIndexMetadata};
 use crate::bucket_index_postings::{PostingGroup, PostingsSelectionStrategy, RawPostingGroup};
 use crate::bucket_search::{
-    apply_per_block_search_hints, block_label_names_for_search, block_label_values_for_search,
-    storepb_to_ordering, storepb_to_params, VecSearchResultSet,
+    apply_per_block_search_hints, storepb_to_ordering, storepb_to_params, VecSearchResultSet,
 };
 use crate::bucket_store_metrics::BucketStoreMetrics;
 use crate::limiter::{ChunksLimiter, ChunksLimiterFactory, SeriesLimiter, SeriesLimiterFactory};
@@ -1182,6 +1181,7 @@ impl BucketStore {
                 &matchers,
                 self.max_series_per_batch,
                 &series_limiter,
+                &|| false,
             )
             .map_err(|err| format!("block {}: {err}", block.meta.ulid))?;
             names.append(&mut block_names);
@@ -1640,27 +1640,54 @@ impl BucketStore {
         &self,
         req: &mimir_proto::storepb::SearchLabelNamesRequest,
     ) -> Result<Vec<mimir_proto::storepb::SearchResultBatch>, String> {
+        self.search_label_names_cancelable(req, &|| false)
+    }
+
+    pub fn search_label_names_cancelable(
+        &self,
+        req: &mimir_proto::storepb::SearchLabelNamesRequest,
+        is_canceled: &CancelFn,
+    ) -> Result<Vec<mimir_proto::storepb::SearchResultBatch>, String> {
+        let matchers = crate::bucket_stores::matchers_to_tsdb(&req.matchers).map_err(|err| {
+            crate::bucket_stores::invalid_argument_error(format!(
+                "translate request matchers: {err}"
+            ))
+        })?;
         let block_matchers =
             crate::bucket_search::search_request_block_matchers(req.request_hints.as_ref())?;
-        let params = storepb_to_params(req.filter.as_ref())?;
+        let params = storepb_to_params(req.filter.as_ref())
+            .map_err(crate::bucket_stores::invalid_argument_error)?;
         let order = storepb_to_ordering(req.ordering);
+        let series_limiter = (self.series_limiter_factory)(
+            self.metrics.queries_dropped.with_label_values(&["series"]),
+        );
         let pins = self
             .block_set
             .filter_pinned(req.start, req.end, &block_matchers);
         let blocks: Vec<Arc<BucketBlock>> = pins.iter().map(|p| Arc::clone(p.block())).collect();
         let mut sets = Vec::new();
         for block in &blocks {
-            let values = block_label_names_for_search(block, req)?;
-            sets.push(apply_per_block_search_hints(
-                &values, &params, order, req.limit,
-            )?);
+            check_canceled(is_canceled)?;
+            let values = block_label_names_with_matchers(
+                block.as_ref(),
+                &self.postings_strategy,
+                &matchers,
+                self.max_series_per_batch,
+                &series_limiter,
+                is_canceled,
+            )
+            .map_err(|err| format!("block {}: {err}", block.meta.ulid))?;
+            sets.push(
+                apply_per_block_search_hints(&values, &params, order, req.limit)
+                    .map_err(|err| format!("block {}: {err}", block.meta.ulid))?,
+            );
         }
         let merged = crate::bucket_search::merge_search_results(sets, order, req.limit);
         let ids: Vec<Ulid> = blocks.iter().map(|b| b.meta.ulid).collect();
         let mut results = VecSearchResultSet::from_slice(merged, Annotations::new());
         let mut batches = Vec::new();
         crate::bucket_search::stream_bucket_search_results(
-            &|| false,
+            is_canceled,
             &mut results,
             &ids,
             |batch| {
@@ -1675,9 +1702,23 @@ impl BucketStore {
         &self,
         req: &mimir_proto::storepb::SearchLabelValuesRequest,
     ) -> Result<Vec<mimir_proto::storepb::SearchResultBatch>, String> {
+        self.search_label_values_cancelable(req, &|| false)
+    }
+
+    pub fn search_label_values_cancelable(
+        &self,
+        req: &mimir_proto::storepb::SearchLabelValuesRequest,
+        is_canceled: &CancelFn,
+    ) -> Result<Vec<mimir_proto::storepb::SearchResultBatch>, String> {
+        let matchers = crate::bucket_stores::matchers_to_tsdb(&req.matchers).map_err(|err| {
+            crate::bucket_stores::invalid_argument_error(format!(
+                "translate request matchers: {err}"
+            ))
+        })?;
         let block_matchers =
             crate::bucket_search::search_values_request_block_matchers(req.request_hints.as_ref())?;
-        let params = storepb_to_params(req.filter.as_ref())?;
+        let params = storepb_to_params(req.filter.as_ref())
+            .map_err(crate::bucket_stores::invalid_argument_error)?;
         let order = storepb_to_ordering(req.ordering);
         let pins = self
             .block_set
@@ -1685,17 +1726,27 @@ impl BucketStore {
         let blocks: Vec<Arc<BucketBlock>> = pins.iter().map(|p| Arc::clone(p.block())).collect();
         let mut sets = Vec::new();
         for block in &blocks {
-            let values = block_label_values_for_search(block, req)?;
-            sets.push(apply_per_block_search_hints(
-                &values, &params, order, req.limit,
-            )?);
+            check_canceled(is_canceled)?;
+            let values = block_label_values_cancelable(
+                block.as_ref(),
+                &self.postings_strategy,
+                self.max_series_per_batch,
+                &req.label,
+                &matchers,
+                is_canceled,
+            )
+            .map_err(|err| format!("block {}: {err}", block.meta.ulid))?;
+            sets.push(
+                apply_per_block_search_hints(&values, &params, order, req.limit)
+                    .map_err(|err| format!("block {}: {err}", block.meta.ulid))?,
+            );
         }
         let merged = crate::bucket_search::merge_search_results(sets, order, req.limit);
         let ids: Vec<Ulid> = blocks.iter().map(|b| b.meta.ulid).collect();
         let mut results = VecSearchResultSet::from_slice(merged, Annotations::new());
         let mut batches = Vec::new();
         crate::bucket_search::stream_bucket_search_results(
-            &|| false,
+            is_canceled,
             &mut results,
             &ids,
             |batch| {
@@ -1778,16 +1829,18 @@ pub fn block_label_names(
         crate::must(prometheus::Counter::new("series", "test"), "series metric"),
         None,
     ));
-    block_label_names_with_matchers(block, strategy, &[], 0, &limiter)
+    block_label_names_with_matchers(block, strategy, &[], 0, &limiter, &|| false)
 }
 
-fn block_label_names_with_matchers(
+pub(crate) fn block_label_names_with_matchers(
     block: &BucketBlock,
     strategy: &Arc<dyn PostingsSelectionStrategy>,
     matchers: &[LabelMatcher],
     series_per_batch: usize,
     series_limiter: &Arc<dyn SeriesLimiter>,
+    is_canceled: &CancelFn,
 ) -> Result<Vec<String>, String> {
+    check_canceled(is_canceled)?;
     if let Some(names) = fetch_cached_label_names(block, matchers) {
         return Ok(names);
     }
@@ -1798,7 +1851,8 @@ fn block_label_names_with_matchers(
         return Ok(names);
     }
 
-    let (postings, pending) = index.expanded_postings_with_pending(matchers)?;
+    let (postings, pending) =
+        index.expanded_postings_with_pending_cancelable(matchers, is_canceled)?;
     let mut names = std::collections::BTreeSet::new();
     for_each_series_batch_without_chunks(
         block,
@@ -1806,6 +1860,7 @@ fn block_label_names_with_matchers(
         &postings,
         series_per_batch,
         &pending,
+        is_canceled,
         &mut |batch| {
             let matched = batch
                 .iter()
@@ -1831,6 +1886,9 @@ fn block_label_names_with_matchers(
 
 /// Go: fetchCachedLabelNames (snappy-gob `labelNamesCacheEntry`, checked against the matchers key).
 fn fetch_cached_label_names(block: &BucketBlock, matchers: &[LabelMatcher]) -> Option<Vec<String>> {
+    if crate::bucket_index_reader::matchers_key_is_ambiguous(matchers) {
+        return None;
+    }
     let key = crate::postings_codec::canonical_label_matchers_key(matchers);
     let (data, ok) = block
         .index_cache
@@ -1843,6 +1901,9 @@ fn fetch_cached_label_names(block: &BucketBlock, matchers: &[LabelMatcher]) -> O
 
 /// Go: storeCachedLabelNames.
 fn store_cached_label_names(block: &BucketBlock, matchers: &[LabelMatcher], names: &[String]) {
+    if crate::bucket_index_reader::matchers_key_is_ambiguous(matchers) {
+        return;
+    }
     let entry = crate::snappy_gob_codec::LabelNamesCacheEntry {
         names: names.to_vec(),
         matchers_key: crate::postings_codec::canonical_label_matchers_key(matchers),
@@ -1861,6 +1922,9 @@ fn fetch_cached_label_values(
     label_name: &str,
     matchers: &[LabelMatcher],
 ) -> Option<Vec<String>> {
+    if crate::bucket_index_reader::matchers_key_is_ambiguous(matchers) {
+        return None;
+    }
     let key = crate::postings_codec::canonical_label_matchers_key(matchers);
     let (data, ok) = block.index_cache.FetchLabelValues(
         &(),
@@ -1882,6 +1946,9 @@ fn store_cached_label_values(
     matchers: &[LabelMatcher],
     values: &[String],
 ) {
+    if crate::bucket_index_reader::matchers_key_is_ambiguous(matchers) {
+        return;
+    }
     let entry = crate::snappy_gob_codec::LabelValuesCacheEntry {
         values: values.to_vec(),
         label_name: label_name.to_string(),
@@ -1907,6 +1974,25 @@ pub fn block_label_values(
     label_name: &str,
     matchers: &[LabelMatcher],
 ) -> Result<Vec<String>, String> {
+    block_label_values_cancelable(
+        block,
+        strategy,
+        max_series_per_batch,
+        label_name,
+        matchers,
+        &|| false,
+    )
+}
+
+pub fn block_label_values_cancelable(
+    block: &BucketBlock,
+    strategy: &Arc<dyn PostingsSelectionStrategy>,
+    max_series_per_batch: usize,
+    label_name: &str,
+    matchers: &[LabelMatcher],
+    is_canceled: &CancelFn,
+) -> Result<Vec<String>, String> {
+    check_canceled(is_canceled)?;
     if let Some(values) = fetch_cached_label_values(block, label_name, matchers) {
         return Ok(values);
     }
@@ -1944,7 +2030,8 @@ pub fn block_label_values(
     }
 
     let index = block.index_reader(strategy.clone());
-    let (postings, pending) = index.expanded_postings_promise(matchers, &index.stats)?;
+    let (postings, pending) =
+        index.expanded_postings_promise_cancelable(matchers, &index.stats, is_canceled)?;
     let prefer_series = !block.has_index_header
         || !pending.is_empty()
         || (postings.len() as i64) * crate::bucket_index_postings::ESTIMATED_SERIES_P99_SIZE
@@ -1958,6 +2045,7 @@ pub fn block_label_values(
             &postings,
             max_series_per_batch,
             &pending,
+            is_canceled,
             &mut |batch| {
                 for labels in batch {
                     if !labels.matches(matchers) {
@@ -2062,9 +2150,11 @@ fn for_each_series_batch_without_chunks(
     postings: &[u64],
     series_per_batch: usize,
     pending: &[LabelMatcher],
+    is_canceled: &CancelFn,
     on_batch: &mut dyn FnMut(&[Labels]) -> Result<(), String>,
 ) -> Result<(), String> {
     for batch in postings.chunks(series_per_batch.max(1)) {
+        check_canceled(is_canceled)?;
         let key = mimir_storage::tsdb_blocks::indexcache::CanonicalPostingsKey(batch);
         let mut postings_iter = mimir_tsdb::postings::ListPostings::new(batch.to_vec());
         let encoded =
@@ -2072,7 +2162,7 @@ fn for_each_series_batch_without_chunks(
                 .map_err(|err| format!("encode postings for series cache key: {err}"))?;
         let mut series = fetch_cached_series_for_postings(block, &key, &encoded);
         if series.is_none() {
-            let entries = index.preload_series_entries_with_cancel(batch, &|| false)?;
+            let entries = index.preload_series_entries_with_cancel(batch, is_canceled)?;
             let decoded = index.series_batch_from_entries(batch, &entries)?;
             let loaded: Vec<Labels> = decoded
                 .into_iter()

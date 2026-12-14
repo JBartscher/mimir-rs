@@ -78,7 +78,12 @@ fn status_with_raw_code(code: i32, tonic_code: tonic::Code, message: String) -> 
         message: message.clone(),
         details: Vec::new(),
     };
-    tonic::Status::with_details(tonic_code, message, rpc_status.encode_to_vec().into())
+    let mut status =
+        tonic::Status::with_details(tonic_code, message, rpc_status.encode_to_vec().into());
+    if let Ok(val) = tonic::metadata::MetadataValue::try_from(code.to_string()) {
+        status.metadata_mut().insert("x-mimir-httpgrpc-raw-code", val);
+    }
+    status
 }
 
 /// Go `mapSeriesError` (bucket.go) applied to a Series failure.
@@ -86,7 +91,8 @@ fn status_with_raw_code(code: i32, tonic_code: tonic::Code, message: String) -> 
 /// - Gate timeout: `Unavailable` + `ErrorDetails{Cause: INSTANCE_LIMIT}`, message of the
 ///   unwrapped static error.
 /// - Per-query limits: `status.Error(422, err.Error())`. The raw 422 is carried in
-///   `grpc-status-details-bin`, which Go clients decode as the status code.
+///   `grpc-status-details-bin` and `x-mimir-httpgrpc-raw-code`, which the gRPC status
+///   rewrite layer turns into `grpc-status: 422`.
 /// - Canceled context: `Canceled`; everything else `Internal`.
 pub fn map_series_error(err: &str) -> tonic::Status {
     if is_invalid_argument_error(err) {
@@ -1328,6 +1334,18 @@ impl BucketStores {
         store.search_label_names(req)
     }
 
+    pub fn search_label_names_cancelable(
+        &self,
+        user_id: &str,
+        req: &mimir_proto::storepb::SearchLabelNamesRequest,
+        is_canceled: &crate::bucket::CancelFn,
+    ) -> Result<Vec<mimir_proto::storepb::SearchResultBatch>, String> {
+        let Some(store) = self.get_store(user_id) else {
+            return Ok(Vec::new());
+        };
+        store.search_label_names_cancelable(req, is_canceled)
+    }
+
     pub fn search_label_values(
         &self,
         user_id: &str,
@@ -1337,6 +1355,18 @@ impl BucketStores {
             return Ok(Vec::new());
         };
         store.search_label_values(req)
+    }
+
+    pub fn search_label_values_cancelable(
+        &self,
+        user_id: &str,
+        req: &mimir_proto::storepb::SearchLabelValuesRequest,
+        is_canceled: &crate::bucket::CancelFn,
+    ) -> Result<Vec<mimir_proto::storepb::SearchResultBatch>, String> {
+        let Some(store) = self.get_store(user_id) else {
+            return Ok(Vec::new());
+        };
+        store.search_label_values_cancelable(req, is_canceled)
     }
 
     pub fn stats(&self) -> BucketStoreStats {

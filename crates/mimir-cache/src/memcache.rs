@@ -485,7 +485,7 @@ impl Client {
         Self::unstarted(selector, num_shards).start_idle_reaper()
     }
 
-    pub(super) fn unstarted(selector: Arc<dyn ServerSelector>, num_shards: usize) -> Self {
+    pub fn unstarted(selector: Arc<dyn ServerSelector>, num_shards: usize) -> Self {
         let num_shards = next_power_two(num_shards);
         let shards = (0..num_shards)
             .map(|_| FreeConnectionShard {
@@ -507,7 +507,7 @@ impl Client {
         }
     }
 
-    pub(super) fn start_idle_reaper(self) -> Arc<Self> {
+    pub fn start_idle_reaper(self) -> Arc<Self> {
         let client = Arc::new(self);
         let weak = Arc::downgrade(&client);
         tokio::spawn(async move {
@@ -530,6 +530,19 @@ impl Client {
             self.timeout
         } else {
             DEFAULT_TIMEOUT
+        }
+    }
+
+    async fn run_with_timeout<T, F>(&self, fut: F) -> Result<T, MemcacheError>
+    where
+        F: std::future::Future<Output = Result<T, MemcacheError>>,
+    {
+        match timeout(self.net_timeout(), fut).await {
+            Ok(res) => res,
+            Err(_) => Err(MemcacheError::Io(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "i/o timeout",
+            ))),
         }
     }
 
@@ -678,7 +691,7 @@ impl Client {
                 client: self,
                 conn: Some(conn),
                 addr: Arc::clone(addr),
-                release: true,
+                release: false,
             });
         }
         let stream = self.dial(addr).await?;
@@ -689,7 +702,7 @@ impl Client {
                 idle_since: Instant::now(),
             }),
             addr: Arc::clone(addr),
-            release: true,
+            release: false,
         })
     }
 
@@ -711,8 +724,12 @@ impl Client {
                 })?
                 .stream;
             let command = format!("gets {}\r\n", keys.join(" "));
-            stream.write_all(command.as_bytes()).await?;
-            stream.flush().await?;
+            self.run_with_timeout(async {
+                stream.write_all(command.as_bytes()).await?;
+                stream.flush().await?;
+                Ok(())
+            })
+            .await?;
             self.parse_get_response(ctx, stream, opts, cb).await
         }
         .await;
@@ -731,7 +748,16 @@ impl Client {
         let mut line = Vec::new();
         loop {
             if let Some(ctx_err) = ctx.err() {
-                return match self.try_discard_lines(stream).await {
+                let discard = match timeout(5 * self.net_timeout(), self.try_discard_lines(stream))
+                    .await
+                {
+                    Ok(res) => res,
+                    Err(_) => Err(MemcacheError::Io(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "i/o timeout",
+                    ))),
+                };
+                return match discard {
                     Ok(()) => Ok(()),
                     Err(e) => Err(MemcacheError::Other(format!(
                         "memcache GetMulti: {ctx_err} {e}"
@@ -740,7 +766,14 @@ impl Client {
             }
 
             line.clear();
-            let read = stream.read_until(b'\n', &mut line).await?;
+            let read = self
+                .run_with_timeout(async {
+                    stream
+                        .read_until(b'\n', &mut line)
+                        .await
+                        .map_err(MemcacheError::Io)
+                })
+                .await?;
             if read == 0 {
                 return Err(MemcacheError::Other(
                     "memcache: corrupt get result: failed to read line: EOF".to_string(),
@@ -762,8 +795,20 @@ impl Client {
             let read_size = size + 2;
             let mut buf = allocator.get(read_size);
             buf.resize(read_size, 0);
-            if let Err(err) = stream.read_exact(&mut buf).await {
+            let read_res = self
+                .run_with_timeout(async {
+                    stream
+                        .read_exact(&mut buf)
+                        .await
+                        .map(|_| ())
+                        .map_err(MemcacheError::Io)
+                })
+                .await;
+            if let Err(err) = read_res {
                 allocator.put(buf);
+                if err.is_timeout() {
+                    return Err(err);
+                }
                 return Err(MemcacheError::Other(format!(
                     "memcache: corrupt get result: failed to read line: {err}"
                 )));
@@ -896,25 +941,26 @@ impl Client {
         })?;
         for addr in addrs {
             let mut guard = self.get_conn(&addr).await?;
-            let result = async {
-                let stream = &mut guard
-                    .conn
-                    .as_mut()
-                    .ok_or_else(|| {
-                        MemcacheError::Other("memcache: connection already released".to_string())
-                    })?
-                    .stream;
-                stream.write_all(b"flush_all\r\n").await?;
-                stream.flush().await?;
-                let mut line = Vec::new();
-                stream.read_until(b'\n', &mut line).await?;
-                if line == b"OK\r\n" {
-                    Ok(())
-                } else {
-                    Err(unexpected_response("flush_all", &line))
-                }
-            }
-            .await;
+            let result = self
+                .run_with_timeout(async {
+                    let stream = &mut guard
+                        .conn
+                        .as_mut()
+                        .ok_or_else(|| {
+                            MemcacheError::Other("memcache: connection already released".to_string())
+                        })?
+                        .stream;
+                    stream.write_all(b"flush_all\r\n").await?;
+                    stream.flush().await?;
+                    let mut line = Vec::new();
+                    stream.read_until(b'\n', &mut line).await?;
+                    if line == b"OK\r\n" {
+                        Ok(())
+                    } else {
+                        Err(unexpected_response("flush_all", &line))
+                    }
+                })
+                .await;
             guard.release = result.as_ref().err().is_none_or(MemcacheError::resumable);
             result?;
         }
@@ -938,34 +984,35 @@ impl Client {
         expiration: i32,
     ) -> Result<(), MemcacheError> {
         let mut guard = self.get_conn(addr).await?;
-        let result = async {
-            let stream = &mut guard
-                .conn
-                .as_mut()
-                .ok_or_else(|| {
-                    MemcacheError::Other("memcache: connection already released".to_string())
-                })?
-                .stream;
-            for key in keys {
-                let command = format!("touch {key} {expiration}\r\n");
-                stream.write_all(command.as_bytes()).await?;
-                stream.flush().await?;
-                let mut line = Vec::new();
-                stream.read_until(b'\n', &mut line).await?;
-                if line == b"TOUCHED\r\n" {
-                    continue;
+        let result = self
+            .run_with_timeout(async {
+                let stream = &mut guard
+                    .conn
+                    .as_mut()
+                    .ok_or_else(|| {
+                        MemcacheError::Other("memcache: connection already released".to_string())
+                    })?
+                    .stream;
+                for key in keys {
+                    let command = format!("touch {key} {expiration}\r\n");
+                    stream.write_all(command.as_bytes()).await?;
+                    stream.flush().await?;
+                    let mut line = Vec::new();
+                    stream.read_until(b'\n', &mut line).await?;
+                    if line == b"TOUCHED\r\n" {
+                        continue;
+                    }
+                    if line == b"NOT_FOUND\r\n" {
+                        return Err(MemcacheError::CacheMiss);
+                    }
+                    if let Some(server_err) = server_error_from_line(&line) {
+                        return Err(server_err);
+                    }
+                    return Err(unexpected_response("touch", &line));
                 }
-                if line == b"NOT_FOUND\r\n" {
-                    return Err(MemcacheError::CacheMiss);
-                }
-                if let Some(server_err) = server_error_from_line(&line) {
-                    return Err(server_err);
-                }
-                return Err(unexpected_response("touch", &line));
-            }
-            Ok(())
-        }
-        .await;
+                Ok(())
+            })
+            .await;
         guard.release = result.as_ref().err().is_none_or(MemcacheError::resumable);
         result
     }
@@ -996,17 +1043,18 @@ impl Client {
         }
         let addr = self.selector.pick_server(&item.key)?;
         let mut guard = self.get_conn(&addr).await?;
-        let result = async {
-            let stream = &mut guard
-                .conn
-                .as_mut()
-                .ok_or_else(|| {
-                    MemcacheError::Other("memcache: connection already released".to_string())
-                })?
-                .stream;
-            self.populate_one(stream, verb, item).await
-        }
-        .await;
+        let result = self
+            .run_with_timeout(async {
+                let stream = &mut guard
+                    .conn
+                    .as_mut()
+                    .ok_or_else(|| {
+                        MemcacheError::Other("memcache: connection already released".to_string())
+                    })?
+                    .stream;
+                self.populate_one(stream, verb, item).await
+            })
+            .await;
         guard.release = result.as_ref().err().is_none_or(MemcacheError::resumable);
         result
     }
@@ -1082,17 +1130,18 @@ impl Client {
         }
         let addr = self.selector.pick_server(key)?;
         let mut guard = self.get_conn(&addr).await?;
-        let result = async {
-            let stream = &mut guard
-                .conn
-                .as_mut()
-                .ok_or_else(|| {
-                    MemcacheError::Other("memcache: connection already released".to_string())
-                })?
-                .stream;
-            write_expect(stream, expect, command).await
-        }
-        .await;
+        let result = self
+            .run_with_timeout(async {
+                let stream = &mut guard
+                    .conn
+                    .as_mut()
+                    .ok_or_else(|| {
+                        MemcacheError::Other("memcache: connection already released".to_string())
+                    })?
+                    .stream;
+                write_expect(stream, expect, command).await
+            })
+            .await;
         guard.release = result.as_ref().err().is_none_or(MemcacheError::resumable);
         result
     }
@@ -1106,25 +1155,26 @@ impl Client {
         })?;
         for addr in addrs {
             let mut guard = self.get_conn(&addr).await?;
-            let result = async {
-                let stream = &mut guard
-                    .conn
-                    .as_mut()
-                    .ok_or_else(|| {
-                        MemcacheError::Other("memcache: connection already released".to_string())
-                    })?
-                    .stream;
-                stream.write_all(b"version\r\n").await?;
-                stream.flush().await?;
-                let mut line = Vec::new();
-                stream.read_until(b'\n', &mut line).await?;
-                if line.starts_with(b"VERSION") {
-                    Ok(())
-                } else {
-                    Err(unexpected_response("ping", &line))
-                }
-            }
-            .await;
+            let result = self
+                .run_with_timeout(async {
+                    let stream = &mut guard
+                        .conn
+                        .as_mut()
+                        .ok_or_else(|| {
+                            MemcacheError::Other("memcache: connection already released".to_string())
+                        })?
+                        .stream;
+                    stream.write_all(b"version\r\n").await?;
+                    stream.flush().await?;
+                    let mut line = Vec::new();
+                    stream.read_until(b'\n', &mut line).await?;
+                    if line.starts_with(b"VERSION") {
+                        Ok(())
+                    } else {
+                        Err(unexpected_response("ping", &line))
+                    }
+                })
+                .await;
             guard.release = result.as_ref().err().is_none_or(MemcacheError::resumable);
             result?;
         }
@@ -1147,39 +1197,40 @@ impl Client {
         }
         let addr = self.selector.pick_server(key)?;
         let mut guard = self.get_conn(&addr).await?;
-        let result = async {
-            let stream = &mut guard
-                .conn
-                .as_mut()
-                .ok_or_else(|| {
-                    MemcacheError::Other("memcache: connection already released".to_string())
-                })?
-                .stream;
-            let command = format!("{verb} {key} {delta}\r\n");
-            stream.write_all(command.as_bytes()).await?;
-            stream.flush().await?;
-            let mut line = Vec::new();
-            stream.read_until(b'\n', &mut line).await?;
-            if line == b"NOT_FOUND\r\n" {
-                return Err(MemcacheError::CacheMiss);
-            }
-            if line.starts_with(b"CLIENT_ERROR ") {
-                let msg = trim_crlf(&line[b"CLIENT_ERROR ".len()..]);
-                return Err(MemcacheError::Other(format!(
-                    "memcache: client error: {}",
-                    String::from_utf8_lossy(msg)
-                )));
-            }
-            if let Some(server_err) = server_error_from_line(&line) {
-                return Err(server_err);
-            }
-            let body = trim_crlf(&line);
-            std::str::from_utf8(body)
-                .map_err(|e| MemcacheError::Other(e.to_string()))?
-                .parse::<u64>()
-                .map_err(|e| MemcacheError::Other(e.to_string()))
-        }
-        .await;
+        let result = self
+            .run_with_timeout(async {
+                let stream = &mut guard
+                    .conn
+                    .as_mut()
+                    .ok_or_else(|| {
+                        MemcacheError::Other("memcache: connection already released".to_string())
+                    })?
+                    .stream;
+                let command = format!("{verb} {key} {delta}\r\n");
+                stream.write_all(command.as_bytes()).await?;
+                stream.flush().await?;
+                let mut line = Vec::new();
+                stream.read_until(b'\n', &mut line).await?;
+                if line == b"NOT_FOUND\r\n" {
+                    return Err(MemcacheError::CacheMiss);
+                }
+                if line.starts_with(b"CLIENT_ERROR ") {
+                    let msg = trim_crlf(&line[b"CLIENT_ERROR ".len()..]);
+                    return Err(MemcacheError::Other(format!(
+                        "memcache: client error: {}",
+                        String::from_utf8_lossy(msg)
+                    )));
+                }
+                if let Some(server_err) = server_error_from_line(&line) {
+                    return Err(server_err);
+                }
+                let body = trim_crlf(&line);
+                std::str::from_utf8(body)
+                    .map_err(|e| MemcacheError::Other(e.to_string()))?
+                    .parse::<u64>()
+                    .map_err(|e| MemcacheError::Other(e.to_string()))
+            })
+            .await;
         guard.release = result.as_ref().err().is_none_or(MemcacheError::resumable);
         result
     }
