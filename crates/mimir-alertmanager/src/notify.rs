@@ -5,7 +5,7 @@
 //! structures and share retry/rate-limit/dedup stages.
 
 use crate::config::{
-    DiscordConfig, EmailConfig, IncidentioConfig, JiraConfig, MSTeamsConfig, MSTeamsV2Config,
+    HttpConfig, DiscordConfig, EmailConfig, IncidentioConfig, JiraConfig, MSTeamsConfig, MSTeamsV2Config,
     MattermostConfig, OpsGenieConfig, PagerdutyConfig, PushoverConfig, Receiver, RocketchatConfig,
     SlackConfig, SnsConfig, TelegramConfig, VictorOpsConfig, WebexConfig, WebhookConfig,
     WechatConfig,
@@ -26,11 +26,13 @@ pub type Result<T> = std::result::Result<T, NotifyError>;
 
 /// Outbound HTTP client used by receiver integrations. Direct clients preserve
 /// the pre-firewall behavior; firewalled clients validate the target and every
-/// DNS answer before a connection can be made.
+/// DNS answer before a connection can be made; configured clients additionally
+/// apply an integration's `http_config` (auth, headers, TLS, proxy, redirects).
 #[derive(Clone)]
 pub enum ReceiverClient {
     Direct(Client),
     Firewall(crate::firewall::FirewallClient),
+    Configured(Arc<ConfiguredClient>),
 }
 
 impl Default for ReceiverClient {
@@ -54,25 +56,629 @@ impl ReceiverClient {
         )?))
     }
 
-    pub async fn post(&self, url: &str) -> Result<reqwest::RequestBuilder> {
+    /// Go `commoncfg.NewClientFromConfig` plus the Mimir firewall dialer. A missing
+    /// `http_config` behaves like the default one: no proxy unless
+    /// `proxy_from_environment`, redirects followed, HTTP/2 enabled.
+    pub fn from_http_config(
+        cfg: Option<&HttpConfig>,
+        firewall: Option<crate::firewall::FirewallPolicyProvider>,
+    ) -> Result<Self> {
+        let default = HttpConfig::default();
+        let cfg = cfg.unwrap_or(&default);
+        cfg.validate()
+            .map_err(|e| NotifyError::Failed(format!("invalid http_config: {e}")))?;
+        let params = ClientParams {
+            tls: &cfg.tls_config,
+            proxy_url: cfg.proxy_url.as_ref().map(|u| u.0.as_str()),
+            no_proxy: &cfg.no_proxy,
+            proxy_from_environment: cfg.proxy_from_environment,
+            proxy_connect_header: &cfg.proxy_connect_header,
+            follow_redirects: cfg.follow_redirects,
+            enable_http2: cfg.enable_http2,
+        };
+        let base = BaseClient::build(&params, firewall.as_ref())?;
+        let auth = HttpAuth::from_config(cfg, firewall.as_ref())?;
+        Ok(Self::Configured(Arc::new(ConfiguredClient { base, auth })))
+    }
+
+    async fn request(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        authorization: bool,
+    ) -> Result<reqwest::RequestBuilder> {
         match self {
-            Self::Direct(client) => Ok(client.post(url)),
-            Self::Firewall(client) => client.post(url).await,
+            Self::Direct(client) => Ok(client.request(method, url)),
+            Self::Firewall(client) => client.request(method, url).await,
+            Self::Configured(configured) => {
+                let request = configured.base.request(method, url).await?;
+                configured.auth.apply(request, authorization).await
+            }
         }
+    }
+
+    pub async fn post(&self, url: &str) -> Result<reqwest::RequestBuilder> {
+        self.request(reqwest::Method::POST, url, true).await
     }
 
     pub async fn get(&self, url: &str) -> Result<reqwest::RequestBuilder> {
-        match self {
-            Self::Direct(client) => Ok(client.get(url)),
-            Self::Firewall(client) => client.get(url).await,
-        }
+        self.request(reqwest::Method::GET, url, true).await
     }
 
     pub async fn put(&self, url: &str) -> Result<reqwest::RequestBuilder> {
-        match self {
-            Self::Direct(client) => Ok(client.put(url)),
-            Self::Firewall(client) => client.put(url).await,
+        self.request(reqwest::Method::PUT, url, true).await
+    }
+
+    /// For requests that carry their own `Authorization` header: Go's credential
+    /// round trippers leave a request that already has one untouched.
+    pub async fn post_without_authorization(&self, url: &str) -> Result<reqwest::RequestBuilder> {
+        self.request(reqwest::Method::POST, url, false).await
+    }
+
+    pub async fn get_without_authorization(&self, url: &str) -> Result<reqwest::RequestBuilder> {
+        self.request(reqwest::Method::GET, url, false).await
+    }
+}
+
+pub struct ConfiguredClient {
+    base: BaseClient,
+    auth: HttpAuth,
+}
+
+mod transport;
+use transport::{client_build_error, BaseClient, ClientParams};
+
+/// Go `commoncfg.SecretReader`: inline text, a file re-read (and trimmed) on every
+/// fetch, or nothing.
+#[derive(Clone)]
+enum SecretSource {
+    Empty,
+    Inline(String),
+    File(String),
+}
+
+impl SecretSource {
+    fn new(text: &str, file: &str, reference: &str) -> Result<Self> {
+        if !text.is_empty() {
+            Ok(Self::Inline(text.into()))
+        } else if !file.is_empty() {
+            Ok(Self::File(file.into()))
+        } else if !reference.is_empty() {
+            Err(NotifyError::Failed(
+                "cannot use secret ref without manager".into(),
+            ))
+        } else {
+            Ok(Self::Empty)
         }
+    }
+
+    async fn fetch(&self) -> Result<String> {
+        match self {
+            Self::Empty => Ok(String::new()),
+            Self::Inline(text) => Ok(text.clone()),
+            Self::File(path) => tokio::fs::read_to_string(path)
+                .await
+                .map(|text| text.trim().to_string())
+                .map_err(|e| NotifyError::Recoverable(format!("unable to read file {path}: {e}"))),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum AuthKind {
+    None,
+    Authorization {
+        auth_type: String,
+        credentials: SecretSource,
+    },
+    Basic {
+        username: SecretSource,
+        password: SecretSource,
+    },
+    OAuth2(Arc<OAuth2Provider>),
+}
+
+struct HttpAuth {
+    kind: AuthKind,
+    headers: Vec<(String, SecretSource)>,
+}
+
+impl HttpAuth {
+    fn from_config(
+        cfg: &HttpConfig,
+        firewall: Option<&crate::firewall::FirewallPolicyProvider>,
+    ) -> Result<Self> {
+        let kind = if let Some(a) = &cfg.authorization {
+            let auth_type = match a.r#type.trim() {
+                "" => "Bearer".to_string(),
+                other => other.to_string(),
+            };
+            AuthKind::Authorization {
+                auth_type,
+                credentials: SecretSource::new(
+                    a.credentials.expose(),
+                    &a.credentials_file,
+                    &a.credentials_ref,
+                )?,
+            }
+        } else if !cfg.bearer_token.is_empty() || !cfg.bearer_token_file.is_empty() {
+            AuthKind::Authorization {
+                auth_type: "Bearer".into(),
+                credentials: SecretSource::new(
+                    cfg.bearer_token.expose(),
+                    &cfg.bearer_token_file,
+                    "",
+                )?,
+            }
+        } else if let Some(b) = &cfg.basic_auth {
+            AuthKind::Basic {
+                username: SecretSource::new(&b.username, &b.username_file, &b.username_ref)?,
+                password: SecretSource::new(
+                    b.password.expose(),
+                    &b.password_file,
+                    &b.password_ref,
+                )?,
+            }
+        } else if let Some(o) = &cfg.oauth2 {
+            AuthKind::OAuth2(Arc::new(OAuth2Provider::new(o, firewall)?))
+        } else {
+            AuthKind::None
+        };
+        let mut headers = Vec::new();
+        for (name, header) in cfg.http_headers.iter().flatten() {
+            reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                .map_err(|e| client_build_error(&format!("invalid http_headers name {name:?}"), e))?;
+            for value in &header.values {
+                headers.push((name.clone(), SecretSource::Inline(value.clone())));
+            }
+            for secret in &header.secrets {
+                headers.push((name.clone(), SecretSource::Inline(secret.expose().to_string())));
+            }
+            for file in &header.files {
+                headers.push((name.clone(), SecretSource::File(file.clone())));
+            }
+        }
+        Ok(Self { kind, headers })
+    }
+
+    async fn apply(
+        &self,
+        mut request: reqwest::RequestBuilder,
+        authorization: bool,
+    ) -> Result<reqwest::RequestBuilder> {
+        for (name, source) in &self.headers {
+            request = request.header(name.as_str(), source.fetch().await?);
+        }
+        if !authorization {
+            return Ok(request);
+        }
+        match &self.kind {
+            AuthKind::None => Ok(request),
+            AuthKind::Authorization {
+                auth_type,
+                credentials,
+            } => {
+                let credentials = credentials.fetch().await?;
+                Ok(request.header(
+                    reqwest::header::AUTHORIZATION,
+                    format!("{auth_type} {credentials}"),
+                ))
+            }
+            AuthKind::Basic { username, password } => {
+                let username = username.fetch().await?;
+                let password = password.fetch().await?;
+                Ok(request.basic_auth(username, Some(password)))
+            }
+            AuthKind::OAuth2(provider) => {
+                let (token_type, token) = provider.token().await?;
+                Ok(request.header(
+                    reqwest::header::AUTHORIZATION,
+                    format!("{token_type} {token}"),
+                ))
+            }
+        }
+    }
+}
+
+struct CachedToken {
+    credential: String,
+    token_type: String,
+    access_token: String,
+    expires_at: Option<std::time::Instant>,
+}
+
+#[derive(serde::Deserialize)]
+struct OAuth2TokenResponse {
+    #[serde(default)]
+    access_token: String,
+    #[serde(default)]
+    token_type: String,
+    #[serde(default)]
+    expires_in: Option<Value>,
+    #[serde(default)]
+    error: String,
+}
+
+struct JwtGrant {
+    key: SecretSource,
+    key_id: String,
+    algorithm: &'static dyn ring::signature::RsaEncoding,
+    algorithm_name: &'static str,
+    iss: String,
+    subject: String,
+    audience: String,
+    claims: BTreeMap<String, Value>,
+}
+
+enum Grant {
+    ClientCredentials {
+        client_id: String,
+        client_secret: SecretSource,
+    },
+    JwtBearer(JwtGrant),
+}
+
+/// Go `clientcredentials.Config` and `JwtGrantTypeConfig` token sources with the
+/// `oauth2` package's 10s expiry delta.
+struct OAuth2Provider {
+    grant: Grant,
+    scopes: Vec<String>,
+    token_url: String,
+    endpoint_params: BTreeMap<String, String>,
+    base: BaseClient,
+    cache: tokio::sync::Mutex<Option<CachedToken>>,
+}
+
+const OAUTH2_EXPIRY_DELTA: Duration = Duration::from_secs(10);
+const OAUTH2_MAX_RESPONSE_BYTES: usize = 1 << 20;
+
+fn query_escape(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+/// Go reads token responses through `io.LimitReader(r.Body, 1<<20)`.
+async fn read_limited(mut response: reqwest::Response, limit: usize) -> reqwest::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        let room = limit - body.len();
+        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        if body.len() >= limit {
+            break;
+        }
+    }
+    Ok(body)
+}
+
+fn base64url(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+impl JwtGrant {
+    fn new(cfg: &crate::config::OAuth2) -> Result<Self> {
+        let (algorithm, algorithm_name): (&'static dyn ring::signature::RsaEncoding, &'static str) =
+            match cfg.signature_algorithm.as_str() {
+                "RS384" => (&ring::signature::RSA_PKCS1_SHA384, "RS384"),
+                "RS512" => (&ring::signature::RSA_PKCS1_SHA512, "RS512"),
+                _ => (&ring::signature::RSA_PKCS1_SHA256, "RS256"),
+            };
+        Ok(Self {
+            key: SecretSource::new(
+                cfg.client_certificate_key.expose(),
+                &cfg.client_certificate_key_file,
+                &cfg.client_certificate_key_ref,
+            )?,
+            key_id: cfg.client_certificate_key_id.clone(),
+            algorithm,
+            algorithm_name,
+            iss: if cfg.iss.is_empty() {
+                cfg.client_id.clone()
+            } else {
+                cfg.iss.clone()
+            },
+            subject: cfg.client_id.clone(),
+            audience: if cfg.audience.is_empty() {
+                cfg.token_url.clone()
+            } else {
+                cfg.audience.clone()
+            },
+            claims: cfg.claims.clone(),
+        })
+    }
+
+    fn assertion(&self, pem: &str, scopes: &str) -> Result<String> {
+        use rustls::pki_types::{pem::PemObject as _, PrivateKeyDer};
+        let der = PrivateKeyDer::from_pem_slice(pem.as_bytes())
+            .map_err(|e| NotifyError::Failed(format!("oauth2: unable to parse private key: {e}")))?;
+        let key = match &der {
+            PrivateKeyDer::Pkcs1(k) => ring::signature::RsaKeyPair::from_der(k.secret_pkcs1_der()),
+            PrivateKeyDer::Pkcs8(k) => ring::signature::RsaKeyPair::from_pkcs8(k.secret_pkcs8_der()),
+            _ => {
+                return Err(NotifyError::Failed(
+                    "oauth2: key is of invalid type, an RSA private key is required".into(),
+                ))
+            }
+        }
+        .map_err(|e| NotifyError::Failed(format!("oauth2: unable to parse private key: {e}")))?;
+
+        let now = Utc::now().timestamp();
+        let mut claims = serde_json::Map::new();
+        claims.insert("iss".into(), json!(self.iss));
+        claims.insert("sub".into(), json!(self.subject));
+        claims.insert("jti".into(), json!(uuid::Uuid::new_v4().to_string()));
+        claims.insert("aud".into(), json!(self.audience));
+        claims.insert("iat".into(), json!(now));
+        claims.insert("exp".into(), json!(now + 600));
+        if !scopes.is_empty() {
+            claims.insert("scope".into(), json!(scopes));
+        }
+        for (name, value) in &self.claims {
+            claims.insert(name.clone(), value.clone());
+        }
+        let mut header = serde_json::Map::new();
+        header.insert("alg".into(), json!(self.algorithm_name));
+        header.insert("typ".into(), json!("JWT"));
+        if !self.key_id.is_empty() {
+            header.insert("kid".into(), json!(self.key_id));
+        }
+        let signing_input = format!(
+            "{}.{}",
+            base64url(&serde_json::to_vec(&header).map_err(|e| NotifyError::Failed(e.to_string()))?),
+            base64url(&serde_json::to_vec(&claims).map_err(|e| NotifyError::Failed(e.to_string()))?),
+        );
+        let mut signature = vec![0u8; key.public().modulus_len()];
+        key.sign(
+            self.algorithm,
+            &ring::rand::SystemRandom::new(),
+            signing_input.as_bytes(),
+            &mut signature,
+        )
+        .map_err(|e| NotifyError::Failed(format!("oauth2: unable to sign assertion: {e}")))?;
+        Ok(format!("{signing_input}.{}", base64url(&signature)))
+    }
+}
+
+impl OAuth2Provider {
+    fn new(
+        cfg: &crate::config::OAuth2,
+        firewall: Option<&crate::firewall::FirewallPolicyProvider>,
+    ) -> Result<Self> {
+        let params = ClientParams {
+            tls: &cfg.tls_config,
+            proxy_url: cfg.proxy_url.as_ref().map(|u| u.0.as_str()),
+            no_proxy: &cfg.no_proxy,
+            proxy_from_environment: cfg.proxy_from_environment,
+            proxy_connect_header: &cfg.proxy_connect_header,
+            follow_redirects: true,
+            enable_http2: true,
+        };
+        let grant = if cfg.grant_type == crate::config::GRANT_TYPE_JWT_BEARER {
+            Grant::JwtBearer(JwtGrant::new(cfg)?)
+        } else {
+            Grant::ClientCredentials {
+                client_id: cfg.client_id.clone(),
+                client_secret: SecretSource::new(
+                    cfg.client_secret.expose(),
+                    &cfg.client_secret_file,
+                    &cfg.client_secret_ref,
+                )?,
+            }
+        };
+        Ok(Self {
+            grant,
+            scopes: cfg.scopes.clone(),
+            token_url: cfg.token_url.clone(),
+            endpoint_params: cfg.endpoint_params.clone(),
+            base: BaseClient::build(&params, firewall)?,
+            cache: tokio::sync::Mutex::new(None),
+        })
+    }
+
+    /// Go's `oauth2RoundTripper` reads a mutable credential before every
+    /// request and rebuilds its token source when it changed.
+    async fn credential(&self) -> Result<String> {
+        match &self.grant {
+            Grant::ClientCredentials { client_secret, .. } => client_secret.fetch().await,
+            Grant::JwtBearer(jwt) => jwt.key.fetch().await,
+        }
+    }
+
+    async fn token(&self) -> Result<(String, String)> {
+        let credential = self.credential().await?;
+        let mut cache = self.cache.lock().await;
+        if let Some(token) = cache.as_ref() {
+            let valid = token.credential == credential
+                && match token.expires_at {
+                    None => true,
+                    Some(expires_at) => std::time::Instant::now() < expires_at,
+                };
+            if valid {
+                return Ok((token.token_type.clone(), token.access_token.clone()));
+            }
+        }
+        let fresh = self.fetch(credential).await?;
+        let out = (fresh.token_type.clone(), fresh.access_token.clone());
+        *cache = Some(fresh);
+        Ok(out)
+    }
+
+    async fn fetch(&self, credential: String) -> Result<CachedToken> {
+        match &self.grant {
+            Grant::JwtBearer(jwt) => {
+                let scopes = self.scopes.join(" ");
+                let assertion = jwt.assertion(&credential, &scopes)?;
+                let form_body = {
+                    let mut form = url::form_urlencoded::Serializer::new(String::new());
+                    form.append_pair("grant_type", crate::config::GRANT_TYPE_JWT_BEARER);
+                    form.append_pair("assertion", &assertion);
+                    if !scopes.is_empty() {
+                        form.append_pair("scope", &scopes);
+                    }
+                    for (key, value) in &self.endpoint_params {
+                        if key != "grant_type"
+                            && (key == "assertion" || (key == "scope" && !scopes.is_empty()))
+                        {
+                            return Err(NotifyError::Failed(format!(
+                                "oauth2: cannot overwrite parameter {key:?}"
+                            )));
+                        }
+                        form.append_pair(key, value);
+                    }
+                    form.finish()
+                };
+                let request = self
+                    .base
+                    .request(reqwest::Method::POST, &self.token_url)
+                    .await?
+                    .header(
+                        reqwest::header::CONTENT_TYPE,
+                        "application/x-www-form-urlencoded",
+                    )
+                    .body(form_body);
+                self.send(request, credential).await
+            }
+            Grant::ClientCredentials { client_id, .. } => {
+                let mut last_error = None;
+                for credentials_in_params in [false, true] {
+                    match self
+                        .fetch_once(client_id, &credential, credentials_in_params)
+                        .await
+                    {
+                        Ok(token) => return Ok(token),
+                        Err(e) => last_error = Some(e),
+                    }
+                }
+                Err(last_error
+                    .unwrap_or_else(|| NotifyError::Failed("oauth2: cannot fetch token".into())))
+            }
+        }
+    }
+
+    async fn fetch_once(
+        &self,
+        client_id: &str,
+        secret: &str,
+        credentials_in_params: bool,
+    ) -> Result<CachedToken> {
+        let form_body = {
+            let mut form = url::form_urlencoded::Serializer::new(String::new());
+            form.append_pair("grant_type", "client_credentials");
+            if !self.scopes.is_empty() {
+                form.append_pair("scope", &self.scopes.join(" "));
+            }
+            for (key, value) in &self.endpoint_params {
+                if key == "grant_type" || key == "scope" {
+                    return Err(NotifyError::Failed(format!(
+                        "oauth2: cannot overwrite parameter {key:?}"
+                    )));
+                }
+                form.append_pair(key, value);
+            }
+            if credentials_in_params {
+                form.append_pair("client_id", client_id);
+                if !secret.is_empty() {
+                    form.append_pair("client_secret", secret);
+                }
+            }
+            form.finish()
+        };
+        let mut request = self
+            .base
+            .request(reqwest::Method::POST, &self.token_url)
+            .await?
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(form_body);
+        if !credentials_in_params {
+            request = request.basic_auth(query_escape(client_id), Some(query_escape(secret)));
+        }
+        self.send(request, secret.to_string()).await
+    }
+
+    async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+        credential: String,
+    ) -> Result<CachedToken> {
+        let response = request.send().await.map_err(|e| {
+            NotifyError::Recoverable(redact_url(&format!("oauth2: cannot fetch token: {e}")))
+        })?;
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let body = read_limited(response, OAUTH2_MAX_RESPONSE_BYTES)
+            .await
+            .map_err(|e| {
+                NotifyError::Recoverable(redact_url(&format!("oauth2: cannot fetch token: {e}")))
+            })?;
+        let retrieve_error = |code: &str| {
+            NotifyError::Recoverable(format!(
+                "oauth2: cannot fetch token: {status}\nResponse: {}{}",
+                String::from_utf8_lossy(&body),
+                if code.is_empty() {
+                    String::new()
+                } else {
+                    format!("\nError: {code}")
+                }
+            ))
+        };
+        let parsed = if matches!(
+            content_type.as_str(),
+            "application/x-www-form-urlencoded" | "text/plain"
+        ) {
+            let values: BTreeMap<String, String> = url::form_urlencoded::parse(&body)
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            OAuth2TokenResponse {
+                access_token: values.get("access_token").cloned().unwrap_or_default(),
+                token_type: values.get("token_type").cloned().unwrap_or_default(),
+                expires_in: values.get("expires_in").map(|v| Value::String(v.clone())),
+                error: values.get("error").cloned().unwrap_or_default(),
+            }
+        } else {
+            match serde_json::from_slice::<OAuth2TokenResponse>(&body) {
+                Ok(parsed) => parsed,
+                Err(_) if !status.is_success() => return Err(retrieve_error("")),
+                Err(e) => {
+                    return Err(NotifyError::Failed(format!("oauth2: cannot parse json: {e}")));
+                }
+            }
+        };
+        if !status.is_success() || !parsed.error.is_empty() {
+            return Err(retrieve_error(&parsed.error));
+        }
+        if parsed.access_token.is_empty() {
+            return Err(NotifyError::Failed(
+                "oauth2: server response missing access_token".into(),
+            ));
+        }
+        let token_type = match parsed.token_type.to_ascii_lowercase().as_str() {
+            "" | "bearer" => "Bearer".to_string(),
+            "mac" => "MAC".to_string(),
+            "basic" => "Basic".to_string(),
+            _ => parsed.token_type,
+        };
+        let expires_in = parsed.expires_in.and_then(|v| match v {
+            Value::Number(n) => n.as_i64(),
+            Value::String(s) => s.parse().ok(),
+            _ => None,
+        });
+        let expires_at = expires_in
+            .filter(|secs| *secs > 0)
+            .and_then(|secs| std::time::Instant::now().checked_add(Duration::from_secs(secs as u64)))
+            .and_then(|at| at.checked_sub(OAUTH2_EXPIRY_DELTA));
+        Ok(CachedToken {
+            credential,
+            token_type,
+            access_token: parsed.access_token,
+            expires_at,
+        })
     }
 }
 
@@ -277,6 +883,10 @@ impl TemplateData {
 
 pub trait TemplateRenderer: Send + Sync {
     fn render(&self, text: &str, data: &TemplateData) -> String;
+    /// Like [`Self::render`] but reports template errors instead of swallowing them.
+    fn try_render(&self, text: &str, data: &TemplateData) -> std::result::Result<String, String> {
+        Ok(self.render(text, data))
+    }
     fn render_html(&self, text: &str, data: &TemplateData) -> String {
         self.render(text, data)
     }
@@ -340,6 +950,11 @@ impl TemplateRenderer for AlertmanagerTemplate {
         self.template
             .execute_html_string(text, &data.into())
             .unwrap_or_default()
+    }
+    fn try_render(&self, text: &str, data: &TemplateData) -> std::result::Result<String, String> {
+        self.template
+            .execute_text_string(text, &data.into())
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -449,6 +1064,114 @@ pub struct WebhookMessage {
     #[serde(rename = "truncatedAlerts")]
     pub truncated_alerts: u64,
 }
+fn yaml_to_json(value: serde_yaml::Value) -> Value {
+    match value {
+        serde_yaml::Value::Null => Value::Null,
+        serde_yaml::Value::Bool(b) => Value::Bool(b),
+        serde_yaml::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Value::from(i)
+            } else if let Some(u) = n.as_u64() {
+                Value::from(u)
+            } else {
+                n.as_f64()
+                    .and_then(serde_json::Number::from_f64)
+                    .map_or(Value::Null, Value::Number)
+            }
+        }
+        serde_yaml::Value::String(s) => Value::String(s),
+        serde_yaml::Value::Sequence(items) => {
+            Value::Array(items.into_iter().map(yaml_to_json).collect())
+        }
+        serde_yaml::Value::Mapping(map) => Value::Object(
+            map.into_iter()
+                .filter_map(|(k, v)| match k {
+                    serde_yaml::Value::String(k) => Some((k, yaml_to_json(v))),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        serde_yaml::Value::Tagged(tagged) => yaml_to_json(tagged.value),
+    }
+}
+
+/// yaml.v2 resolves these plain scalars where serde_yaml (YAML 1.2) keeps strings.
+fn yaml_v2_plain_scalar(text: &str) -> Option<Value> {
+    match text {
+        "y" | "Y" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" => return Some(Value::Bool(true)),
+        "n" | "N" | "no" | "No" | "NO" | "off" | "Off" | "OFF" => {
+            return Some(Value::Bool(false))
+        }
+        _ => {}
+    }
+    if !text.starts_with(|c: char| c.is_ascii_digit() || c == '+' || c == '-') {
+        return None;
+    }
+    let plain = text.replace('_', "");
+    let (negative, body) = match plain.as_bytes().first()? {
+        b'-' => (true, &plain[1..]),
+        b'+' => (false, &plain[1..]),
+        _ => (false, plain.as_str()),
+    };
+    let (radix, digits) = if let Some(rest) = body.strip_prefix("0x") {
+        (16, rest)
+    } else if let Some(rest) = body.strip_prefix("0o") {
+        (8, rest)
+    } else if let Some(rest) = body.strip_prefix("0b") {
+        (2, rest)
+    } else if body.len() > 1 && body.starts_with('0') {
+        (8, &body[1..])
+    } else {
+        (10, body)
+    };
+    if digits.is_empty() || digits.starts_with(['+', '-']) {
+        return None;
+    }
+    let magnitude = i128::from_str_radix(digits, radix).ok()?;
+    let n = if negative { -magnitude } else { magnitude };
+    i64::try_from(n)
+        .map(Value::from)
+        .ok()
+        .or_else(|| u64::try_from(n).ok().map(Value::from))
+}
+
+/// Go `template.DeepCopyWithTemplate`: object keys and string values are templated; a
+/// rendered string that parses as non-string YAML is replaced by that structured value.
+fn deep_copy_with_template(
+    value: &Value,
+    render: &mut dyn FnMut(&str) -> std::result::Result<String, String>,
+) -> std::result::Result<Value, String> {
+    match value {
+        Value::String(text) => {
+            let rendered = render(text)?;
+            if rendered.trim().is_empty() {
+                return Ok(Value::Null);
+            }
+            if let Some(scalar) = yaml_v2_plain_scalar(rendered.trim()) {
+                return Ok(scalar);
+            }
+            Ok(match serde_yaml::from_str::<serde_yaml::Value>(&rendered) {
+                Ok(serde_yaml::Value::String(_)) | Err(_) => Value::String(rendered),
+                Ok(parsed) => yaml_to_json(parsed),
+            })
+        }
+        Value::Array(items) => items
+            .iter()
+            .map(|item| deep_copy_with_template(item, render))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map(Value::Array),
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, item) in map {
+                let key = render(key)?;
+                out.insert(key, deep_copy_with_template(item, render)?);
+            }
+            Ok(Value::Object(out))
+        }
+        other => Ok(other.clone()),
+    }
+}
+
 pub struct Webhook {
     pub config: WebhookConfig,
     pub client: ReceiverClient,
@@ -491,7 +1214,12 @@ impl Notifier for Webhook {
             ));
         }
         let body = match &self.config.payload {
-            Some(p) => p.clone(),
+            Some(p) => {
+                let mut render_text = |text: &str| ctx.renderer.try_render(text, &msg.data);
+                deep_copy_with_template(p, &mut render_text).map_err(|e| {
+                    NotifyError::Failed(format!("failed to render custom payload: {e}"))
+                })?
+            }
             None => serde_json::to_value(&msg).map_err(|e| NotifyError::Failed(e.to_string()))?,
         };
         let _ = data;
@@ -718,7 +1446,13 @@ impl Notifier for PagerDuty {
             .config
             .details
             .iter()
-            .map(|(k, v)| (r(k), deep_copy_with_template(v, &r)))
+            .map(|(k, v)| {
+                let mut render_ok = |s: &str| Ok(r(s));
+                (
+                    r(k),
+                    deep_copy_with_template(v, &mut render_ok).unwrap_or_else(|_| v.clone()),
+                )
+            })
             .collect();
         let msg = PagerDutyMessage {
             routing_key: r(self.config.routing_key.expose()),
@@ -1443,7 +2177,11 @@ impl Notifier for Incidentio {
         } else {
             file_or("", &self.config.url_file)?
         };
-        let mut req = self.client.post(&url).await?;
+        let mut req = if self.config.alert_source_token.is_empty() {
+            self.client.post(&url).await?
+        } else {
+            self.client.post_without_authorization(&url).await?
+        };
         if !self.config.alert_source_token.is_empty() {
             req = req.bearer_auth(self.config.alert_source_token.expose());
         }
@@ -1554,6 +2292,13 @@ impl Notifier for Jira {
 }
 
 /// SNS HTTP query-protocol publisher with AWS Signature Version 4 signing.
+/// Credential discovery (ECS, IMDS, STS) carries the workload's own tokens, so
+/// it never goes through a receiver's tenant-controlled proxy or TLS settings.
+fn credentials_client() -> &'static ReceiverClient {
+    static CLIENT: std::sync::OnceLock<ReceiverClient> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(ReceiverClient::default)
+}
+
 pub struct Sns {
     pub config: SnsConfig,
     pub client: ReceiverClient,
@@ -1929,12 +2674,16 @@ async fn sns_ecs_credentials_from_url(
     client: &ReceiverClient,
     url: &str,
 ) -> Result<AwsCredentials> {
-    let mut req = client.get(url).await?;
     let mut token = std::env::var("AWS_CONTAINER_AUTHORIZATION_TOKEN").unwrap_or_default();
     let token_file = std::env::var("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE").unwrap_or_default();
     if !token_file.is_empty() {
         token = std::fs::read_to_string(token_file).unwrap_or_default();
     }
+    let mut req = if token.is_empty() {
+        client.get(url).await?
+    } else {
+        client.get_without_authorization(url).await?
+    };
     if !token.is_empty() {
         req = req.header("Authorization", token.trim());
     }
@@ -2116,7 +2865,7 @@ async fn sns_sts_request(
         Utc::now(),
     )?;
     let mut req = client
-        .post(&url)
+        .post_without_authorization(&url)
         .await?
         .header(reqwest::header::CONTENT_TYPE, content_type)
         .body(body);
@@ -2357,7 +3106,7 @@ impl Notifier for Sns {
                 external_id: self.config.sigv4.external_id.clone(),
                 region: region.clone(),
             },
-            &self.client,
+            credentials_client(),
         )
         .await?;
         let content_type = "application/x-www-form-urlencoded; charset=utf-8";
@@ -2372,7 +3121,7 @@ impl Notifier for Sns {
         )?;
         let mut req = self
             .client
-            .post(&url)
+            .post_without_authorization(&url)
             .await?
             .header(reqwest::header::CONTENT_TYPE, content_type)
             .body(body);
@@ -2578,20 +3327,7 @@ pub fn smtp_dot_encode(body: &[u8]) -> Vec<u8> {
 }
 
 fn smtp_tls_config(config: &EmailConfig) -> Result<tokio_rustls::rustls::ClientConfig> {
-    let tls = config.tls_config.clone().unwrap_or_default();
-    let configured = mimir_common::tls::ClientConfig {
-        cert_path: tls.cert_file,
-        key_path: tls.key_file,
-        ca_path: tls.ca_file,
-        server_name: tls.server_name,
-        insecure_skip_verify: tls.insecure_skip_verify,
-        cipher_suites: String::new(),
-        min_version: String::new(),
-    };
-    let resolved = configured
-        .get_tls_config()
-        .map_err(|e| NotifyError::Failed(format!("parse TLS configuration: {e}")))?;
-    Ok((*resolved.config).clone())
+    transport::smtp_client_config(&config.tls_config.clone().unwrap_or_default())
 }
 
 fn smtp_tls_server_name(config: &EmailConfig) -> String {
@@ -2816,29 +3552,6 @@ impl Notifier for Email {
         .await
     }
 }
-/// Go `template.DeepCopyWithTemplate`: strings are rendered and, when the
-/// result parses as structured YAML, replaced by that data; maps (keys too)
-/// and lists are rendered recursively.
-fn deep_copy_with_template(v: &serde_json::Value, r: &impl Fn(&str) -> String) -> serde_json::Value {
-    use serde_json::Value;
-    match v {
-        Value::String(s) => {
-            let rendered = r(s);
-            match serde_yaml::from_str::<serde_yaml::Value>(&rendered) {
-                Ok(serde_yaml::Value::String(_)) | Err(_) => Value::String(rendered),
-                Ok(parsed) => serde_json::to_value(parsed).unwrap_or(Value::String(rendered)),
-            }
-        }
-        Value::Array(items) => Value::Array(items.iter().map(|i| deep_copy_with_template(i, r)).collect()),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(k, v)| (r(k), deep_copy_with_template(v, r)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
 fn base64_encode(data: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(data)
@@ -2938,10 +3651,6 @@ pub fn build_integrations_with_firewall(
     receiver: &Receiver,
     firewall: Option<crate::firewall::FirewallPolicyProvider>,
 ) -> Result<Vec<Integration>> {
-    let client = match firewall {
-        Some(provider) => ReceiverClient::firewalled_with(provider)?,
-        None => ReceiverClient::new(),
-    };
     let mut out = Vec::new();
     let name = receiver.name.clone();
     macro_rules! add {
@@ -2949,7 +3658,8 @@ pub fn build_integrations_with_firewall(
             let mut idx = 0;
             for c in &receiver.$field {
                 let mut notifier = <$ty>::new(c.clone());
-                notifier.client = client.clone();
+                notifier.client =
+                    ReceiverClient::from_http_config(c.http_config.as_ref(), firewall.clone())?;
                 out.push(Integration::new($n, idx, name.clone(), c.send_resolved, Arc::new(notifier)));
                 idx += 1;
             }
@@ -4453,6 +5163,1020 @@ mod tests {
         assert_eq!(
             commands[commands.len() - 4..],
             ["MAIL FROM:<from@example.com>", "RCPT TO:<to@example.com>", "DATA", "QUIT"]
+        );
+    }
+
+    type SeenRequests = Arc<std::sync::Mutex<Vec<String>>>;
+
+    fn http_reply(status: &str, extra_headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{extra_headers}\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn http_ok() -> String {
+        http_reply("200 OK", "", "")
+    }
+
+    async fn read_http_request<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> Option<String> {
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            if let Some(head_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                let len = head
+                    .split("\r\n")
+                    .find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        if key.eq_ignore_ascii_case("content-length") {
+                            value.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                if buf.len() >= head_end + 4 + len {
+                    return Some(String::from_utf8_lossy(&buf).to_string());
+                }
+            }
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+
+    async fn serve_http<S>(
+        mut stream: S,
+        responder: Arc<dyn Fn(&str) -> String + Send + Sync>,
+        seen: SeenRequests,
+    ) where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        if let Some(request) = read_http_request(&mut stream).await {
+            let reply = responder(&request);
+            seen.lock().unwrap().push(request);
+            let _ = stream.write_all(reply.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    }
+
+    fn test_tls_acceptor() -> tokio_rustls::TlsAcceptor {
+        test_tls_acceptor_with(Vec::new(), None)
+    }
+
+    fn test_tls_acceptor_with(
+        alpn: Vec<Vec<u8>>,
+        versions: Option<Vec<&'static rustls::SupportedProtocolVersion>>,
+    ) -> tokio_rustls::TlsAcceptor {
+        use rustls::pki_types::pem::PemObject as _;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../mimir-cmd/tests/testdata/exporter_toolkit_web");
+        let certs: Vec<_> = rustls::pki_types::CertificateDer::pem_file_iter(dir.join("server.crt"))
+            .unwrap()
+            .map(|cert| cert.unwrap())
+            .collect();
+        let key = rustls::pki_types::PrivateKeyDer::from_pem_file(dir.join("server.key")).unwrap();
+        let builder = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ));
+        let builder = match versions {
+            Some(versions) => builder.with_protocol_versions(&versions).unwrap(),
+            None => builder.with_safe_default_protocol_versions().unwrap(),
+        };
+        let mut config = builder
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
+        config.alpn_protocols = alpn;
+        tokio_rustls::TlsAcceptor::from(Arc::new(config))
+    }
+
+    async fn spawn_http_mock(
+        tls: bool,
+        responder: impl Fn(&str) -> String + Send + Sync + 'static,
+    ) -> (std::net::SocketAddr, SeenRequests) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen: SeenRequests = Arc::default();
+        let responder: Arc<dyn Fn(&str) -> String + Send + Sync> = Arc::new(responder);
+        let acceptor = tls.then(test_tls_acceptor);
+        let seen_for_task = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let responder = responder.clone();
+                let seen = seen_for_task.clone();
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    match acceptor {
+                        Some(acceptor) => {
+                            if let Ok(stream) = acceptor.accept(socket).await {
+                                serve_http(stream, responder, seen).await;
+                            }
+                        }
+                        None => serve_http(socket, responder, seen).await,
+                    }
+                });
+            }
+        });
+        (addr, seen)
+    }
+
+    fn header_values(request: &str, name: &str) -> Vec<String> {
+        request
+            .split("\r\n")
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+            .filter_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.eq_ignore_ascii_case(name).then(|| value.trim().to_string())
+            })
+            .collect()
+    }
+
+    fn request_body(request: &str) -> &str {
+        request.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or_default()
+    }
+
+    fn http_cfg(yaml: &str) -> HttpConfig {
+        serde_yaml::from_str(yaml).unwrap()
+    }
+
+    fn webhook_receiver(url: &str, http_config: Option<HttpConfig>) -> Receiver {
+        let mut receiver = Receiver::default();
+        receiver.name = "r".into();
+        receiver.webhook_configs.push(WebhookConfig {
+            url: crate::config::SecretTemplateUrl(url.into()),
+            http_config,
+            ..Default::default()
+        });
+        receiver
+    }
+
+    async fn send_webhook(receiver: &Receiver) -> Result<bool> {
+        let integrations = build_integrations_with_firewall(receiver, None)?;
+        integrations[0]
+            .notify(&NotifyContext::new("group", "r"), &[alert("A")])
+            .await
+    }
+
+    async fn send_to(addr: std::net::SocketAddr, cfg: HttpConfig) -> Result<bool> {
+        send_webhook(&webhook_receiver(&format!("http://{addr}/"), Some(cfg))).await
+    }
+
+    #[tokio::test]
+    async fn http_config_basic_auth_inline_is_sent() {
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        send_to(addr, http_cfg("basic_auth:\n  username: user\n  password: pass\n"))
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(header_values(&seen[0], "authorization"), ["Basic dXNlcjpwYXNz"]);
+    }
+
+    #[tokio::test]
+    async fn http_config_basic_auth_files_are_read_and_trimmed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("u"), "alice\n").unwrap();
+        std::fs::write(dir.path().join("p"), "pw\n").unwrap();
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let cfg = http_cfg(&format!(
+            "basic_auth:\n  username_file: {0}/u\n  password_file: {0}/p\n",
+            dir.path().display()
+        ));
+        send_to(addr, cfg).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(header_values(&seen[0], "authorization"), ["Basic YWxpY2U6cHc="]);
+    }
+
+    #[tokio::test]
+    async fn http_config_authorization_type_defaults_to_bearer() {
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        send_to(addr, http_cfg("authorization:\n  type: Token\n  credentials: abc\n"))
+            .await
+            .unwrap();
+        send_to(addr, http_cfg("authorization:\n  type: ''\n  credentials: abc\n"))
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(header_values(&seen[0], "authorization"), ["Token abc"]);
+        assert_eq!(header_values(&seen[1], "authorization"), ["Bearer abc"]);
+    }
+
+    #[tokio::test]
+    async fn http_config_bearer_token_and_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        std::fs::write(&path, " from-file \n").unwrap();
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        send_to(addr, http_cfg("bearer_token: inline\n")).await.unwrap();
+        send_to(
+            addr,
+            http_cfg(&format!("bearer_token_file: {}\n", path.display())),
+        )
+        .await
+        .unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(header_values(&seen[0], "authorization"), ["Bearer inline"]);
+        assert_eq!(header_values(&seen[1], "authorization"), ["Bearer from-file"]);
+    }
+
+    #[tokio::test]
+    async fn http_config_unreadable_credentials_file_is_an_error() {
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let err = send_to(addr, http_cfg("bearer_token_file: /nonexistent/token\n"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("unable to read file"), "{err}");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn http_config_http_headers_values_secrets_and_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("h");
+        std::fs::write(&path, "from-file\n").unwrap();
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let cfg = http_cfg(&format!(
+            "http_headers:\n  X-Custom:\n    values: [one, two]\n    secrets: [hush]\n    files: [{}]\n  X-Other:\n    values: [x]\n",
+            path.display()
+        ));
+        send_to(addr, cfg).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            header_values(&seen[0], "x-custom"),
+            ["one", "two", "hush", "from-file"]
+        );
+        assert_eq!(header_values(&seen[0], "x-other"), ["x"]);
+    }
+
+    fn token_reply(expires_in: u64) -> String {
+        http_reply(
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            &format!(
+                "{{\"access_token\":\"tok\",\"token_type\":\"bearer\",\"expires_in\":{expires_in}}}"
+            ),
+        )
+    }
+
+    fn oauth2_cfg(token_addr: std::net::SocketAddr) -> HttpConfig {
+        http_cfg(&format!(
+            "oauth2:\n  client_id: id\n  client_secret: secret\n  token_url: http://{token_addr}/token\n  scopes: [a, b]\n  endpoint_params:\n    k: v\n"
+        ))
+    }
+
+    #[tokio::test]
+    async fn http_config_oauth2_fetches_and_caches_token() {
+        let (token_addr, token_seen) = spawn_http_mock(false, |_| token_reply(3600)).await;
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let receiver = webhook_receiver(&format!("http://{addr}/"), Some(oauth2_cfg(token_addr)));
+        let integrations = build_integrations_with_firewall(&receiver, None).unwrap();
+        let ctx = NotifyContext::new("group", "r");
+        integrations[0].notify(&ctx, &[alert("A")]).await.unwrap();
+        integrations[0].notify(&ctx, &[alert("A")]).await.unwrap();
+
+        let token_seen = token_seen.lock().unwrap();
+        assert_eq!(token_seen.len(), 1, "token must be cached");
+        assert!(token_seen[0].starts_with("POST /token "), "{}", token_seen[0]);
+        assert_eq!(
+            header_values(&token_seen[0], "authorization"),
+            ["Basic aWQ6c2VjcmV0"]
+        );
+        let body = request_body(&token_seen[0]);
+        assert!(body.contains("grant_type=client_credentials"), "{body}");
+        assert!(body.contains("scope=a+b"), "{body}");
+        assert!(body.contains("k=v"), "{body}");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        for request in seen.iter() {
+            assert_eq!(header_values(request, "authorization"), ["Bearer tok"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn http_config_oauth2_refetches_expired_token() {
+        let (token_addr, token_seen) = spawn_http_mock(false, |_| token_reply(5)).await;
+        let (addr, _seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let receiver = webhook_receiver(&format!("http://{addr}/"), Some(oauth2_cfg(token_addr)));
+        let integrations = build_integrations_with_firewall(&receiver, None).unwrap();
+        let ctx = NotifyContext::new("group", "r");
+        integrations[0].notify(&ctx, &[alert("A")]).await.unwrap();
+        integrations[0].notify(&ctx, &[alert("A")]).await.unwrap();
+        assert_eq!(token_seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn http_config_oauth2_falls_back_to_credentials_in_body() {
+        let (token_addr, token_seen) = spawn_http_mock(false, |request| {
+            if request.to_ascii_lowercase().contains("\r\nauthorization:") {
+                http_reply("401 Unauthorized", "", "")
+            } else {
+                token_reply(3600)
+            }
+        })
+        .await;
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        send_to(addr, oauth2_cfg(token_addr)).await.unwrap();
+        let token_seen = token_seen.lock().unwrap();
+        assert_eq!(token_seen.len(), 2);
+        let body = request_body(&token_seen[1]);
+        assert!(body.contains("client_id=id"), "{body}");
+        assert!(body.contains("client_secret=secret"), "{body}");
+        assert_eq!(
+            header_values(&seen.lock().unwrap()[0], "authorization"),
+            ["Bearer tok"]
+        );
+    }
+
+    #[tokio::test]
+    async fn http_config_oauth2_token_failure_fails_notification_without_contacting_receiver() {
+        let (token_addr, _) =
+            spawn_http_mock(false, |_| http_reply("500 Internal Server Error", "", "nope")).await;
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let err = send_to(addr, oauth2_cfg(token_addr)).await.unwrap_err();
+        assert!(err.to_string().contains("oauth2: cannot fetch token"), "{err}");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn http_config_follow_redirects() {
+        let responder = |request: &str| {
+            if request.starts_with("POST / ") {
+                http_reply("302 Found", "Location: /final\r\n", "")
+            } else {
+                http_ok()
+            }
+        };
+        let (addr, seen) = spawn_http_mock(false, responder).await;
+        send_to(addr, HttpConfig::default()).await.unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 2);
+
+        let (addr, seen) = spawn_http_mock(false, responder).await;
+        let err = send_to(addr, http_cfg("follow_redirects: false\n"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("302"), "{err}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    async fn assert_connect_headers_only_on_tunnel(
+        cfg: HttpConfig,
+        proxy_seen: SeenRequests,
+    ) {
+        let _ = send_webhook(&webhook_receiver("http://target.invalid:9/hook", Some(cfg.clone()))).await;
+        let _ = send_webhook(&webhook_receiver("https://target.invalid:9443/hook", Some(cfg))).await;
+        let seen = proxy_seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(
+            seen[0].starts_with("POST http://target.invalid:9/hook HTTP/1.1"),
+            "{}",
+            seen[0]
+        );
+        assert!(
+            header_values(&seen[0], "x-proxy").is_empty(),
+            "CONNECT-only header leaked onto a forwarded request: {}",
+            seen[0]
+        );
+        assert!(
+            seen[1].starts_with("CONNECT target.invalid:9443 HTTP/1.1"),
+            "{}",
+            seen[1]
+        );
+        assert_eq!(header_values(&seen[1], "x-proxy"), ["shh"]);
+    }
+
+    #[tokio::test]
+    async fn http_config_proxy_url_connect_headers_are_sent_on_the_tunnel_only() {
+        let (proxy_addr, proxy_seen) =
+            spawn_http_mock(false, |_| http_reply("502 Bad Gateway", "", "")).await;
+        let cfg = http_cfg(&format!(
+            "proxy_url: http://{proxy_addr}\nproxy_connect_header:\n  X-Proxy:\n    - shh\n"
+        ));
+        assert_connect_headers_only_on_tunnel(cfg, proxy_seen).await;
+    }
+
+    #[tokio::test]
+    async fn http_config_environment_proxy_connect_headers_are_sent_on_the_tunnel_only() {
+        let (proxy_addr, proxy_seen) =
+            spawn_http_mock(false, |_| http_reply("502 Bad Gateway", "", "")).await;
+        let proxy_url = format!("http://{proxy_addr}");
+        let _env = env_guard(&[
+            ("HTTP_PROXY", proxy_url.as_str()),
+            ("http_proxy", proxy_url.as_str()),
+            ("HTTPS_PROXY", proxy_url.as_str()),
+            ("https_proxy", proxy_url.as_str()),
+            ("NO_PROXY", ""),
+            ("no_proxy", ""),
+        ]);
+        let cfg = http_cfg(
+            "proxy_from_environment: true\nproxy_connect_header:\n  X-Proxy:\n    - shh\n",
+        );
+        let integrations_for = |url: &str| {
+            build_integrations_with_firewall(&webhook_receiver(url, Some(cfg.clone())), None).unwrap()
+        };
+        let plain = integrations_for("http://target.invalid:9/hook");
+        let tunnel = integrations_for("https://target.invalid:9443/hook");
+        drop(_env);
+        let ctx = NotifyContext::new("group", "r");
+        let _ = plain[0].notify(&ctx, &[alert("A")]).await;
+        let _ = tunnel[0].notify(&ctx, &[alert("A")]).await;
+        let seen = proxy_seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(header_values(&seen[0], "x-proxy").is_empty(), "{}", seen[0]);
+        assert!(seen[1].starts_with("CONNECT target.invalid:9443 HTTP/1.1"), "{}", seen[1]);
+        assert_eq!(header_values(&seen[1], "x-proxy"), ["shh"]);
+    }
+
+    #[tokio::test]
+    async fn http_config_ignores_environment_proxy_unless_requested() {
+        let (proxy_addr, proxy_seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let (target_addr, target_seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let proxy_url = format!("http://{proxy_addr}");
+        let (ignoring, using) = with_env(
+            &[
+                ("HTTP_PROXY", proxy_url.as_str()),
+                ("http_proxy", proxy_url.as_str()),
+                ("NO_PROXY", ""),
+                ("no_proxy", ""),
+            ],
+            || {
+                let using_cfg = HttpConfig {
+                    proxy_from_environment: true,
+                    ..Default::default()
+                };
+                (
+                    ReceiverClient::from_http_config(None, None).unwrap(),
+                    ReceiverClient::from_http_config(Some(&using_cfg), None).unwrap(),
+                )
+            },
+        );
+        let url = format!("http://{target_addr}/");
+        ignoring.post(&url).await.unwrap().send().await.unwrap();
+        assert_eq!(target_seen.lock().unwrap().len(), 1);
+        assert!(proxy_seen.lock().unwrap().is_empty());
+
+        using.post(&url).await.unwrap().send().await.unwrap();
+        assert_eq!(
+            target_seen.lock().unwrap().len(),
+            2,
+            "Go's environment proxy selection always bypasses loopback"
+        );
+        assert!(proxy_seen.lock().unwrap().is_empty());
+
+        let remote = "http://target.invalid:9/";
+        let _ = using.post(remote).await.unwrap().send().await;
+        let proxied = proxy_seen.lock().unwrap();
+        assert_eq!(proxied.len(), 1);
+        assert!(proxied[0].starts_with(&format!("POST {remote} HTTP/1.1")), "{}", proxied[0]);
+    }
+
+    #[tokio::test]
+    async fn http_config_tls_server_name_override() {
+        let (addr, seen) = spawn_http_mock(true, |_| http_ok()).await;
+        let url = format!("https://{addr}/hook");
+        let ca = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../mimir-cmd/tests/testdata/exporter_toolkit_web/tls-ca-chain.pem");
+        let ca_str = ca.display().to_string();
+
+        let good = http_cfg(&format!(
+            "tls_config:\n  ca_file: {ca_str}\n  server_name: localhost\n"
+        ));
+        send_webhook(&webhook_receiver(&url, Some(good)))
+            .await
+            .unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+
+        let wrong = http_cfg(&format!(
+            "tls_config:\n  ca_file: {ca_str}\n  server_name: wrong.example.com\n"
+        ));
+        assert!(
+            send_webhook(&webhook_receiver(&url, Some(wrong)))
+                .await
+                .is_err(),
+            "wrong server_name must fail certificate verification even though URL host is in SAN"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn http_config_tls_insecure_skip_verify() {
+        let (addr, seen) = spawn_http_mock(true, |_| http_ok()).await;
+        let url = format!("https://{addr}/hook");
+        let strict = send_webhook(&webhook_receiver(&url, None)).await;
+        assert!(strict.is_err(), "self-signed certificate must be rejected");
+        assert!(seen.lock().unwrap().is_empty());
+
+        let insecure = http_cfg("tls_config:\n  insecure_skip_verify: true\n");
+        send_webhook(&webhook_receiver(&url, Some(insecure)))
+            .await
+            .unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn http_config_unsupported_tls_settings_fail_explicitly() {
+        let refs = http_cfg("tls_config:\n  ca_ref: some-secret\n");
+        let err = ReceiverClient::from_http_config(Some(&refs), None).err().unwrap();
+        assert!(err.to_string().contains("secret ref"), "{err}");
+        let bad_sni = http_cfg("tls_config:\n  server_name: 'not a valid:host/name'\n");
+        let err = ReceiverClient::from_http_config(Some(&bad_sni), None).err().unwrap();
+        assert!(err.to_string().contains("server_name"), "{err}");
+        let missing = http_cfg("tls_config:\n  ca_file: /nonexistent/ca.pem\n");
+        assert!(ReceiverClient::from_http_config(Some(&missing), None).is_err());
+    }
+
+    type TlsObservations = Arc<std::sync::Mutex<Vec<(Option<String>, Option<Vec<u8>>)>>>;
+
+    async fn spawn_tls_observer(
+        alpn: Vec<Vec<u8>>,
+        versions: Option<Vec<&'static rustls::SupportedProtocolVersion>>,
+    ) -> (std::net::SocketAddr, TlsObservations) {
+        let acceptor = test_tls_acceptor_with(alpn, versions);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let observed: TlsObservations = Arc::default();
+        let observed_for_task = observed.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                let observed = observed_for_task.clone();
+                tokio::spawn(async move {
+                    let Ok(mut stream) = acceptor.accept(socket).await else {
+                        return;
+                    };
+                    let (_, conn) = stream.get_ref();
+                    let alpn = conn.alpn_protocol().map(<[u8]>::to_vec);
+                    let sni = conn.server_name().map(str::to_string);
+                    observed.lock().unwrap().push((sni, alpn.clone()));
+                    if alpn.as_deref() != Some(b"h2") {
+                        if read_http_request(&mut stream).await.is_some() {
+                            let _ = stream.write_all(http_ok().as_bytes()).await;
+                        }
+                        let _ = stream.shutdown().await;
+                    }
+                });
+            }
+        });
+        (addr, observed)
+    }
+
+    fn testdata(name: &str) -> String {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../mimir-cmd/tests/testdata/exporter_toolkit_web")
+            .join(name)
+            .display()
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn http_config_enable_http2_controls_the_negotiated_protocol() {
+        for (enabled, expected) in [(true, b"h2".as_slice()), (false, b"http/1.1".as_slice())] {
+            let (addr, observed) =
+                spawn_tls_observer(vec![b"h2".to_vec(), b"http/1.1".to_vec()], None).await;
+            let cfg = http_cfg(&format!(
+                "enable_http2: {enabled}\ntls_config:\n  insecure_skip_verify: true\n"
+            ));
+            let _ = send_webhook(&webhook_receiver(&format!("https://{addr}/hook"), Some(cfg))).await;
+            let observed = observed.lock().unwrap();
+            assert_eq!(observed.len(), 1);
+            assert_eq!(observed[0].1.as_deref(), Some(expected), "enable_http2={enabled}");
+        }
+    }
+
+    #[tokio::test]
+    async fn http_config_server_name_is_sent_as_sni_and_keeps_the_dial_address() {
+        let (addr, observed) = spawn_tls_observer(Vec::new(), None).await;
+        let cfg = http_cfg(&format!(
+            "tls_config:\n  ca_file: {}\n  server_name: localhost\n",
+            testdata("tls-ca-chain.pem")
+        ));
+        send_webhook(&webhook_receiver(&format!("https://{addr}/hook"), Some(cfg)))
+            .await
+            .unwrap();
+        assert_eq!(observed.lock().unwrap()[0].0.as_deref(), Some("localhost"));
+
+        let skip = http_cfg("tls_config:\n  insecure_skip_verify: true\n  server_name: sni.example\n");
+        send_webhook(&webhook_receiver(&format!("https://{addr}/hook"), Some(skip)))
+            .await
+            .unwrap();
+        assert_eq!(observed.lock().unwrap()[1].0.as_deref(), Some("sni.example"));
+    }
+
+    #[tokio::test]
+    async fn http_config_server_name_sends_the_original_host_header() {
+        let (plain, seen) = spawn_http_mock(true, |_| http_ok()).await;
+        let cfg = http_cfg(&format!(
+            "tls_config:\n  ca_file: {}\n  server_name: localhost\n",
+            testdata("tls-ca-chain.pem")
+        ));
+        send_webhook(&webhook_receiver(&format!("https://{plain}/hook"), Some(cfg)))
+            .await
+            .unwrap();
+        assert_eq!(header_values(&seen.lock().unwrap()[0], "host"), [plain.to_string()]);
+    }
+
+    #[tokio::test]
+    async fn http_config_tls_versions_bound_the_negotiated_protocol() {
+        let (addr, observed) =
+            spawn_tls_observer(Vec::new(), Some(vec![&rustls::version::TLS12])).await;
+        let url = format!("https://{addr}/hook");
+        for (yaml, ok) in [
+            ("min_version: TLS13\n", false),
+            ("max_version: TLS12\n", true),
+            ("max_version: TLS11\n", false),
+        ] {
+            let cfg = http_cfg(&format!(
+                "tls_config:\n  insecure_skip_verify: true\n  server_name: localhost\n  {yaml}"
+            ));
+            let result = send_webhook(&webhook_receiver(&url, Some(cfg))).await;
+            assert_eq!(result.is_ok(), ok, "{yaml}: {result:?}");
+        }
+        assert_eq!(observed.lock().unwrap().len(), 1);
+        let inverted = http_cfg("tls_config:\n  min_version: TLS13\n  max_version: TLS12\n");
+        assert!(ReceiverClient::from_http_config(Some(&inverted), None).is_err());
+    }
+
+    #[tokio::test]
+    async fn http_config_tls_files_are_reloaded_and_fail_closed() {
+        let (addr, _observed) = spawn_tls_observer(Vec::new(), None).await;
+        let dir = tempfile::tempdir().unwrap();
+        let ca = dir.path().join("ca.pem");
+        std::fs::copy(testdata("client_selfsigned.pem"), &ca).unwrap();
+        let cfg = http_cfg(&format!(
+            "tls_config:\n  ca_file: {}\n  server_name: localhost\n",
+            ca.display()
+        ));
+        let receiver = webhook_receiver(&format!("https://{addr}/hook"), Some(cfg));
+        let integrations = build_integrations_with_firewall(&receiver, None).unwrap();
+        let ctx = NotifyContext::new("group", "r");
+        assert!(
+            integrations[0].notify(&ctx, &[alert("A")]).await.is_err(),
+            "an unrelated CA must not verify the server"
+        );
+
+        std::fs::copy(testdata("tls-ca-chain.pem"), &ca).unwrap();
+        integrations[0].notify(&ctx, &[alert("A")]).await.unwrap();
+
+        std::fs::remove_file(&ca).unwrap();
+        assert!(
+            integrations[0].notify(&ctx, &[alert("A")]).await.is_err(),
+            "a vanished CA file must not keep trusting the old one"
+        );
+    }
+
+    #[tokio::test]
+    async fn http_config_proxy_with_firewall_checks_the_proxy_socket() {
+        let (proxy_addr, proxy_seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let cfg = http_cfg(&format!("proxy_url: http://{proxy_addr}\n"));
+        let firewall = crate::firewall::static_policy(crate::firewall::ReceiverFirewallPolicy {
+            block_cidr_networks: vec![],
+            block_private_addresses: true,
+        });
+        let client = ReceiverClient::from_http_config(Some(&cfg), Some(firewall)).unwrap();
+        let err = client.post("http://203.0.113.9/hook").await.err().unwrap();
+        assert!(err.to_string().contains("blocked address"), "{err}");
+        assert!(proxy_seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn http_config_invalid_config_is_rejected_when_building_integrations() {
+        let cfg = http_cfg("bearer_token: a\nbasic_auth:\n  username: u\n");
+        let receiver = webhook_receiver("http://localhost/", Some(cfg));
+        assert!(build_integrations_with_firewall(&receiver, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn http_config_applies_per_integration() {
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let mut receiver = Receiver::default();
+        receiver.name = "r".into();
+        for token in ["first", "second"] {
+            receiver.webhook_configs.push(WebhookConfig {
+                url: crate::config::SecretTemplateUrl(format!("http://{addr}/")),
+                http_config: Some(http_cfg(&format!("bearer_token: {token}\n"))),
+                ..Default::default()
+            });
+        }
+        let integrations = build_integrations_with_firewall(&receiver, None).unwrap();
+        let ctx = NotifyContext::new("group", "r");
+        for integration in &integrations {
+            integration.notify(&ctx, &[alert("A")]).await.unwrap();
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(header_values(&seen[0], "authorization"), ["Bearer first"]);
+        assert_eq!(header_values(&seen[1], "authorization"), ["Bearer second"]);
+    }
+
+    #[tokio::test]
+    async fn http_config_authorization_is_not_duplicated_when_integration_sets_its_own() {
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let incidentio: crate::config::IncidentioConfig = serde_yaml::from_str(&format!(
+            "url: http://{addr}/\nalert_source_token: own\nhttp_config:\n  authorization:\n    credentials: configured\n"
+        ))
+        .unwrap();
+        let mut receiver = Receiver::default();
+        receiver.name = "r".into();
+        receiver.incidentio_configs.push(incidentio);
+        let integrations = build_integrations_with_firewall(&receiver, None).unwrap();
+        integrations[0]
+            .notify(&NotifyContext::new("group", "r"), &[alert("A")])
+            .await
+            .unwrap();
+        assert_eq!(
+            header_values(&seen.lock().unwrap()[0], "authorization"),
+            ["Bearer own"]
+        );
+    }
+
+    fn templating_ctx() -> NotifyContext {
+        let mut ctx = NotifyContext::new("group", "receiver-a");
+        ctx.group_labels
+            .insert("alertname".into(), "TestAlert".into());
+        ctx.renderer = Arc::new(AlertmanagerTemplate::new(
+            crate::template::Template::new("tenant-a").unwrap(),
+        ));
+        ctx
+    }
+
+    fn payload_webhook(addr: std::net::SocketAddr, payload: Value, max_alerts: u64) -> Webhook {
+        let mut webhook = Webhook::new(WebhookConfig {
+            url: crate::config::SecretTemplateUrl(format!("http://{addr}/")),
+            payload: Some(payload),
+            max_alerts,
+            ..Default::default()
+        });
+        webhook.client = ReceiverClient::new();
+        webhook
+    }
+
+    #[tokio::test]
+    async fn webhook_custom_payload_is_templated() {
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let payload = json!({
+            "{{ .Receiver }}": "{{ .GroupLabels.alertname }}",
+            "count": "{{ .Alerts | len }}",
+            "nested": {"list": ["{{ .Receiver }}", "plain"]},
+            "num": 7,
+            "flag": "true",
+            "empty": "{{ \"\" }}"
+        });
+        payload_webhook(addr, payload, 0)
+            .notify(&templating_ctx(), &[alert("A")])
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        let body: Value = serde_json::from_str(request_body(&seen[0])).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "receiver-a": "TestAlert",
+                "count": 1,
+                "nested": {"list": ["receiver-a", "plain"]},
+                "num": 7,
+                "flag": true,
+                "empty": null
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn webhook_custom_payload_uses_truncated_alerts() {
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let payload = json!({"count": "{{ .Alerts | len }}"});
+        payload_webhook(addr, payload, 1)
+            .notify(&templating_ctx(), &[alert("A"), alert("B")])
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        let body: Value = serde_json::from_str(request_body(&seen[0])).unwrap();
+        assert_eq!(body, json!({"count": 1}));
+    }
+
+    #[tokio::test]
+    async fn webhook_custom_payload_template_error_fails_notification() {
+        for payload in [
+            json!({"a": "{{ .Receiver"}),
+            json!({"{{ .Receiver": "a"}),
+            json!({"nested": [{"a": "{{ if }}"}]}),
+        ] {
+            let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+            let err = payload_webhook(addr, payload.clone(), 0)
+                .notify(&templating_ctx(), &[alert("A")])
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, NotifyError::Failed(m) if m.contains("failed to render custom payload")),
+                "{payload}: {err:?}"
+            );
+            assert!(!err.recoverable());
+            assert!(seen.lock().unwrap().is_empty(), "{payload}");
+        }
+    }
+
+    const TEST_RSA_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDWVeGwWtGLDHqF\nTx6c1j6UiYKttLWLdpoyayPIL8+c01b3sU+FJLHg8ojWBZ6T9iAtPL++rUO0jzTE\nOEHujKyjrsrSddLygOUyQZpUKhvg4uSh7TIk4fDstKtY6IovGsH1fVD2zaaNayCg\nIXWfr7fZtQVe2LmXzkZ5tkyP0xMqEbgAphZWoYZYR4msu+CnDZ6MN6SN58M6u+kC\nNYnM5n9gs0mFT+OgURXbzuY81V4j8YcEj3E8A0yjJB+w8EUY6rpY2DiWjALTasN8\n3bSLmlrwJvwOXZTx2aSI5CRaxmEt9MsbHhSObumS5Tmo1PGajAmXznq91Rc0SyU+\nG6gItqZpAgMBAAECggEAAmOZrOgOPuEIOpUrr67ZqrkvqjUB8wiC5n34O6KAy2w1\no3QoAUFr9Chv6wbMAjUznZ14O61dvFT+TxObdIe/4uEvZJIopEhYhatih36iqeqN\nhtqIfQ3BrDnFUSviYm0HbW+Up/OZ4CiqB+7nizyfrX8NjMWYp/8GHRQxnUbKh2T+\n8KlJwaahn6LOCPZyN5poNZfwqBI5EIPtJxc4RBP2BqMCtaavO3Cx6ibsiagy/KKl\n7tjlXK6WavU8ytOQaoqF7pTQVoRHCyfswDx1NXurg7rN/YgCsZ0KvkEooHxgd1N3\n8yLqCMVbQUeNkz6LiMrAoSxjpHQlstFRuaGSTQsUQQKBgQDzxo+Z6cGlCub1bHoJ\nrn54VhuGOjAU1HnNhC5K1HZMNF70IbOeePV0BSe0q5qBXg2Q6tLwI6snpEST+ILH\nwdGE+243RW9PlRb+Wr0sfD1CKJ8Fx2kvA07v4L+TI6R2cN4xb/pMpT+TYKOeMaZg\n0On1cbOdBeBfK8Ig1hSVgT9DOQKBgQDhFWLpb13xrfMuLYPV5v5OVkxkaXzCSpOG\n5c3/nF3wusXBnrKQdKgUfNIOfpLGDVV7RW06+pL7+kNVusGC6RR8pNGXBCYkHCuA\nY8MoO+mgQvN4sz3pp9g0SkIL0gcf72ZnsX7WNtjEie9NvODYKQdif8/veJlf6KN1\n98gEHuaMsQKBgQC8IDASB2N5isBSBjTn49GV7F2xaJZSfObCw482EGB6zq+4l4mW\ncqJ5tsC9nPDPhVXS0GWZDO242fxSdSX4IosepSqZXOxZ7iSghkYXXomn1NFkFFAI\nB/WTCU7OrmLtRI00ecYgACbgBWQ/YPGVJaRn1idWtoJA7/QQgyW/es7ngQKBgGC+\nuYIOjTmZBAJgK99f5wSy0SkDsk0sktaTpgRtKG+VR/TeCnBOxAPyVrNGMj4QcyKG\nB9om49CMlC6gFBb5qgWdLj0T2nUA6q3Hs5VykwuAW3gQytbIfwSSumqsPsW6N7Dw\nOM1IS8nGY+Zs/dPLZtIuj6illH8F1mSZOQ6UXZIxAoGBAKAAjxZcJFKaGreoEu4l\nzU+zv3MEOG/Sciy92ZJZ06erhGZ9y8QyEx1yQVNJudVZo7pS6xKzVjQBqDaEpLNj\nn3mqFhbRQyFNvF0aOxmBswcN7Wg+b5psa/70dlmXz+zjfbx+MS9AgkVmpR7t+NVB\n08V6Go1dFHmzDpj6pRns2bJa\n-----END PRIVATE KEY-----";
+
+    #[tokio::test]
+    async fn http_config_oauth2_jwt_bearer_grant_signs_an_assertion() {
+        use base64::Engine as _;
+        let (token_addr, token_seen) = spawn_http_mock(false, |_| token_reply(3600)).await;
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let cfg = http_cfg(&format!(
+            "oauth2:\n  client_id: sub-id\n  iss: issuer\n  grant_type: urn:ietf:params:oauth:grant-type:jwt-bearer\n  client_certificate_key_id: kid-1\n  client_certificate_key: |\n{}  token_url: http://{token_addr}/token\n  scopes: [a, b]\n  signature_algorithm: RS384\n  claims:\n    extra: claim\n",
+            TEST_RSA_KEY
+                .lines()
+                .map(|l| format!("    {l}\n"))
+                .collect::<String>()
+        ));
+        send_to(addr, cfg).await.unwrap();
+        let token_seen = token_seen.lock().unwrap();
+        assert_eq!(token_seen.len(), 1);
+        assert!(header_values(&token_seen[0], "authorization").is_empty());
+        let form: BTreeMap<String, String> =
+            url::form_urlencoded::parse(request_body(&token_seen[0]).as_bytes())
+                .into_owned()
+                .collect();
+        assert_eq!(form["grant_type"], "urn:ietf:params:oauth:grant-type:jwt-bearer");
+        assert_eq!(form["scope"], "a b");
+        let parts: Vec<&str> = form["assertion"].split('.').collect();
+        assert_eq!(parts.len(), 3);
+        let decode = |s: &str| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(s)
+                .unwrap()
+        };
+        let header: Value = serde_json::from_slice(&decode(parts[0])).unwrap();
+        assert_eq!(header, json!({"alg": "RS384", "typ": "JWT", "kid": "kid-1"}));
+        let claims: Value = serde_json::from_slice(&decode(parts[1])).unwrap();
+        assert_eq!(claims["iss"], "issuer");
+        assert_eq!(claims["sub"], "sub-id");
+        assert_eq!(claims["aud"], format!("http://{token_addr}/token"));
+        assert_eq!(claims["scope"], "a b");
+        assert_eq!(claims["extra"], "claim");
+        assert!(claims["exp"].as_i64().unwrap() > claims["iat"].as_i64().unwrap());
+
+        use rustls::pki_types::{pem::PemObject as _, PrivateKeyDer};
+        let der = PrivateKeyDer::from_pem_slice(TEST_RSA_KEY.as_bytes()).unwrap();
+        let PrivateKeyDer::Pkcs8(pkcs8) = der else { panic!("pkcs8") };
+        let pair = ring::signature::RsaKeyPair::from_pkcs8(pkcs8.secret_pkcs8_der()).unwrap();
+        let public = ring::signature::UnparsedPublicKey::new(
+            &ring::signature::RSA_PKCS1_2048_8192_SHA384,
+            pair.public().as_ref().to_vec(),
+        );
+        public
+            .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &decode(parts[2]))
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(header_values(&seen[0], "authorization"), ["Bearer tok"]);
+    }
+
+    #[tokio::test]
+    async fn http_config_oauth2_accepts_form_encoded_token_responses() {
+        let (token_addr, _) = spawn_http_mock(false, |_| {
+            http_reply(
+                "200 OK",
+                "Content-Type: application/x-www-form-urlencoded\r\n",
+                "access_token=formtok&token_type=bearer&expires_in=3600",
+            )
+        })
+        .await;
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        send_to(addr, oauth2_cfg(token_addr)).await.unwrap();
+        assert_eq!(
+            header_values(&seen.lock().unwrap()[0], "authorization"),
+            ["Bearer formtok"]
+        );
+    }
+
+    #[tokio::test]
+    async fn http_config_oauth2_rereads_a_rotated_client_secret_before_using_the_cached_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret");
+        std::fs::write(&secret, "first\n").unwrap();
+        let (token_addr, token_seen) = spawn_http_mock(false, |_| token_reply(3600)).await;
+        let (addr, _seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let cfg = http_cfg(&format!(
+            "oauth2:\n  client_id: id\n  client_secret_file: {}\n  token_url: http://{token_addr}/token\n",
+            secret.display()
+        ));
+        let receiver = webhook_receiver(&format!("http://{addr}/"), Some(cfg));
+        let integrations = build_integrations_with_firewall(&receiver, None).unwrap();
+        let ctx = NotifyContext::new("group", "r");
+        integrations[0].notify(&ctx, &[alert("A")]).await.unwrap();
+        integrations[0].notify(&ctx, &[alert("A")]).await.unwrap();
+        assert_eq!(token_seen.lock().unwrap().len(), 1);
+
+        std::fs::write(&secret, "second\n").unwrap();
+        integrations[0].notify(&ctx, &[alert("A")]).await.unwrap();
+        let token_seen = token_seen.lock().unwrap();
+        assert_eq!(token_seen.len(), 2, "rotated secret must invalidate the cached token");
+        assert_ne!(
+            header_values(&token_seen[0], "authorization"),
+            header_values(&token_seen[1], "authorization")
+        );
+    }
+
+    #[tokio::test]
+    async fn http_config_oauth2_token_response_is_bounded() {
+        let (token_addr, _) = spawn_http_mock(false, |_| {
+            let body = format!("{{\"access_token\":\"{}\"}}", "a".repeat(3 << 20));
+            http_reply("200 OK", "Content-Type: application/json\r\n", &body)
+        })
+        .await;
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let err = send_to(addr, oauth2_cfg(token_addr)).await.unwrap_err();
+        assert!(err.to_string().len() < (1 << 20) + 1024, "{}", err.to_string().len());
+        assert!(seen.lock().unwrap().is_empty());
+
+        let (token_addr, _) = spawn_http_mock(false, |_| {
+            http_reply("500 Internal Server Error", "", &"x".repeat(3 << 20))
+        })
+        .await;
+        let err = send_to(addr, oauth2_cfg(token_addr)).await.unwrap_err();
+        assert!(err.to_string().len() < (1 << 20) + 1024, "{}", err.to_string().len());
+    }
+
+    #[tokio::test]
+    async fn webhook_custom_payload_resolves_yaml_v2_scalars() {
+        let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let payload = json!({"a": "yes", "b": "On", "c": "off", "d": "n", "e": "0o17", "f": "1_000", "g": "no way"});
+        payload_webhook(addr, payload, 0)
+            .notify(&templating_ctx(), &[alert("A")])
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        let body: Value = serde_json::from_str(request_body(&seen[0])).unwrap();
+        assert_eq!(
+            body,
+            json!({"a": true, "b": true, "c": false, "d": false, "e": 15, "f": 1000, "g": "no way"})
+        );
+    }
+
+    #[test]
+    fn smtp_tls_config_honors_or_rejects_every_setting() {
+        let tls = |yaml: &str| -> crate::config::TlsConfig { serde_yaml::from_str(yaml).unwrap() };
+        assert!(transport::smtp_client_config(&tls("min_version: TLS13\n")).is_ok());
+        assert!(transport::smtp_client_config(&tls("min_version: TLS13\nmax_version: TLS12\n")).is_err());
+        assert!(transport::smtp_client_config(&tls("max_version: TLS11\n")).is_err());
+        assert!(transport::smtp_client_config(&tls("ca_ref: x\n")).is_err());
+        let inline_ca = std::fs::read_to_string(testdata("tls-ca-chain.pem")).unwrap();
+        let yaml = format!("ca: |\n{}", inline_ca.lines().map(|l| format!("  {l}\n")).collect::<String>());
+        assert!(transport::smtp_client_config(&tls(&yaml)).is_ok());
+        assert!(transport::smtp_client_config(&tls("ca: not a pem\n")).is_err());
+    }
+
+    #[tokio::test]
+    async fn smtp_tls_config_enforces_the_minimum_version() {
+        let (addr, _observed) =
+            spawn_tls_observer(Vec::new(), Some(vec![&rustls::version::TLS12])).await;
+        for (yaml, ok) in [
+            ("insecure_skip_verify: true\nmin_version: TLS13\n", false),
+            ("insecure_skip_verify: true\nmin_version: TLS12\n", true),
+        ] {
+            let cfg = transport::smtp_client_config(&serde_yaml::from_str(yaml).unwrap()).unwrap();
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(cfg));
+            let stream = TcpStream::connect(addr).await.unwrap();
+            let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+            assert_eq!(connector.connect(name, stream).await.is_ok(), ok, "{yaml}");
+        }
+    }
+
+    #[test]
+    fn deep_copy_with_template_matches_go_semantics() {
+        let mut identity = |text: &str| Ok::<_, String>(text.to_string());
+        let value = json!({
+            "yaml_map": "{\"a\": \"b\"}",
+            "int": "42",
+            "plain": "hello",
+            "blank": "  ",
+            "non_string_keys": "1: a",
+            "list": ["true", "x"],
+            "literal": 1.5
+        });
+        assert_eq!(
+            deep_copy_with_template(&value, &mut identity).unwrap(),
+            json!({
+                "yaml_map": {"a": "b"},
+                "int": 42,
+                "plain": "hello",
+                "blank": null,
+                "non_string_keys": {},
+                "list": [true, "x"],
+                "literal": 1.5
+            })
+        );
+        let mut failing = |text: &str| {
+            if text == "boom" {
+                Err("template error".to_string())
+            } else {
+                Ok(text.to_string())
+            }
+        };
+        assert_eq!(
+            deep_copy_with_template(&json!({"k": ["ok", {"boom": "x"}]}), &mut failing),
+            Err("template error".to_string())
         );
     }
 }

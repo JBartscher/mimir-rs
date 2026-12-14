@@ -53,6 +53,32 @@ impl MemAlerts {
     pub fn is_stopped(&self) -> bool {
         self.stopped.load(std::sync::atomic::Ordering::SeqCst)
     }
+    /// Go `Alerts.gc`: delete alerts resolved for at least `retention`.
+    pub fn gc_sync(&self, retention: Duration) -> GcResult {
+        let cutoff = Utc::now()
+            - chrono::Duration::from_std(retention).unwrap_or_else(|_| chrono::Duration::zero());
+        let callback = self.callback.read().clone();
+        let mut inner = self.inner.write();
+        let mut deleted = Vec::new();
+        inner.alerts.retain(|fp, a| {
+            if a.ends_at <= cutoff {
+                deleted.push(*fp);
+                if let Some(cb) = &callback {
+                    cb.post_delete(a);
+                }
+                false
+            } else {
+                true
+            }
+        });
+        for fp in &deleted {
+            inner.resolved.remove(fp);
+        }
+        GcResult {
+            count: deleted.len(),
+            deleted,
+        }
+    }
 }
 impl Default for MemAlerts {
     fn default() -> Self {
@@ -66,15 +92,15 @@ impl AlertProvider for MemAlerts {
         if self.is_stopped() {
             return Err(Error::Stopped);
         }
+        if alerts.iter().any(|a| a.labels.is_empty()) {
+            return Err(Error::Invalid("alert has no labels".into()));
+        }
         let now = Utc::now();
         let mut changed = Vec::new();
         let callback = self.callback.read().clone();
         {
             let mut inner = self.inner.write();
             for mut alert in alerts {
-                if alert.labels.is_empty() {
-                    return Err(Error::Invalid("alert has no labels".into()));
-                }
                 let fp = alert.fingerprint();
                 if alert.starts_at.timestamp() == 0 {
                     alert.starts_at = now;
@@ -103,9 +129,9 @@ impl AlertProvider for MemAlerts {
                 }
                 changed.push(alert);
             }
-        }
-        if !changed.is_empty() {
-            let _ = self.tx.send(changed);
+            if !changed.is_empty() {
+                let _ = self.tx.send(changed);
+            }
         }
         Ok(())
     }
@@ -128,29 +154,7 @@ impl AlertProvider for MemAlerts {
         Ok(self.inner.read().alerts.get(&fp).cloned())
     }
     async fn gc(&self, retention: Duration) -> Result<GcResult, Error> {
-        let cutoff = Utc::now()
-            - chrono::Duration::from_std(retention).unwrap_or_else(|_| chrono::Duration::zero());
-        let callback = self.callback.read().clone();
-        let mut inner = self.inner.write();
-        let mut deleted = Vec::new();
-        inner.alerts.retain(|fp, a| {
-            if a.ends_at <= cutoff {
-                deleted.push(*fp);
-                if let Some(cb) = &callback {
-                    cb.post_delete(a);
-                }
-                false
-            } else {
-                true
-            }
-        });
-        for fp in &deleted {
-            inner.resolved.remove(fp);
-        }
-        Ok(GcResult {
-            count: deleted.len(),
-            deleted,
-        })
+        Ok(self.gc_sync(retention))
     }
     fn subscribe(&self) -> broadcast::Receiver<Vec<Alert>> {
         self.tx.subscribe()
@@ -178,6 +182,44 @@ mod tests {
         assert_eq!(p.list().await.unwrap()[0].name(), "a");
     }
     #[tokio::test]
+    async fn invalid_batch_is_rejected_before_any_mutation() {
+        let p = MemAlerts::new();
+        let mut rx = p.subscribe();
+        let err = p
+            .put(vec![alert("a"), Alert::default()])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)));
+        assert!(p.list().await.unwrap().is_empty());
+        assert!(rx.try_recv().is_err());
+    }
+    #[tokio::test]
+    async fn subscribers_see_updates_in_store_commit_order() {
+        let p = std::sync::Arc::new(MemAlerts::new());
+        let mut rx = p.subscribe();
+        let mut writers = Vec::new();
+        for t in 0..8i64 {
+            let p = p.clone();
+            writers.push(tokio::spawn(async move {
+                for i in 0..50i64 {
+                    let mut a = alert("same");
+                    a.updated_at = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap()
+                        + chrono::Duration::milliseconds(t * 1000 + i);
+                    p.put(vec![a]).await.unwrap();
+                }
+            }));
+        }
+        for w in writers {
+            w.await.unwrap();
+        }
+        let mut last = None;
+        while let Ok(batch) = rx.try_recv() {
+            last = batch.into_iter().last();
+        }
+        let stored = p.list().await.unwrap().remove(0);
+        assert_eq!(last.unwrap().updated_at, stored.updated_at);
+    }
+    #[tokio::test]
     async fn gc_removes_old_resolved() {
         let p = MemAlerts::new();
         let mut a = alert("a");
@@ -186,5 +228,44 @@ mod tests {
         let r = p.gc(Duration::from_secs(60)).await.unwrap();
         assert_eq!(r.count, 1);
         assert!(p.list().await.unwrap().is_empty());
+    }
+    #[tokio::test]
+    async fn gc_sync_deletes_only_resolved_and_reports_fingerprints() {
+        let p = MemAlerts::new();
+        let mut resolved = alert("resolved");
+        resolved.ends_at = Utc::now() - chrono::Duration::seconds(1);
+        let firing = alert("firing");
+        let resolved_fp = resolved.fingerprint();
+        p.put(vec![resolved, firing.clone()]).await.unwrap();
+        let res = p.gc_sync(Duration::ZERO);
+        assert_eq!(res.count, 1);
+        assert_eq!(res.deleted, vec![resolved_fp]);
+        let left = p.list().await.unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].fingerprint(), firing.fingerprint());
+        assert_eq!(p.gc_sync(Duration::ZERO).count, 0);
+    }
+    #[tokio::test]
+    async fn gc_sync_calls_post_delete_for_every_deleted_alert() {
+        struct Counter(std::sync::atomic::AtomicUsize);
+        impl AlertStoreCallback for Counter {
+            fn pre_store(&self, _: &Alert, _: bool) -> Result<(), String> {
+                Ok(())
+            }
+            fn post_store(&self, _: &Alert, _: bool) {}
+            fn post_delete(&self, _: &Alert) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let p = MemAlerts::new();
+        let cb = std::sync::Arc::new(Counter(Default::default()));
+        p.set_callback(cb.clone());
+        let mut a = alert("a");
+        a.ends_at = Utc::now() - chrono::Duration::seconds(1);
+        let mut b = alert("b");
+        b.ends_at = Utc::now() - chrono::Duration::seconds(1);
+        p.put(vec![a, b]).await.unwrap();
+        assert_eq!(p.gc_sync(Duration::ZERO).count, 2);
+        assert_eq!(cb.0.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }
