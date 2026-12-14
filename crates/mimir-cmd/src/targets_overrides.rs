@@ -12,6 +12,7 @@ use axum::Router;
 use mimir_common::logging::Logger;
 use mimir_config::MimirConfig;
 use mimir_overrides_exporter::{Config, OverridesExporter, TenantLimits};
+use mimir_ring::kv::memberlist::MemberlistKv;
 use prometheus::Registry;
 
 use crate::targets::{extra_bool, extra_duration, extra_i64, extra_str};
@@ -53,14 +54,42 @@ fn extra_strings(cfg: &MimirConfig, path: &[&str], flag: &str) -> Vec<String> {
     }
 }
 
+/// Explicitly configured `enabled_metrics` (CLI flag wins over YAML), including an explicit
+/// empty value, which Go's `StringSliceCSV.Set("")` turns into an empty list.
+fn explicit_enabled_metrics(cfg: &MimirConfig) -> Option<Vec<String>> {
+    if cfg
+        .extra_cli_flag_value("overrides-exporter.enabled-metrics")
+        .is_some()
+    {
+        return Some(extra_strings(
+            cfg,
+            &["overrides_exporter", "enabled_metrics"],
+            "overrides-exporter.enabled-metrics",
+        ));
+    }
+    let v = cfg
+        .extra_sections
+        .get("overrides_exporter")?
+        .get("enabled_metrics")?;
+    match v {
+        serde_yaml::Value::Null => Some(Vec::new()),
+        serde_yaml::Value::String(_) | serde_yaml::Value::Sequence(_) => Some(extra_strings(
+            cfg,
+            &["overrides_exporter", "enabled_metrics"],
+            "overrides-exporter.enabled-metrics",
+        )),
+        _ => None,
+    }
+}
+
+/// Infallible variant for module-dependency decisions; `init` uses [`build_config_checked`].
 pub(crate) fn build_config(cfg: &MimirConfig) -> Config {
-    let enabled = extra_strings(
-        cfg,
-        &["overrides_exporter", "enabled_metrics"],
-        "overrides-exporter.enabled-metrics",
-    );
+    build_config_checked(cfg).unwrap_or_default()
+}
+
+pub(crate) fn build_config_checked(cfg: &MimirConfig) -> Result<Config> {
     let mut c = Config::default();
-    if !enabled.is_empty() {
+    if let Some(enabled) = explicit_enabled_metrics(cfg) {
         c.enabled_metrics = mimir_config::types::StringSliceCSV(enabled);
     }
     c.ring.enabled = extra_bool(
@@ -69,8 +98,17 @@ pub(crate) fn build_config(cfg: &MimirConfig) -> Config {
         "overrides-exporter.ring.enabled",
         false,
     );
-    c.ring.common.kvstore =
-        crate::targets::kv_store_config(cfg, "overrides_exporter", &["ring"]).unwrap_or_default();
+    c.ring.common.kvstore = crate::targets::kv_store_config(cfg, "overrides_exporter", &["ring"])?;
+    c.ring.common.instance_interface_names = crate::targets_storegateway::effective_string_list(
+        cfg,
+        &["overrides_exporter", "ring", "instance_interface_names"],
+    )?;
+    c.ring.common.instance_enable_ipv6 = extra_bool(
+        cfg,
+        &["overrides_exporter", "ring", "instance_enable_ipv6"],
+        "overrides-exporter.ring.instance-enable-ipv6",
+        false,
+    );
     c.ring.common.instance_id = extra_str(
         cfg,
         &["overrides_exporter", "ring", "instance_id"],
@@ -132,34 +170,40 @@ pub(crate) fn build_config(cfg: &MimirConfig) -> Config {
         "overrides-exporter.ring.auto-forget-unhealthy-periods",
         4,
     );
-    c
+    Ok(c)
 }
 
 pub(crate) fn init(
     cfg: &MimirConfig,
     limits: mimir_config::Overrides,
+    memberlist: Option<Arc<MemberlistKv>>,
     runtime_config: Option<Arc<mimir_config::RuntimeConfigManager>>,
     logger: Arc<dyn Logger>,
     registry: &Registry,
 ) -> Result<OverridesExporterModule> {
-    let config = build_config(cfg);
+    let config = build_config_checked(cfg)?;
     config
         .validate()
         .map_err(|e| anyhow!("failed to instantiate overrides-exporter: {e}"))?;
     // Go: overrides-exporter receives the deployment's configured default limits
     // (t.Cfg.Limits), not a zero LimitsConfig.
     let default_limits = limits.defaults();
+    let multi_config_provider = runtime_config
+        .as_ref()
+        .map(mimir_ring::kv::multi::runtime_config_provider);
     let tenant_limits = Arc::new(OverridesTenantLimits {
         limits,
         runtime_config,
     });
     let exporter = Arc::new(
-        OverridesExporter::new(
+        OverridesExporter::new_with_memberlist(
             config,
             default_limits,
             Some(tenant_limits),
             logger,
             Some(registry),
+            memberlist,
+            multi_config_provider,
         )
         .map_err(|e| anyhow!("failed to instantiate overrides-exporter: {e}"))?,
     );
@@ -266,6 +310,94 @@ mod tests {
         assert_eq!(kv.etcd.endpoints, vec!["oe-etcd:2379".to_string()]);
         assert_eq!(kv.multi.primary, "consul");
         assert_eq!(kv.multi.secondary, "etcd");
+    }
+
+    fn cfg_from(args: &[&str]) -> MimirConfig {
+        let mut a: Vec<String> = vec!["-target=overrides-exporter".to_string()];
+        a.extend(args.iter().map(|s| s.to_string()));
+        let outcome = crate::cli::parse_cli_for_run("mimir", &a);
+        match outcome.config {
+            Some(c) => c,
+            None => panic!("parse config failed: {}", outcome.stderr),
+        }
+    }
+
+    struct NopLogger;
+    impl Logger for NopLogger {
+        fn log(&self, _level: mimir_common::logging::LogLevel, _kvs: &[(&str, &str)]) {}
+    }
+
+    #[test]
+    fn overrides_exporter_cli_wires_interface_names_and_ipv6() {
+        let cfg = cfg_from(&[
+            "-overrides-exporter.ring.instance-interface-names=lo0",
+            "-overrides-exporter.ring.instance-interface-names=eth9",
+            "-overrides-exporter.ring.instance-enable-ipv6=true",
+        ]);
+        let oc = build_config_checked(&cfg).unwrap();
+        // Go's flagext.StringSlice appends to the default list.
+        let names = &oc.ring.common.instance_interface_names;
+        assert_eq!(&names[names.len() - 2..], ["lo0".to_string(), "eth9".to_string()]);
+        assert!(oc.ring.common.instance_enable_ipv6);
+
+        let cfg = cfg_from(&[]);
+        let oc = build_config_checked(&cfg).unwrap();
+        assert!(!oc.ring.common.instance_enable_ipv6);
+        assert_eq!(
+            oc.ring.common.instance_interface_names,
+            mimir_common::netutil::default_instance_interface_names()
+        );
+    }
+
+    #[test]
+    fn overrides_exporter_rejects_malformed_kvstore() {
+        let mut cfg = cfg_from(&[]);
+        cfg.extra_sections.insert(
+            "overrides_exporter".to_string(),
+            serde_yaml::from_str("ring:\n  kvstore:\n    store: [not, a, string]\n").unwrap(),
+        );
+        let err = build_config_checked(&cfg).unwrap_err().to_string();
+        assert!(err.contains("overrides_exporter.ring.kvstore"), "{err}");
+    }
+
+    #[test]
+    fn overrides_exporter_explicit_empty_enabled_metrics_is_honored() {
+        let cfg = cfg_from(&["-overrides-exporter.enabled-metrics="]);
+        assert!(build_config_checked(&cfg).unwrap().enabled_metrics.0.is_empty());
+        let cfg = cfg_from(&[]);
+        assert_eq!(
+            build_config_checked(&cfg).unwrap().enabled_metrics,
+            Config::default().enabled_metrics
+        );
+        let cfg = cfg_from(&["-overrides-exporter.enabled-metrics=ingestion_rate,max_global_series_per_user"]);
+        assert_eq!(
+            build_config_checked(&cfg).unwrap().enabled_metrics.0,
+            vec!["ingestion_rate".to_string(), "max_global_series_per_user".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn overrides_exporter_ring_enabled_with_memberlist_kv_initializes() {
+        let cfg = cfg_from(&["-overrides-exporter.ring.enabled=true"]);
+        let registry = Registry::new();
+        let ml = MemberlistKv::new(
+            cfg.memberlist.clone(),
+            vec![mimir_ring::ring::model::ring_desc_codec()],
+            "",
+            Some(&registry),
+            mimir_ring::kv::memberlist::KvOptions::default(),
+        )
+        .unwrap();
+        let limits = mimir_config::Overrides::new(cfg.limits.clone());
+        let module = init(&cfg, limits, Some(ml), None, Arc::new(NopLogger), &registry)
+            .expect("ring.enabled=true with memberlist must initialize");
+        assert!(module.exporter.ring().is_some());
+
+        let limits = mimir_config::Overrides::new(cfg.limits.clone());
+        let err = init(&cfg, limits, None, None, Arc::new(NopLogger), &Registry::new())
+            .err()
+            .expect("missing memberlist must fail");
+        assert!(err.to_string().to_lowercase().contains("memberlist"), "{err}");
     }
 }
 

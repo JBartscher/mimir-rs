@@ -80,6 +80,34 @@ fn alertmanager_http_prefix(cfg: &MimirConfig) -> Result<String> {
     Ok(format!("/{trimmed}"))
 }
 
+fn extra_csv(cfg: &MimirConfig, path: &[&str], flag: &str) -> Vec<String> {
+    let from_yaml = cfg
+        .extra_sections
+        .get(path[0])
+        .and_then(|v| path[1..].iter().try_fold(v, |v, k| v.get(*k)))
+        .and_then(|v| match v {
+            serde_yaml::Value::Sequence(s) => Some(
+                s.iter()
+                    .filter_map(|e| e.as_str().map(str::to_string))
+                    .collect::<Vec<_>>(),
+            ),
+            serde_yaml::Value::String(s) => Some(split_csv(s)),
+            _ => None,
+        });
+    match cfg.extra_cli_flag_value(flag) {
+        Some(v) => split_csv(v),
+        None => from_yaml.unwrap_or_default(),
+    }
+}
+
+fn split_csv(s: &str) -> Vec<String> {
+    s.split([',', '\u{1f}'])
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 pub(crate) fn alertmanager_config(cfg: &MimirConfig) -> MultitenantAlertmanagerConfig {
     let mut c = MultitenantAlertmanagerConfig::default();
     c.data_dir = extra_str(cfg, &["alertmanager", "data_dir"], "alertmanager.storage.path", "./data-alertmanager/");
@@ -100,7 +128,11 @@ pub(crate) fn alertmanager_config(cfg: &MimirConfig) -> MultitenantAlertmanagerC
     c.log_parsing_label_matchers = extra_bool(cfg, &["alertmanager", "log_parsing_label_matchers"], "alertmanager.log-parsing-label-matchers", false);
     c.utf8_migration_logging = extra_bool(cfg, &["alertmanager", "utf8_migration_logging"], "alertmanager.utf8-migration-logging-enabled", false);
     c.require_explicit_sns_receiver_credentials = extra_bool(cfg, &["alertmanager", "require_explicit_sns_credentials"], "alertmanager.require-explicit-sns-credentials", true);
-    c.tenants_exempt_from_config_validation_for_existing_config = Vec::new();
+    c.tenants_exempt_from_config_validation_for_existing_config = extra_csv(
+        cfg,
+        &["alertmanager", "tenants_exempt_from_config_validation_for_existing_config"],
+        "alertmanager.tenants-exempt-from-config-validation-for-existing-config",
+    );
     c.replication_factor = extra_i64(
         cfg,
         &["alertmanager", "sharding_ring", "replication_factor"],
@@ -894,6 +926,7 @@ pub(crate) struct AlertmanagerSharding {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn init(
     cfg: &MimirConfig,
+    overrides: mimir_config::Overrides,
     logger: Arc<dyn Logger>,
     registry: &Registry,
     memberlist: Option<Arc<MemberlistKv>>,
@@ -916,6 +949,7 @@ pub(crate) fn init(
         MultitenantAlertmanager::new(am_cfg, store, Some(fallback))
             .map_err(|e| anyhow!("{e}"))?,
     );
+    am.set_limits(Arc::new(overrides));
     let poll_interval = am.cfg.poll_interval;
     am.register_metrics(registry);
 
@@ -1554,6 +1588,55 @@ impl AlertmanagerGrpc {
 mod tests {
     use super::*;
     use tower::ServiceExt;
+
+    fn cfg_from_args(args: &[&str]) -> MimirConfig {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let outcome = crate::cli::parse_cli_for_run("mimir", &args);
+        outcome.config.unwrap_or_else(|| panic!("{}", outcome.stderr))
+    }
+
+    #[test]
+    fn exempt_tenants_utf8_and_get_concurrency_flags_are_wired() {
+        let cfg = cfg_from_args(&[
+            "-target=alertmanager",
+            "-alertmanager.tenants-exempt-from-config-validation-for-existing-config=tenant-a,tenant-b",
+            "-alertmanager.utf8-strict-mode-enabled=true",
+            "-alertmanager.max-concurrent-get-requests-per-tenant=3",
+        ]);
+        let c = alertmanager_config(&cfg);
+        assert_eq!(
+            c.tenants_exempt_from_config_validation_for_existing_config,
+            vec!["tenant-a".to_string(), "tenant-b".to_string()]
+        );
+        assert!(c.utf8_strict_mode);
+        assert_eq!(c.max_concurrent_get_requests_per_tenant, 3);
+    }
+
+    #[test]
+    fn exempt_tenants_from_yaml_list() {
+        let mut cfg = MimirConfig::default();
+        cfg.load_config_from_bytes(
+            b"alertmanager:\n  tenants_exempt_from_config_validation_for_existing_config: [tenant-a]\n",
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            alertmanager_config(&cfg).tenants_exempt_from_config_validation_for_existing_config,
+            vec!["tenant-a".to_string()]
+        );
+    }
+
+    #[test]
+    fn overrides_back_config_limits_live() {
+        use mimir_alertmanager::api::ConfigLimits;
+        let mut defaults = mimir_config::LimitsConfig::default();
+        defaults.alertmanager_receivers_firewall_block_private_addresses = true;
+        defaults.alertmanager_max_alerts_count = 5;
+        let overrides = mimir_config::Overrides::new(defaults);
+        let limits: Arc<dyn ConfigLimits> = Arc::new(overrides);
+        assert!(limits.alertmanager_receivers_block_private_addresses("tenant-a"));
+        assert_eq!(limits.alertmanager_max_alerts_count("tenant-a"), 5);
+    }
 
     fn test_am(dir: &std::path::Path) -> Arc<MultitenantAlertmanager> {
         let mut cfg = MultitenantAlertmanagerConfig::default();

@@ -128,6 +128,14 @@ impl Integration {
             notifier,
         }
     }
+    /// Go `wrapNotifier`: replace the notifier with a wrapped one.
+    pub fn wrap_notifier(
+        mut self,
+        f: impl FnOnce(Arc<dyn Notifier>) -> Arc<dyn Notifier>,
+    ) -> Self {
+        self.notifier = f(self.notifier);
+        self
+    }
     pub async fn notify(&self, ctx: &NotifyContext, alerts: &[Alert]) -> Result<bool> {
         self.notifier.notify(ctx, alerts).await
     }

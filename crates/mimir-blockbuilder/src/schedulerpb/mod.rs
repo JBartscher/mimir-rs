@@ -152,6 +152,7 @@ pub const SERVICE_NAME: &str = "schedulerpb.BlockBuilderScheduler";
 #[derive(Clone)]
 pub struct BlockBuilderSchedulerClient<T> {
     inner: T,
+    cluster_label: String,
 }
 
 #[async_trait::async_trait]
@@ -173,7 +174,10 @@ impl BlockBuilderSchedulerClient<tonic::transport::Channel> {
         D::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
         let conn = tonic::transport::Endpoint::new(dst)?.connect().await?;
-        Ok(Self { inner: conn })
+        Ok(Self {
+            inner: conn,
+            cluster_label: String::new(),
+        })
     }
 }
 
@@ -186,7 +190,26 @@ where
         Into<Box<dyn std::error::Error + Send + Sync>> + Send,
 {
     pub fn new(inner: T) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            cluster_label: String::new(),
+        }
+    }
+
+    /// Sets the cluster validation label sent as the `x-cluster` request header.
+    pub fn with_cluster_label(mut self, label: impl Into<String>) -> Self {
+        self.cluster_label = label.into();
+        self
+    }
+
+    fn request<M>(&self, msg: M) -> tonic::Request<M> {
+        let mut req = tonic::Request::new(msg);
+        if !self.cluster_label.is_empty() {
+            if let Ok(v) = tonic::metadata::MetadataValue::try_from(self.cluster_label.as_str()) {
+                req.metadata_mut().insert("x-cluster", v);
+            }
+        }
+        req
     }
 
     #[allow(clippy::result_large_err)]
@@ -201,7 +224,7 @@ where
         let path = tonic::codegen::http::uri::PathAndQuery::from_static(
             "/schedulerpb.BlockBuilderScheduler/AssignJob",
         );
-        let mut req = tonic::Request::new(request);
+        let mut req = self.request(request);
         req.extensions_mut()
             .insert(tonic::GrpcMethod::new(SERVICE_NAME, "AssignJob"));
         grpc.unary(req, path, tonic::codec::ProstCodec::default())
@@ -221,7 +244,7 @@ where
         let path = tonic::codegen::http::uri::PathAndQuery::from_static(
             "/schedulerpb.BlockBuilderScheduler/UpdateJob",
         );
-        let mut req = tonic::Request::new(request);
+        let mut req = self.request(request);
         req.extensions_mut()
             .insert(tonic::GrpcMethod::new(SERVICE_NAME, "UpdateJob"));
         grpc.unary(req, path, tonic::codec::ProstCodec::default())

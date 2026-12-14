@@ -359,6 +359,9 @@ impl MultitenantAlertmanager {
     ) -> Result<Self, String> {
         cfg.validate()?;
         std::fs::create_dir_all(&cfg.data_dir).map_err(|e| e.to_string())?;
+        if cfg.utf8_strict_mode {
+            crate::config::set_utf8_strict_mode(true);
+        }
         Ok(Self {
             cfg,
             store,
@@ -892,6 +895,11 @@ impl MultitenantAlertmanager {
                 )
             })
         }));
+        new_am.set_max_concurrent_get_requests(self.cfg.max_concurrent_get_requests_per_tenant);
+        new_am.set_tenant_limits(crate::alertmanager::TenantLimits {
+            limits: self.limits.clone(),
+            user: cfg.user.clone(),
+        });
         let new_am = Arc::new(new_am);
         let state = crate::state_replication::ReplicatedState::new(
             cfg.user.clone(),
@@ -1451,15 +1459,35 @@ async fn serve_alertmanager_async(am: &Alertmanager, request: &HttpRequest) -> H
     let Some(engine) = am.api_engine() else {
         return text_http_response(500, "Alertmanager is not initialized");
     };
+    let _permit = match get_permit(am, request) {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
     match tenant_http_request(am, request) {
         Ok(req) => route_tenant_request(engine, req).await,
         Err(resp) => resp,
     }
 }
 
+fn get_permit(
+    am: &Alertmanager,
+    request: &HttpRequest,
+) -> Result<Option<crate::alertmanager::GetPermit>, HttpResponse> {
+    if !request.method.eq_ignore_ascii_case("GET") {
+        return Ok(None);
+    }
+    am.try_acquire_get()
+        .map(Some)
+        .map_err(|msg| text_http_response(503, &msg))
+}
+
 fn serve_alertmanager(am: &Alertmanager, request: &HttpRequest) -> HttpResponse {
     let Some(engine) = am.api_engine() else {
         return text_http_response(500, "Alertmanager is not initialized");
+    };
+    let _permit = match get_permit(am, request) {
+        Ok(p) => p,
+        Err(resp) => return resp,
     };
     let request = match tenant_http_request(am, request) {
         Ok(req) => req,

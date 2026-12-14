@@ -564,13 +564,41 @@ impl OverridesExporter {
         logger: Arc<dyn Logger>,
         registerer: Option<&prometheus::Registry>,
     ) -> Result<Self, ExporterError> {
+        Self::new_with_memberlist(
+            config,
+            default_limits,
+            tenant_limits,
+            logger,
+            registerer,
+            None,
+            None,
+        )
+    }
+
+    /// Like [`Self::new`], with the process memberlist KV and runtime-config `multi` provider
+    /// made available to the ring's KV client.
+    pub fn new_with_memberlist(
+        config: Config,
+        default_limits: Arc<LimitsConfig>,
+        tenant_limits: Option<Arc<dyn TenantLimits>>,
+        logger: Arc<dyn Logger>,
+        registerer: Option<&prometheus::Registry>,
+        memberlist: Option<Arc<mimir_ring::kv::memberlist::MemberlistKv>>,
+        multi_config_provider: Option<mimir_ring::kv::multi::MultiConfigProvider>,
+    ) -> Result<Self, ExporterError> {
         let enabled = StringSliceCSVMulti(config.enabled_metrics.0.clone());
         let exported_metrics = setup_exported_metrics(&enabled, &config.extra_metrics);
 
         let ring = if config.ring.enabled {
             Some(
-                OverridesExporterRing::new(config.ring.clone(), logger.clone(), registerer)
-                    .map_err(|e| {
+                OverridesExporterRing::new_with_memberlist(
+                    config.ring.clone(),
+                    logger.clone(),
+                    registerer,
+                    memberlist,
+                    multi_config_provider,
+                )
+                .map_err(|e| {
                         ExporterError::Ring(format!("failed to create ring/lifecycler: {e}"))
                     })?,
             )

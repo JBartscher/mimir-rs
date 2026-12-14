@@ -43,9 +43,7 @@ use mimir_usagetracker::usagetrackerpb::{
 use prometheus::Registry;
 
 use crate::modules::ModuleStates;
-use crate::targets::{
-    add_module, extra_duration, extra_i64, extra_str, module_failure_listener, start_service,
-};
+use crate::targets::{add_module, module_failure_listener, start_service};
 
 /// Go `UsageTrackerInstanceRing` + `UsageTrackerPartitionRing` (whenever
 /// `-usage-tracker.enabled` is set and a dependent module runs) and, only when the
@@ -60,125 +58,28 @@ pub(crate) struct UsageTrackerModule {
     pub partition_ring_service: Arc<ManagedBasicService>,
 }
 
+/// Infallible variant for module-dependency decisions. Callers that start the module must use
+/// [`build_config_checked`] so a malformed `usage_tracker` block fails startup.
 pub(crate) fn build_config(cfg: &mimir_config::MimirConfig) -> Config {
-    let mut c = Config::default();
+    build_config_checked(cfg).unwrap_or_else(|_| {
+        let mut c = Config::default();
+        c.enabled = true;
+        c
+    })
+}
+
+/// Effective `usage_tracker` config: schema defaults < YAML < CLI flags (including
+/// `-common.storage.*` inheritance resolved at flag-parse time), as Go's `Config.RegisterFlags`
+/// + YAML loading produce it.
+pub(crate) fn build_config_checked(cfg: &mimir_config::MimirConfig) -> Result<Config> {
+    let value = cfg
+        .effective_section_value_unmasked("usage_tracker")
+        .map_err(|e| anyhow!("{e}"))?;
+    let mut c: Config = serde_yaml::from_value(value)
+        .map_err(|e| anyhow!("can't unmarshal usage_tracker config: {e}"))?;
     c.enabled = true;
-    c.partitions = extra_i64(cfg, &["usage_tracker", "partitions"], "usage-tracker.partitions", 64);
-    c.partition_reconcile_interval = extra_duration(
-        cfg,
-        &["usage_tracker", "partition_reconcile_interval"],
-        "usage-tracker.partition-reconcile-interval",
-        Duration::from_secs(10),
-    );
-    c.lost_partitions_shutdown_grace_period = extra_duration(
-        cfg,
-        &["usage_tracker", "lost_partitions_shutdown_grace_period"],
-        "usage-tracker.lost-partitions-shutdown-grace-period",
-        Duration::from_secs(30),
-    );
-    c.max_partitions_to_create_per_reconcile = extra_i64(
-        cfg,
-        &["usage_tracker", "max_partitions_to_create_per_reconcile"],
-        "usage-tracker.max-partitions-to-create-per-reconcile",
-        1,
-    );
-    c.instance_ring.instance_id = extra_str(
-        cfg,
-        &["usage_tracker", "instance_ring", "instance_id"],
-        "usage-tracker.instance-ring.instance-id",
-        &mimir_config::ingester::default_hostname(),
-    );
-    c.instance_ring.instance_addr = extra_str(
-        cfg,
-        &["usage_tracker", "instance_ring", "instance_addr"],
-        "usage-tracker.instance-ring.instance-addr",
-        "",
-    );
-    c.instance_ring.instance_port = extra_i64(
-        cfg,
-        &["usage_tracker", "instance_ring", "instance_port"],
-        "usage-tracker.instance-ring.instance-port",
-        0,
-    );
-    c.instance_ring.instance_availability_zone = extra_str(
-        cfg,
-        &["usage_tracker", "instance_ring", "instance_availability_zone"],
-        "usage-tracker.instance-ring.instance-availability-zone",
-        "",
-    );
-    c.instance_ring.heartbeat_period = extra_duration(
-        cfg,
-        &["usage_tracker", "instance_ring", "heartbeat_period"],
-        "usage-tracker.instance-ring.heartbeat-period",
-        Duration::from_secs(15),
-    );
-    c.instance_ring.heartbeat_timeout = extra_duration(
-        cfg,
-        &["usage_tracker", "instance_ring", "heartbeat_timeout"],
-        "usage-tracker.instance-ring.heartbeat-timeout",
-        Duration::from_secs(60),
-    );
-    c.instance_ring.auto_forget_unhealthy_periods = extra_i64(
-        cfg,
-        &["usage_tracker", "auto_forget_unhealthy_periods"],
-        "usage-tracker.auto-forget-unhealthy-periods",
-        4,
-    );
     c.instance_ring.listen_port = cfg.server.grpc_listen_port;
-    c.instance_ring.kvstore = ring_kv_store(cfg, "instance_ring", "usage-tracker.instance-ring.");
-    c.partition_ring.kvstore = ring_kv_store(cfg, "partition_ring", "usage-tracker.partition-ring.");
-    c.events_storage_writer = usage_tracker_kafka(cfg, "events_storage_writer");
-    c.events_storage_reader = usage_tracker_kafka(cfg, "events_storage_reader");
-    c.snapshots_metadata_writer = usage_tracker_kafka(cfg, "snapshots_metadata_writer");
-    c.snapshots_metadata_reader = usage_tracker_kafka(cfg, "snapshots_metadata_reader");
-    c.snapshots_storage = mimir_config::BucketConfig {
-        backend_cfg: cfg
-            .extra_sections
-            .get("usage_tracker")
-            .and_then(|v| v.get("snapshots_storage"))
-            .cloned()
-            .and_then(|v| serde_yaml::from_value(v).ok())
-            .unwrap_or_else(|| {
-                let mut b = mimir_config::StorageBackendConfig::default();
-                b.filesystem.dir = "usagetrackersnapshots".to_string();
-                b
-            }),
-        storage_prefix: String::new(),
-    };
-    c
-}
-
-/// dskit `kv.Config.RegisterFlagsWithPrefix(<flags_prefix>, "collectors/")` of the usage-tracker
-/// instance and partition rings (tracker_instance_ring.go, tracker_partition_ring.go).
-fn ring_kv_store(
-    cfg: &mimir_config::MimirConfig,
-    ring: &str,
-    flags_prefix: &str,
-) -> mimir_config::ingester::KVStoreConfig {
-    let mut kv = cfg
-        .extra_sections
-        .get("usage_tracker")
-        .and_then(|v| v.get(ring))
-        .and_then(|v| v.get("kvstore"))
-        .cloned()
-        .and_then(|v| serde_yaml::from_value::<mimir_config::ingester::KVStoreConfig>(v).ok())
-        .unwrap_or_default();
-    if let Some(v) = cfg.extra_cli_flag_value(&format!("{flags_prefix}store")) {
-        kv.store = v.to_string();
-    }
-    if let Some(v) = cfg.extra_cli_flag_value(&format!("{flags_prefix}prefix")) {
-        kv.prefix = v.to_string();
-    }
-    kv
-}
-
-fn usage_tracker_kafka(cfg: &mimir_config::MimirConfig, section: &str) -> mimir_config::KafkaConfig {
-    cfg.extra_sections
-        .get("usage_tracker")
-        .and_then(|v| v.get(section))
-        .cloned()
-        .and_then(|v| serde_yaml::from_value(v).ok())
-        .unwrap_or_else(|| cfg.ingest_storage.kafka.clone())
+    Ok(c)
 }
 
 pub(crate) fn init_instance_ring(
@@ -630,5 +531,151 @@ mod tests {
         assert_eq!(c.instance_ring.kvstore.store, "consul");
         assert_eq!(c.instance_ring.kvstore.prefix, "collectors/");
         assert_eq!(c.instance_ring.kvstore.consul.host, "consul:8500");
+    }
+
+    fn cfg_from(args: &[&str]) -> mimir_config::MimirConfig {
+        let mut a: Vec<String> = vec!["-target=usage-tracker".to_string()];
+        for block in [
+            "events-storage.writer",
+            "events-storage.reader",
+            "snapshots-metadata.writer",
+            "snapshots-metadata.reader",
+        ] {
+            a.push(format!("-usage-tracker.{block}.address=default.example.com:9092"));
+            a.push(format!("-usage-tracker.{block}.topic=default-topic"));
+            a.push(format!("-usage-tracker.{block}.auto-create-topic-enabled=false"));
+        }
+        a.extend(args.iter().map(|s| s.to_string()));
+        let outcome = crate::cli::parse_cli_for_run("mimir", &a);
+        match outcome.config {
+            Some(c) => c,
+            None => panic!("parse config failed: {}", outcome.stderr),
+        }
+    }
+
+    #[test]
+    fn snapshots_storage_cli_flags_select_s3_with_prefix() {
+        let cfg = cfg_from(&[
+            "-usage-tracker.snapshots-storage.backend=s3",
+            "-usage-tracker.snapshots-storage.s3.bucket-name=snapshots-bucket",
+            "-usage-tracker.snapshots-storage.s3.endpoint=s3.example.com",
+            "-usage-tracker.snapshots-storage.storage-prefix=tenanta",
+        ]);
+        let c = build_config_checked(&cfg).unwrap();
+        assert_eq!(c.snapshots_storage.backend_cfg.backend, "s3");
+        assert_eq!(c.snapshots_storage.backend_cfg.s3.bucket_name, "snapshots-bucket");
+        assert_eq!(c.snapshots_storage.backend_cfg.s3.endpoint, "s3.example.com");
+        assert_eq!(c.snapshots_storage.storage_prefix, "tenanta");
+    }
+
+    #[test]
+    fn snapshots_storage_inherits_common_storage_and_defaults_to_filesystem() {
+        let cfg = cfg_from(&[
+            "-common.storage.backend=s3",
+            "-common.storage.s3.bucket-name=common-bucket",
+            "-common.storage.s3.endpoint=s3.example.com",
+            "-blocks-storage.s3.bucket-name=blocks-bucket",
+        ]);
+        let c = build_config_checked(&cfg).unwrap();
+        assert_eq!(c.snapshots_storage.backend_cfg.backend, "s3");
+        assert_eq!(c.snapshots_storage.backend_cfg.s3.bucket_name, "common-bucket");
+
+        let c = build_config_checked(&cfg_from(&[])).unwrap();
+        assert_eq!(c.snapshots_storage.backend_cfg.backend, "filesystem");
+        assert_eq!(c.snapshots_storage.backend_cfg.filesystem.dir, "usagetrackersnapshots");
+    }
+
+    #[test]
+    fn snapshots_storage_invalid_config_is_an_error() {
+        let mut cfg = cfg_from(&[]);
+        cfg.extra_sections.insert(
+            "usage_tracker".to_string(),
+            serde_yaml::from_str("snapshots_storage:\n  backend: [1, 2]\n").unwrap(),
+        );
+        assert!(build_config_checked(&cfg).is_err());
+    }
+
+    #[test]
+    fn kv_kafka_and_tuning_flags_are_wired_from_cli() {
+        let cfg = cfg_from(&[
+            "-usage-tracker.instance-ring.store=consul",
+            "-usage-tracker.instance-ring.consul.hostname=consul-a.example.com:8500",
+            "-usage-tracker.instance-ring.prefix=ir/",
+            "-usage-tracker.partition-ring.store=etcd",
+            "-usage-tracker.partition-ring.etcd.endpoints=etcd-a.example.com:2379",
+            "-usage-tracker.events-storage.writer.address=ew.example.com:9092",
+            "-usage-tracker.events-storage.writer.topic=events",
+            "-usage-tracker.events-storage.reader.address=er.example.com:9092",
+            "-usage-tracker.snapshots-metadata.writer.address=sw.example.com:9092",
+            "-usage-tracker.snapshots-metadata.reader.address=sr.example.com:9092",
+            "-usage-tracker.partitions=32",
+            "-usage-tracker.partition-reconcile-interval=11s",
+            "-usage-tracker.lost-partitions-shutdown-grace-period=12s",
+            "-usage-tracker.max-partitions-to-create-per-reconcile=3",
+            "-usage-tracker.idle-timeout=21m",
+            "-usage-tracker.created-series-events-max-pending=77",
+            "-usage-tracker.created-series-events-max-batch-size-bytes=2048",
+            "-usage-tracker.created-series-events-batch-ttl=300ms",
+            "-usage-tracker.created-series-events-publish-concurrency=4",
+            "-usage-tracker.snapshot-interval-jitter=0.2",
+            "-usage-tracker.target-snapshot-file-size-bytes=4096",
+            "-usage-tracker.skip-snapshot-loading-at-startup=true",
+            "-usage-tracker.snapshot-cleanup-interval=2h",
+            "-usage-tracker.snapshot-cleanup-interval-jitter=0.5",
+            "-usage-tracker.max-events-fetch-size=55",
+            "-usage-tracker.user-close-to-limit-percentage-threshold=80",
+            "-usage-tracker.enable-verbose-series-creation-deletion-prometheus-metrics=true",
+            "-usage-tracker.min-time-between-shards-cleanup=50ms",
+            "-usage-tracker.num-shards=8",
+            "-usage-tracker.snapshots-load-backoff.backoff-retries=3",
+        ]);
+        let c = build_config_checked(&cfg).unwrap();
+        assert_eq!(c.instance_ring.kvstore.store, "consul");
+        assert_eq!(c.instance_ring.kvstore.prefix, "ir/");
+        assert_eq!(c.instance_ring.kvstore.consul.host, "consul-a.example.com:8500");
+        assert_eq!(c.partition_ring.kvstore.store, "etcd");
+        assert_eq!(
+            c.partition_ring.kvstore.etcd.endpoints,
+            vec!["etcd-a.example.com:2379".to_string()]
+        );
+        assert_eq!(c.events_storage_writer.address.0, vec!["ew.example.com:9092".to_string()]);
+        assert_eq!(c.events_storage_writer.topic, "events");
+        assert_eq!(c.events_storage_reader.address.0, vec!["er.example.com:9092".to_string()]);
+        assert_eq!(c.snapshots_metadata_writer.address.0, vec!["sw.example.com:9092".to_string()]);
+        assert_eq!(c.snapshots_metadata_reader.address.0, vec!["sr.example.com:9092".to_string()]);
+        assert_eq!(c.partitions, 32);
+        assert_eq!(c.partition_reconcile_interval, Duration::from_secs(11));
+        assert_eq!(c.lost_partitions_shutdown_grace_period, Duration::from_secs(12));
+        assert_eq!(c.max_partitions_to_create_per_reconcile, 3);
+        assert_eq!(c.idle_timeout, Duration::from_secs(21 * 60));
+        assert_eq!(c.max_pending_created_series_events, 77);
+        assert_eq!(c.created_series_events_max_batch_size_bytes, 2048);
+        assert_eq!(c.created_series_events_batch_ttl, Duration::from_millis(300));
+        assert_eq!(c.created_series_events_publish_concurrency, 4);
+        assert_eq!(c.snapshot_interval_jitter, 0.2);
+        assert_eq!(c.target_snapshot_file_size_bytes, 4096);
+        assert!(c.skip_snapshot_loading_at_startup);
+        assert_eq!(c.snapshot_cleanup_interval, Duration::from_secs(7200));
+        assert_eq!(c.snapshot_cleanup_interval_jitter, 0.5);
+        assert_eq!(c.max_events_fetch_size, 55);
+        assert_eq!(c.user_close_to_limit_percentage_threshold, 80);
+        assert!(c.enable_verbose_series_creation_deletion_prometheus_metrics);
+        assert_eq!(c.min_time_between_shards_cleanup, Duration::from_millis(50));
+        assert_eq!(c.num_shards, 8);
+        assert_eq!(c.snapshots_load_backoff.max_retries, 3);
+    }
+
+    #[test]
+    fn kafka_blocks_do_not_fall_back_to_ingest_storage_kafka() {
+        let cfg = cfg_from(&["-ingest-storage.kafka.address=ingest.example.com:9092"]);
+        let c = build_config_checked(&cfg).unwrap();
+        for k in [
+            &c.events_storage_writer,
+            &c.events_storage_reader,
+            &c.snapshots_metadata_writer,
+            &c.snapshots_metadata_reader,
+        ] {
+            assert_eq!(k.address.0, vec!["default.example.com:9092".to_string()]);
+        }
     }
 }

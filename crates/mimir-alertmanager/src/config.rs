@@ -789,6 +789,17 @@ pub fn parse_matcher_classic(s: &str) -> Result<LabelMatcher, String> {
     LabelMatcher::new(op, &caps[1], &value)
 }
 
+static UTF8_STRICT_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Go `featurecontrol.FeatureUTF8StrictMode`: only the UTF-8 matcher parser is used.
+pub fn set_utf8_strict_mode(enabled: bool) {
+    UTF8_STRICT_MODE.store(enabled, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn utf8_strict_mode() -> bool {
+    UTF8_STRICT_MODE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Go `compat.Matcher` in the default (fallback) mode: the UTF-8 parser,
 /// falling back to the classic parser when only it accepts the input or the
 /// two disagree.
@@ -803,6 +814,9 @@ pub fn parse_matcher_fallback(input: &str) -> Result<LabelMatcher, String> {
             Err(format!("expected exactly one matcher: {input}"))
         }
     });
+    if utf8_strict_mode() {
+        return utf8;
+    }
     let classic = parse_matcher_classic(input);
     match (utf8, classic) {
         (Err(_), Err(e)) => Err(e),

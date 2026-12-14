@@ -197,14 +197,7 @@ pub(crate) fn needs_memberlist(cfg: &MimirConfig) -> bool {
 
     let ruler_active = cfg.is_ruler_enabled()
         && (!cfg.is_module_explicitly_targeted("all")
-            || cfg.extra_sections.contains_key("ruler_storage")
-            || cfg.extra_cli_flag_value("ruler-storage.backend").is_some()
-            || cfg
-                .extra_cli_flag_value("ruler-storage.filesystem.dir")
-                .is_some()
-            || cfg
-                .extra_cli_flag_value("ruler-storage.local.directory")
-                .is_some());
+            || targets_ruler::has_explicit_ruler_storage(cfg));
     ruler_active && kv_section_uses_memberlist(cfg, "ruler", &["ring"])
 }
 
@@ -215,7 +208,7 @@ fn build_usage_tracker(
     wc: &WaveConfig<'_>,
     with_tracker: bool,
 ) -> Result<(UsageTrackerModule, Arc<mimir_ring::partition_ring::PartitionRingEditor>)> {
-    let ut_cfg = targets_usage_tracker::build_config(cfg);
+    let ut_cfg = targets_usage_tracker::build_config_checked(cfg)?;
     ut_cfg
         .validate_for_usage_tracker()
         .map_err(|e| anyhow!("{e}"))?;
@@ -298,6 +291,7 @@ pub(crate) async fn build(wc: WaveConfig<'_>) -> Result<WaveTargets> {
         Some(targets_overrides::init(
             cfg,
             wc.overrides.clone(),
+            wc.memberlist.clone(),
             wc.runtime_config.clone(),
             Arc::clone(&logger),
             registry,
@@ -372,6 +366,7 @@ pub(crate) async fn build(wc: WaveConfig<'_>) -> Result<WaveTargets> {
     let alertmanager = if cfg.is_module_explicitly_targeted("alertmanager") {
         Some(targets_alertmanager::init(
             cfg,
+            wc.overrides.clone(),
             Arc::clone(&logger),
             registry,
             wc.memberlist.clone(),
