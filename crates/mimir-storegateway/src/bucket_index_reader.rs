@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -35,55 +35,16 @@ const SERIES_BYTE_ALIGN: u64 = 16;
 /// Go `tsdb.MaxSeriesSize`: estimated worst case for a series size in the index.
 const MAX_SERIES_SIZE: u64 = 17 * 1024;
 const MAX_VARINT_LEN64: u64 = 10;
-/// Upper bound of concurrent range reads issued for one postings/series fetch.
-const MAX_PARALLEL_RANGE_READS: usize = 8;
 
-/// Runs `work` over `items` with a bounded number of scoped worker threads, checking
-/// `is_canceled` before every item. Results come back in item order; the first error wins.
+/// Runs `work` over `items` through the shared bounded worker pool, checking `is_canceled`
+/// before every item. `work` receives a probe that also trips once a sibling part failed.
+/// Results come back in item order; the first error wins.
 fn run_parts<I: Sync, T: Send>(
     items: &[I],
     is_canceled: &CancelFn,
-    work: &(dyn Fn(&I) -> Result<T, String> + Sync),
+    work: &(dyn Fn(&I, &CancelFn) -> Result<T, String> + Sync),
 ) -> Result<Vec<T>, String> {
-    if items.is_empty() {
-        return Ok(Vec::new());
-    }
-    if items.len() == 1 {
-        check_canceled(is_canceled)?;
-        return Ok(vec![work(&items[0])?]);
-    }
-    let next = AtomicUsize::new(0);
-    let failed = AtomicBool::new(false);
-    let results: parking_lot::Mutex<Vec<(usize, Result<T, String>)>> =
-        parking_lot::Mutex::new(Vec::with_capacity(items.len()));
-    let handle = tokio::runtime::Handle::try_current().ok();
-    std::thread::scope(|scope| {
-        for _ in 0..items.len().min(MAX_PARALLEL_RANGE_READS) {
-            scope.spawn(|| {
-                let _entered = handle.as_ref().map(|h| h.enter());
-                loop {
-                    if failed.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let i = next.fetch_add(1, Ordering::SeqCst);
-                    if i >= items.len() {
-                        break;
-                    }
-                    let result = match check_canceled(is_canceled) {
-                        Ok(()) => work(&items[i]),
-                        Err(err) => Err(err),
-                    };
-                    if result.is_err() {
-                        failed.store(true, Ordering::Release);
-                    }
-                    results.lock().push((i, result));
-                }
-            });
-        }
-    });
-    let mut collected = results.into_inner();
-    collected.sort_by_key(|(i, _)| *i);
-    collected.into_iter().map(|(_, r)| r).collect()
+    crate::runtime::run_bounded_parallel(items, is_canceled, |item, stop| work(item, stop))
 }
 
 /// Removes the leader's promise from the block and wakes waiters even if the leader unwinds.
@@ -295,7 +256,7 @@ impl BucketIndexReader {
         let parts = self.block.partitioners.series.partition(missing.len(), &|i| {
             (missing[i], missing[i].saturating_add(MAX_SERIES_SIZE))
         });
-        let fetched = run_parts(&parts, is_canceled, &|part| {
+        let fetched = run_parts(&parts, is_canceled, &|part, stop| {
             let part_ids = &missing[part.elem_rng[0]..part.elem_rng[1]];
             let mut out: Vec<(SeriesRef, Vec<u8>)> = Vec::with_capacity(part_ids.len());
             self.load_series_inner(
@@ -304,7 +265,7 @@ impl BucketIndexReader {
                 part.start,
                 part.end,
                 None,
-                is_canceled,
+                stop,
                 &self.stats,
                 &mut |id, entry| {
                     let entry = entry.to_vec();
@@ -517,6 +478,29 @@ impl BucketIndexReader {
 
     pub fn index_version(&self) -> Result<i32, String> {
         Ok(i32::from(self.header_index_version()?))
+    }
+
+    /// `index_version` that stops waiting for a lazy index-header load, and for its gate slot,
+    /// with `ERR_CONTEXT_CANCELED` once `is_canceled` is true. The load itself is shared with
+    /// other queries and keeps running.
+    pub fn index_version_with_cancel(&self, is_canceled: &CancelFn) -> Result<i32, String> {
+        if !self.block.has_index_header {
+            return self.index_version();
+        }
+        Self::block_on(async {
+            let load = self.block.index_header_reader.index_version();
+            tokio::pin!(load);
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(5));
+            loop {
+                if is_canceled() {
+                    return Err(crate::bucket_stores::ERR_CONTEXT_CANCELED.to_string());
+                }
+                tokio::select! {
+                    result = &mut load => return result.map_err(|e| e.to_string()),
+                    _ = tick.tick() => {}
+                }
+            }
+        })
     }
 
     /// Go: bucketIndexReader.expandedPostings.
@@ -868,7 +852,8 @@ impl BucketIndexReader {
         let parts = self.block.partitioners.postings.partition(missing.len(), &|i| {
             (missing[i].1.start.max(0) as u64, missing[i].1.end.max(0) as u64)
         });
-        let fetched = run_parts(&parts, is_canceled, &|part| {
+        let fetched = run_parts(&parts, is_canceled, &|part, stop| {
+            check_canceled(stop)?;
             let begin = Instant::now();
             let length = part.end.saturating_sub(part.start);
             let data = self
@@ -885,6 +870,7 @@ impl BucketIndexReader {
             };
             let mut out = Vec::with_capacity(wanted.len());
             for (key_idx, off) in wanted {
+                check_canceled(stop)?;
                 let rel_start = (off.start.max(0) as u64).saturating_sub(part.start) as usize;
                 let rel_end = (off.end.max(0) as u64).saturating_sub(part.start) as usize;
                 let slice = data.get(rel_start..rel_end).ok_or_else(|| {
