@@ -16,26 +16,73 @@ use super::TenantContext;
 
 type LabelQueryResult = (Vec<String>, Vec<String>);
 
+/// Hard cap on OS threads one `run_bounded` call spawns, so overlapping federated queries with
+/// `max_concurrency == 0` (or a huge explicit limit) cannot exhaust the process/container pid limit.
+pub const MAX_RUN_BOUNDED_WORKERS: usize = 64;
+
+/// Runs `f` for every job on at most `max_concurrency` worker threads (never more than
+/// [`MAX_RUN_BOUNDED_WORKERS`]), returning the results in job order. Like dskit
+/// `concurrency.ForEachJob`, `max_concurrency == 0` means no explicit limit; the workers then share
+/// the jobs instead of getting one OS thread per job.
+pub fn run_bounded<J, T, F>(jobs: &[J], max_concurrency: usize, f: F) -> Vec<T>
+where
+    J: Sync,
+    T: Send,
+    F: Fn(&J) -> T + Sync,
+{
+    let limit = if max_concurrency == 0 {
+        MAX_RUN_BOUNDED_WORKERS
+    } else {
+        max_concurrency.min(MAX_RUN_BOUNDED_WORKERS)
+    };
+    let workers = limit.min(jobs.len());
+    if workers <= 1 {
+        return jobs.iter().map(f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<parking_lot::Mutex<Option<T>>> =
+        jobs.iter().map(|_| parking_lot::Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if i >= jobs.len() {
+                    break;
+                }
+                *slots[i].lock() = Some(f(&jobs[i]));
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| slot.into_inner().expect("every job ran"))
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn default_multi_tenant_select_func(
     ctx: &TenantContext,
     jobs: &[String],
     upstream: &dyn SelectMergeQuerier,
     id_label_name: &str,
-    _max_concurrency: usize,
+    max_concurrency: usize,
     sort_series: bool,
     hints: &SelectHints,
     matchers: &[LabelMatcher],
 ) -> Box<dyn SeriesSet> {
     super::tracing_hooks::record_tenant_span("mergeQuerier.Select", ctx);
-    let mut sets: Vec<Box<dyn SeriesSet>> = Vec::with_capacity(jobs.len());
-    for id in jobs {
+    let max_concurrency = if super::tracing_hooks::is_capturing() {
+        1
+    } else {
+        max_concurrency
+    };
+    let sets: Vec<Box<dyn SeriesSet>> = run_bounded(jobs, max_concurrency, |id| {
         let set = upstream.select(ctx, id, sort_series, hints, matchers);
-        sets.push(Box::new(AddLabelsSeriesSet::new(
+        Box::new(AddLabelsSeriesSet::new(
             set,
             vec![Label::new(id_label_name, id)],
-        )));
-    }
+        )) as Box<dyn SeriesSet>
+    });
     Box::new(MergeSeriesSet::new(sets, 0))
 }
 
@@ -82,6 +129,7 @@ pub struct FederatedMergeQueryable {
     resolver: super::MultiTenantResolver,
     tenants_queried: Option<prometheus::Histogram>,
     bypass_single_tenant: bool,
+    max_concurrency: usize,
 }
 
 /// `tenantsQueried` histogram of NewMergeQueryable / NewMergeExemplarQueryable, registered with
@@ -111,6 +159,7 @@ impl FederatedMergeQueryable {
             upstream,
             id_label_name: id_label_name.into(),
             max_tenants,
+            max_concurrency: 0,
             resolver: super::MultiTenantResolver::new(),
             tenants_queried: None,
             bypass_single_tenant: true,
@@ -120,6 +169,12 @@ impl FederatedMergeQueryable {
     /// `bypassWithSingleID` of NewMergeQueryable. With `false`, a single-tenant request still goes
     /// through the merge path, so the id label is added and synthetic id matchers are honoured
     /// (the ruler's federated queryable).
+    /// `-tenant-federation.max-concurrent`: workers used per federated query (0 = unbounded).
+    pub fn with_max_concurrency(mut self, max_concurrency: usize) -> Self {
+        self.max_concurrency = max_concurrency;
+        self
+    }
+
     pub fn with_bypass_single_tenant(mut self, bypass: bool) -> Self {
         self.bypass_single_tenant = bypass;
         self
@@ -154,6 +209,7 @@ impl mimir_storage::lazyquery::Queryable for FederatedMergeQueryable {
             resolver: self.resolver.clone(),
             tenants_queried: self.tenants_queried.clone(),
             bypass_single_tenant: self.bypass_single_tenant,
+            max_concurrency: self.max_concurrency,
         }))
     }
 }
@@ -165,6 +221,7 @@ pub struct FederatedMergeQuerier {
     resolver: super::MultiTenantResolver,
     tenants_queried: Option<prometheus::Histogram>,
     bypass_single_tenant: bool,
+    max_concurrency: usize,
 }
 
 impl Drop for FederatedMergeQuerier {
@@ -383,8 +440,11 @@ impl mimir_storage::lazyquery::MetricMetadataFetcher for FederatedMergeQuerier {
             return self.upstream_fetch_metric_metadata(ctx, &jobs[0], names);
         }
         let mut out = std::collections::BTreeMap::new();
-        for id in &jobs {
-            let Ok(per_tenant) = self.upstream_fetch_metric_metadata(ctx, id, names) else {
+        let results = run_bounded(&jobs, self.max_concurrency, |id| {
+            self.upstream_fetch_metric_metadata(ctx, id, names)
+        });
+        for result in results {
+            let Ok(per_tenant) = result else {
                 continue;
             };
             for (name, md) in per_tenant {
@@ -423,27 +483,34 @@ impl mimir_storage::lazyquery::Querier for FederatedMergeQuerier {
         let mut merged_series: Vec<std::sync::Arc<dyn mimir_storage::series::Series>> = Vec::new();
         let mut warnings = mimir_storage::series::Annotations::new();
         let mut first_err = None;
-        for tenant in tenants {
-            if !matched.contains(&tenant) {
-                continue;
-            }
+        let selected: Vec<String> = tenants
+            .into_iter()
+            .filter(|tenant| matched.contains(tenant))
+            .collect();
+        let results = run_bounded(&selected, self.max_concurrency, |tenant| {
             let mut sub_ctx = ctx.clone();
             sub_ctx.tenant_id = Some(tenant.clone());
             let mut set = self.upstream.select(&sub_ctx, sort_series, hints, &rewritten);
+            let mut series = Vec::new();
             while set.next() {
-                if let Some(series) = set.at() {
+                if let Some(s) = set.at() {
                     let updated_labels = super::set_labels_retain_existing(
-                        &series.labels(),
-                        &[Label::new(&self.id_label_name, &tenant)],
+                        &s.labels(),
+                        &[Label::new(&self.id_label_name, tenant)],
                     );
-                    merged_series.push(std::sync::Arc::new(FederatedStorageSeries {
-                        inner: series,
+                    series.push(std::sync::Arc::new(FederatedStorageSeries {
+                        inner: s,
                         labels: updated_labels,
-                    }));
+                    })
+                        as std::sync::Arc<dyn mimir_storage::series::Series>);
                 }
             }
+            (series, set.err(), set.warnings())
+        });
+        for (tenant, (series, err, set_warnings)) in selected.iter().zip(results) {
+            merged_series.extend(series);
             if first_err.is_none() {
-                if let Some(err) = set.err() {
+                if let Some(err) = err {
                     first_err = Some(format!(
                         "error querying {} {}: {}",
                         super::labels::rewrite_label_name(&self.id_label_name),
@@ -452,7 +519,7 @@ impl mimir_storage::lazyquery::Querier for FederatedMergeQuerier {
                     ));
                 }
             }
-            warnings.merge(&set.warnings());
+            warnings.merge(&set_warnings);
         }
         if let Some(err) = first_err {
             return Box::new(FederatedErrSeriesSet(err));
@@ -496,12 +563,15 @@ impl mimir_storage::lazyquery::Querier for FederatedMergeQuerier {
             .filter(|id| matched.contains(id))
             .collect();
         let mut all_warnings = mimir_storage::series::Annotations::new();
-        let (values, _) = merge_distinct_string_slice_with_tenants(&active, |tenant| {
+        let mut fetched = run_bounded(&active, self.max_concurrency, |tenant| {
             let mut sub_ctx = ctx.clone();
             sub_ctx.tenant_id = Some(tenant.to_string());
-            let (vals, w) = self
-                .upstream
-                .label_values(&sub_ctx, query_name, hints, &rewritten)?;
+            self.upstream
+                .label_values(&sub_ctx, query_name, hints, &rewritten)
+        })
+        .into_iter();
+        let (values, _) = merge_distinct_string_slice_with_tenants(&active, |_| {
+            let (vals, w) = fetched.next().expect("one result per tenant")?;
             all_warnings.merge(&w);
             Ok((vals, Vec::new()))
         })?;
@@ -525,10 +595,14 @@ impl mimir_storage::lazyquery::Querier for FederatedMergeQuerier {
             .filter(|id| matched.contains(id))
             .collect();
         let mut all_warnings = mimir_storage::series::Annotations::new();
-        let (mut names, _) = merge_distinct_string_slice_with_tenants(&active, |tenant| {
+        let mut fetched = run_bounded(&active, self.max_concurrency, |tenant| {
             let mut sub_ctx = ctx.clone();
             sub_ctx.tenant_id = Some(tenant.to_string());
-            let (vals, w) = self.upstream.label_names(&sub_ctx, hints, &rewritten)?;
+            self.upstream.label_names(&sub_ctx, hints, &rewritten)
+        })
+        .into_iter();
+        let (mut names, _) = merge_distinct_string_slice_with_tenants(&active, |_| {
+            let (vals, w) = fetched.next().expect("one result per tenant")?;
             all_warnings.merge(&w);
             Ok((vals, Vec::new()))
         })?;
@@ -600,5 +674,94 @@ impl mimir_storage::series::SeriesSet for FederatedErrSeriesSet {
 
     fn warnings(&self) -> mimir_storage::series::Annotations {
         mimir_storage::series::Annotations::new()
+    }
+}
+
+#[cfg(test)]
+mod run_bounded_tests {
+    use super::run_bounded;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn jobs(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("tenant-{i}")).collect()
+    }
+
+    #[test]
+    fn preserves_order_and_bounds_parallelism() {
+        for limit in [1usize, 3] {
+            let running = AtomicUsize::new(0);
+            let peak = AtomicUsize::new(0);
+            let out = run_bounded(&jobs(12), limit, |id| {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                running.fetch_sub(1, Ordering::SeqCst);
+                id.clone()
+            });
+            assert_eq!(out, jobs(12));
+            assert!(peak.load(Ordering::SeqCst) <= limit, "limit {limit}");
+        }
+    }
+
+    #[test]
+    fn zero_max_concurrency_is_unbounded() {
+        let running = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let out = run_bounded(&jobs(6), 0, |id| {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            running.fetch_sub(1, Ordering::SeqCst);
+            id.clone()
+        });
+        assert_eq!(out, jobs(6));
+        assert_eq!(peak.load(Ordering::SeqCst), 6);
+    }
+
+    #[test]
+    fn zero_max_concurrency_does_not_spawn_one_thread_per_job() {
+        let jobs = jobs(1000);
+        let running = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let threads = parking_lot::Mutex::new(std::collections::HashSet::new());
+        let out = run_bounded(&jobs, 0, |id| {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            threads.lock().insert(std::thread::current().id());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            running.fetch_sub(1, Ordering::SeqCst);
+            id.clone()
+        });
+        assert_eq!(out, jobs);
+        assert!(peak.load(Ordering::SeqCst) > 1, "jobs must still run concurrently");
+        let spawned = threads.lock().len();
+        assert!(
+            spawned <= super::MAX_RUN_BOUNDED_WORKERS,
+            "spawned {spawned} worker threads for 1000 jobs"
+        );
+    }
+
+    #[test]
+    fn explicit_max_concurrency_is_capped_by_worker_limit() {
+        let jobs = jobs(300);
+        let threads = parking_lot::Mutex::new(std::collections::HashSet::new());
+        run_bounded(&jobs, 10_000, |_| {
+            threads.lock().insert(std::thread::current().id());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        });
+        assert!(threads.lock().len() <= super::MAX_RUN_BOUNDED_WORKERS);
+    }
+
+    #[test]
+    fn runs_in_parallel_when_allowed() {
+        let running = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        run_bounded(&jobs(8), 4, |_| {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            running.fetch_sub(1, Ordering::SeqCst);
+        });
+        assert!(peak.load(Ordering::SeqCst) > 1);
     }
 }

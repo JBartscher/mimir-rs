@@ -107,6 +107,8 @@ pub struct RingConfig {
     pub instance_id: String,
     pub instance_addr: String,
     pub instance_port: u16,
+    pub instance_interface_names: Vec<String>,
+    pub instance_enable_ipv6: bool,
     pub num_tokens: usize,
     pub auto_forget_unhealthy_periods: usize,
     pub replication_factor: usize,
@@ -120,6 +122,8 @@ impl Default for RingConfig {
             instance_id: String::new(),
             instance_addr: String::new(),
             instance_port: 0,
+            instance_interface_names: mimir_common::netutil::default_instance_interface_names(),
+            instance_enable_ipv6: false,
             num_tokens: 128,
             auto_forget_unhealthy_periods: 2,
             replication_factor: 1,
@@ -129,9 +133,19 @@ impl Default for RingConfig {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GrpcClientConfig {
-    #[serde(default)]
+    pub max_recv_msg_size: usize,
+    pub max_send_msg_size: usize,
+    pub grpc_compression: String,
+    pub initial_stream_window_size: u32,
+    pub initial_connection_window_size: u32,
+    pub connect_timeout: Duration,
+    pub keepalive_time: Duration,
+    pub keepalive_timeout: Duration,
+    /// `cluster_validation.label`, sent as the `x-cluster` metadata when set.
+    pub cluster_validation_label: String,
     pub tls_enabled: bool,
     #[serde(default)]
     pub tls_cert_path: String,
@@ -149,9 +163,42 @@ pub struct GrpcClientConfig {
     pub tls_min_version: String,
 }
 
+impl Default for GrpcClientConfig {
+    fn default() -> Self {
+        let d = mimir_common::grpc::GrpcClientSettings::default();
+        Self {
+            max_recv_msg_size: d.max_recv_msg_size,
+            max_send_msg_size: d.max_send_msg_size,
+            grpc_compression: String::new(),
+            initial_stream_window_size: d.initial_stream_window_size,
+            initial_connection_window_size: d.initial_connection_window_size,
+            connect_timeout: d.connect_timeout,
+            keepalive_time: d.keepalive_time,
+            keepalive_timeout: d.keepalive_timeout,
+            cluster_validation_label: String::new(),
+            tls_enabled: false,
+            tls_cert_path: String::new(),
+            tls_key_path: String::new(),
+            tls_ca_path: String::new(),
+            tls_server_name: String::new(),
+            tls_insecure_skip_verify: false,
+            tls_cipher_suites: String::new(),
+            tls_min_version: String::new(),
+        }
+    }
+}
+
 impl GrpcClientConfig {
     pub fn to_grpc_client_settings(&self) -> mimir_common::grpc::GrpcClientSettings {
         mimir_common::grpc::GrpcClientSettings {
+            max_recv_msg_size: self.max_recv_msg_size,
+            max_send_msg_size: self.max_send_msg_size,
+            grpc_compression: self.grpc_compression.clone(),
+            initial_stream_window_size: self.initial_stream_window_size,
+            initial_connection_window_size: self.initial_connection_window_size,
+            connect_timeout: self.connect_timeout,
+            keepalive_time: self.keepalive_time,
+            keepalive_timeout: self.keepalive_timeout,
             tls_enabled: self.tls_enabled,
             tls_cert_path: self.tls_cert_path.clone(),
             tls_key_path: self.tls_key_path.clone(),
@@ -160,11 +207,13 @@ impl GrpcClientConfig {
             tls_insecure_skip_verify: self.tls_insecure_skip_verify,
             tls_cipher_suites: self.tls_cipher_suites.clone(),
             tls_min_version: self.tls_min_version.clone(),
-            ..Default::default()
         }
     }
 
-    pub fn build_endpoint(&self, address: &str) -> Result<tonic::transport::Endpoint, String> {
+    pub fn build_endpoint(
+        &self,
+        address: &str,
+    ) -> Result<mimir_common::grpc::GrpcEndpoint, String> {
         self.to_grpc_client_settings().connect(address)
     }
 }
@@ -216,8 +265,10 @@ impl QueryFrontendConfig {
 pub struct DistributorConfig {
     pub address: String,
     pub remote_timeout: Duration,
-    pub max_send_msg_size: usize,
-    pub grpc_compression: String,
+    pub grpc_client_config: GrpcClientConfig,
+    pub backoff_min_period: Duration,
+    pub backoff_max_period: Duration,
+    pub backoff_max_retries: usize,
 }
 
 impl Default for DistributorConfig {
@@ -225,14 +276,22 @@ impl Default for DistributorConfig {
         Self {
             address: String::new(),
             remote_timeout: Duration::from_secs(10),
-            max_send_msg_size: 16 * 1024 * 1024,
-            grpc_compression: String::new(),
+            grpc_client_config: GrpcClientConfig::default(),
+            backoff_min_period: Duration::from_millis(100),
+            backoff_max_period: Duration::from_secs(10),
+            backoff_max_retries: 10,
         }
     }
 }
 
 impl DistributorConfig {
     pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.grpc_client_config.grpc_compression.as_str(), "" | "gzip" | "snappy" | "s2") {
+            return Err(format!(
+                "ruler's distributor client gRPC settings: compression type {:?} has no payload-size bound",
+                self.grpc_client_config.grpc_compression
+            ));
+        }
         if self.address.is_empty() {
             return Ok(());
         }

@@ -37,7 +37,7 @@ struct Bucket {
 }
 
 /// Wraps a notifier and limits it to one notification per token.
-pub struct RateLimitedNotifier<N: Notifier> {
+pub struct RateLimitedNotifier<N: Notifier + ?Sized> {
     upstream: Arc<N>,
     limits: Arc<dyn RateLimits>,
     bucket: Mutex<Bucket>,
@@ -47,7 +47,7 @@ pub struct RateLimitedNotifier<N: Notifier> {
     pub rate_limited_total: Arc<prometheus::IntCounter>,
 }
 
-impl<N: Notifier> RateLimitedNotifier<N> {
+impl<N: Notifier + ?Sized> RateLimitedNotifier<N> {
     pub fn new(
         upstream: Arc<N>,
         limits: Arc<dyn RateLimits>,
@@ -132,6 +132,20 @@ impl<N: Notifier> RateLimitedNotifier<N> {
         }
 
         self.upstream.notify(ctx, alerts).await
+    }
+}
+
+#[async_trait::async_trait]
+impl<N: Notifier + ?Sized + 'static> Notifier for RateLimitedNotifier<N> {
+    async fn notify(
+        &self,
+        ctx: &NotifyContext,
+        alerts: &[crate::notify::Alert],
+    ) -> Result<bool, crate::notify::NotifyError> {
+        RateLimitedNotifier::notify(self, ctx, alerts).await
+    }
+    fn send_resolved(&self) -> bool {
+        self.upstream.send_resolved()
     }
 }
 

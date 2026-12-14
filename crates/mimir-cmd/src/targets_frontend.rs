@@ -635,6 +635,18 @@ fn combined_config(cfg: &MimirConfig) -> Result<mimir_frontend::CombinedFrontend
         "query-frontend.use-mimir-query-engine-for-splitting-and-caching-results",
         true,
     );
+    c.query_middleware.subquery_spin_off_simple_subqueries = extra_bool(
+        cfg,
+        &["frontend", "subquery_spin_off_simple_subqueries"],
+        "query-frontend.subquery-spin-off-simple-subqueries",
+        false,
+    );
+    c.query_middleware.subquery_spin_off_with_excess_downstream_queries = extra_bool(
+        cfg,
+        &["frontend", "subquery_spin_off_with_excess_downstream_queries"],
+        "query-frontend.subquery-spin-off-with-excess-downstream-queries",
+        false,
+    );
     c.query_middleware.cache_results = extra_bool(
         cfg,
         &["frontend", "cache_results"],
@@ -2595,6 +2607,21 @@ mod tests {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         let outcome = crate::cli::parse_cli_for_run("mimir", &args);
         outcome.config.unwrap_or_else(|| panic!("{}", outcome.stderr))
+    }
+
+    #[test]
+    fn subquery_spin_off_flags_reach_middleware_config() {
+        let c = combined_config(&cfg_from_args(&["-target=query-frontend"])).unwrap();
+        assert!(!c.query_middleware.subquery_spin_off_simple_subqueries);
+        assert!(!c.query_middleware.subquery_spin_off_with_excess_downstream_queries);
+        let cfg = cfg_from_args(&[
+            "-target=query-frontend",
+            "-query-frontend.subquery-spin-off-simple-subqueries=true",
+            "-query-frontend.subquery-spin-off-with-excess-downstream-queries=true",
+        ]);
+        let c = combined_config(&cfg).unwrap();
+        assert!(c.query_middleware.subquery_spin_off_simple_subqueries);
+        assert!(c.query_middleware.subquery_spin_off_with_excess_downstream_queries);
     }
 
     #[test]

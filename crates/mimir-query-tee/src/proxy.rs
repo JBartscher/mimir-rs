@@ -292,6 +292,12 @@ impl Proxy {
                 write_timeout: positive(s.http_server_write_timeout),
                 read_header_timeout: positive(s.http_server_read_header_timeout),
                 graceful_shutdown_timeout: s.graceful_shutdown_timeout.as_std().unwrap_or_default(),
+                trace: crate::trace::TraceOptions::new(
+                    s.create_new_traces,
+                    s.trace_request_headers,
+                    &s.trace_request_exclude_headers_list,
+                ),
+                conn_limit: usize::try_from(s.http_listen_conn_limit).unwrap_or(0),
             },
             shutdown_rx,
         ));

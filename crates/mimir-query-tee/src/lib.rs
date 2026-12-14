@@ -14,6 +14,7 @@ pub mod proxy;
 pub mod router;
 pub mod server;
 pub mod server_metrics;
+pub mod trace;
 pub mod transform;
 
 pub use backend::*;

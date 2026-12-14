@@ -76,6 +76,54 @@ pub struct Alertmanager {
     maintenance: parking_lot::Mutex<Option<Maintenance>>,
     pub metrics: Arc<crate::tenant_metrics::TenantMetrics>,
     alerts_limiter: Arc<TenantAlertsLimiter>,
+    tenant_limits: parking_lot::RwLock<Option<TenantLimits>>,
+    max_concurrent_gets: std::sync::atomic::AtomicUsize,
+    gets_in_flight: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// Releases one slot of the per-tenant concurrent GET limit on drop.
+pub struct GetPermit(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for GetPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Live per-tenant view of the multitenant limits; re-read on every use.
+#[derive(Clone)]
+pub struct TenantLimits {
+    pub limits: Arc<parking_lot::RwLock<Option<Arc<dyn crate::api::ConfigLimits>>>>,
+    pub user: String,
+}
+
+impl TenantLimits {
+    fn read<T>(&self, default: T, f: impl FnOnce(&dyn crate::api::ConfigLimits, &str) -> T) -> T {
+        match self.limits.read().as_ref() {
+            Some(l) => f(l.as_ref(), &self.user),
+            None => default,
+        }
+    }
+}
+
+struct TenantRateLimits {
+    limits: TenantLimits,
+    integration: String,
+}
+
+impl crate::rate_limited_notifier::RateLimits for TenantRateLimits {
+    fn rate_limit(&self) -> f64 {
+        self.limits
+            .read(f64::INFINITY, |l, u| l.notification_rate_limit(u, &self.integration))
+    }
+    fn burst(&self) -> i32 {
+        self.limits
+            .read(i32::MAX, |l, u| l.notification_burst_size(u, &self.integration))
+    }
+}
+
+fn default_get_concurrency() -> usize {
+    std::thread::available_parallelism().map_or(8, |n| n.get()).max(8)
 }
 
 struct Maintenance {
@@ -160,7 +208,46 @@ impl Alertmanager {
             maintenance: parking_lot::Mutex::new(None),
             metrics,
             alerts_limiter,
+            tenant_limits: parking_lot::RwLock::new(None),
+            max_concurrent_gets: std::sync::atomic::AtomicUsize::new(default_get_concurrency()),
+            gets_in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
+    }
+
+    /// Alertmanager `api.New` `Concurrency`: values below 1 mean max(GOMAXPROCS, 8).
+    pub fn set_max_concurrent_get_requests(&self, n: isize) {
+        let n = if n < 1 { default_get_concurrency() } else { n as usize };
+        self.max_concurrent_gets.store(n, Ordering::SeqCst);
+    }
+
+    /// Alertmanager `limitHandler`: `Err` carries the 503 body when the limit is hit.
+    pub fn try_acquire_get(&self) -> Result<GetPermit, String> {
+        let max = self.max_concurrent_gets.load(Ordering::SeqCst);
+        let prev = self.gets_in_flight.fetch_add(1, Ordering::SeqCst);
+        if prev >= max {
+            self.gets_in_flight.fetch_sub(1, Ordering::SeqCst);
+            self.metrics.get_concurrency_exceeded.inc();
+            return Err(format!(
+                "Limit of concurrent GET requests reached ({max}), try again later."
+            ));
+        }
+        Ok(GetPermit(Arc::clone(&self.gets_in_flight)))
+    }
+
+    /// Go `New`: silences, dispatcher and notifier limits are read live from
+    /// the tenant limits.
+    pub fn set_tenant_limits(&self, limits: TenantLimits) {
+        let l = limits.clone();
+        let max_silences: Arc<dyn Fn() -> i32 + Send + Sync> =
+            Arc::new(move || l.read(0, |l, u| l.alertmanager_max_silences_count(u)));
+        let l = limits.clone();
+        let max_size: Arc<dyn Fn() -> i32 + Send + Sync> =
+            Arc::new(move || l.read(0, |l, u| l.alertmanager_max_silence_size_bytes(u)));
+        self.silences.set_limits(crate::silence::Limits {
+            max_silences: Some(max_silences),
+            max_silence_size_bytes: Some(max_size),
+        });
+        *self.tenant_limits.write() = Some(limits);
     }
 
     /// The per-tenant registry Go `alertmanager.New` receives.
@@ -416,10 +503,15 @@ impl Alertmanager {
     ) -> Result<(), String> {
         let user = self.config.read().user.clone();
         let route = conf.route.clone().ok_or("no route provided in config")?;
-        let dispatcher = Arc::new(
-            Dispatcher::new(Route::new(&route), conf.intervener())
-                .with_metrics(&self.metrics.dispatcher),
-        );
+        let tenant_limits = self.tenant_limits.read().clone();
+        let mut dispatcher = Dispatcher::new(Route::new(&route), conf.intervener())
+            .with_metrics(&self.metrics.dispatcher);
+        if let Some(tl) = tenant_limits.clone() {
+            dispatcher = dispatcher.with_limit(Arc::new(move || {
+                tl.read(0, |l, u| l.alertmanager_max_dispatcher_aggregation_groups(u))
+            }));
+        }
+        let dispatcher = Arc::new(dispatcher);
         let inhibitor = Arc::new(Inhibitor::new(&conf.inhibit_rules));
         let silencer = Arc::new(Silencer::new(self.silences.clone()));
         let mut engine = AlertmanagerEngine::new(
@@ -440,7 +532,16 @@ impl Alertmanager {
             .iter()
             .map(|r| {
                 crate::notify::build_integrations_with_firewall(r, firewall.clone())
-                    .map(|integrations| (r.name.clone(), integrations))
+                    .map(|integrations| {
+                        let integrations = match &tenant_limits {
+                            Some(tl) => integrations
+                                .into_iter()
+                                .map(|i| self.wrap_rate_limited(i, tl))
+                                .collect(),
+                            None => integrations,
+                        };
+                        (r.name.clone(), integrations)
+                    })
                     .map_err(|e| format!("failed to build integrations for {}: {e}", r.name))
             })
             .collect::<Result<_, _>>()?;
@@ -497,6 +598,31 @@ impl Alertmanager {
             .config_hash
             .set(crate::tenant_metrics::md5_hash_as_metric_value(raw_cfg.as_bytes()));
         Ok(())
+    }
+
+    fn wrap_rate_limited(
+        &self,
+        integration: crate::notify::Integration,
+        tl: &TenantLimits,
+    ) -> crate::notify::Integration {
+        let name = integration.name.clone();
+        let counter = Arc::new(
+            self.metrics
+                .rate_limited_notifications
+                .with_label_values(&[name.as_str()]),
+        );
+        let limits = Arc::new(TenantRateLimits {
+            limits: tl.clone(),
+            integration: name,
+        });
+        integration.wrap_notifier(|n| {
+            Arc::new(crate::rate_limited_notifier::RateLimitedNotifier::new(
+                n,
+                limits,
+                Duration::from_secs(10),
+                counter,
+            ))
+        })
     }
 
     fn load_templates(
@@ -1901,5 +2027,137 @@ mod limiter_tests {
         limiter.pre_store(&a2, true).unwrap();
         limiter.post_store(&a2, true);
         assert_eq!(limiter.current_stats(), (1, alert_size(&a2)));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
+mod tenant_limits_tests {
+    use super::*;
+    use crate::api::ConfigLimits;
+
+    fn limits_cfg() -> mimir_config::LimitsConfig {
+        let mut l = mimir_config::LimitsConfig::default();
+        l.alertmanager_receivers_firewall_block_private_addresses = true;
+        l.alertmanager_receivers_firewall_block_cidr_networks =
+            mimir_config::types::CIDRSliceCSV(vec!["203.0.113.0/24".into()]);
+        l.alertmanager_max_silences_count = 7;
+        l.alertmanager_max_silence_size_bytes = 99;
+        l.alertmanager_max_dispatcher_aggregation_groups = 3;
+        l.alertmanager_notification_rate_limit = 5.0;
+        l
+    }
+
+    #[test]
+    fn limits_config_exposes_all_alertmanager_limits() {
+        let l = limits_cfg();
+        assert!(l.alertmanager_receivers_block_private_addresses("tenant-a"));
+        assert_eq!(
+            l.alertmanager_receivers_block_cidr_networks("tenant-a"),
+            vec!["203.0.113.0/24".to_string()]
+        );
+        assert_eq!(l.alertmanager_max_silences_count("tenant-a"), 7);
+        assert_eq!(l.alertmanager_max_silence_size_bytes("tenant-a"), 99);
+        assert_eq!(l.alertmanager_max_dispatcher_aggregation_groups("tenant-a"), 3);
+        assert_eq!(l.notification_rate_limit("tenant-a", "email"), 5.0);
+        assert_eq!(l.notification_burst_size("tenant-a", "email"), 5);
+    }
+
+    #[test]
+    fn notification_limit_normalisation_matches_go() {
+        let mut l = mimir_config::LimitsConfig::default();
+        l.alertmanager_notification_rate_limit = 0.0;
+        assert!(l.notification_rate_limit("u", "email").is_infinite());
+        l.alertmanager_notification_rate_limit = -1.0;
+        assert_eq!(l.notification_rate_limit("u", "email"), 0.0);
+        assert_eq!(l.notification_burst_size("u", "email"), 0);
+        l.alertmanager_notification_rate_limit = 0.5;
+        assert_eq!(l.notification_burst_size("u", "email"), 1);
+        l.alertmanager_notification_rate_limit_per_integration
+            .insert("webhook".into(), 100.0);
+        assert_eq!(l.notification_rate_limit("u", "webhook"), 100.0);
+        assert_eq!(l.notification_rate_limit("u", "email"), 0.5);
+    }
+
+    #[test]
+    fn firewall_policy_from_limits_blocks_private_and_cidr() {
+        let l = limits_cfg();
+        let policy = ReceiverFirewallPolicy {
+            block_cidr_networks: l.alertmanager_receivers_block_cidr_networks("tenant-a"),
+            block_private_addresses: l.alertmanager_receivers_block_private_addresses("tenant-a"),
+        };
+        for ip in ["127.0.0.1", "169.254.169.254", "10.0.0.1", "203.0.113.7"] {
+            assert!(policy.check_ip(ip.parse().unwrap()).is_err(), "{ip}");
+        }
+        assert!(policy.check_ip("93.184.216.34".parse().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn set_tenant_limits_enforces_silence_limit_live() {
+        let shared: Arc<parking_lot::RwLock<Option<Arc<dyn ConfigLimits>>>> =
+            Arc::new(parking_lot::RwLock::new(Some(Arc::new({
+                let mut l = mimir_config::LimitsConfig::default();
+                l.alertmanager_max_silences_count = 1;
+                l
+            }))));
+        let raw = "route:\n  receiver: r\nreceivers:\n  - name: r\n";
+        let am = Alertmanager::new(Config {
+            user: "tenant-a".into(),
+            raw_config: raw.into(),
+            config: AmConfig::load(raw).unwrap(),
+            templates: Default::default(),
+        });
+        am.silences.set_broadcast(Arc::new(|_| {}));
+        am.set_tenant_limits(TenantLimits {
+            limits: shared.clone(),
+            user: "tenant-a".into(),
+        });
+        let now = chrono::Utc::now();
+        let mk = |k: &str| {
+            use crate::silence::silencepb::{Matcher, MatcherType, Silence};
+            let ts = |t: chrono::DateTime<chrono::Utc>| prost_types::Timestamp {
+                seconds: t.timestamp(),
+                nanos: t.timestamp_subsec_nanos() as i32,
+            };
+            Silence {
+                matchers: vec![Matcher {
+                    r#type: MatcherType::Equal as i32,
+                    name: k.into(),
+                    pattern: "v".into(),
+                }],
+                starts_at: Some(ts(now)),
+                ends_at: Some(ts(now + chrono::Duration::minutes(5))),
+                ..Default::default()
+            }
+        };
+        let mut s1 = mk("a");
+        am.silences.set_mut(&mut s1).unwrap();
+        let mut s2 = mk("b");
+        assert!(am
+            .silences
+            .set_mut(&mut s2)
+            .unwrap_err()
+            .to_string()
+            .contains("exceeded maximum number of silences"));
+        *shared.write() = Some(Arc::new(mimir_config::LimitsConfig::default()));
+        am.silences.set_mut(&mut s2).unwrap();
+    }
+
+    #[test]
+    fn get_concurrency_limit_returns_error_when_exhausted() {
+        let raw = "route:\n  receiver: r\nreceivers:\n  - name: r\n";
+        let am = Alertmanager::new(Config {
+            user: "tenant-a".into(),
+            raw_config: raw.into(),
+            config: AmConfig::load(raw).unwrap(),
+            templates: Default::default(),
+        });
+        am.set_max_concurrent_get_requests(2);
+        let p1 = am.try_acquire_get().unwrap();
+        let _p2 = am.try_acquire_get().unwrap();
+        let err = am.try_acquire_get().err().unwrap();
+        assert!(err.contains("Limit of concurrent GET requests reached (2)"));
+        drop(p1);
+        assert!(am.try_acquire_get().is_ok());
     }
 }

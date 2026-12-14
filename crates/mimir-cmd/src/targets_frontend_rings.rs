@@ -119,9 +119,16 @@ fn duration_field(cfg: &MimirConfig, path: &[&str], flag: &str, default: Duratio
 }
 
 /// pkg/util/ring_config.go CommonRingConfig for querier.ring.
-pub(crate) fn querier_ring_config(cfg: &MimirConfig) -> mimir_config::ingester::RingConfig {
-    mimir_config::ingester::RingConfig {
-        kvstore: crate::targets::kv_store_config(cfg, "querier", &["ring"]).unwrap_or_default(),
+pub(crate) fn querier_ring_config(
+    cfg: &MimirConfig,
+) -> Result<mimir_config::ingester::RingConfig> {
+    Ok(mimir_config::ingester::RingConfig {
+        kvstore: crate::targets_storegateway::kv_store_config_csv(cfg, "querier", &["ring"])?,
+        instance_interface_names: crate::targets_storegateway::effective_string_list(
+            cfg,
+            &["querier", "ring", "instance_interface_names"],
+        )
+        .map_err(|e| anyhow!("querier init: {e}"))?,
         heartbeat_period: duration_field(
             cfg,
             &["querier", "ring", "heartbeat_period"],
@@ -159,7 +166,7 @@ pub(crate) fn querier_ring_config(cfg: &MimirConfig) -> mimir_config::ingester::
             false,
         ),
         ..Default::default()
-    }
+    })
 }
 
 fn build_querier_ring(
@@ -168,7 +175,7 @@ fn build_querier_ring(
     runtime_config: Option<Arc<mimir_config::RuntimeConfigManager>>,
     registry: &Registry,
 ) -> Result<Arc<Ring>> {
-    let rc = querier_ring_config(cfg);
+    let rc = querier_ring_config(cfg)?;
     let cortex = cortex_registerer(registry);
     let kv = build_kv_client_with_multi_config_provider(
         &rc.kvstore,
@@ -535,7 +542,7 @@ mod tests {
             ],
         );
         let cfg = outcome.config.expect("parse config");
-        let rc = querier_ring_config(&cfg);
+        let rc = querier_ring_config(&cfg).unwrap();
         assert_eq!(rc.kvstore.store, "multi");
         assert_eq!(rc.kvstore.prefix, "custom/");
         assert_eq!(rc.kvstore.consul.host, "consul.svc:8500");

@@ -89,6 +89,7 @@ struct CopyConfig {
     backfill_key: String,
     backfill_auth_token: String,
     backfill_sleep_time: Duration,
+    backfill_tls: crate::client::tls_config::TlsConfig,
     min_block_duration: Duration,
     min_time: Option<i64>,
     max_time: Option<i64>,
@@ -121,6 +122,15 @@ impl CopyConfig {
             backfill_id: ctx.flag("backfill.id").to_string(),
             backfill_key: ctx.flag("backfill.key").to_string(),
             backfill_auth_token: ctx.flag("backfill.auth-token").to_string(),
+            backfill_tls: crate::client::tls_config::TlsConfig {
+                ca_path: ctx.flag("backfill.tls-ca-path").to_string(),
+                cert_path: ctx.flag("backfill.tls-cert-path").to_string(),
+                key_path: ctx.flag("backfill.tls-key-path").to_string(),
+                server_name: ctx.flag("backfill.tls-server-name").to_string(),
+                insecure_skip_verify: ctx.bool("backfill.tls-insecure-skip-verify"),
+                cipher_suites: ctx.flag("backfill.tls-cipher-suites").to_string(),
+                min_version: ctx.flag("backfill.tls-min-version").to_string(),
+            },
             backfill_sleep_time: if ctx.has("backfill.sleep-time") {
                 ctx.duration("backfill.sleep-time")
             } else {
@@ -477,6 +487,7 @@ struct BackfillTarget {
     key: String,
     auth_token: String,
     sleep_time: Duration,
+    tls: crate::client::tls_config::TlsConfig,
 }
 
 async fn make_copier(
@@ -497,6 +508,7 @@ async fn make_copier(
                     key: cfg.backfill_key.clone(),
                     auth_token: cfg.backfill_auth_token.clone(),
                     sleep_time: cfg.backfill_sleep_time,
+                    tls: cfg.backfill_tls.clone(),
                 }),
                 server_side: false,
             },
@@ -818,6 +830,7 @@ impl Copier {
                         id: target.id.clone(),
                         key: target.key.clone(),
                         auth_token: target.auth_token.clone(),
+                        tls: target.tls.clone(),
                         ..Default::default()
                     })?;
                 client.backfill_block(&bucket, block_id, target.sleep_time)
@@ -1553,6 +1566,7 @@ mod tests {
                     key: String::new(),
                     auth_token: String::new(),
                     sleep_time: Duration::from_millis(0),
+                    tls: Default::default(),
                 }),
                 server_side: false,
             };

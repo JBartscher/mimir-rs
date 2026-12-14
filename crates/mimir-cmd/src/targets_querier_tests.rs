@@ -195,18 +195,19 @@ fn multi_querier_rejects_invalid_and_multiple_tenant_ids() {
 
     let federated = harness(LimitsConfig::default(), Duration::ZERO, true, 0);
     assert_eq!(select_err(&federated, "b|a", now - HOUR_MS, now), None);
-    let tenants: Vec<_> = federated
+    let mut tenants: Vec<_> = federated
         .recorder
         .calls()
         .into_iter()
         .map(|c| (c.backend, c.tenant.unwrap_or_default()))
         .collect();
+    tenants.sort();
     assert_eq!(
         tenants,
         vec![
             ("ingester", "a".to_string()),
-            ("store-gateway", "a".to_string()),
             ("ingester", "b".to_string()),
+            ("store-gateway", "a".to_string()),
             ("store-gateway", "b".to_string()),
         ]
     );
@@ -447,8 +448,8 @@ fn worker_config_reads_id_dns_period_and_grpc_clients() {
     let cfg = config(
         "target: querier\nfrontend_worker:\n  scheduler_address: sched:9095\n  query_scheduler_grpc_client_config:\n    tls_enabled: true\n    tls_ca_path: /etc/ca.pem\n",
     );
-    let err = effective_worker_config(&cfg, 9095).unwrap_err().to_string();
-    assert!(err.contains("-querier.scheduler-client.tls-ca-path is not supported yet"), "{err}");
+    let worker = effective_worker_config(&cfg, 9095).unwrap();
+    assert_eq!(worker.query_scheduler_grpc_client_config.tls_ca_path, "/etc/ca.pem");
 }
 
 #[test]
@@ -478,8 +479,8 @@ fn store_gateway_client_and_dynamic_replication_come_from_config() {
     assert_eq!(dynamic.max_time_threshold, Duration::from_secs(25 * 3600));
 
     let cfg = config("target: querier\nquerier:\n  store_gateway_client:\n    tls_server_name: sg\n");
-    let err = querier_config::store_gateway_client_config(&cfg).unwrap_err().to_string();
-    assert!(err.contains("-querier.store-gateway-client.tls-server-name"), "{err}");
+    let client = querier_config::store_gateway_client_config(&cfg).unwrap();
+    assert_eq!(client.grpc.tls_server_name, "sg");
 }
 
 #[test]
@@ -1092,7 +1093,7 @@ querier:
             false,
         )
         .unwrap();
-    let rc = querier_ring_config(&yaml_cfg, 9095);
+    let rc = querier_ring_config(&yaml_cfg, 9095).unwrap();
     assert_eq!(rc.kvstore.store, "multi");
     assert_eq!(rc.kvstore.prefix, "custom/");
     assert_eq!(rc.kvstore.consul.host, "consul.internal:8500");
@@ -1136,7 +1137,7 @@ querier:
     let cli_cfg = crate::cli::parse_cli_for_run("mimir", &cli_args)
         .config
         .unwrap();
-    let cli_rc = querier_ring_config(&cli_cfg, 9095);
+    let cli_rc = querier_ring_config(&cli_cfg, 9095).unwrap();
     assert_eq!(cli_rc.kvstore.store, "etcd");
     assert_eq!(cli_rc.kvstore.consul.host, "consul-cli:8500");
     assert_eq!(
@@ -1551,7 +1552,100 @@ fn fixed_tenant_rule_queryable(
         tenant: "tenant-src",
         value: 2.0,
     });
-    rule_queryable(engine, classic_engine, streaming_engine, queryable, fallback)
+    rule_queryable(engine, classic_engine, streaming_engine, queryable, fallback, 0)
+}
+
+struct SlowProbeQueryable {
+    running: Arc<std::sync::atomic::AtomicUsize>,
+    peak: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct SlowProbeQuerier {
+    running: Arc<std::sync::atomic::AtomicUsize>,
+    peak: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Queryable for SlowProbeQueryable {
+    fn querier(&self, _mint: i64, _maxt: i64) -> Result<Box<dyn Querier>, String> {
+        Ok(Box::new(SlowProbeQuerier {
+            running: Arc::clone(&self.running),
+            peak: Arc::clone(&self.peak),
+        }))
+    }
+}
+
+impl Querier for SlowProbeQuerier {
+    fn select(
+        &self,
+        _ctx: &LazyContext,
+        _sort: bool,
+        _hints: Option<&SelectHints>,
+        _matchers: &[LabelMatcher],
+    ) -> Box<dyn SeriesSet> {
+        use std::sync::atomic::Ordering;
+        let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(150));
+        self.running.fetch_sub(1, Ordering::SeqCst);
+        Box::new(ConcreteSeriesSet::from_sorted_series(Vec::new()))
+    }
+    fn label_values(
+        &self,
+        _ctx: &LazyContext,
+        _name: &str,
+        _hints: Option<&LabelHints>,
+        _matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
+        Ok((Vec::new(), Annotations::new()))
+    }
+    fn label_names(
+        &self,
+        _ctx: &LazyContext,
+        _hints: Option<&LabelHints>,
+        _matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
+        Ok((Vec::new(), Annotations::new()))
+    }
+    fn close(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn federated_rule_queryable_honors_tenant_federation_max_concurrent() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let sources = vec![
+        "tenant-a".to_string(),
+        "tenant-b".to_string(),
+        "tenant-c".to_string(),
+    ];
+    let mut peaks = Vec::new();
+    for max_concurrent in [1usize, 0] {
+        let running = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let queryable: Arc<dyn Queryable> = Arc::new(SlowProbeQueryable {
+            running: Arc::clone(&running),
+            peak: Arc::clone(&peak),
+        });
+        let classic_engine = Arc::new(classic::Engine::new(classic::engine::EngineOpts::default()));
+        let streaming_engine = Arc::new(
+            StreamingEngine::new(EngineOptions::default(), QueryLimits::default()).unwrap(),
+        );
+        let rq = rule_queryable(
+            "prometheus",
+            classic_engine,
+            streaming_engine,
+            queryable,
+            true,
+            max_concurrent,
+        );
+        rq.instant_query_for_tenant("owner", &sources, "up", 100_000)
+            .await
+            .unwrap();
+        peaks.push(peak.load(Ordering::SeqCst));
+    }
+    assert_eq!(peaks[0], 1, "max_concurrent=1 must serialize federated rule tenants");
+    assert!(peaks[1] > 1, "max_concurrent=0 must run federated rule tenants concurrently");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1711,6 +1805,7 @@ async fn local_ruler_federated_source_tenants_and_alerts_for_state_restore() {
             Arc::clone(&streaming_engine),
             Arc::clone(&wrapped),
             true,
+            0,
         );
 
         // 1. Federated evaluation queries normalized source_tenants ("tenant-a|tenant-b"), not owner.
@@ -1889,4 +1984,50 @@ async fn local_ruler_federated_source_tenants_and_alerts_for_state_restore() {
             alerting.active_alerts()
         );
     }
+}
+
+#[test]
+fn querier_grpc_client_tls_flags_are_accepted_and_copied() {
+    let g = mimir_config::ingester::GRPCClientConfig {
+        tls_enabled: true,
+        tls_cert_path: "/tls/cert".to_string(),
+        tls_key_path: "/tls/key".to_string(),
+        tls_ca_path: "/tls/ca".to_string(),
+        tls_server_name: "q.example.com".to_string(),
+        tls_insecure_skip_verify: true,
+        tls_cipher_suites: "TLS_AES_128_GCM_SHA256".to_string(),
+        tls_min_version: "VersionTLS12".to_string(),
+        ..Default::default()
+    };
+    let p = crate::targets_querier::querier_config::proto_grpc_client(&g, "querier.frontend-client").unwrap();
+    assert!(p.tls_enabled);
+    assert_eq!(p.tls_cert_path, "/tls/cert");
+    assert_eq!(p.tls_key_path, "/tls/key");
+    assert_eq!(p.tls_ca_path, "/tls/ca");
+    assert_eq!(p.tls_server_name, "q.example.com");
+    assert!(p.tls_insecure_skip_verify);
+    assert_eq!(p.tls_cipher_suites, "TLS_AES_128_GCM_SHA256");
+    assert_eq!(p.tls_min_version, "VersionTLS12");
+}
+
+#[test]
+fn querier_ring_interface_names_ipv6_and_federation_concurrency_reach_config() {
+    let cli = |a: &[&str]| {
+        let args: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+        crate::cli::parse_cli_for_run("mimir", &args).config.expect("config")
+    };
+    let cfg = cli(&[
+        "-target=querier",
+        "-querier.ring.instance-interface-names=ethA",
+        "-querier.ring.instance-enable-ipv6=true",
+        "-tenant-federation.max-concurrent=4",
+    ]);
+    let rc = querier_ring_config(&cfg, 9095).unwrap();
+    assert!(rc.instance_interface_names.contains(&"ethA".to_string()));
+    assert!(rc.instance_enable_ipv6);
+    assert_eq!(crate::targets_querier::tenant_federation_max_concurrent(&cfg), 4);
+    assert_eq!(
+        crate::targets_querier::tenant_federation_max_concurrent(&cli(&["-target=querier"])),
+        16
+    );
 }

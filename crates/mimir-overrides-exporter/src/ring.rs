@@ -16,8 +16,11 @@ use mimir_common::services::{
 };
 use mimir_proto::ringpb::{InstanceDesc, InstanceState};
 use mimir_ring::kv::{
-    build_kv_client, registerer_with_kv_name, AsRegisterer, KvClient, Registerer,
+    build_kv_client_with_multi_config_provider, registerer_with_kv_name, AsRegisterer, KvClient,
+    Registerer,
 };
+use mimir_ring::kv::memberlist::MemberlistKv;
+use mimir_ring::kv::multi::MultiConfigProvider;
 use mimir_ring::lifecycler::{
     AutoForgetDelegate, BasicLifecycler, BasicLifecyclerDelegate, InstanceRegisterDelegate,
     LeaveOnStoppingDelegate,
@@ -92,6 +95,18 @@ impl OverridesExporterRing {
         logger: Arc<dyn Logger>,
         registerer: Option<&Registry>,
     ) -> Result<Self, RingError> {
+        Self::new_with_memberlist(config, logger, registerer, None, None)
+    }
+
+    /// Like [`Self::new`], handing the process memberlist KV and the runtime-config
+    /// `multi` provider to the KV client factory.
+    pub fn new_with_memberlist(
+        config: super::RingConfig,
+        logger: Arc<dyn Logger>,
+        registerer: Option<&Registry>,
+        memberlist: Option<Arc<MemberlistKv>>,
+        multi_config_provider: Option<MultiConfigProvider>,
+    ) -> Result<Self, RingError> {
         let reg = registerer.map(|r| Registerer::new(r).wrap_with_prefix("cortex_"));
         let kv = match &config.common.kv_mock {
             Some(mock) => mock.0.clone(),
@@ -99,11 +114,12 @@ impl OverridesExporterRing {
                 // Go kv.NewClient(cfg.Common.KVStore, ring.GetCodec(),
                 //   kv.RegistererWithKVName(reg, "overrides-exporter-lifecycler"), logger).
                 let kv_reg = registerer_with_kv_name(reg.as_ref(), "overrides-exporter-lifecycler");
-                build_kv_client(
+                build_kv_client_with_multi_config_provider(
                     &config.common.kvstore,
                     ring_desc_codec(),
-                    None,
+                    memberlist.clone(),
                     kv_reg.as_ref(),
+                    multi_config_provider.clone(),
                 )
                 .map_err(|e| {
                     RingError::Other(format!(
@@ -115,11 +131,12 @@ impl OverridesExporterRing {
         let ring_reg = registerer_with_kv_name(reg.as_ref(), "overrides-exporter-ring");
         let ring_kv = match &config.common.kv_mock {
             Some(mock) => mock.0.clone(),
-            None => build_kv_client(
+            None => build_kv_client_with_multi_config_provider(
                 &config.common.kvstore,
                 ring_desc_codec(),
-                None,
+                memberlist,
                 ring_reg.as_ref(),
+                multi_config_provider,
             )
             .map_err(|e| {
                 RingError::Other(format!(

@@ -230,6 +230,24 @@ fn ruler_config(cfg: &MimirConfig, grpc_port: u16) -> Result<RulerConfig> {
         i64::from(grpc_port),
     )
     .clamp(0, u16::MAX as i64) as u16;
+    {
+        let ring_val = crate::targets::effective_value(cfg, "ruler", &["ring"])?;
+        if let Some(names) = ring_val
+            .get("instance_interface_names")
+            .and_then(|v| serde_yaml::from_value::<Vec<String>>(v.clone()).ok())
+        {
+            c.ring.instance_interface_names = names;
+        }
+        c.ring.instance_enable_ipv6 = extra_bool(
+            cfg,
+            &["ruler", "ring", "instance_enable_ipv6"],
+            "ruler.ring.instance-enable-ipv6",
+            ring_val
+                .get("instance_enable_ipv6")
+                .and_then(serde_yaml::Value::as_bool)
+                .unwrap_or(false),
+        );
+    }
     c.ring.num_tokens = extra_i64(
         cfg,
         &["ruler", "ring", "num_tokens"],
@@ -294,20 +312,60 @@ fn ruler_config(cfg: &MimirConfig, grpc_port: u16) -> Result<RulerConfig> {
         "ruler.distributor.remote-timeout",
         Duration::from_secs(10),
     );
-    c.distributor.max_send_msg_size = extra_i64(
-        cfg,
-        &["ruler", "distributor", "max_send_msg_size"],
-        "ruler.distributor.max-send-msg-size",
-        16 * 1024 * 1024,
-    )
-    .max(0) as usize;
-    c.distributor.grpc_compression = extra_str(
-        cfg,
-        &["ruler", "distributor", "grpc_compression"],
-        "ruler.distributor.grpc-compression",
-        "",
-    );
+    let (distributor_grpc, backoff) = grpc_client_config(cfg, &["distributor", "grpc_client_config"])?;
+    c.distributor.grpc_client_config = distributor_grpc;
+    c.distributor.backoff_min_period = backoff.0;
+    c.distributor.backoff_max_period = backoff.1;
+    c.distributor.backoff_max_retries = backoff.2;
+    c.query_frontend.grpc_client_config =
+        grpc_client_config(cfg, &["query_frontend", "grpc_client_config"])?.0;
+    c.ruler_client = grpc_client_config(cfg, &["ruler_client"])?.0;
     Ok(c)
+}
+
+type GrpcBackoff = (Duration, Duration, usize);
+
+/// dskit `grpcclient.Config` at `ruler.<path>` (schema defaults < YAML < CLI flags).
+fn grpc_client_config(
+    cfg: &MimirConfig,
+    path: &[&str],
+) -> Result<(mimir_ruler::config::GrpcClientConfig, GrpcBackoff)> {
+    let mut val = crate::targets::effective_value(cfg, "ruler", path)?;
+    if let Some(map) = val.as_mapping_mut() {
+        for k in ["remote_timeout", "health_check_grace_period"] {
+            map.remove(serde_yaml::Value::String(k.to_string()));
+        }
+    }
+    let g: mimir_config::ingester::GRPCClientConfig = serde_yaml::from_value(val)
+        .map_err(|e| anyhow!("invalid ruler.{} config: {e}", path.join(".")))?;
+    let config = mimir_ruler::config::GrpcClientConfig {
+        max_recv_msg_size: g.max_recv_msg_size.max(0) as usize,
+        max_send_msg_size: g.max_send_msg_size.max(0) as usize,
+        grpc_compression: g.grpc_compression,
+        initial_stream_window_size: g.initial_stream_window_size.0 as u32,
+        initial_connection_window_size: g.initial_connection_window_size.0 as u32,
+        connect_timeout: g.connect_timeout.as_std().unwrap_or(Duration::from_secs(5)),
+        keepalive_time: g.keepalive_time.as_std().unwrap_or(Duration::from_secs(20)),
+        keepalive_timeout: g
+            .keepalive_timeout
+            .as_std()
+            .unwrap_or(Duration::from_secs(10)),
+        cluster_validation_label: g.cluster_validation.label,
+        tls_enabled: g.tls_enabled,
+        tls_cert_path: g.tls_cert_path,
+        tls_key_path: g.tls_key_path,
+        tls_ca_path: g.tls_ca_path,
+        tls_server_name: g.tls_server_name,
+        tls_insecure_skip_verify: g.tls_insecure_skip_verify,
+        tls_cipher_suites: g.tls_cipher_suites,
+        tls_min_version: g.tls_min_version,
+    };
+    let backoff = (
+        g.backoff_config.min_period.as_std().unwrap_or(Duration::from_millis(100)),
+        g.backoff_config.max_period.as_std().unwrap_or(Duration::from_secs(10)),
+        g.backoff_config.max_retries.max(0) as usize,
+    );
+    Ok((config, backoff))
 }
 
 fn ruler_ring_store(
@@ -316,23 +374,7 @@ fn ruler_ring_store(
     runtime_config: Option<Arc<mimir_config::RuntimeConfigManager>>,
     registry: &Registry,
 ) -> Result<Arc<dyn mimir_ring::kv::KvClient>> {
-    let mut kv_cfg = mimir_config::ingester::KVStoreConfig {
-        prefix: "rulers/".to_string(),
-        ..Default::default()
-    };
-    let configured = cfg
-        .extra_sections
-        .get("ruler")
-        .and_then(|ruler| ruler.get("ring"))
-        .and_then(|ring| ring.get("kvstore"));
-    if let Some(value) = configured {
-        let mut parsed: mimir_config::ingester::KVStoreConfig =
-            serde_yaml::from_value(value.clone())?;
-        if value.get("prefix").is_none() {
-            parsed.prefix = "rulers/".to_string();
-        }
-        kv_cfg = parsed;
-    }
+    let kv_cfg = crate::targets::kv_store_config(cfg, "ruler", &["ring"])?;
     mimir_ring::kv::build_kv_client_with_multi_config_provider(
         &kv_cfg,
         mimir_ring::ring::model::ring_desc_codec(),
@@ -349,17 +391,38 @@ fn ruler_ring_store(
     .map_err(|e| anyhow!("creating ruler ring KV client: {e}"))
 }
 
-fn has_explicit_ruler_storage(cfg: &MimirConfig) -> bool {
-    cfg.extra_sections.contains_key("ruler_storage")
-        || cfg
-            .extra_cli_flag_value("ruler-storage.backend")
-            .is_some()
-        || cfg
-            .extra_cli_flag_value("ruler-storage.filesystem.dir")
-            .is_some()
-        || cfg
-            .extra_cli_flag_value("ruler-storage.local.directory")
-            .is_some()
+fn ruler_storage_config(cfg: &MimirConfig) -> Result<mimir_ruler::rulestore::Config> {
+    let val = cfg
+        .effective_section_value_unmasked("ruler_storage")
+        .map_err(|e| anyhow!("invalid ruler_storage config: {e}"))?;
+    let mut filtered = serde_yaml::Mapping::new();
+    if let Some(map) = val.as_mapping() {
+        for (k, v) in map {
+            if let Some(ks) = k.as_str() {
+                if matches!(
+                    ks,
+                    "backend"
+                        | "storage_prefix"
+                        | "s3"
+                        | "gcs"
+                        | "azure"
+                        | "swift"
+                        | "filesystem"
+                        | "local"
+                        | "cache"
+                ) {
+                    filtered.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    serde_yaml::from_value(serde_yaml::Value::Mapping(filtered))
+        .map_err(|e| anyhow!("invalid ruler_storage config: {e}"))
+}
+
+/// Go `!Config.RulerStorage.IsDefaults()`.
+pub(crate) fn has_explicit_ruler_storage(cfg: &MimirConfig) -> bool {
+    ruler_storage_config(cfg).map_or(true, |c| !c.is_defaults())
 }
 
 fn should_init_ruler_storage(cfg: &MimirConfig) -> bool {
@@ -371,30 +434,7 @@ fn should_init_ruler_storage(cfg: &MimirConfig) -> bool {
 }
 
 fn rule_store(cfg: &MimirConfig, registry: &Registry) -> Result<Arc<dyn RuleStore>> {
-    let mut store_cfg = mimir_ruler::rulestore::Config::defaults();
-    if let Some(value) = cfg.extra_sections.get("ruler_storage") {
-        store_cfg = serde_yaml::from_value(value.clone())
-            .map_err(|e| anyhow!("invalid ruler_storage config: {e}"))?;
-    } else {
-        store_cfg.bucket.backend_cfg.backend = extra_str(
-            cfg,
-            &["ruler_storage", "backend"],
-            "ruler-storage.backend",
-            "filesystem",
-        );
-        store_cfg.bucket.backend_cfg.filesystem.dir = extra_str(
-            cfg,
-            &["ruler_storage", "filesystem", "dir"],
-            "ruler-storage.filesystem.dir",
-            "ruler",
-        );
-        store_cfg.local.directory = extra_str(
-            cfg,
-            &["ruler_storage", "local", "directory"],
-            "ruler-storage.local.directory",
-            "",
-        );
-    }
+    let mut store_cfg = ruler_storage_config(cfg)?;
     if store_cfg.bucket.backend_cfg.backend == mimir_ruler::rulestore::config::BACKEND_LOCAL {
         if store_cfg.local.directory.is_empty() {
             store_cfg.local.directory = ".".to_string();
@@ -692,9 +732,220 @@ impl RulesLimits for RulerLimits {
     }
 }
 
+/// Go `DistributorGRPCClient`: pushes rule results to remote distributors.
+struct RemoteDistributor {
+    channel: mimir_common::grpc_compression::GrpcCompressionChannel,
+    max_recv: usize,
+    max_send: usize,
+    cluster_label: String,
+    remote_timeout: Duration,
+    backoff: mimir_common::backoff::BackoffConfig,
+    max_write_request_size: usize,
+    requests_per_write_request: prometheus::Histogram,
+}
+
+const COMPRESSED_PAYLOAD_FIXED_OVERHEAD: usize = 23;
+const COMPRESSED_PAYLOAD_BLOCK_SIZE: usize = 1 << 14;
+const COMPRESSED_PAYLOAD_MAX_BLOCK_OVERHEAD: usize = 8;
+
+fn compressed_payload_size_upper_bound(uncompressed: usize) -> Option<usize> {
+    if uncompressed > usize::MAX - COMPRESSED_PAYLOAD_FIXED_OVERHEAD {
+        return None;
+    }
+    let blocks = uncompressed.div_ceil(COMPRESSED_PAYLOAD_BLOCK_SIZE);
+    let remaining = usize::MAX - uncompressed - COMPRESSED_PAYLOAD_FIXED_OVERHEAD;
+    if blocks > remaining / COMPRESSED_PAYLOAD_MAX_BLOCK_OVERHEAD {
+        return None;
+    }
+    Some(uncompressed + COMPRESSED_PAYLOAD_FIXED_OVERHEAD + blocks * COMPRESSED_PAYLOAD_MAX_BLOCK_OVERHEAD)
+}
+
+/// Go `maxUncompressedPayloadSize`.
+fn max_uncompressed_payload_size(max_send_msg_size: usize, compression: &str) -> Result<usize> {
+    match compression {
+        "" | "gzip" | "snappy" | "s2" => {}
+        other => {
+            return Err(anyhow!(
+                "compression type {other:?} has no payload-size bound"
+            ))
+        }
+    }
+    if max_send_msg_size == 0 {
+        return Ok(0);
+    }
+    if compression.is_empty() {
+        return Ok(max_send_msg_size);
+    }
+    let (mut lo, mut hi) = (0usize, max_send_msg_size);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let exceeds = compressed_payload_size_upper_bound(mid + 1)
+            .is_none_or(|upper| upper > max_send_msg_size);
+        if exceeds {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Ok(lo)
+}
+
+fn is_retryable_distributor_push_error(status: &tonic::Status) -> bool {
+    if mimir_proto::cortexpb::is_client_error(status) {
+        return false;
+    }
+    matches!(
+        status.code(),
+        tonic::Code::Unavailable | tonic::Code::DeadlineExceeded | tonic::Code::Internal
+    )
+}
+
+impl RemoteDistributor {
+    fn new(
+        dc: &mimir_ruler::config::DistributorConfig,
+        registry: &Registry,
+    ) -> Result<Self> {
+        dc.validate().map_err(|e| anyhow!("invalid ruler distributor config: {e}"))?;
+        let settings = dc.grpc_client_config.to_grpc_client_settings();
+        let target = dc.address.strip_prefix("dns:///").unwrap_or(&dc.address);
+        let endpoint = settings
+            .connect(target)
+            .map_err(|e| anyhow!("ruler distributor address {:?}: {e}", dc.address))?;
+        let requests_per_write_request = prometheus::Histogram::with_opts(
+            prometheus::HistogramOpts::new(
+                "cortex_ruler_remote_distributor_requests_per_write_request",
+                "The number of remote distributor requests a single ruler write request has been split into.",
+            )
+            .buckets(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 16.0, 32.0, 64.0, 128.0]),
+        )?;
+        registry.register(Box::new(requests_per_write_request.clone()))?;
+        Ok(Self {
+            channel: settings.compression_channel(endpoint.connect_lazy()),
+            max_recv: settings.max_recv_msg_size,
+            max_send: settings.max_send_msg_size,
+            cluster_label: dc.grpc_client_config.cluster_validation_label.clone(),
+            remote_timeout: dc.remote_timeout,
+            backoff: mimir_common::backoff::BackoffConfig {
+                min_backoff: dc.backoff_min_period,
+                max_backoff: dc.backoff_max_period,
+                max_retries: dc.backoff_max_retries,
+            },
+            max_write_request_size: max_uncompressed_payload_size(
+                settings.max_send_msg_size,
+                &settings.grpc_compression,
+            )?,
+            requests_per_write_request,
+        })
+    }
+
+    async fn push(
+        &self,
+        user: &str,
+        req: mimir_proto::cortexpb::WriteRequest,
+    ) -> Result<(), (String, bool)> {
+        use prost::Message;
+        let requests = if self.max_write_request_size == 0 || !req.timeseries_rw2.is_empty() {
+            vec![req]
+        } else {
+            let size = req.encoded_len();
+            if size <= self.max_write_request_size {
+                vec![req]
+            } else {
+                let split = mimir_proto::split::split_write_request_by_max_marshal_size(
+                    &req,
+                    size,
+                    self.max_write_request_size as isize,
+                );
+                if split.is_empty() {
+                    vec![req]
+                } else {
+                    split
+                }
+            }
+        };
+        self.requests_per_write_request.observe(requests.len() as f64);
+        for request in requests {
+            self.push_with_retries(user, request).await?;
+        }
+        Ok(())
+    }
+
+    async fn push_with_retries(
+        &self,
+        user: &str,
+        request: mimir_proto::cortexpb::WriteRequest,
+    ) -> Result<(), (String, bool)> {
+        let mut backoff = mimir_common::backoff::Backoff::new(self.backoff);
+        let mut last: Option<tonic::Status> = None;
+        while backoff.ongoing() {
+            let mut req = tonic::Request::new(request.clone());
+            req.set_timeout(self.remote_timeout);
+            let org = tonic::metadata::MetadataValue::try_from(user)
+                .map_err(|e| (format!("invalid org id {user:?}: {e}"), false))?;
+            req.metadata_mut().insert("x-scope-orgid", org);
+            req.metadata_mut()
+                .insert("client-id", tonic::metadata::MetadataValue::from_static("ruler"));
+            if !self.cluster_label.is_empty() {
+                let label = tonic::metadata::MetadataValue::try_from(self.cluster_label.as_str())
+                    .map_err(|e| (format!("invalid cluster validation label: {e}"), false))?;
+                req.metadata_mut().insert("x-cluster", label);
+            }
+            let mut client =
+                mimir_proto::distributorpb::distributor_client::DistributorClient::new(
+                    self.channel.clone(),
+                )
+                .max_decoding_message_size(self.max_recv)
+                .max_encoding_message_size(self.max_send);
+            match client.push(req).await {
+                Ok(_) => return Ok(()),
+                Err(status) => {
+                    let client_error = mimir_proto::cortexpb::is_client_error(&status);
+                    if !is_retryable_distributor_push_error(&status) {
+                        return Err((status_text(&status), client_error));
+                    }
+                    last = Some(status);
+                    backoff.wait().await;
+                }
+            }
+        }
+        match last {
+            Some(status) => Err((status_text(&status), false)),
+            None => Err(("ruler distributor push canceled".to_string(), false)),
+        }
+    }
+}
+
+fn status_text(status: &tonic::Status) -> String {
+    format!("rpc error: code = {:?} desc = {}", status.code(), status.message())
+}
+
+#[derive(Clone)]
+enum WriteBackend {
+    Local(Arc<Distributor>),
+    Remote(Arc<RemoteDistributor>),
+}
+
+impl WriteBackend {
+    async fn push(
+        &self,
+        user: &str,
+        request: mimir_proto::cortexpb::WriteRequest,
+    ) -> Result<(), (String, bool)> {
+        match self {
+            WriteBackend::Local(distributor) => {
+                distributor.push_request(user, request).await.map(|_| ()).map_err(|e| {
+                    let status = mimir_distributor::push::to_http_status(&e);
+                    (e.to_string(), (400..500).contains(&status))
+                })
+            }
+            WriteBackend::Remote(remote) => remote.push(user, request).await,
+        }
+    }
+}
+
 struct RulerPusher {
     user: String,
-    distributor: Arc<Distributor>,
+    backend: WriteBackend,
 }
 
 #[async_trait::async_trait]
@@ -707,16 +958,10 @@ impl RulePusher for RulerPusher {
             tenant
         };
         let pusher = DistributorRulePusher::new(tenant.clone(), {
-            let distributor = Arc::clone(&self.distributor);
+            let backend = self.backend.clone();
             move |user, request| {
-                let distributor = Arc::clone(&distributor);
-                async move {
-                    distributor
-                        .push_request(&user, request)
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
-                }
+                let backend = backend.clone();
+                async move { backend.push(&user, request).await.map_err(|(e, _)| e) }
             }
         });
         pusher.push(write).await
@@ -733,17 +978,15 @@ impl RulePusher for RulerPusher {
     ) -> Result<RuleWriteResponse, (String, bool)> {
         let client_error = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let pusher = DistributorRulePusher::new(tenant.to_string(), {
-            let distributor = Arc::clone(&self.distributor);
+            let backend = self.backend.clone();
             let client_error = Arc::clone(&client_error);
             move |user, request| {
-                let distributor = Arc::clone(&distributor);
+                let backend = backend.clone();
                 let client_error = Arc::clone(&client_error);
                 async move {
-                    distributor.push_request(&user, request).await.map(|_| ()).map_err(|e| {
-                        let status = mimir_distributor::push::to_http_status(&e);
-                        client_error
-                            .store((400..500).contains(&status), std::sync::atomic::Ordering::Relaxed);
-                        e.to_string()
+                    backend.push(&user, request).await.map_err(|(e, is_client)| {
+                        client_error.store(is_client, std::sync::atomic::Ordering::Relaxed);
+                        e
                     })
                 }
             }
@@ -752,6 +995,43 @@ impl RulePusher for RulerPusher {
             .await
             .map_err(|err| (err, client_error.load(std::sync::atomic::Ordering::Relaxed)))
     }
+}
+
+/// Go `initRuntimeConfig`: the deprecated `ruler.alertmanager_url` and
+/// `ruler.alertmanager_client` populate the defaults of the per-tenant config.
+fn alertmanager_client_config_with_deprecated(
+    mut tenant: mimir_config::limits::RulerAlertmanagerClientConfig,
+    deprecated_url: &str,
+    deprecated_notifier: Option<&mimir_config::limits::RulerAlertmanagerClientConfig>,
+) -> mimir_ruler::notifier::AlertmanagerClientConfig {
+    if let Some(dep) = deprecated_notifier {
+        let mut without_url = tenant.clone();
+        without_url.alertmanager_url = String::new();
+        if without_url == mimir_config::limits::RulerAlertmanagerClientConfig::default() {
+            let url = std::mem::take(&mut tenant.alertmanager_url);
+            tenant = dep.clone();
+            tenant.alertmanager_url = url;
+        }
+    }
+    if tenant.alertmanager_url.is_empty() {
+        tenant.alertmanager_url = deprecated_url.to_string();
+    }
+    alertmanager_client_config(tenant)
+}
+
+/// Go `DeprecatedNotifier.IsDefault()`: the deprecated block only applies when it differs from
+/// `DefaultNotifierConfig`, whose `TLSEnabled` is false (unlike the per-tenant limits default).
+fn deprecated_notifier_config(
+    cfg: &MimirConfig,
+) -> Result<Option<mimir_config::limits::RulerAlertmanagerClientConfig>> {
+    let val = crate::targets::effective_value(cfg, "ruler", &["alertmanager_client"])?;
+    let parsed: mimir_config::limits::RulerAlertmanagerClientConfig = serde_yaml::from_value(val)
+        .map_err(|e| anyhow!("invalid ruler.alertmanager_client config: {e}"))?;
+    let default_notifier = mimir_config::limits::RulerAlertmanagerClientConfig {
+        tls_enabled: false,
+        ..Default::default()
+    };
+    Ok((parsed != default_notifier).then_some(parsed))
 }
 
 fn alertmanager_client_config(
@@ -776,7 +1056,8 @@ fn alertmanager_client_config(
                 client_id: cfg.oauth2.client_id,
                 client_secret: cfg.oauth2.client_secret,
                 token_url: cfg.oauth2.token_url,
-                ..Default::default()
+                scopes: cfg.oauth2.scopes.0.clone(),
+                endpoint_params: mimir_ruler::notifier::LimitsMap(cfg.oauth2.endpoint_params.clone()),
             },
             proxy_url: cfg.proxy_url,
         },
@@ -809,6 +1090,11 @@ pub(crate) async fn init(
     let queryable: Arc<dyn RuleQueryable> = if !rc.query_frontend.address.is_empty() {
         Arc::new(RemoteRuleQueryable::new(cfg, &rc.query_frontend)?)
     } else {
+        if rc.tenant_federation.enabled && !cfg.tenant_federation_config().0 {
+            return Err(anyhow!(
+                "-ruler.tenant-federation.enabled=true requires -tenant-federation.enabled=true"
+            ));
+        }
         match (queryable, classic_engine.as_ref(), streaming_engine.as_ref()) {
             (Some(queryable), Some(classic), Some(streaming)) => {
                 crate::targets_querier::rule_queryable(
@@ -817,6 +1103,7 @@ pub(crate) async fn init(
                     Arc::clone(streaming),
                     queryable,
                     crate::targets_querier::fallback_enabled(cfg),
+                    crate::targets_querier::tenant_federation_max_concurrent(cfg),
                 )
             }
             _ => {
@@ -827,10 +1114,18 @@ pub(crate) async fn init(
         }
     };
     let pusher = if rc.rule_evaluation_write_enabled {
-        distributor.as_ref().map(|distributor| {
+        let backend = if !rc.distributor.address.is_empty() {
+            Some(WriteBackend::Remote(Arc::new(RemoteDistributor::new(
+                &rc.distributor,
+                registry,
+            )?)))
+        } else {
+            distributor.as_ref().map(|d| WriteBackend::Local(Arc::clone(d)))
+        };
+        backend.map(|backend| {
             Arc::new(RulerPusher {
                 user: String::new(),
-                distributor: Arc::clone(distributor),
+                backend,
             }) as Arc<dyn RulePusher>
         })
     } else {
@@ -882,6 +1177,8 @@ pub(crate) async fn init(
     let _ = registry;
     let _ = logger;
     let notifier_overrides = overrides.clone();
+    let deprecated_alertmanager_url = extra_str(cfg, &["ruler", "alertmanager_url"], "", "");
+    let deprecated_notifier = deprecated_notifier_config(cfg)?;
     let notifier = mimir_ruler::notifier::AlertmanagerNotifier::new(
         mimir_ruler::notifier::NotifierOptions {
             queue_capacity: rc.notification_queue_capacity,
@@ -892,7 +1189,11 @@ pub(crate) async fn init(
         },
         rc.external_url.clone(),
         Arc::new(move |user: &str| {
-            alertmanager_client_config(notifier_overrides.ruler_alertmanager_client_config(user))
+            alertmanager_client_config_with_deprecated(
+                notifier_overrides.ruler_alertmanager_client_config(user),
+                &deprecated_alertmanager_url,
+                deprecated_notifier.as_ref(),
+            )
         }),
         Some(registry),
     )
@@ -925,11 +1226,15 @@ use mimir_ruler::query_utils::remote_querier::{
 };
 use mimir_ruler::config::QueryFrontendConfig;
 
-const GRPC_CLIENT_MAX_RECV_MSG_SIZE: usize = 100 << 20;
-const GRPC_CLIENT_MAX_SEND_MSG_SIZE: usize = 100 << 20;
-
 enum FrontendTransport {
-    Grpc(mimir_proto::httpgrpcpb::http_client::HttpClient<tonic::transport::Channel>),
+    Grpc(
+        Box<
+            mimir_proto::httpgrpcpb::http_client::HttpClient<
+                mimir_common::grpc_compression::GrpcCompressionChannel,
+            >,
+        >,
+        String,
+    ),
     Http(reqwest::Client),
 }
 
@@ -962,7 +1267,7 @@ impl FrontendTransport {
         request: RemoteHttpRequest,
     ) -> Result<RemoteHttpResponse, String> {
         match self {
-            FrontendTransport::Grpc(client) => {
+            FrontendTransport::Grpc(client, cluster_label) => {
                 let headers = request
                     .headers
                     .iter()
@@ -981,7 +1286,12 @@ impl FrontendTransport {
                 let org = tonic::metadata::MetadataValue::try_from(tenant)
                     .map_err(|e| format!("invalid org id {tenant:?}: {e}"))?;
                 req.metadata_mut().insert("x-scope-orgid", org);
-                let resp = client.clone().handle(req).await.map_err(|status| {
+                if !cluster_label.is_empty() {
+                    let label = tonic::metadata::MetadataValue::try_from(cluster_label.as_str())
+                        .map_err(|e| format!("invalid cluster validation label: {e}"))?;
+                    req.metadata_mut().insert("x-cluster", label);
+                }
+                let resp = client.as_ref().clone().handle(req).await.map_err(|status| {
                     format!(
                         "rpc error: code = {} desc = {}",
                         go_grpc_code_name(status.code()),
@@ -1085,23 +1395,41 @@ impl RemoteRuleQueryable {
                 {
                     base.push('/');
                 }
-                (FrontendTransport::Http(reqwest::Client::new()), base)
+                let connect_timeout = extra_duration(
+                    cfg,
+                    &["ruler", "query_frontend", "http_client_config", "connect_timeout"],
+                    "ruler.query-frontend.http-client-config.connect-timeout",
+                    Duration::from_secs(30),
+                );
+                let http = reqwest::Client::builder()
+                    .connect_timeout(connect_timeout)
+                    .build()
+                    .map_err(|e| anyhow!("ruler query-frontend HTTP client: {e}"))?;
+                (FrontendTransport::Http(http), base)
             } else {
                 let target = qf.address.strip_prefix("dns:///").unwrap_or(&qf.address);
-                let endpoint = tonic::transport::Endpoint::from_shared(format!("http://{target}"))
+                let settings = qf.grpc_client_config.to_grpc_client_settings();
+                let endpoint = settings
+                    .connect(target)
                     .map_err(|e| anyhow!("ruler query-frontend address {:?}: {e}", qf.address))?;
                 let client = mimir_proto::httpgrpcpb::http_client::HttpClient::new(
-                    endpoint.connect_lazy(),
+                    settings.compression_channel(endpoint.connect_lazy()),
                 )
-                .max_decoding_message_size(GRPC_CLIENT_MAX_RECV_MSG_SIZE)
-                .max_encoding_message_size(GRPC_CLIENT_MAX_SEND_MSG_SIZE);
+                .max_decoding_message_size(settings.max_recv_msg_size)
+                .max_encoding_message_size(settings.max_send_msg_size);
                 let prefix = extra_str(
                     cfg,
                     &["api", "prometheus_http_prefix"],
                     "http.prometheus-http-prefix",
                     "/prometheus",
                 );
-                (FrontendTransport::Grpc(client), prefix)
+                (
+                    FrontendTransport::Grpc(
+                        Box::new(client),
+                        qf.grpc_client_config.cluster_validation_label.clone(),
+                    ),
+                    prefix,
+                )
             };
         Ok(Self {
             transport: Arc::new(transport),
@@ -1615,6 +1943,191 @@ mod tests {
         let mut cfg = MimirConfig::default();
         cfg.load_config_from_bytes(yaml.as_bytes(), false).unwrap();
         cfg
+    }
+
+    #[test]
+    fn cli_only_ring_store_reaches_kv_config() {
+        let cfg = cfg_from_args(&["-target=ruler", "-ruler.ring.store=consul"]);
+        let kv = crate::targets::kv_store_config(&cfg, "ruler", &["ring"]).unwrap();
+        assert_eq!(kv.store, "consul");
+        assert_eq!(kv.prefix, "rulers/");
+    }
+
+    #[test]
+    fn cli_only_ruler_storage_reaches_rule_store_config() {
+        let cfg = cfg_from_args(&[
+            "-target=ruler",
+            "-ruler-storage.backend=s3",
+            "-ruler-storage.s3.bucket-name=b",
+        ]);
+        let sc = ruler_storage_config(&cfg).unwrap();
+        assert_eq!(sc.bucket.backend_cfg.backend, "s3");
+        assert_eq!(sc.bucket.backend_cfg.s3.bucket_name, "b");
+        assert!(has_explicit_ruler_storage(&cfg));
+    }
+
+    #[test]
+    fn common_storage_reaches_ruler_storage() {
+        let cfg = cfg_from_args(&[
+            "-target=ruler",
+            "-common.storage.backend=s3",
+            "-common.storage.s3.bucket-name=common-bucket",
+            "-ruler-storage.storage-prefix=rules",
+        ]);
+        let sc = ruler_storage_config(&cfg).unwrap();
+        assert_eq!(sc.bucket.backend_cfg.backend, "s3");
+        assert_eq!(sc.bucket.backend_cfg.s3.bucket_name, "common-bucket");
+        assert!(has_explicit_ruler_storage(&cfg));
+    }
+
+    #[test]
+    fn empty_ruler_storage_is_not_explicit() {
+        assert!(!has_explicit_ruler_storage(&cfg_from_yaml("ruler_storage: {}\n")));
+        assert!(!has_explicit_ruler_storage(&cfg_from_args(&["-target=all"])));
+        assert!(has_explicit_ruler_storage(&cfg_from_args(&[
+            "-target=all",
+            "-ruler-storage.backend=local",
+            "-ruler-storage.local.directory=/rules",
+        ])));
+    }
+
+    #[test]
+    fn distributor_grpc_flags_and_defaults() {
+        let rc = ruler_config(&MimirConfig::default(), 9095).unwrap();
+        assert_eq!(rc.distributor.grpc_client_config.max_send_msg_size, 100 << 20);
+        let cfg = cfg_from_args(&[
+            "-target=ruler",
+            "-ruler.distributor.address=distributor:9095",
+            "-ruler.distributor.grpc-client-config.grpc-max-send-msg-size=1024",
+            "-ruler.distributor.grpc-client-config.grpc-compression=snappy",
+            "-ruler.distributor.grpc-client-config.tls-enabled=true",
+            "-ruler.distributor.grpc-client-config.cluster-validation.label=cluster-a",
+        ]);
+        let rc = ruler_config(&cfg, 9095).unwrap();
+        assert_eq!(rc.distributor.address, "distributor:9095");
+        let g = &rc.distributor.grpc_client_config;
+        assert_eq!(g.max_send_msg_size, 1024);
+        assert_eq!(g.grpc_compression, "snappy");
+        assert!(g.tls_enabled);
+        assert_eq!(g.cluster_validation_label, "cluster-a");
+    }
+
+    #[test]
+    fn query_frontend_and_ruler_client_grpc_flags() {
+        let cfg = cfg_from_args(&[
+            "-target=ruler",
+            "-ruler.query-frontend.grpc-client-config.tls-enabled=true",
+            "-ruler.query-frontend.grpc-client-config.cluster-validation.label=qf-cluster",
+            "-ruler.query-frontend.grpc-client-config.grpc-max-recv-msg-size=2048",
+            "-ruler.client.tls-enabled=true",
+            "-ruler.client.cluster-validation.label=ruler-cluster",
+            "-ruler.client.grpc-compression=gzip",
+        ]);
+        let rc = ruler_config(&cfg, 9095).unwrap();
+        let qf = &rc.query_frontend.grpc_client_config;
+        assert!(qf.tls_enabled);
+        assert_eq!(qf.cluster_validation_label, "qf-cluster");
+        assert_eq!(qf.max_recv_msg_size, 2048);
+        assert!(rc.ruler_client.tls_enabled);
+        assert_eq!(rc.ruler_client.cluster_validation_label, "ruler-cluster");
+        assert_eq!(rc.ruler_client.grpc_compression, "gzip");
+    }
+
+    #[test]
+    fn ring_interface_names_and_ipv6() {
+        let cfg = cfg_from_yaml(
+            "ruler:\n  ring:\n    instance_interface_names: [eth9]\n    instance_enable_ipv6: true\n",
+        );
+        let rc = ruler_config(&cfg, 9095).unwrap();
+        assert_eq!(rc.ring.instance_interface_names, vec!["eth9".to_string()]);
+        assert!(rc.ring.instance_enable_ipv6);
+    }
+
+    #[test]
+    fn deprecated_alertmanager_url_is_default_for_tenants() {
+        use mimir_config::limits::RulerAlertmanagerClientConfig as C;
+        let c = alertmanager_client_config_with_deprecated(C::default(), "http://am.example.com", None);
+        assert_eq!(c.alertmanager_url, "http://am.example.com");
+        let mut tenant = C::default();
+        tenant.alertmanager_url = "http://tenant-am.example.com".into();
+        let c = alertmanager_client_config_with_deprecated(tenant, "http://am.example.com", None);
+        assert_eq!(c.alertmanager_url, "http://tenant-am.example.com");
+        let mut dep = C::default();
+        dep.basic_auth_username = "user".into();
+        let c = alertmanager_client_config_with_deprecated(C::default(), "http://am.example.com", Some(&dep));
+        assert_eq!(c.notifier.basic_auth.username, "user");
+    }
+
+    #[test]
+    fn unset_deprecated_alertmanager_client_keeps_tenant_tls_enabled() {
+        use mimir_config::limits::RulerAlertmanagerClientConfig as C;
+        let cfg = cfg_from_yaml("ruler:\n  alertmanager_url: http://am.example.com\n");
+        let dep = deprecated_notifier_config(&cfg).unwrap();
+        assert!(dep.is_none(), "unset deprecated block must not override tenants: {dep:?}");
+        assert!(C::default().tls_enabled);
+        let c = alertmanager_client_config_with_deprecated(
+            C::default(),
+            "http://am.example.com",
+            dep.as_ref(),
+        );
+        assert!(c.notifier.tls_enabled);
+    }
+
+    #[test]
+    fn explicit_deprecated_alertmanager_client_tls_enabled_is_honored() {
+        use mimir_config::limits::RulerAlertmanagerClientConfig as C;
+        let cfg = cfg_from_yaml("ruler:\n  alertmanager_client:\n    tls_enabled: true\n");
+        let dep = deprecated_notifier_config(&cfg).unwrap();
+        let dep = dep.expect("explicit tls_enabled: true differs from the Go default notifier");
+        assert!(dep.tls_enabled);
+        let c = alertmanager_client_config_with_deprecated(C::default(), "", Some(&dep));
+        assert!(c.notifier.tls_enabled);
+
+        let cfg = cfg_from_yaml("ruler:\n  alertmanager_client:\n    basic_auth_username: user\n");
+        let dep = deprecated_notifier_config(&cfg).unwrap().expect("non-default block");
+        assert!(!dep.tls_enabled);
+        let c = alertmanager_client_config_with_deprecated(C::default(), "", Some(&dep));
+        assert_eq!(c.notifier.basic_auth.username, "user");
+        assert!(!c.notifier.tls_enabled);
+    }
+
+    #[test]
+    fn max_uncompressed_payload_size_matches_go() {
+        assert_eq!(max_uncompressed_payload_size(1000, "").unwrap(), 1000);
+        assert_eq!(max_uncompressed_payload_size(0, "gzip").unwrap(), 0);
+        assert!(max_uncompressed_payload_size(1000, "zstd").is_err());
+        let n = max_uncompressed_payload_size(100_000, "gzip").unwrap();
+        assert!(compressed_payload_size_upper_bound(n).unwrap() <= 100_000);
+        assert!(compressed_payload_size_upper_bound(n + 1).unwrap() > 100_000);
+    }
+
+    #[test]
+    fn ruler_tenant_federation_requires_global_federation() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let cfg = cfg_from_args(&[
+            "-target=ruler",
+            "-ruler.tenant-federation.enabled=true",
+            "-ruler-storage.backend=local",
+            "-ruler-storage.local.directory=/tmp/rules-tenant-a",
+        ]);
+        let registry = Registry::new();
+        let err = rt
+            .block_on(init(
+                &cfg,
+                Overrides::new(Default::default()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Arc::new(NopTestLogger),
+                &registry,
+                9095,
+            ))
+            .err()
+            .expect("must fail");
+        assert!(err.to_string().contains("requires -tenant-federation.enabled=true"), "{err}");
     }
 
     #[test]

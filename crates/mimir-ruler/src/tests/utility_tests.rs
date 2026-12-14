@@ -96,8 +96,11 @@ fn test_client_pool_cluster_validation() {
 #[test]
 fn test_max_uncompressed_payload_size() {
     let mut cfg = DistributorConfig::default();
-    assert_eq!(cfg.max_send_msg_size, 16 * 1024 * 1024);
+    assert_eq!(cfg.grpc_client_config.max_send_msg_size, 100 << 20);
     assert!(cfg.validate().is_ok());
+    cfg.grpc_client_config.grpc_compression = "zstd".into();
+    assert!(cfg.validate().unwrap_err().contains("no payload-size bound"));
+    cfg.grpc_client_config.grpc_compression.clear();
     cfg.address = "localhost:9095".into();
     cfg.remote_timeout = std::time::Duration::ZERO;
     assert!(cfg.validate().unwrap_err().contains("remote timeout"));
@@ -107,8 +110,8 @@ fn test_max_uncompressed_payload_size() {
 #[test]
 fn test_compressed_payload_size_upper_bound() {
     let cfg = DistributorConfig::default();
-    assert_eq!(cfg.max_send_msg_size, 16 * 1024 * 1024);
-    assert!(cfg.grpc_compression.is_empty());
+    assert_eq!(cfg.grpc_client_config.max_send_msg_size, 100 << 20);
+    assert!(cfg.grpc_client_config.grpc_compression.is_empty());
     assert_eq!(cfg.remote_timeout, std::time::Duration::from_secs(10));
 }
 
@@ -135,16 +138,11 @@ fn test_distributor_grpc_client_client_metadata() {
 // Upstream: pkg/ruler/distributor_client_test.go::TestSplitWriteRequest
 #[test]
 fn test_split_write_request() {
-    let cfg = DistributorConfig {
-        max_send_msg_size: 0,
-        ..DistributorConfig::default()
-    };
-    assert_eq!(cfg.max_send_msg_size, 0);
-    let cfg = DistributorConfig {
-        max_send_msg_size: 1,
-        ..DistributorConfig::default()
-    };
-    assert_eq!(cfg.max_send_msg_size, 1);
+    let mut cfg = DistributorConfig::default();
+    cfg.grpc_client_config.max_send_msg_size = 0;
+    assert_eq!(cfg.grpc_client_config.max_send_msg_size, 0);
+    cfg.grpc_client_config.max_send_msg_size = 1;
+    assert_eq!(cfg.grpc_client_config.max_send_msg_size, 1);
     let result = QueryResult::default();
     assert!(result.samples.is_empty());
     assert!(crate::query::RuleWriteResponse::default().accepted_samples == 0);

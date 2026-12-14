@@ -480,6 +480,8 @@ fn user_agent() -> String {
 /// (dialQueryFrontendGRPC). Must be called off the async runtime threads.
 pub struct HttpGrpcRoundTripper {
     channel: tonic::transport::Channel,
+    settings: mimir_common::grpc::GrpcClientSettings,
+    cluster_label: String,
     handle: tokio::runtime::Handle,
 }
 
@@ -495,7 +497,12 @@ impl HttpGrpcRoundTripper {
     ) -> Result<Self, String> {
         let address = address.strip_prefix("dns:///").unwrap_or(address);
         let channel = grpc_config.build_endpoint(address)?.connect_lazy();
-        Ok(Self { channel, handle })
+        Ok(Self {
+            channel,
+            settings: grpc_config.to_grpc_client_settings(),
+            cluster_label: grpc_config.cluster_validation_label.clone(),
+            handle,
+        })
     }
 
     fn execute(&self, request: HttpRequest, timeout: Option<Duration>) -> Result<HttpResponse, String> {
@@ -510,11 +517,20 @@ impl HttpGrpcRoundTripper {
                 .collect(),
             body: request.body.into(),
         };
-        let channel = self.channel.clone();
+        let channel = self.settings.compression_channel(self.channel.clone());
+        let (max_recv, max_send) = (self.settings.max_recv_msg_size, self.settings.max_send_msg_size);
+        let cluster_label = self.cluster_label.clone();
         self.handle.block_on(async move {
             let rpc = async move {
-                let mut client = mimir_proto::httpgrpcpb::http_client::HttpClient::new(channel);
+                let mut client = mimir_proto::httpgrpcpb::http_client::HttpClient::new(channel)
+                    .max_decoding_message_size(max_recv)
+                    .max_encoding_message_size(max_send);
                 let mut req = tonic::Request::new(req);
+                if !cluster_label.is_empty() {
+                    if let Ok(v) = tonic::metadata::MetadataValue::try_from(cluster_label.as_str()) {
+                        req.metadata_mut().insert("x-cluster", v);
+                    }
+                }
                 if let Some(t) = timeout {
                     req.set_timeout(t);
                 }

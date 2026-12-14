@@ -36,6 +36,7 @@ pub mod go_time;
 pub mod gosort;
 pub mod grpc;
 pub mod grpc_compression;
+pub mod grpc_connector;
 pub mod grpc_deadline;
 pub mod grpc_log;
 pub mod grpcstats;

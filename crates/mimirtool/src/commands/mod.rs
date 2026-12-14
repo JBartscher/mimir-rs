@@ -119,10 +119,15 @@ fn dispatch(ctx: &crate::kingpin::Context, env: &env_var::EnvVarNames) -> Result
     }
 }
 
-fn check_latest_github() -> Result<crate::version::LatestRelease, String> {
-    let response = reqwest::blocking::Client::new()
+fn github_latest_request(client: &reqwest::blocking::Client) -> reqwest::blocking::RequestBuilder {
+    client
         .get("https://api.github.com/repos/grafana/mimir/releases/latest")
         .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", crate::client::client::user_agent())
+}
+
+fn check_latest_github() -> Result<crate::version::LatestRelease, String> {
+    let response = github_latest_request(&reqwest::blocking::Client::new())
         .send()
         .map_err(|_| crate::version::ERR_UNABLE_TO_RETRIEVE_LATEST_VERSION.to_string())?;
     if !response.status().is_success() {
@@ -132,4 +137,16 @@ fn check_latest_github() -> Result<crate::version::LatestRelease, String> {
         .bytes()
         .map_err(|_| crate::version::ERR_UNABLE_TO_RETRIEVE_LATEST_VERSION.to_string())?;
     crate::version::parse_latest_release(&bytes)
+}
+
+#[cfg(test)]
+mod github_request_tests {
+    #[test]
+    fn latest_release_request_sets_user_agent() {
+        let request = super::github_latest_request(&reqwest::blocking::Client::new())
+            .build()
+            .unwrap();
+        let agent = request.headers().get("User-Agent").unwrap().to_str().unwrap();
+        assert!(agent.starts_with("mimirtool/"), "{agent}");
+    }
 }

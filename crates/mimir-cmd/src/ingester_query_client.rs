@@ -379,7 +379,7 @@ pub(crate) fn ingester_client_settings(
         keepalive_timeout: g.keepalive_timeout.as_std().unwrap_or(d.keepalive_timeout),
     };
     if settings.tls_enabled {
-        settings.tls_client_config()?;
+        settings.connector()?;
     }
     Ok((settings, g.cluster_validation.label.clone()))
 }
@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(settings.max_recv_msg_size, 777);
         assert_eq!(settings.grpc_compression, "gzip");
         assert_eq!(label, "prod");
-        assert!(settings.connect("ingester:9095").unwrap().uri().to_string().starts_with("https://"));
+        assert!(settings.connect("ingester:9095").unwrap().tls_enabled());
 
         for codec in ["snappy", "s2"] {
             cfg.grpc_client_config.grpc_compression = codec.to_string();

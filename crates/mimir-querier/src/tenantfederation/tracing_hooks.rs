@@ -37,6 +37,12 @@ impl Drop for TenantSpanCapture {
     }
 }
 
+/// True while a [`TenantSpanCapture`] is active on the current thread. Capture is thread-local,
+/// so callers must stay on this thread to be observed.
+pub fn is_capturing() -> bool {
+    CAPTURING.with(Cell::get)
+}
+
 /// Records a span with the same tenant_ids attribute as spanlogger.New.
 pub fn record_tenant_span(name: &str, ctx: &TenantContext) {
     if !CAPTURING.with(Cell::get) {

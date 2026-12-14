@@ -78,12 +78,12 @@ use prometheus::Registry;
 
 use crate::modules::ModuleStates;
 use crate::targets::{
-    extra_bool, extra_duration, extra_f64, extra_i64, extra_str, module_failure_listener,
+    extra_bool, extra_duration, extra_i64, extra_str, module_failure_listener,
     start_service, stop_service,
 };
 
 #[path = "querier_config.rs"]
-mod querier_config;
+pub(crate) mod querier_config;
 
 #[path = "querier_api/mod.rs"]
 pub(crate) mod querier_api;
@@ -596,11 +596,42 @@ pub(crate) fn querier_queryable(
 
 /// t.QuerierQueryable before NewQuerierHandler's error translation: the queryable the search
 /// handlers type-assert for mimirSearcher.
+#[cfg(test)]
 pub(crate) fn querier_search_queryable(
     queryable: Arc<dyn Queryable>,
     tenant_federation_enabled: bool,
     label_access_control_enabled: bool,
     registry: Option<&Registry>,
+) -> std::result::Result<Arc<dyn Queryable>, prometheus::Error> {
+    querier_search_queryable_with_concurrency(
+        queryable,
+        tenant_federation_enabled,
+        label_access_control_enabled,
+        registry,
+        TENANT_FEDERATION_DEFAULT_CONCURRENCY,
+    )
+}
+
+/// tenantfederation.defaultConcurrency.
+pub(crate) const TENANT_FEDERATION_DEFAULT_CONCURRENCY: usize = 16;
+
+/// `-tenant-federation.max-concurrent`.
+pub(crate) fn tenant_federation_max_concurrent(cfg: &MimirConfig) -> usize {
+    extra_i64(
+        cfg,
+        &["tenant_federation", "max_concurrent"],
+        "tenant-federation.max-concurrent",
+        TENANT_FEDERATION_DEFAULT_CONCURRENCY as i64,
+    )
+    .max(0) as usize
+}
+
+pub(crate) fn querier_search_queryable_with_concurrency(
+    queryable: Arc<dyn Queryable>,
+    tenant_federation_enabled: bool,
+    label_access_control_enabled: bool,
+    registry: Option<&Registry>,
+    tenant_federation_max_concurrent: usize,
 ) -> std::result::Result<Arc<dyn Queryable>, prometheus::Error> {
     let mut queryable = queryable;
     if tenant_federation_enabled {
@@ -609,7 +640,8 @@ pub(crate) fn querier_search_queryable(
                 queryable,
                 mimir_querier::tenantfederation::DEFAULT_TENANT_LABEL,
                 0,
-            );
+            )
+            .with_max_concurrency(tenant_federation_max_concurrent);
         if let Some(registry) = registry {
             federated = federated.with_registry(registry, querier_engine_labels())?;
         }
@@ -1846,196 +1878,17 @@ impl ProtobufRequestHandler for WorkerProtobufHandler {
     }
 }
 
-fn querier_ring_config(cfg: &MimirConfig, grpc_port: u16) -> mimir_config::ingester::RingConfig {
+fn querier_ring_config(
+    cfg: &MimirConfig,
+    grpc_port: u16,
+) -> Result<mimir_config::ingester::RingConfig> {
     let mut rc = mimir_config::ingester::RingConfig::default();
-    if let Some(value) = cfg
-        .extra_sections
-        .get("querier")
-        .and_then(|q| q.get("ring"))
-        .and_then(|r| r.get("kvstore"))
-    {
-        if let Ok(parsed) = serde_yaml::from_value::<mimir_config::ingester::KVStoreConfig>(value.clone()) {
-            rc.kvstore = parsed;
-        }
-    }
-    rc.kvstore.store = extra_str(
+    rc.kvstore = crate::targets_storegateway::kv_store_config_csv(cfg, "querier", &["ring"])?;
+    rc.instance_interface_names = crate::targets_storegateway::effective_string_list(
         cfg,
-        &["querier", "ring", "kvstore", "store"],
-        "querier.ring.store",
-        &rc.kvstore.store,
-    );
-    rc.kvstore.prefix = extra_str(
-        cfg,
-        &["querier", "ring", "kvstore", "prefix"],
-        "querier.ring.prefix",
-        &rc.kvstore.prefix,
-    );
-    rc.kvstore.consul.host = extra_str(
-        cfg,
-        &["querier", "ring", "kvstore", "consul", "host"],
-        "querier.ring.consul.hostname",
-        &rc.kvstore.consul.host,
-    );
-    rc.kvstore.consul.acl_token = extra_str(
-        cfg,
-        &["querier", "ring", "kvstore", "consul", "acl_token"],
-        "querier.ring.consul.acl-token",
-        &rc.kvstore.consul.acl_token,
-    );
-    rc.kvstore.consul.http_client_timeout = mimir_config::GoDuration::from_nanos(
-        extra_duration(
-            cfg,
-            &["querier", "ring", "kvstore", "consul", "http_client_timeout"],
-            "querier.ring.consul.client-timeout",
-            Duration::from_nanos(rc.kvstore.consul.http_client_timeout.as_nanos().max(0) as u64),
-        )
-        .as_nanos() as i64,
-    );
-    rc.kvstore.consul.consistent_reads = extra_bool(
-        cfg,
-        &["querier", "ring", "kvstore", "consul", "consistent_reads"],
-        "querier.ring.consul.consistent-reads",
-        rc.kvstore.consul.consistent_reads,
-    );
-    rc.kvstore.consul.watch_rate_limit = extra_f64(
-        cfg,
-        &["querier", "ring", "kvstore", "consul", "watch_rate_limit"],
-        "querier.ring.consul.watch-rate-limit",
-        rc.kvstore.consul.watch_rate_limit,
-    );
-    rc.kvstore.consul.watch_burst_size = extra_i64(
-        cfg,
-        &["querier", "ring", "kvstore", "consul", "watch_burst_size"],
-        "querier.ring.consul.watch-burst-size",
-        rc.kvstore.consul.watch_burst_size,
-    );
-    rc.kvstore.consul.cas_retry_delay = mimir_config::GoDuration::from_nanos(
-        extra_duration(
-            cfg,
-            &["querier", "ring", "kvstore", "consul", "cas_retry_delay"],
-            "querier.ring.consul.cas-retry-delay",
-            Duration::from_nanos(rc.kvstore.consul.cas_retry_delay.as_nanos().max(0) as u64),
-        )
-        .as_nanos() as i64,
-    );
-    if let Some(raw) = cfg.extra_cli_flag_value("querier.ring.etcd.endpoints") {
-        rc.kvstore.etcd.endpoints = raw
-            .split(',')
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
-    } else if rc.kvstore.etcd.endpoints.iter().any(|s| s.contains(',')) {
-        rc.kvstore.etcd.endpoints = rc
-            .kvstore
-            .etcd
-            .endpoints
-            .into_iter()
-            .flat_map(|s| s.split(',').map(str::to_string).collect::<Vec<_>>())
-            .filter(|s| !s.is_empty())
-            .collect();
-    }
-    rc.kvstore.etcd.dial_timeout = mimir_config::GoDuration::from_nanos(
-        extra_duration(
-            cfg,
-            &["querier", "ring", "kvstore", "etcd", "dial_timeout"],
-            "querier.ring.etcd.dial-timeout",
-            Duration::from_nanos(rc.kvstore.etcd.dial_timeout.as_nanos().max(0) as u64),
-        )
-        .as_nanos() as i64,
-    );
-    rc.kvstore.etcd.max_retries = extra_i64(
-        cfg,
-        &["querier", "ring", "kvstore", "etcd", "max_retries"],
-        "querier.ring.etcd.max-retries",
-        rc.kvstore.etcd.max_retries,
-    );
-    rc.kvstore.etcd.tls_enabled = extra_bool(
-        cfg,
-        &["querier", "ring", "kvstore", "etcd", "tls_enabled"],
-        "querier.ring.etcd.tls-enabled",
-        rc.kvstore.etcd.tls_enabled,
-    );
-    rc.kvstore.etcd.tls_cert_path = extra_str(
-        cfg,
-        &["querier", "ring", "kvstore", "etcd", "tls_cert_path"],
-        "querier.ring.etcd.tls-cert-path",
-        &rc.kvstore.etcd.tls_cert_path,
-    );
-    rc.kvstore.etcd.tls_key_path = extra_str(
-        cfg,
-        &["querier", "ring", "kvstore", "etcd", "tls_key_path"],
-        "querier.ring.etcd.tls-key-path",
-        &rc.kvstore.etcd.tls_key_path,
-    );
-    rc.kvstore.etcd.tls_ca_path = extra_str(
-        cfg,
-        &["querier", "ring", "kvstore", "etcd", "tls_ca_path"],
-        "querier.ring.etcd.tls-ca-path",
-        &rc.kvstore.etcd.tls_ca_path,
-    );
-    rc.kvstore.etcd.tls_server_name = extra_str(
-        cfg,
-        &["querier", "ring", "kvstore", "etcd", "tls_server_name"],
-        "querier.ring.etcd.tls-server-name",
-        &rc.kvstore.etcd.tls_server_name,
-    );
-    rc.kvstore.etcd.tls_insecure_skip_verify = extra_bool(
-        cfg,
-        &["querier", "ring", "kvstore", "etcd", "tls_insecure_skip_verify"],
-        "querier.ring.etcd.tls-insecure-skip-verify",
-        rc.kvstore.etcd.tls_insecure_skip_verify,
-    );
-    rc.kvstore.etcd.tls_cipher_suites = extra_str(
-        cfg,
-        &["querier", "ring", "kvstore", "etcd", "tls_cipher_suites"],
-        "querier.ring.etcd.tls-cipher-suites",
-        &rc.kvstore.etcd.tls_cipher_suites,
-    );
-    rc.kvstore.etcd.tls_min_version = extra_str(
-        cfg,
-        &["querier", "ring", "kvstore", "etcd", "tls_min_version"],
-        "querier.ring.etcd.tls-min-version",
-        &rc.kvstore.etcd.tls_min_version,
-    );
-    rc.kvstore.etcd.username = extra_str(
-        cfg,
-        &["querier", "ring", "kvstore", "etcd", "username"],
-        "querier.ring.etcd.username",
-        &rc.kvstore.etcd.username,
-    );
-    rc.kvstore.etcd.password = extra_str(
-        cfg,
-        &["querier", "ring", "kvstore", "etcd", "password"],
-        "querier.ring.etcd.password",
-        &rc.kvstore.etcd.password,
-    );
-    rc.kvstore.multi.primary = extra_str(
-        cfg,
-        &["querier", "ring", "kvstore", "multi", "primary"],
-        "querier.ring.multi.primary",
-        &rc.kvstore.multi.primary,
-    );
-    rc.kvstore.multi.secondary = extra_str(
-        cfg,
-        &["querier", "ring", "kvstore", "multi", "secondary"],
-        "querier.ring.multi.secondary",
-        &rc.kvstore.multi.secondary,
-    );
-    rc.kvstore.multi.mirror_enabled = extra_bool(
-        cfg,
-        &["querier", "ring", "kvstore", "multi", "mirror_enabled"],
-        "querier.ring.multi.mirror-enabled",
-        rc.kvstore.multi.mirror_enabled,
-    );
-    rc.kvstore.multi.mirror_timeout = mimir_config::GoDuration::from_nanos(
-        extra_duration(
-            cfg,
-            &["querier", "ring", "kvstore", "multi", "mirror_timeout"],
-            "querier.ring.multi.mirror-timeout",
-            Duration::from_nanos(rc.kvstore.multi.mirror_timeout.as_nanos().max(0) as u64),
-        )
-        .as_nanos() as i64,
-    );
+        &["querier", "ring", "instance_interface_names"],
+    )
+    .map_err(|e| anyhow!("querier init: {e}"))?;
     rc.heartbeat_period = mimir_config::GoDuration::from_nanos(
         extra_duration(
             cfg,
@@ -2078,7 +1931,7 @@ fn querier_ring_config(cfg: &MimirConfig, grpc_port: u16) -> mimir_config::inges
         "querier.ring.instance-port",
         i64::from(grpc_port),
     );
-    rc
+    Ok(rc)
 }
 
 fn build_querier_lifecycler(
@@ -2095,7 +1948,7 @@ fn build_querier_lifecycler(
     .map_err(|e| anyhow!("creating query plan version metric: {e}"))?;
     version.set(crate::targets_frontend_rings::MAX_SUPPORTED_QUERY_PLAN_VERSION as f64);
     let _ = registry.register(Box::new(version));
-    let rc = querier_ring_config(cfg, grpc_port);
+    let rc = querier_ring_config(cfg, grpc_port)?;
     let kv = build_kv_client_with_multi_config_provider(
         &rc.kvstore,
         ring_desc_codec(),
@@ -2109,7 +1962,7 @@ fn build_querier_lifecycler(
     )
     .context("creating querier lifecycler KV client")?;
     let addr = if rc.instance_addr.is_empty() {
-        let host = get_instance_addr("", &[], false)
+        let host = get_instance_addr("", &rc.instance_interface_names, rc.instance_enable_ipv6)
             .map_err(|e| anyhow!("failed to get querier instance address: {e}"))?;
         join_host_port(
             &host,
@@ -2177,7 +2030,7 @@ fn build_querier_ring(
     runtime_config: Option<Arc<mimir_config::RuntimeConfigManager>>,
     registry: &Registry,
 ) -> Result<Arc<Ring>> {
-    let rc = querier_ring_config(cfg, 0);
+    let rc = querier_ring_config(cfg, 0)?;
     let kv = build_kv_client_with_multi_config_provider(
         &rc.kvstore,
         ring_desc_codec(),
@@ -2290,16 +2143,20 @@ pub(crate) fn init(
         engine_registry,
     )?;
     let queryable = Arc::clone(&plane.queryable);
-    let ruler_queryable = wrap_ruler_queryable(Arc::clone(&queryable));
+    let ruler_queryable = wrap_ruler_queryable_with_concurrency(
+        Arc::clone(&queryable),
+        tenant_federation_max_concurrent(cfg),
+    );
     let label_access_control_enabled = cfg.label_access_control_enabled;
     // Only the querier module depends on TenantFederation; the ruler-only query path
     // (owns_ring=false) builds no federation metrics, like initRuler's querier.New.
     let federation_registry = owns_ring.then_some(registry);
-    let search_queryable = querier_search_queryable(
+    let search_queryable = querier_search_queryable_with_concurrency(
         queryable,
         tenant_federation_enabled,
         label_access_control_enabled,
         federation_registry,
+        tenant_federation_max_concurrent(cfg),
     )
     .map_err(|e| anyhow!("failed to register tenant federation metrics: {e}"))?;
     let queryable: Arc<dyn Queryable> = Arc::new(
@@ -2872,19 +2729,31 @@ pub(crate) fn ruler_query_plane(
         &engine_registries.ruler,
     )?;
     Ok(QueryPlane {
-        queryable: wrap_ruler_queryable(plane.queryable),
+        queryable: wrap_ruler_queryable_with_concurrency(
+            plane.queryable,
+            tenant_federation_max_concurrent(cfg),
+        ),
         classic_engine: plane.classic_engine,
         streaming_engine: plane.streaming_engine,
     })
 }
 
+#[cfg(test)]
 fn wrap_ruler_queryable(queryable: Arc<dyn Queryable>) -> Arc<dyn Queryable> {
+    wrap_ruler_queryable_with_concurrency(queryable, TENANT_FEDERATION_DEFAULT_CONCURRENCY)
+}
+
+fn wrap_ruler_queryable_with_concurrency(
+    queryable: Arc<dyn Queryable>,
+    max_concurrency: usize,
+) -> Arc<dyn Queryable> {
     let federated: Arc<dyn Queryable> = Arc::new(
         mimir_querier::tenantfederation::merge_queryable::FederatedMergeQueryable::new(
             queryable,
             mimir_querier::tenantfederation::DEFAULT_TENANT_LABEL,
             0,
-        ),
+        )
+        .with_max_concurrency(max_concurrency),
     );
     Arc::new(mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(federated))
 }
@@ -3521,6 +3390,7 @@ pub(crate) fn rule_queryable(
     streaming_engine: Arc<StreamingEngine>,
     queryable: Arc<dyn Queryable>,
     fallback: bool,
+    tenant_federation_max_concurrent: usize,
 ) -> Arc<dyn mimir_ruler::query::RuleQueryable> {
     // bypassForSingleQuerier=false (pkg/mimir/modules.go): a rule with a single source tenant must
     // still get the `__tenant_id__` label and synthetic `__tenant_id__` matcher handling.
@@ -3530,6 +3400,7 @@ pub(crate) fn rule_queryable(
             mimir_querier::tenantfederation::DEFAULT_TENANT_LABEL,
             0,
         )
+        .with_max_concurrency(tenant_federation_max_concurrent)
         .with_bypass_single_tenant(false),
     );
     Arc::new(TenantRuleQueryable {

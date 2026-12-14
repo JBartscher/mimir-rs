@@ -280,6 +280,7 @@ fn frontend_client(
 
 pub struct TonicFrontendClient {
     channel: GrpcCompressionChannel,
+    cluster_validation_label: String,
     client: tokio::sync::Mutex<
         mimir_proto::frontendv2pb::frontend_for_querier_client::FrontendForQuerierClient<
             GrpcCompressionChannel,
@@ -292,13 +293,29 @@ impl TonicFrontendClient {
         Self {
             client: tokio::sync::Mutex::new(frontend_client(channel.clone())),
             channel,
+            cluster_validation_label: String::new(),
         }
+    }
+
+    pub fn with_cluster_validation_label(mut self, label: &str) -> Self {
+        self.cluster_validation_label = label.to_string();
+        self
+    }
+}
+
+fn inject_cluster_label(metadata: &mut tonic::metadata::MetadataMap, label: &str) {
+    if label.is_empty() {
+        return;
+    }
+    if let Ok(value) = label.parse() {
+        metadata.insert("x-cluster", value);
     }
 }
 
 impl TonicFrontendClient {
     fn request_for_context<T>(&self, ctx: &WorkerContext, message: T) -> tonic::Request<T> {
         let mut request = tonic::Request::new(message);
+        inject_cluster_label(request.metadata_mut(), &self.cluster_validation_label);
         if let Some(org_id) = ctx.org_id() {
             let _ = mimir_common::tenant::inject_org_id_into_grpc_metadata(
                 request.metadata_mut(),
@@ -316,6 +333,8 @@ impl FrontendClient for TonicFrontendClient {
         request: QueryResultRequest,
     ) -> Result<QueryResultResponse, BoxError> {
         let mut client = self.client.lock().await;
+        let mut request = tonic::Request::new(request);
+        inject_cluster_label(request.metadata_mut(), &self.cluster_validation_label);
         let response = client
             .query_result(request)
             .await
@@ -343,9 +362,11 @@ impl FrontendClient for TonicFrontendClient {
         let (tx, rx) = tokio::sync::mpsc::channel::<QueryResultStreamRequest>(16);
         let mut client = frontend_client(self.channel.clone());
         let request_ctx = ctx.clone();
+        let label = self.cluster_validation_label.clone();
         let handle = tokio::spawn(async move {
             let mut request =
                 tonic::Request::new(tokio_stream::wrappers::ReceiverStream::new(rx));
+            inject_cluster_label(request.metadata_mut(), &label);
             if let Some(org_id) = request_ctx.org_id() {
                 let _ = mimir_common::tenant::inject_org_id_into_grpc_metadata(
                     request.metadata_mut(),
@@ -400,5 +421,35 @@ pub struct RetryPolicy;
 impl RetryPolicy {
     pub async fn wait_before_retry() {
         tokio::time::sleep(FRONTEND_BACKOFF_MIN).await;
+    }
+}
+
+#[cfg(test)]
+mod cluster_label_tests {
+    use super::*;
+
+    fn client(label: &str) -> TonicFrontendClient {
+        let cfg = mimir_proto::grpcclient::Config::default();
+        let channel = crate::grpc_client::channel("127.0.0.1:1", &cfg).unwrap();
+        TonicFrontendClient::new(GrpcCompressionChannel::new(channel, "", 1 << 20, 1 << 20))
+            .with_cluster_validation_label(label)
+    }
+
+    #[tokio::test]
+    async fn request_for_context_carries_x_cluster_when_label_set() {
+        let ctx = WorkerContext::background();
+        let request = client("cluster-a").request_for_context(&ctx, ());
+        assert_eq!(request.metadata().get("x-cluster").unwrap(), "cluster-a");
+        let request = client("").request_for_context(&ctx, ());
+        assert!(request.metadata().get("x-cluster").is_none());
+    }
+
+    #[test]
+    fn inject_cluster_label_skips_empty_label() {
+        let mut metadata = tonic::metadata::MetadataMap::new();
+        inject_cluster_label(&mut metadata, "");
+        assert!(metadata.get("x-cluster").is_none());
+        inject_cluster_label(&mut metadata, "cluster-b");
+        assert_eq!(metadata.get("x-cluster").unwrap(), "cluster-b");
     }
 }

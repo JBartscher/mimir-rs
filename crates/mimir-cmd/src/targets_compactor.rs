@@ -524,6 +524,19 @@ fn scheduler_client_config(cfg: &MimirConfig) -> SchedulerClientConfig {
         "compactor.scheduler-client.scheduler-endpoint",
         "",
     );
+    c.grpc_client_config = crate::targets_querier::querier_config::grpc_client(
+        cfg,
+        &["compactor", "scheduler_client", "grpc_client_config"],
+        "compactor.scheduler-client.grpc-client-config",
+    );
+    let lanes = crate::targets_querier::querier_config::extra_csv(
+        cfg,
+        &["compactor", "scheduler_client", "lanes"],
+        "compactor.scheduler-client.lanes",
+    );
+    if !lanes.is_empty() {
+        c.lanes = lanes;
+    }
     c.leasing_min_backoff = duration_field(
         cfg,
         &["compactor", "scheduler_client", "leasing_min_backoff"],
@@ -643,7 +656,7 @@ pub(crate) fn init_compactor(
             mimir_common::netutil::get_first_address_of(&names, inet6)
         })?;
     }
-    let bucket = BucketClient::from_config(&cfg.blocks_storage.bucket)
+    let bucket = BucketClient::new_client(&cfg.blocks_storage.bucket, "compactor", Some(registry))
         .context("creating compactor bucket client")?;
     let cfg_provider = Arc::new(OverridesCompactorConfig {
         overrides: overrides.clone(),
@@ -840,8 +853,12 @@ pub(crate) fn init_compactor_scheduler(
     scheduler_cfg
         .validate()
         .map_err(|e| anyhow!("compactor-scheduler init: {e}"))?;
-    let bucket = BucketClient::from_config(&cfg.blocks_storage.bucket)
-        .context("creating compactor-scheduler bucket client")?;
+    let bucket = BucketClient::new_client(
+        &cfg.blocks_storage.bucket,
+        "compactor-scheduler",
+        Some(registry),
+    )
+    .context("creating compactor-scheduler bucket client")?;
     let scheduler = Scheduler::new(&compactor_cfg, scheduler_cfg, bucket, Some(registry))
         .map_err(|e| anyhow!("compactor-scheduler init: {e}"))?;
     let service: Arc<dyn Service> = scheduler.service().clone();
@@ -1119,5 +1136,39 @@ mod tests {
                 "{method}: {text}"
             );
         }
+    }
+
+    #[test]
+    fn compactor_scheduler_client_grpc_flags_and_lanes_reach_config() {
+        let cfg = cfg_from_args(&[
+            "-compactor.scheduler-client.lanes=compact,plan+compact",
+            "-compactor.scheduler-client.grpc-client-config.grpc-max-recv-msg-size=1000",
+            "-compactor.scheduler-client.grpc-client-config.grpc-compression=snappy",
+            "-compactor.scheduler-client.grpc-client-config.tls-enabled=true",
+            "-compactor.scheduler-client.grpc-client-config.tls-cert-path=/tls/cert",
+            "-compactor.scheduler-client.grpc-client-config.tls-key-path=/tls/key",
+            "-compactor.scheduler-client.grpc-client-config.tls-ca-path=/tls/ca",
+            "-compactor.scheduler-client.grpc-client-config.tls-server-name=sched.example.com",
+            "-compactor.scheduler-client.grpc-client-config.tls-insecure-skip-verify=true",
+            "-compactor.scheduler-client.grpc-client-config.tls-min-version=VersionTLS12",
+            "-compactor.scheduler-client.grpc-client-config.connect-timeout=7s",
+            "-compactor.scheduler-client.grpc-client-config.cluster-validation.label=cluster-a",
+        ]);
+        let c = scheduler_client_config(&cfg);
+        assert_eq!(c.lanes, vec!["compact", "plan+compact"]);
+        let g = &c.grpc_client_config;
+        assert_eq!(g.max_recv_msg_size, 1000);
+        assert_eq!(g.grpc_compression, "snappy");
+        assert!(g.tls_enabled);
+        assert_eq!(g.tls_cert_path, "/tls/cert");
+        assert_eq!(g.tls_key_path, "/tls/key");
+        assert_eq!(g.tls_ca_path, "/tls/ca");
+        assert_eq!(g.tls_server_name, "sched.example.com");
+        assert!(g.tls_insecure_skip_verify);
+        assert_eq!(g.tls_min_version, "VersionTLS12");
+        assert_eq!(g.connect_timeout, GoDuration::from_secs(7));
+        assert_eq!(g.cluster_validation.label, "cluster-a");
+        let d = scheduler_client_config(&MimirConfig::default());
+        assert_eq!(d.lanes, vec!["compact+plan", "plan"]);
     }
 }

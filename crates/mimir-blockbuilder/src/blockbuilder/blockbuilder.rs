@@ -91,7 +91,7 @@ impl BlockBuilder {
     ) -> Result<Arc<Self>, String> {
         let scheduler = crate::schedulerpb::SchedulerClientImpl::new(
             cfg.instance_id.clone(),
-            SchedulerRpcClient::new(cfg.scheduler_config.address.clone()),
+            SchedulerRpcClient::from_config(&cfg.scheduler_config),
             duration_from_go(cfg.scheduler_config.update_interval),
             duration_from_go(cfg.scheduler_config.max_update_age),
         )
@@ -728,16 +728,50 @@ impl Service for BlockBuilder {
     }
 }
 
+type SchedulerChannel = mimir_common::grpc_compression::GrpcCompressionChannel;
+type SchedulerGrpcClient = crate::schedulerpb::BlockBuilderSchedulerClient<SchedulerChannel>;
+
+/// Converts the dskit `grpcclient.Config` of the block-builder scheduler client into channel
+/// settings.
+pub fn scheduler_client_settings(
+    g: &mimir_config::GRPCClientConfig,
+) -> mimir_common::grpc::GrpcClientSettings {
+    mimir_common::grpc::GrpcClientSettings {
+        max_recv_msg_size: g.max_recv_msg_size.max(0) as usize,
+        max_send_msg_size: g.max_send_msg_size.max(0) as usize,
+        grpc_compression: g.grpc_compression.clone(),
+        initial_stream_window_size: g.initial_stream_window_size.0 as u32,
+        initial_connection_window_size: g.initial_connection_window_size.0 as u32,
+        tls_enabled: g.tls_enabled,
+        tls_cert_path: g.tls_cert_path.clone(),
+        tls_key_path: g.tls_key_path.clone(),
+        tls_ca_path: g.tls_ca_path.clone(),
+        tls_server_name: g.tls_server_name.clone(),
+        tls_insecure_skip_verify: g.tls_insecure_skip_verify,
+        tls_cipher_suites: g.tls_cipher_suites.clone(),
+        tls_min_version: g.tls_min_version.clone(),
+        connect_timeout: g.connect_timeout.as_std().unwrap_or(Duration::from_secs(5)),
+        keepalive_time: g.keepalive_time.as_std().unwrap_or(Duration::from_secs(20)),
+        keepalive_timeout: g
+            .keepalive_timeout
+            .as_std()
+            .unwrap_or(Duration::from_secs(10)),
+    }
+}
+
 pub struct SchedulerRpcClient {
     address: String,
-    client:
-        Mutex<Option<crate::schedulerpb::BlockBuilderSchedulerClient<tonic::transport::Channel>>>,
+    settings: mimir_common::grpc::GrpcClientSettings,
+    cluster_label: String,
+    client: Mutex<Option<SchedulerGrpcClient>>,
 }
 
 impl Clone for SchedulerRpcClient {
     fn clone(&self) -> Self {
         Self {
             address: self.address.clone(),
+            settings: self.settings.clone(),
+            cluster_label: self.cluster_label.clone(),
             client: Mutex::new(None),
         }
     }
@@ -745,10 +779,53 @@ impl Clone for SchedulerRpcClient {
 
 impl SchedulerRpcClient {
     pub fn new(address: String) -> Self {
+        Self::with_settings(address, mimir_common::grpc::GrpcClientSettings::default(), String::new())
+    }
+
+    pub fn from_config(cfg: &crate::config::BlockBuilderSchedulerClientConfig) -> Self {
+        Self::with_settings(
+            cfg.address.clone(),
+            scheduler_client_settings(&cfg.grpc_client_config),
+            cfg.grpc_client_config.cluster_validation.label.clone(),
+        )
+    }
+
+    pub fn with_settings(
+        address: String,
+        settings: mimir_common::grpc::GrpcClientSettings,
+        cluster_label: String,
+    ) -> Self {
         Self {
             address,
+            settings,
+            cluster_label,
             client: Mutex::new(None),
         }
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn connected(&self) -> Result<SchedulerGrpcClient, tonic::Status> {
+        if let Some(c) = self.client.lock().clone() {
+            return Ok(c);
+        }
+        let endpoint = self
+            .settings
+            .connect(&self.address)
+            .map_err(tonic::Status::internal)?;
+        let channel = endpoint
+            .connect()
+            .await
+            .map_err(|e| tonic::Status::unavailable(e.to_string()))?;
+        let client = crate::schedulerpb::BlockBuilderSchedulerClient::new(
+            self.settings.compression_channel(channel),
+        )
+        .with_max_message_sizes(
+            self.settings.max_recv_msg_size,
+            self.settings.max_send_msg_size,
+        )
+        .with_cluster_label(self.cluster_label.clone());
+        *self.client.lock() = Some(client.clone());
+        Ok(client)
     }
 }
 
@@ -758,48 +835,14 @@ impl crate::schedulerpb::SchedulerServiceClient for SchedulerRpcClient {
         &self,
         request: crate::schedulerpb::AssignJobRequest,
     ) -> Result<crate::schedulerpb::AssignJobResponse, tonic::Status> {
-        let mut client = self.client.lock().clone();
-        if client.is_none() {
-            let endpoint = tonic::transport::Endpoint::from_shared(self.address.clone())
-                .map_err(|e| tonic::Status::internal(e.to_string()))?;
-            let channel = endpoint
-                .connect()
-                .await
-                .map_err(|e| tonic::Status::unavailable(e.to_string()))?;
-            client = Some(crate::schedulerpb::BlockBuilderSchedulerClient::new(
-                channel,
-            ));
-            *self.client.lock() = client.clone();
-        }
-        client
-            .as_mut()
-            .ok_or_else(|| tonic::Status::internal("scheduler client missing"))?
-            .assign_job(request)
-            .await
+        self.connected().await?.assign_job(request).await
     }
 
     async fn update_job(
         &self,
         request: crate::schedulerpb::UpdateJobRequest,
     ) -> Result<crate::schedulerpb::UpdateJobResponse, tonic::Status> {
-        let mut client = self.client.lock().clone();
-        if client.is_none() {
-            let endpoint = tonic::transport::Endpoint::from_shared(self.address.clone())
-                .map_err(|e| tonic::Status::internal(e.to_string()))?;
-            let channel = endpoint
-                .connect()
-                .await
-                .map_err(|e| tonic::Status::unavailable(e.to_string()))?;
-            client = Some(crate::schedulerpb::BlockBuilderSchedulerClient::new(
-                channel,
-            ));
-            *self.client.lock() = client.clone();
-        }
-        client
-            .as_mut()
-            .ok_or_else(|| tonic::Status::internal("scheduler client missing"))?
-            .update_job(request)
-            .await
+        self.connected().await?.update_job(request).await
     }
 }
 

@@ -121,10 +121,10 @@ pub fn new_querier_worker_with_processor(
         worker_ctx: WorkerContext::background(),
         service_ctx: Mutex::new(None),
         connect: Arc::new(move |address| {
-            let endpoint = crate::grpc_client::endpoint(address, &connect_cfg)?;
+            let channel = crate::grpc_client::channel(address, &connect_cfg)?;
             Ok(Connection::new(
                 mimir_common::grpc_compression::GrpcCompressionChannel::new(
-                    endpoint.connect_lazy(),
+                    channel,
                     &connect_cfg.grpc_compression,
                     connect_cfg.max_recv_msg_size,
                     connect_cfg.max_send_msg_size,

@@ -108,6 +108,54 @@ pub trait ConfigLimits: Send + Sync {
     fn alertmanager_max_alerts_size_bytes(&self, _user: &str) -> i64 {
         0
     }
+    fn alertmanager_max_silences_count(&self, _user: &str) -> i32 {
+        0
+    }
+    fn alertmanager_max_silence_size_bytes(&self, _user: &str) -> i32 {
+        0
+    }
+    fn alertmanager_max_dispatcher_aggregation_groups(&self, _user: &str) -> i32 {
+        0
+    }
+    /// Go `Overrides.NotificationRateLimit`: `f64::INFINITY` means unlimited.
+    fn notification_rate_limit(&self, _user: &str, _integration: &str) -> f64 {
+        f64::INFINITY
+    }
+    /// Go `Overrides.NotificationBurstSize`.
+    fn notification_burst_size(&self, _user: &str, _integration: &str) -> i32 {
+        i32::MAX
+    }
+}
+
+fn clamp_i32(v: i64) -> i32 {
+    v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+fn normalized_notification_rate_limit(l: &mimir_config::LimitsConfig, integration: &str) -> f64 {
+    let v = l
+        .alertmanager_notification_rate_limit_per_integration
+        .get(integration)
+        .copied()
+        .unwrap_or(l.alertmanager_notification_rate_limit);
+    if v == 0.0 || v == f64::INFINITY {
+        f64::INFINITY
+    } else if v < 0.0 {
+        0.0
+    } else {
+        v
+    }
+}
+
+fn notification_burst(limit: f64) -> i32 {
+    if limit == 0.0 {
+        0
+    } else if limit >= f64::from(i32::MAX) {
+        i32::MAX
+    } else if limit < 1.0 {
+        1
+    } else {
+        limit as i32
+    }
 }
 
 impl ConfigLimits for () {
@@ -150,6 +198,26 @@ impl ConfigLimits for mimir_config::LimitsConfig {
     fn alertmanager_max_alerts_size_bytes(&self, _user: &str) -> i64 {
         self.alertmanager_max_alerts_size_bytes
     }
+
+    fn alertmanager_max_silences_count(&self, _user: &str) -> i32 {
+        clamp_i32(self.alertmanager_max_silences_count)
+    }
+
+    fn alertmanager_max_silence_size_bytes(&self, _user: &str) -> i32 {
+        clamp_i32(self.alertmanager_max_silence_size_bytes)
+    }
+
+    fn alertmanager_max_dispatcher_aggregation_groups(&self, _user: &str) -> i32 {
+        clamp_i32(self.alertmanager_max_dispatcher_aggregation_groups)
+    }
+
+    fn notification_rate_limit(&self, _user: &str, integration: &str) -> f64 {
+        normalized_notification_rate_limit(self, integration)
+    }
+
+    fn notification_burst_size(&self, _user: &str, integration: &str) -> i32 {
+        notification_burst(normalized_notification_rate_limit(self, integration))
+    }
 }
 
 impl ConfigLimits for mimir_config::Overrides {
@@ -185,6 +253,29 @@ impl ConfigLimits for mimir_config::Overrides {
 
     fn alertmanager_max_alerts_size_bytes(&self, user: &str) -> i64 {
         self.for_tenant(user).alertmanager_max_alerts_size_bytes
+    }
+
+    fn alertmanager_max_silences_count(&self, user: &str) -> i32 {
+        clamp_i32(self.for_tenant(user).alertmanager_max_silences_count)
+    }
+
+    fn alertmanager_max_silence_size_bytes(&self, user: &str) -> i32 {
+        clamp_i32(self.for_tenant(user).alertmanager_max_silence_size_bytes)
+    }
+
+    fn alertmanager_max_dispatcher_aggregation_groups(&self, user: &str) -> i32 {
+        clamp_i32(self.for_tenant(user).alertmanager_max_dispatcher_aggregation_groups)
+    }
+
+    fn notification_rate_limit(&self, user: &str, integration: &str) -> f64 {
+        normalized_notification_rate_limit(&self.for_tenant(user), integration)
+    }
+
+    fn notification_burst_size(&self, user: &str, integration: &str) -> i32 {
+        notification_burst(normalized_notification_rate_limit(
+            &self.for_tenant(user),
+            integration,
+        ))
     }
 }
 

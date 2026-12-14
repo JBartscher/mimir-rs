@@ -94,17 +94,15 @@ impl RulerRing {
         };
         let lifecycler_cfg = BasicLifecyclerConfig {
             id: cfg.instance_id.clone(),
-            addr: if cfg.instance_addr.is_empty() {
-                join_host_port(
-                    &get_instance_addr("", &[], false).map_err(|e| e.to_string())?,
-                    &get_instance_port(i64::from(cfg.instance_port), 0).to_string(),
-                )
-            } else {
-                join_host_port(
+            addr: join_host_port(
+                &get_instance_addr(
                     &cfg.instance_addr,
-                    &get_instance_port(i64::from(cfg.instance_port), 0).to_string(),
+                    &cfg.instance_interface_names,
+                    cfg.instance_enable_ipv6,
                 )
-            },
+                .map_err(|e| e.to_string())?,
+                &get_instance_port(i64::from(cfg.instance_port), 0).to_string(),
+            ),
             zone: String::new(),
             heartbeat_period: cfg.heartbeat_period,
             heartbeat_timeout: cfg.heartbeat_timeout,

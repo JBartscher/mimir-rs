@@ -223,7 +223,7 @@ impl GrpcRulerClientPool {
         }
     }
 
-    pub fn endpoint(&self, addr: &str) -> Result<tonic::transport::Endpoint, String> {
+    pub fn endpoint(&self, addr: &str) -> Result<mimir_common::grpc::GrpcEndpoint, String> {
         self.grpc_config.build_endpoint(addr)
     }
 
@@ -234,6 +234,35 @@ impl GrpcRulerClientPool {
         let channel = self.endpoint(addr)?.connect_lazy();
         self.channels.lock().insert(addr.to_string(), channel.clone());
         Ok(channel)
+    }
+
+    fn client(
+        &self,
+        addr: &str,
+    ) -> Result<
+        mimir_proto::rulerpb::ruler_client::RulerClient<
+            mimir_common::grpc_compression::GrpcCompressionChannel,
+        >,
+        String,
+    > {
+        let channel = self.channel(addr)?;
+        let settings = self.grpc_config.to_grpc_client_settings();
+        Ok(
+            mimir_proto::rulerpb::ruler_client::RulerClient::new(settings.compression_channel(channel))
+                .max_decoding_message_size(settings.max_recv_msg_size)
+                .max_encoding_message_size(settings.max_send_msg_size),
+        )
+    }
+
+    fn insert_cluster_label<T>(&self, req: &mut tonic::Request<T>) -> Result<(), String> {
+        if !self.grpc_config.cluster_validation_label.is_empty() {
+            let v = tonic::metadata::MetadataValue::try_from(
+                self.grpc_config.cluster_validation_label.as_str(),
+            )
+            .map_err(|e| e.to_string())?;
+            req.metadata_mut().insert("x-cluster", v);
+        }
+        Ok(())
     }
 
     fn observe<T>(&self, method: &str, start: std::time::Instant, result: &Result<T, tonic::Status>) {
@@ -263,10 +292,11 @@ impl RulerClientPool for GrpcRulerClientPool {
         user: &str,
         request: mimir_proto::rulerpb::RulesRequest,
     ) -> Result<mimir_proto::rulerpb::RulesResponse, String> {
-        let mut client = mimir_proto::rulerpb::ruler_client::RulerClient::new(self.channel(addr)?);
+        let mut client = self.client(addr)?;
         let mut req = tonic::Request::new(request);
         let value = tonic::metadata::MetadataValue::try_from(user).map_err(|e| e.to_string())?;
         req.metadata_mut().insert("x-scope-orgid", value);
+        self.insert_cluster_label(&mut req)?;
         let start = std::time::Instant::now();
         let result = client.rules(req).await;
         self.observe("/ruler.Ruler/Rules", start, &result);
@@ -274,10 +304,11 @@ impl RulerClientPool for GrpcRulerClientPool {
     }
 
     async fn sync_rules(&self, addr: &str, user_ids: Vec<String>) -> Result<(), String> {
-        let mut client = mimir_proto::rulerpb::ruler_client::RulerClient::new(self.channel(addr)?);
+        let mut client = self.client(addr)?;
         let mut req = tonic::Request::new(mimir_proto::rulerpb::SyncRulesRequest { user_ids });
         req.metadata_mut()
             .insert("x-scope-orgid", tonic::metadata::MetadataValue::from_static(""));
+        self.insert_cluster_label(&mut req)?;
         let start = std::time::Instant::now();
         let result = client.sync_rules(req).await;
         self.observe("/ruler.Ruler/SyncRules", start, &result);

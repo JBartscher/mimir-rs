@@ -91,6 +91,14 @@ pub(crate) fn builder_config(
         )
         .as_nanos() as i64,
     );
+    let grpc = crate::targets::effective_value(
+        cfg,
+        "block_builder",
+        &["scheduler_config", "grpc_client_config"],
+    )?;
+    c.scheduler_config.grpc_client_config = serde_yaml::from_value(grpc).map_err(|e| {
+        anyhow!("invalid block_builder.scheduler_config.grpc_client_config: {e}")
+    })?;
     c.kafka = cfg.ingest_storage.kafka.clone();
     c.blocks_storage = cfg.blocks_storage.clone();
     c.compartments = mimir_blockbuilder::config::CompartmentsConfig {
@@ -390,3 +398,81 @@ pub(crate) fn grpc_scheduler_proto(
 
 #[allow(dead_code)]
 fn _ctx(_: ServiceContext, _: State) {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_builder_scheduler_grpc_client_flags_are_wired() {
+        let p = "-block-builder.scheduler.grpc-client-config";
+        let args: Vec<String> = [
+            "-target=block-builder".to_string(),
+            "-ingest-storage.enabled=true".to_string(),
+            "-ingest-storage.kafka.address=kafka.example.com:9092".to_string(),
+            "-ingest-storage.kafka.topic=ingest".to_string(),
+            "-block-builder.scheduler.address=scheduler.example.com:9095".to_string(),
+            format!("{p}.grpc-max-recv-msg-size=1234"),
+            format!("{p}.grpc-max-send-msg-size=4321"),
+            format!("{p}.grpc-compression=snappy"),
+            format!("{p}.grpc-client-rate-limit=5"),
+            format!("{p}.grpc-client-rate-limit-burst=7"),
+            format!("{p}.backoff-on-ratelimits=true"),
+            format!("{p}.backoff-min-period=2s"),
+            format!("{p}.backoff-max-period=3s"),
+            format!("{p}.backoff-retries=9"),
+            format!("{p}.initial-stream-window-size=1MiB"),
+            format!("{p}.initial-connection-window-size=2MiB"),
+            format!("{p}.tls-enabled=true"),
+            format!("{p}.tls-cert-path=/tls/cert.pem"),
+            format!("{p}.tls-key-path=/tls/key.pem"),
+            format!("{p}.tls-ca-path=/tls/ca.pem"),
+            format!("{p}.tls-server-name=scheduler.example.com"),
+            format!("{p}.tls-insecure-skip-verify=true"),
+            format!("{p}.tls-cipher-suites=TLS_AES_128_GCM_SHA256"),
+            format!("{p}.tls-min-version=VersionTLS13"),
+            format!("{p}.connect-timeout=11s"),
+            format!("{p}.connect-backoff-base-delay=12s"),
+            format!("{p}.connect-backoff-max-delay=13s"),
+            format!("{p}.keepalive-time=14s"),
+            format!("{p}.keepalive-timeout=15s"),
+            format!("{p}.cluster-validation.label=cluster-a"),
+        ]
+        .into();
+        let outcome = crate::cli::parse_cli_for_run("mimir", &args);
+        let cfg = match outcome.config {
+            Some(c) => c,
+            None => panic!("parse config failed: {}", outcome.stderr),
+        };
+        let c = builder_config(&cfg).expect("builder config");
+        let g = &c.scheduler_config.grpc_client_config;
+        assert_eq!(g.max_recv_msg_size, 1234);
+        assert_eq!(g.max_send_msg_size, 4321);
+        assert_eq!(g.grpc_compression, "snappy");
+        assert_eq!(g.rate_limit, 5.0);
+        assert_eq!(g.rate_limit_burst, 7);
+        assert!(g.backoff_on_ratelimits);
+        assert_eq!(g.backoff_config.max_retries, 9);
+        assert_eq!(g.initial_stream_window_size.0, 1_048_576);
+        assert_eq!(g.initial_connection_window_size.0, 2_097_152);
+        assert!(g.tls_enabled);
+        assert_eq!(g.tls_cert_path, "/tls/cert.pem");
+        assert_eq!(g.tls_key_path, "/tls/key.pem");
+        assert_eq!(g.tls_ca_path, "/tls/ca.pem");
+        assert_eq!(g.tls_server_name, "scheduler.example.com");
+        assert!(g.tls_insecure_skip_verify);
+        assert_eq!(g.tls_cipher_suites, "TLS_AES_128_GCM_SHA256");
+        assert_eq!(g.tls_min_version, "VersionTLS13");
+        assert_eq!(g.connect_timeout.as_nanos(), 11_000_000_000);
+        assert_eq!(g.connect_backoff_base_delay.as_nanos(), 12_000_000_000);
+        assert_eq!(g.connect_backoff_max_delay.as_nanos(), 13_000_000_000);
+        assert_eq!(g.keepalive_time.as_nanos(), 14_000_000_000);
+        assert_eq!(g.keepalive_timeout.as_nanos(), 15_000_000_000);
+        assert_eq!(g.cluster_validation.label, "cluster-a");
+
+        let s = mimir_blockbuilder::blockbuilder::blockbuilder::scheduler_client_settings(g);
+        assert_eq!(s.max_recv_msg_size, 1234);
+        assert_eq!(s.grpc_compression, "snappy");
+        assert!(s.tls_enabled);
+        assert_eq!(s.keepalive_time, std::time::Duration::from_secs(14));
+    }
+}

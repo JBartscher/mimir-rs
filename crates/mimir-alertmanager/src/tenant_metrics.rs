@@ -441,6 +441,7 @@ pub struct TenantMetrics {
     pub registry: Arc<Registry>,
     pub config_hash: Gauge,
     pub rate_limited_notifications: IntCounterVec,
+    pub get_concurrency_exceeded: IntCounter,
     pub api: ApiMetrics,
     pub dispatcher: DispatcherMetrics,
     pub nflog: StateMetrics,
@@ -469,6 +470,17 @@ impl TenantMetrics {
                 &["integration"],
             ),
         );
+        let get_concurrency_exceeded = must(
+            "get_concurrency_exceeded",
+            IntCounter::with_opts(
+                Opts::new(
+                    "alertmanager_http_concurrency_limit_exceeded_total",
+                    "Total number of times an HTTP request failed because the concurrency limit was reached.",
+                )
+                .const_label("method", "get"),
+            ),
+        );
+        let _ = registry.register(Box::new(get_concurrency_exceeded.clone()));
         let insert_limited = must(
             "insert_limited",
             IntCounter::new(
@@ -482,6 +494,7 @@ impl TenantMetrics {
         Self {
             config_hash,
             rate_limited_notifications,
+            get_concurrency_exceeded,
             api: ApiMetrics::new(&registry),
             dispatcher: DispatcherMetrics::new(&registry),
             nflog: StateMetrics::new("nflog", &NFLOG_HELP, &registry),

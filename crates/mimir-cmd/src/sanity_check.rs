@@ -238,9 +238,9 @@ async fn check_object_stores_config_with_retries(
 fn extra_bucket_config(cfg: &MimirConfig, section: &str) -> Result<BucketConfig, String> {
     let mut b = BucketConfig::default();
     b.backend_cfg.backend = "local".to_string();
-    let Some(val) = cfg.extra_sections.get(section) else {
-        return Ok(b);
-    };
+    let val = cfg
+        .effective_section_value_unmasked(section)
+        .map_err(|e| format!("invalid {section} bucket config: {e}"))?;
     let Some(map) = val.as_mapping() else {
         return Ok(b);
     };
@@ -517,5 +517,21 @@ mod tests {
             "timeout took {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn extra_bucket_config_reads_cli_only_and_common_storage() {
+        let parse = |a: &[&str]| {
+            let args: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+            mimir_config::parse_cli_and_load_config("mimir", &args).unwrap().config
+        };
+        let cfg = parse(&["-ruler-storage.backend=s3", "-ruler-storage.s3.bucket-name=ruler-bucket"]);
+        let b = extra_bucket_config(&cfg, "ruler_storage").unwrap();
+        assert_eq!(b.backend_cfg.backend, "s3");
+        let cfg = parse(&["-common.storage.backend=s3", "-ruler-storage.s3.bucket-name=ruler-bucket"]);
+        let b = extra_bucket_config(&cfg, "ruler_storage").unwrap();
+        assert_eq!(b.backend_cfg.backend, "s3");
+        let b = extra_bucket_config(&MimirConfig::default(), "ruler_storage").unwrap();
+        assert_eq!(b.backend_cfg.backend, "filesystem");
     }
 }
