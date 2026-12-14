@@ -164,6 +164,47 @@ pub trait RuleQueryable: Send + Sync {
     ) -> Result<QueryResult, String> {
         self.instant_query(query, timestamp_ms).await
     }
+
+    async fn instant_query_with_context(
+        &self,
+        _ctx: &crate::query_utils::QueryContext,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<QueryResult, String> {
+        self.instant_query(query, timestamp_ms).await
+    }
+
+    async fn instant_query_for_tenant_with_context(
+        &self,
+        _ctx: &crate::query_utils::QueryContext,
+        tenant: &str,
+        source_tenants: &[String],
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<QueryResult, String> {
+        self.instant_query_for_tenant(tenant, source_tenants, query, timestamp_ms)
+            .await
+    }
+
+    async fn select_series_with_context(
+        &self,
+        _ctx: &crate::query_utils::QueryContext,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<RuleSeries>, String> {
+        self.select_series(query, timestamp_ms).await
+    }
+
+    async fn select_series_for_tenant_with_context(
+        &self,
+        _ctx: &crate::query_utils::QueryContext,
+        tenant: &str,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<RuleSeries>, String> {
+        self.select_series_for_tenant(tenant, query, timestamp_ms)
+            .await
+    }
 }
 
 /// Binds a shared queryable to one tenant (and its federated source
@@ -177,6 +218,10 @@ pub struct TenantRuleQueryable {
 
 #[async_trait]
 impl RuleQueryable for TenantRuleQueryable {
+    fn failed_query_reason(&self, err: &str) -> Option<&'static str> {
+        self.inner.failed_query_reason(err)
+    }
+
     async fn instant_query(&self, query: &str, timestamp_ms: i64) -> Result<QueryResult, String> {
         if let Some(metrics) = &self.metrics {
             metrics.total_queries.with_label_values(&[&self.tenant]).inc();
@@ -199,6 +244,64 @@ impl RuleQueryable for TenantRuleQueryable {
     async fn select_series(&self, query: &str, timestamp_ms: i64) -> Result<Vec<RuleSeries>, String> {
         self.inner
             .select_series_for_tenant(&self.tenant, query, timestamp_ms)
+            .await
+    }
+
+    async fn instant_query_with_context(
+        &self,
+        ctx: &crate::query_utils::QueryContext,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<QueryResult, String> {
+        if let Some(metrics) = &self.metrics {
+            metrics.total_queries.with_label_values(&[&self.tenant]).inc();
+        }
+        let result = self
+            .inner
+            .instant_query_for_tenant_with_context(
+                ctx,
+                &self.tenant,
+                &self.source_tenants,
+                query,
+                timestamp_ms,
+            )
+            .await;
+        if let (Err(err), Some(metrics)) = (&result, &self.metrics) {
+            if let Some(reason) = self.inner.failed_query_reason(err) {
+                metrics
+                    .failed_queries
+                    .with_label_values(&[&self.tenant, reason])
+                    .inc();
+            }
+        }
+        result
+    }
+
+    async fn select_series_with_context(
+        &self,
+        ctx: &crate::query_utils::QueryContext,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<RuleSeries>, String> {
+        self.inner
+            .select_series_for_tenant_with_context(ctx, &self.tenant, query, timestamp_ms)
+            .await
+    }
+
+    async fn select_series_for_tenant_with_context(
+        &self,
+        ctx: &crate::query_utils::QueryContext,
+        tenant: &str,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<RuleSeries>, String> {
+        let effective_tenant = if tenant.is_empty() {
+            self.tenant.as_str()
+        } else {
+            tenant
+        };
+        self.inner
+            .select_series_for_tenant_with_context(ctx, effective_tenant, query, timestamp_ms)
             .await
     }
 
@@ -232,42 +335,56 @@ impl RulePusher for TenantRulePusher {
         self.push_for_tenant(&self.tenant, write).await
     }
 
+    async fn push_classified(&self, write: RuleWrite) -> Result<RuleWriteResponse, (String, bool)> {
+        self.push_for_tenant_classified(&self.tenant, write).await
+    }
+
     async fn push_for_tenant(
         &self,
         tenant: &str,
         write: RuleWrite,
     ) -> Result<RuleWriteResponse, String> {
+        self.push_for_tenant_classified(tenant, write)
+            .await
+            .map_err(|(err, _)| err)
+    }
+
+    async fn push_for_tenant_classified(
+        &self,
+        tenant: &str,
+        write: RuleWrite,
+    ) -> Result<RuleWriteResponse, (String, bool)> {
         let effective_tenant = if tenant.is_empty() {
             self.tenant.as_str()
         } else {
             tenant
         };
         let Some(metrics) = &self.metrics else {
-            return self.inner.push_for_tenant(effective_tenant, write).await;
+            return self
+                .inner
+                .push_for_tenant_classified(effective_tenant, write)
+                .await;
         };
         metrics
             .total_writes
             .with_label_values(&[effective_tenant])
             .inc();
-        match self
+        let result = self
             .inner
             .push_for_tenant_classified(effective_tenant, write)
-            .await
-        {
-            Ok(resp) => Ok(resp),
-            Err((err, client_error)) => {
-                let reason = if client_error {
-                    FAILURE_REASON_CLIENT_ERROR
-                } else {
-                    FAILURE_REASON_SERVER_ERROR
-                };
-                metrics
-                    .failed_writes
-                    .with_label_values(&[effective_tenant, reason])
-                    .inc();
-                Err(err)
-            }
+            .await;
+        if let Err((_, client_error)) = &result {
+            let reason = if *client_error {
+                FAILURE_REASON_CLIENT_ERROR
+            } else {
+                FAILURE_REASON_SERVER_ERROR
+            };
+            metrics
+                .failed_writes
+                .with_label_values(&[effective_tenant, reason])
+                .inc();
         }
+        result
     }
 }
 
@@ -290,6 +407,11 @@ pub trait RulePusher: Send + Sync {
         tenant: &str,
         write: RuleWrite,
     ) -> Result<RuleWriteResponse, String>;
+
+    /// Like push, reporting whether a failure is a tenant (client) rejection.
+    async fn push_classified(&self, write: RuleWrite) -> Result<RuleWriteResponse, (String, bool)> {
+        self.push(write).await.map_err(|err| (err, false))
+    }
 
     /// Like push_for_tenant; a failure also reports whether it is a tenant (client) rejection
     /// (isRulerClientPushError).

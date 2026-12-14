@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 
 use mimir_config::{format_model_duration, parse_model_duration};
 use mimir_promql::labels::{Labels, LabelsBuilder, ValidationScheme};
-use mimir_promql::{parse_expr, Expr};
-use mimir_proto::compat::{
-    from_label_adapters_to_labels, from_labels_to_label_adapters, PromLabel,
-};
+use mimir_promql::promqlext::parse_expr;
+use mimir_promql::Expr;
+use mimir_proto::compat::{from_labels_to_label_adapters, PromLabel};
+use crate::engine::parse_alert_template_test;
 use mimir_proto::rulespb::{FormattedRule, FormattedRuleGroup, RuleGroupDesc};
 use serde_yaml::{Mapping, Value};
 
@@ -38,8 +38,28 @@ fn err(message: impl Into<String>) -> RuleGroupValidationError {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParsedRuleGroup {
     pub group: FormattedRuleGroup,
+    pub rule_metadata: Vec<Option<RuleMetadata>>,
     pub evaluation_delay: Option<i64>,
     pub query_offset: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuleMetadata {
+    pub metric_type: String,
+}
+
+fn rule_metadata_field(map: &Mapping) -> Result<Option<RuleMetadata>, RuleGroupValidationError> {
+    match get(map, "metadata") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Mapping(values)) => {
+            let mut metadata = RuleMetadata::default();
+            if let Some(v) = get(values, "type") {
+                metadata.metric_type = scalar_string(v)?;
+            }
+            Ok(Some(metadata))
+        }
+        Some(_) => Err(err("cannot unmarshal metadata into metadata.Metadata")),
+    }
 }
 
 fn key(s: &str) -> Value {
@@ -112,7 +132,10 @@ fn labels_field(map: &Mapping, name: &str) -> Result<Vec<PromLabel>, RuleGroupVa
     Ok(out)
 }
 
-fn parse_rule(value: &Value, rule_idx: usize) -> Result<FormattedRule, RuleGroupValidationError> {
+fn parse_rule(
+    value: &Value,
+    rule_idx: usize,
+) -> Result<(FormattedRule, Option<RuleMetadata>), RuleGroupValidationError> {
     let Value::Mapping(map) = value else {
         return Err(err(format!("rule {rule_idx} must be a map")));
     };
@@ -126,7 +149,7 @@ fn parse_rule(value: &Value, rule_idx: usize) -> Result<FormattedRule, RuleGroup
     string_field(map, "expr", &mut rule.expr)?;
     rule.for_nanos = duration_field(map, "for")?.unwrap_or(0);
     rule.keep_firing_for_nanos = duration_field(map, "keep_firing_for")?.unwrap_or(0);
-    Ok(rule)
+    Ok((rule, rule_metadata_field(map)?))
 }
 
 pub fn parse_rule_group(yaml: &str) -> Result<ParsedRuleGroup, RuleGroupValidationError> {
@@ -182,15 +205,17 @@ pub fn parse_rule_group(yaml: &str) -> Result<ParsedRuleGroup, RuleGroupValidati
     if let Some(v) = get(&map, "limit") {
         group.limit = v.as_i64().unwrap_or(0) as i32;
     }
+    let mut rule_metadata = Vec::new();
     if let Some(Value::Sequence(rules)) = get(&map, "rules") {
-        group.rules = rules
-            .iter()
-            .enumerate()
-            .map(|(i, v)| parse_rule(v, i))
-            .collect::<Result<_, _>>()?;
+        for (i, v) in rules.iter().enumerate() {
+            let (rule, metadata) = parse_rule(v, i)?;
+            group.rules.push(rule);
+            rule_metadata.push(metadata);
+        }
     }
     Ok(ParsedRuleGroup {
         group,
+        rule_metadata,
         evaluation_delay,
         query_offset,
     })
@@ -747,10 +772,37 @@ impl RuleGroupListExt for Vec<RuleGroupDesc> {
 
 pub trait RuleGroupDescExt {
     fn validation_errors(&self, federation_enabled: bool, scheme: ValidationScheme) -> Vec<String>;
+
+    fn validation_errors_with_metadata(
+        &self,
+        federation_enabled: bool,
+        scheme: ValidationScheme,
+        metadata: &[Option<RuleMetadata>],
+    ) -> Vec<String>;
 }
+
+const VALID_METRIC_TYPES: &[&str] = &[
+    "counter",
+    "gauge",
+    "histogram",
+    "gaugehistogram",
+    "summary",
+    "info",
+    "stateset",
+    "unknown",
+];
 
 impl RuleGroupDescExt for RuleGroupDesc {
     fn validation_errors(&self, federation_enabled: bool, scheme: ValidationScheme) -> Vec<String> {
+        self.validation_errors_with_metadata(federation_enabled, scheme, &[])
+    }
+
+    fn validation_errors_with_metadata(
+        &self,
+        federation_enabled: bool,
+        scheme: ValidationScheme,
+        metadata: &[Option<RuleMetadata>],
+    ) -> Vec<String> {
         let mut errors = Vec::new();
         if self.name.is_empty() {
             errors.push("invalid rules configuration: rule group name must not be empty".into());
@@ -778,69 +830,92 @@ impl RuleGroupDescExt for RuleGroupDesc {
                 self.name
             ));
         }
+        let group_name = mimir_promql::ast::go_quote(&self.name);
         for (idx, rule) in self.rules.iter().enumerate() {
             let name = if rule.alert.is_empty() {
                 &rule.record
             } else {
                 &rule.alert
             };
+            let mut rule_errors: Vec<String> = Vec::new();
+            let rule_metadata = metadata.get(idx).and_then(Option::as_ref);
             if !rule.record.is_empty() && !rule.alert.is_empty() {
-                errors.push(format!(
-                    "group '{}' rule {} '{}': only one of 'record' and 'alert' must be set",
-                    self.name, idx, name
-                ));
+                rule_errors.push("only one of 'record' and 'alert' must be set".into());
             }
             if rule.record.is_empty() && rule.alert.is_empty() {
-                errors.push(format!(
-                    "group '{}' rule {} '{}': one of 'record' or 'alert' must be set",
-                    self.name, idx, name
-                ));
+                rule_errors.push("one of 'record' or 'alert' must be set".into());
             }
             if rule.expr.is_empty() {
-                errors.push(format!(
-                    "group '{}' rule {} '{}': field 'expr' must be set in rule",
-                    self.name, idx, name
-                ));
+                rule_errors.push("field 'expr' must be set in rule".into());
             } else if let (_, Err(e)) = parse_expr(&rule.expr) {
-                errors.push(format!(
-                    "group '{}' rule {} '{}': could not parse expression: {e}",
-                    self.name, idx, name
-                ));
+                rule_errors.push(format!("could not parse expression: {e}"));
             }
             if !rule.record.is_empty() {
-                if !scheme.is_valid_metric_name(&rule.record) {
-                    errors.push(format!(
-                        "group '{}' rule {} '{}': invalid recording rule name: {}",
-                        self.name, idx, name, rule.record
-                    ));
-                }
                 if !rule.annotations.is_empty() {
-                    errors.push(format!(
-                        "group '{}' rule {} '{}': invalid field 'annotations' in recording rule",
-                        self.name, idx, name
-                    ));
+                    rule_errors.push("invalid field 'annotations' in recording rule".into());
                 }
                 if rule.r#for.0 != 0 {
-                    errors.push(format!(
-                        "group '{}' rule {} '{}': invalid field 'for' in recording rule",
-                        self.name, idx, name
-                    ));
+                    rule_errors.push("invalid field 'for' in recording rule".into());
                 }
                 if rule.keep_firing_for.0 != 0 {
-                    errors.push(format!(
-                        "group '{}' rule {} '{}': invalid field 'keep_firing_for' in recording rule",
-                        self.name, idx, name
+                    rule_errors.push("invalid field 'keep_firing_for' in recording rule".into());
+                }
+                if !scheme.is_valid_metric_name(&rule.record) {
+                    rule_errors.push(format!("invalid recording rule name: {}", rule.record));
+                }
+                if rule.record.contains('{') || rule.record.contains('}') {
+                    rule_errors.push(format!(
+                        "braces present in the recording rule name; should it be in expr?: {}",
+                        rule.record
                     ));
+                }
+                if let Some(meta) = rule_metadata {
+                    if !meta.metric_type.is_empty()
+                        && !VALID_METRIC_TYPES.contains(&meta.metric_type.as_str())
+                    {
+                        rule_errors.push(format!(
+                            "invalid metric type {} in recording rule",
+                            mimir_promql::ast::go_quote(&meta.metric_type)
+                        ));
+                    }
                 }
             }
-            let labels = from_label_adapters_to_labels(&rule.labels);
-            for label in &labels.labels {
-                if label.name == METRIC_NAME || !scheme.is_valid_label_name(&label.name) {
-                    errors.push(format!(
-                        "group '{}' rule {} '{}': invalid label name: {}",
-                        self.name, idx, name, label.name
-                    ));
+            if !rule.alert.is_empty() && rule_metadata.is_some() {
+                rule_errors.push("invalid field 'metadata' in alerting rule".into());
+            }
+            for label in &rule.labels {
+                if !scheme.is_valid_label_name(&label.name) || label.name == METRIC_NAME {
+                    rule_errors.push(format!("invalid label name: {}", label.name));
                 }
+            }
+            for annotation in &rule.annotations {
+                if !scheme.is_valid_label_name(&annotation.name) {
+                    rule_errors.push(format!("invalid annotation name: {}", annotation.name));
+                }
+            }
+            if !rule.alert.is_empty() {
+                for label in &rule.labels {
+                    if let Err(e) = parse_alert_template_test(&label.value, &rule.alert) {
+                        rule_errors.push(format!(
+                            "label {}: {e}",
+                            mimir_promql::ast::go_quote(&label.name)
+                        ));
+                    }
+                }
+                for annotation in &rule.annotations {
+                    if let Err(e) = parse_alert_template_test(&annotation.value, &rule.alert) {
+                        rule_errors.push(format!(
+                            "annotation {}: {e}",
+                            mimir_promql::ast::go_quote(&annotation.name)
+                        ));
+                    }
+                }
+            }
+            let rule_name = mimir_promql::ast::go_quote(name);
+            for message in rule_errors {
+                errors.push(format!(
+                    "group {group_name}, rule {idx}, {rule_name}: {message}"
+                ));
             }
         }
         errors

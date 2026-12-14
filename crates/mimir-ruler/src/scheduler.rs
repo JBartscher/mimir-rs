@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use tokio::sync::{watch, Notify};
@@ -193,10 +193,11 @@ impl Scheduler {
         let mut replaced_handles: HashMap<(String, String), JoinHandle<()>> = HashMap::new();
         for key in to_remove {
             if let Some(scheduled) = tasks.remove(&key) {
-                let _ = scheduled.stop.send(TaskStop::Cancel);
                 if wanted.contains_key(&key) {
+                    let _ = scheduled.stop.send(TaskStop::Cancel);
                     replaced_handles.insert(key, scheduled.handle);
                 } else if !scheduled.handle.is_finished() {
+                    let _ = scheduled.stop.send(TaskStop::Drain);
                     self.draining.lock().push(scheduled.handle);
                 }
             }
@@ -297,16 +298,19 @@ async fn run_group(
             let missed = (now_ns() - eval_ts_ns) / interval_ns - 1;
             if missed > 0 {
                 let mut managers = manager.user_managers.write();
-                if let Some(g) = managers
-                    .get_mut(&user)
-                    .and_then(|m| {
-                        m.groups
-                            .iter_mut()
-                            .find(|g| g.key() == key && g.generation == expected_generation)
-                    })
-                {
-                    g.stats.iterations_missed += missed as u64;
-                    g.stats.iterations_scheduled += missed as u64;
+                if let Some(tenant) = managers.get_mut(&user) {
+                    if let Some(g) = tenant
+                        .groups
+                        .iter_mut()
+                        .find(|g| g.key() == key && g.generation == expected_generation)
+                    {
+                        g.stats.iterations_missed += missed as u64;
+                        g.stats.iterations_scheduled += missed as u64;
+                        if let Some(handles) = &g.metrics {
+                            handles.iterations_missed.inc_by(missed as f64);
+                            handles.iterations_scheduled.inc_by(missed as f64);
+                        }
+                    }
                 }
             }
             eval_ts_ns += (missed.max(0) + 1) * interval_ns;
@@ -349,22 +353,38 @@ async fn evaluate_group(
     }
     let mut group = {
         let mut managers = manager.user_managers.write();
-        let Some(slot) = managers.get_mut(user).and_then(|m| {
-            m.groups
-                .iter_mut()
-                .find(|g| g.key() == key && g.generation == expected_generation)
-        }) else {
+        let Some(tenant) = managers.get_mut(user) else {
             return false;
         };
-        let snapshot = slot.snapshot();
+        let Some(slot) = tenant
+            .groups
+            .iter_mut()
+            .find(|g| g.key() == key && g.generation == expected_generation)
+        else {
+            return false;
+        };
+        let mut snapshot = slot.snapshot();
+        snapshot.evaluating = true;
         std::mem::replace(slot, snapshot)
     };
-    let queryable = TenantRuleQueryable {
-        inner: Arc::clone(&manager.queryable),
-        tenant: user.to_string(),
-        source_tenants: group.source_tenants.clone(),
-        metrics: manager.eval_metrics.clone(),
-    };
+    let handles = group.metrics.clone();
+    if let Some(handles) = &handles {
+        handles.iterations_scheduled.inc();
+    }
+    let iteration_start = Instant::now();
+    let start_unix_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let queryable = crate::query_utils::rule_query_consistency::ReadConsistencyRuleQueryable::new(
+        TenantRuleQueryable {
+            inner: Arc::clone(&manager.queryable),
+            tenant: user.to_string(),
+            source_tenants: group.source_tenants.clone(),
+            metrics: manager.eval_metrics.clone(),
+        },
+        manager.limits.ruler_evaluation_consistency_max_delay(user),
+    );
     let pusher = if manager.cfg.rule_evaluation_write_enabled {
         manager.pusher.as_ref().map(|p| TenantRulePusher {
             inner: Arc::clone(p),
@@ -388,19 +408,45 @@ async fn evaluate_group(
     if cancelled || *stop_rx.borrow() == TaskStop::Cancel {
         return false;
     }
+    let iteration_secs = iteration_start.elapsed().as_secs_f64();
+    if let Some(handles) = &handles {
+        handles.iteration_duration.observe(iteration_secs);
+        handles.group_last_duration.set(iteration_secs);
+        handles.group_last_eval_time.set(start_unix_secs);
+    }
     let notifications = std::mem::take(&mut group.notifications);
     group.alerts_to_send.clear();
     let committed = {
         let mut managers = manager.user_managers.write();
-        match managers
-            .get_mut(user)
-            .and_then(|m| m.groups.iter_mut().find(|g| g.key() == key))
-        {
-            Some(slot) if slot.generation == expected_generation => {
-                *slot = group;
-                true
+        match managers.get_mut(user) {
+            Some(tenant) => {
+                match tenant
+                    .groups
+                    .iter_mut()
+                    .find(|g| g.key() == key && g.generation == expected_generation)
+                {
+                    Some(slot) => {
+                        *slot = group;
+                        true
+                    }
+                    None => {
+                        if let Some(pending) = tenant
+                            .pending_stale
+                            .iter_mut()
+                            .find(|p| p.awaiting_final && p.generation == expected_generation)
+                        {
+                            let interval = group.effective_interval(manager.evaluation_interval);
+                            let now_ms = current_unix_millis();
+                            pending.series = group.series_to_mark_stale();
+                            pending.stopped_ms = now_ms;
+                            pending.due_ms = now_ms + 2 * interval.as_millis() as i64;
+                            pending.awaiting_final = false;
+                        }
+                        false
+                    }
+                }
             }
-            _ => false,
+            None => false,
         }
     };
     if !committed {
@@ -437,7 +483,10 @@ pub async fn flush_due_stale_series(manager: &DefaultMultiTenantManager, now_ms:
         return;
     }
     for (user, pending) in due {
-        let ts = now_ms - pending.query_offset.as_millis() as i64;
+        if pending.series.is_empty() {
+            continue;
+        }
+        let ts = pending.stopped_ms - pending.query_offset.as_millis() as i64;
         let samples = pending
             .series
             .into_iter()

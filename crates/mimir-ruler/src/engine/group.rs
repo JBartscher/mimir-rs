@@ -4,12 +4,17 @@
 //! github.com/grafana/mimir/pkg/ruler/ruler.go.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use mimir_proto::rulespb::RuleGroupDesc;
 use mimir_tsdb::labels::Labels;
 
-use super::{rule_identity, stale_nan, Alert, Rule, RuleHealth};
+use super::{
+    rule_identity, stale_nan, Alert, Rule, RuleHealth, ERR_DUPLICATE_ALERT_LABEL_SET,
+    ERR_DUPLICATE_RECORDING_LABEL_SET,
+};
+use crate::manager::GroupMetricHandles;
 use crate::query::{RulePusher, RuleQueryable, RuleSample, RuleWrite};
 
 pub struct EvalContext<'a> {
@@ -21,6 +26,7 @@ pub struct EvalContext<'a> {
     pub external_url: &'a str,
     pub external_labels: &'a std::collections::BTreeMap<String, String>,
     pub limit: usize,
+    pub query_context: crate::query_utils::QueryContext,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -66,6 +72,9 @@ pub struct RuleGroup {
     /// Identity of this group instance; a reload that replaces the group
     /// (Equals is false) assigns a new generation.
     pub generation: u64,
+    pub evaluating: bool,
+    pub metrics: Option<Arc<GroupMetricHandles>>,
+    no_dependency_rules: Vec<bool>,
     series_in_previous_eval: Vec<HashSet<Labels>>,
     stale_series: Vec<Labels>,
     evaluations_since_start: u64,
@@ -74,6 +83,7 @@ pub struct RuleGroup {
 impl RuleGroup {
     pub fn from_desc(desc: &RuleGroupDesc, file: String, restored: bool) -> Self {
         let rules = super::build_rules(desc, restored);
+        let no_dependency_rules = super::analyse_rule_dependencies(&rules);
         let n = rules.len();
         Self {
             name: desc.name.clone(),
@@ -100,6 +110,9 @@ impl RuleGroup {
             for_grace_period: Duration::from_secs(600),
             desc: desc.clone(),
             generation: 0,
+            evaluating: false,
+            metrics: None,
+            no_dependency_rules,
             series_in_previous_eval: vec![HashSet::new(); n],
             stale_series: Vec::new(),
             evaluations_since_start: 0,
@@ -133,6 +146,9 @@ impl RuleGroup {
             for_grace_period: self.for_grace_period,
             desc: self.desc.clone(),
             generation: self.generation,
+            evaluating: self.evaluating,
+            metrics: self.metrics.clone(),
+            no_dependency_rules: self.no_dependency_rules.clone(),
             series_in_previous_eval: self.series_in_previous_eval.clone(),
             stale_series: self.stale_series.clone(),
             evaluations_since_start: self.evaluations_since_start,
@@ -263,6 +279,8 @@ impl RuleGroup {
     /// committed before the next rule runs, so dependent rules see them.
     /// After the second evaluation of a new group the alert 'for' state is
     /// restored from `ALERTS_FOR_STATE` (RestoreNewRuleGroups).
+    /// Per-rule and per-group evaluation metrics are recorded on the handles
+    /// bound to this group generation.
     pub async fn eval(
         &mut self,
         queryable: &dyn RuleQueryable,
@@ -272,11 +290,18 @@ impl RuleGroup {
         resend_delay: Duration,
         external_url: &str,
     ) -> Vec<RuleStateDesc> {
+        let metrics = self.metrics.clone();
+        let metrics = metrics.as_deref();
         let start = std::time::Instant::now();
+        let mut rule_duration_sum = Duration::ZERO;
         let interval = self.effective_interval(default_interval);
         let query_offset_ms = self.effective_query_offset().as_millis() as i64;
         let external_labels = std::collections::BTreeMap::new();
-        let ctx = EvalContext {
+        let group_origin = crate::query_utils::RuleGroupOrigin {
+            file: self.file.clone(),
+            name: self.name.clone(),
+        };
+        let mut ctx = EvalContext {
             queryable,
             timestamp_ms,
             query_offset_ms,
@@ -285,6 +310,7 @@ impl RuleGroup {
             external_url,
             external_labels: &external_labels,
             limit: self.limit,
+            query_context: crate::query_utils::QueryContext::default(),
         };
         let mut states = Vec::with_capacity(self.rules.len());
         let mut samples_count = 0u64;
@@ -293,6 +319,18 @@ impl RuleGroup {
         self.notifications.clear();
         for i in 0..self.rules.len() {
             let rule = &mut self.rules[i];
+            let no_dependency_rules = self.no_dependency_rules.get(i).copied().unwrap_or(false);
+            ctx.query_context = crate::query_utils::QueryContext::default()
+                .with_rule_group(group_origin.clone())
+                .with_rule_detail(crate::query_utils::RuleDetail {
+                    name: rule.name().to_string(),
+                    kind: if rule.is_alerting() { "alerting" } else { "recording" }.into(),
+                    no_dependency_rules,
+                });
+            let rule_start = std::time::Instant::now();
+            if let Some(metrics) = metrics {
+                metrics.eval_total.inc();
+            }
             let result = rule.eval(&ctx).await;
             if result.error.is_none() {
                 samples_count += result.samples.len() as u64;
@@ -317,21 +355,35 @@ impl RuleGroup {
                     }
                 }
                 let committed = match pusher {
-                    Some(pusher) if !write.is_empty() => {
-                        pusher.push(RuleWrite { samples: write }).await.map(|_| ())
-                    }
+                    Some(pusher) if !write.is_empty() => pusher
+                        .push_classified(RuleWrite { samples: write })
+                        .await
+                        .map(|_| ()),
                     _ => Ok(()),
                 };
                 match committed {
                     Ok(()) => self.series_in_previous_eval[i] = returned,
-                    Err(err) => {
+                    Err((err, client_error)) => {
                         tracing::warn!(%err, rule = rule.name(), "Rule sample appending failed");
+                        if let Some(metrics) = metrics {
+                            let reason = classify_eval_failure(queryable, &err, client_error);
+                            metrics.eval_failure(reason).inc();
+                        }
                         rule.set_health(RuleHealth::Bad, Some(err));
                         failures += 1;
                     }
                 }
             } else {
+                if let (Some(metrics), Some(err)) = (metrics, result.error.as_deref()) {
+                    let reason = classify_eval_failure(queryable, err, false);
+                    metrics.eval_failure(reason).inc();
+                }
                 failures += 1;
+            }
+            let rule_elapsed = rule_start.elapsed();
+            rule_duration_sum += rule_elapsed;
+            if let Some(metrics) = metrics {
+                metrics.eval_duration.observe(rule_elapsed.as_secs_f64());
             }
             states.push(RuleStateDesc {
                 rule: Some(rule.rule_desc()),
@@ -342,6 +394,12 @@ impl RuleGroup {
                 evaluation_timestamp_ms: rule.evaluation_timestamp_ms(),
                 evaluation_duration_ms: rule.evaluation_duration_ms(),
             });
+        }
+        if let Some(metrics) = metrics {
+            metrics.group_samples.set(samples_count as f64);
+            metrics
+                .group_last_rule_duration_sum
+                .set(rule_duration_sum.as_secs_f64());
         }
         self.cleanup_stale_series(pusher, timestamp_ms - query_offset_ms).await;
         let elapsed = start.elapsed();
@@ -398,7 +456,11 @@ impl RuleGroup {
                 continue;
             }
             let query = format!("{}[{}ms]", alerting.for_state_selector(), tolerance_ms.max(1));
-            match queryable.select_series(&query, ts_ms).await {
+            let restore_ctx = crate::query_utils::rule_query_consistency::apply_read_consistency_for_selector(
+                &crate::query_utils::QueryContext::default(),
+                &query,
+            );
+            match queryable.select_series_with_context(&restore_ctx, &query, ts_ms).await {
                 Ok(series) => alerting.restore_for_state(&series, ts_ms, grace),
                 Err(err) => {
                     tracing::error!(%err, alertname = alerting.name(), stage = "Select", "Failed to restore 'for' state");
@@ -411,6 +473,9 @@ impl RuleGroup {
             self.restored = true;
         }
         self.stats.last_restore_duration_ms = start.elapsed().as_millis() as i64;
+        if let Some(metrics) = &self.metrics {
+            metrics.set_restore_duration(start.elapsed().as_secs_f64());
+        }
     }
 
     pub fn state_desc(&self) -> GroupStateDesc {
@@ -434,6 +499,43 @@ impl RuleGroup {
             evaluation_duration_ms: self.last_evaluation_duration_ms,
             stats: self.stats.clone(),
         }
+    }
+}
+
+/// rulerErrorClassifier.IsOperatorControllable for evaluation errors that reach
+/// the ruler as strings: the `reason` label of `rule_evaluation_failures_total`.
+pub fn classify_eval_failure(
+    queryable: &dyn RuleQueryable,
+    err: &str,
+    client_error: bool,
+) -> &'static str {
+    if err.contains(ERR_DUPLICATE_ALERT_LABEL_SET) || err.contains(ERR_DUPLICATE_RECORDING_LABEL_SET) {
+        return "user";
+    }
+    let http_code = crate::query_utils::remote_querier::error_status_code(err);
+    if (100..600).contains(&http_code) {
+        return if http_code / 100 == 4 && http_code != 429 {
+            "user"
+        } else {
+            "operator"
+        };
+    }
+    if client_error {
+        return "user";
+    }
+    if err.contains("rpc error: code = ") {
+        return "operator";
+    }
+    if err.contains("context canceled")
+        || err.contains("context deadline exceeded")
+        || err.contains("(err-mimir-max-")
+    {
+        return "user";
+    }
+    if queryable.failed_query_reason(err).is_some() {
+        "operator"
+    } else {
+        "user"
     }
 }
 
