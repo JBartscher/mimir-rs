@@ -195,18 +195,19 @@ fn multi_querier_rejects_invalid_and_multiple_tenant_ids() {
 
     let federated = harness(LimitsConfig::default(), Duration::ZERO, true, 0);
     assert_eq!(select_err(&federated, "b|a", now - HOUR_MS, now), None);
-    let tenants: Vec<_> = federated
+    let mut tenants: Vec<_> = federated
         .recorder
         .calls()
         .into_iter()
         .map(|c| (c.backend, c.tenant.unwrap_or_default()))
         .collect();
+    tenants.sort();
     assert_eq!(
         tenants,
         vec![
             ("ingester", "a".to_string()),
-            ("store-gateway", "a".to_string()),
             ("ingester", "b".to_string()),
+            ("store-gateway", "a".to_string()),
             ("store-gateway", "b".to_string()),
         ]
     );
