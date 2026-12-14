@@ -297,6 +297,17 @@ pub async fn get_job_metas(
 /// does not prevent the compactor from starting, matching Go grpc.Dial().
 pub struct GrpcSchedulerClient {
     inner: Arc<tokio::sync::Mutex<mimir_proto::compactorschedulerpb::compactor_scheduler_client::CompactorSchedulerClient<mimir_common::grpc_compression::GrpcCompressionChannel>>>,
+    cluster_validation_label: String,
+}
+
+fn with_cluster_label<T>(message: T, label: &str) -> mimir_proto::tonic::Request<T> {
+    let mut request = mimir_proto::tonic::Request::new(message);
+    if !label.is_empty() {
+        if let Ok(value) = label.parse() {
+            request.metadata_mut().insert("x-cluster", value);
+        }
+    }
+    request
 }
 
 impl GrpcSchedulerClient {
@@ -312,6 +323,7 @@ impl GrpcSchedulerClient {
         .max_encoding_message_size(usize::MAX);
         Ok(Self {
             inner: Arc::new(tokio::sync::Mutex::new(client)),
+            cluster_validation_label: cfg.grpc_client_config.cluster_validation.label.clone(),
         })
     }
 }
@@ -358,7 +370,7 @@ impl SchedulerClient for GrpcSchedulerClient {
     async fn lease_job(&self, request: LeaseJobRequest) -> ExecutorResult<LeaseJobResponse> {
         let mut client = self.inner.lock().await;
         client
-            .lease_job(request)
+            .lease_job(with_cluster_label(request, &self.cluster_validation_label))
             .await
             .map(|response| response.into_inner())
             .map_err(scheduler_error_from_status)
@@ -367,7 +379,7 @@ impl SchedulerClient for GrpcSchedulerClient {
     async fn planned_jobs(&self, request: PlannedJobsRequest) -> ExecutorResult<()> {
         let mut client = self.inner.lock().await;
         client
-            .planned_jobs(request)
+            .planned_jobs(with_cluster_label(request, &self.cluster_validation_label))
             .await
             .map(|_| ())
             .map_err(scheduler_error_from_status)
@@ -379,7 +391,7 @@ impl SchedulerClient for GrpcSchedulerClient {
     ) -> ExecutorResult<()> {
         let mut client = self.inner.lock().await;
         client
-            .update_compaction_job(request)
+            .update_compaction_job(with_cluster_label(request, &self.cluster_validation_label))
             .await
             .map(|_| ())
             .map_err(scheduler_error_from_status)
@@ -388,7 +400,7 @@ impl SchedulerClient for GrpcSchedulerClient {
     async fn update_plan_job(&self, request: UpdatePlanJobRequest) -> ExecutorResult<()> {
         let mut client = self.inner.lock().await;
         client
-            .update_plan_job(request)
+            .update_plan_job(with_cluster_label(request, &self.cluster_validation_label))
             .await
             .map(|_| ())
             .map_err(scheduler_error_from_status)

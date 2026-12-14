@@ -447,8 +447,8 @@ fn worker_config_reads_id_dns_period_and_grpc_clients() {
     let cfg = config(
         "target: querier\nfrontend_worker:\n  scheduler_address: sched:9095\n  query_scheduler_grpc_client_config:\n    tls_enabled: true\n    tls_ca_path: /etc/ca.pem\n",
     );
-    let err = effective_worker_config(&cfg, 9095).unwrap_err().to_string();
-    assert!(err.contains("-querier.scheduler-client.tls-ca-path is not supported yet"), "{err}");
+    let worker = effective_worker_config(&cfg, 9095).unwrap();
+    assert_eq!(worker.query_scheduler_grpc_client_config.tls_ca_path, "/etc/ca.pem");
 }
 
 #[test]
@@ -478,8 +478,8 @@ fn store_gateway_client_and_dynamic_replication_come_from_config() {
     assert_eq!(dynamic.max_time_threshold, Duration::from_secs(25 * 3600));
 
     let cfg = config("target: querier\nquerier:\n  store_gateway_client:\n    tls_server_name: sg\n");
-    let err = querier_config::store_gateway_client_config(&cfg).unwrap_err().to_string();
-    assert!(err.contains("-querier.store-gateway-client.tls-server-name"), "{err}");
+    let client = querier_config::store_gateway_client_config(&cfg).unwrap();
+    assert_eq!(client.grpc.tls_server_name, "sg");
 }
 
 #[test]
@@ -1092,7 +1092,7 @@ querier:
             false,
         )
         .unwrap();
-    let rc = querier_ring_config(&yaml_cfg, 9095);
+    let rc = querier_ring_config(&yaml_cfg, 9095).unwrap();
     assert_eq!(rc.kvstore.store, "multi");
     assert_eq!(rc.kvstore.prefix, "custom/");
     assert_eq!(rc.kvstore.consul.host, "consul.internal:8500");
@@ -1136,7 +1136,7 @@ querier:
     let cli_cfg = crate::cli::parse_cli_for_run("mimir", &cli_args)
         .config
         .unwrap();
-    let cli_rc = querier_ring_config(&cli_cfg, 9095);
+    let cli_rc = querier_ring_config(&cli_cfg, 9095).unwrap();
     assert_eq!(cli_rc.kvstore.store, "etcd");
     assert_eq!(cli_rc.kvstore.consul.host, "consul-cli:8500");
     assert_eq!(
@@ -1889,4 +1889,50 @@ async fn local_ruler_federated_source_tenants_and_alerts_for_state_restore() {
             alerting.active_alerts()
         );
     }
+}
+
+#[test]
+fn querier_grpc_client_tls_flags_are_accepted_and_copied() {
+    let g = mimir_config::ingester::GRPCClientConfig {
+        tls_enabled: true,
+        tls_cert_path: "/tls/cert".to_string(),
+        tls_key_path: "/tls/key".to_string(),
+        tls_ca_path: "/tls/ca".to_string(),
+        tls_server_name: "q.example.com".to_string(),
+        tls_insecure_skip_verify: true,
+        tls_cipher_suites: "TLS_AES_128_GCM_SHA256".to_string(),
+        tls_min_version: "VersionTLS12".to_string(),
+        ..Default::default()
+    };
+    let p = crate::targets_querier::querier_config::proto_grpc_client(&g, "querier.frontend-client").unwrap();
+    assert!(p.tls_enabled);
+    assert_eq!(p.tls_cert_path, "/tls/cert");
+    assert_eq!(p.tls_key_path, "/tls/key");
+    assert_eq!(p.tls_ca_path, "/tls/ca");
+    assert_eq!(p.tls_server_name, "q.example.com");
+    assert!(p.tls_insecure_skip_verify);
+    assert_eq!(p.tls_cipher_suites, "TLS_AES_128_GCM_SHA256");
+    assert_eq!(p.tls_min_version, "VersionTLS12");
+}
+
+#[test]
+fn querier_ring_interface_names_ipv6_and_federation_concurrency_reach_config() {
+    let cli = |a: &[&str]| {
+        let args: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+        crate::cli::parse_cli_for_run("mimir", &args).config.expect("config")
+    };
+    let cfg = cli(&[
+        "-target=querier",
+        "-querier.ring.instance-interface-names=ethA",
+        "-querier.ring.instance-enable-ipv6=true",
+        "-tenant-federation.max-concurrent=4",
+    ]);
+    let rc = querier_ring_config(&cfg, 9095).unwrap();
+    assert!(rc.instance_interface_names.contains(&"ethA".to_string()));
+    assert!(rc.instance_enable_ipv6);
+    assert_eq!(crate::targets_querier::tenant_federation_max_concurrent(&cfg), 4);
+    assert_eq!(
+        crate::targets_querier::tenant_federation_max_concurrent(&cli(&["-target=querier"])),
+        16
+    );
 }

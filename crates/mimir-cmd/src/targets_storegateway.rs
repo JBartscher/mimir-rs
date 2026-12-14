@@ -52,151 +52,14 @@ pub(crate) struct StoreGatewayModule {
 pub(crate) fn config(cfg: &MimirConfig, overrides: &Overrides) -> Result<Config> {
     let mut c = Config::default();
     let ring = &mut c.sharding_ring;
-    ring.kvstore.store = extra_str(
-        cfg,
-        &["store_gateway", "sharding_ring", "kvstore", "store"],
-        "store-gateway.sharding-ring.store",
-        "memberlist",
-    );
-    ring.kvstore.prefix = extra_str(
-        cfg,
-        &["store_gateway", "sharding_ring", "kvstore", "prefix"],
-        "store-gateway.sharding-ring.prefix",
-        "collectors/",
-    );
-    ring.kvstore.consul.host = extra_str(
-        cfg,
-        &["store_gateway", "sharding_ring", "kvstore", "consul", "host"],
-        "store-gateway.sharding-ring.consul.hostname",
-        "localhost:8500",
-    );
-    ring.kvstore.consul.acl_token = extra_str(
-        cfg,
-        &["store_gateway", "sharding_ring", "kvstore", "consul", "acl_token"],
-        "store-gateway.sharding-ring.consul.acl-token",
-        "",
-    );
-    ring.kvstore.consul.http_client_timeout = mimir_config::GoDuration::from_nanos(
-        extra_duration(
-            cfg,
-            &[
-                "store_gateway",
-                "sharding_ring",
-                "kvstore",
-                "consul",
-                "http_client_timeout",
-            ],
-            "store-gateway.sharding-ring.consul.client-timeout",
-            Duration::from_secs(20),
-        )
-        .as_nanos() as i64,
-    );
-    ring.kvstore.consul.consistent_reads = extra_bool(
-        cfg,
-        &[
-            "store_gateway",
-            "sharding_ring",
-            "kvstore",
-            "consul",
-            "consistent_reads",
-        ],
-        "store-gateway.sharding-ring.consul.consistent-reads",
-        false,
-    );
-    ring.kvstore.etcd.endpoints = extra_str(
-        cfg,
-        &["store_gateway", "sharding_ring", "kvstore", "etcd", "endpoints"],
-        "store-gateway.sharding-ring.etcd.endpoints",
-        "",
-    )
-    .split(',')
-    .filter(|s| !s.is_empty())
-    .map(str::to_string)
-    .collect();
-    ring.kvstore.etcd.dial_timeout = mimir_config::GoDuration::from_nanos(
-        extra_duration(
-            cfg,
-            &[
-                "store_gateway",
-                "sharding_ring",
-                "kvstore",
-                "etcd",
-                "dial_timeout",
-            ],
-            "store-gateway.sharding-ring.etcd.dial-timeout",
-            Duration::from_secs(10),
-        )
-        .as_nanos() as i64,
-    );
-    ring.kvstore.etcd.max_retries = extra_i64(
-        cfg,
-        &["store_gateway", "sharding_ring", "kvstore", "etcd", "max_retries"],
-        "store-gateway.sharding-ring.etcd.max-retries",
-        10,
-    );
-    ring.kvstore.etcd.tls_enabled = extra_bool(
-        cfg,
-        &["store_gateway", "sharding_ring", "kvstore", "etcd", "tls_enabled"],
-        "store-gateway.sharding-ring.etcd.tls-enabled",
-        false,
-    );
-    ring.kvstore.etcd.username = extra_str(
-        cfg,
-        &["store_gateway", "sharding_ring", "kvstore", "etcd", "username"],
-        "store-gateway.sharding-ring.etcd.username",
-        "",
-    );
-    ring.kvstore.etcd.password = extra_str(
-        cfg,
-        &["store_gateway", "sharding_ring", "kvstore", "etcd", "password"],
-        "store-gateway.sharding-ring.etcd.password",
-        "",
-    );
-    ring.kvstore.multi.primary = extra_str(
-        cfg,
-        &["store_gateway", "sharding_ring", "kvstore", "multi", "primary"],
-        "store-gateway.sharding-ring.multi.primary",
-        "",
-    );
-    ring.kvstore.multi.secondary = extra_str(
-        cfg,
-        &[
-            "store_gateway",
-            "sharding_ring",
-            "kvstore",
-            "multi",
-            "secondary",
-        ],
-        "store-gateway.sharding-ring.multi.secondary",
-        "",
-    );
-    ring.kvstore.multi.mirror_enabled = extra_bool(
-        cfg,
-        &[
-            "store_gateway",
-            "sharding_ring",
-            "kvstore",
-            "multi",
-            "mirror_enabled",
-        ],
-        "store-gateway.sharding-ring.multi.mirror-enabled",
-        false,
-    );
-    ring.kvstore.multi.mirror_timeout = mimir_config::GoDuration::from_nanos(
-        extra_duration(
-            cfg,
-            &[
-                "store_gateway",
-                "sharding_ring",
-                "kvstore",
-                "multi",
-                "mirror_timeout",
-            ],
-            "store-gateway.sharding-ring.multi.mirror-timeout",
-            Duration::from_secs(2),
-        )
-        .as_nanos() as i64,
-    );
+    let kv = kv_store_config_csv(cfg, "store_gateway", &["sharding_ring"])?;
+    ring.kvstore = mimir_storegateway::gateway_ring::KVStoreConfig {
+        store: kv.store,
+        prefix: kv.prefix,
+        consul: kv.consul,
+        etcd: kv.etcd,
+        multi: kv.multi,
+    };
     ring.replication_factor = extra_i64(
         cfg,
         &["store_gateway", "sharding_ring", "replication_factor"],
@@ -377,6 +240,26 @@ pub(crate) fn config(cfg: &MimirConfig, overrides: &Overrides) -> Result<Config>
 
 /// Effective `[]string` config value (schema default, YAML list, repeated CLI flag), as Go's
 /// `flagext.StringSlice` fields such as `instance_interface_names` load it.
+/// flagext.StringSliceCSV: CLI values arrive as one comma-joined element.
+pub(crate) fn split_csv_items(items: Vec<String>) -> Vec<String> {
+    items
+        .into_iter()
+        .flat_map(|s| s.split(',').map(str::to_string).collect::<Vec<_>>())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// `kv_store_config` with the etcd endpoints split like flagext.StringSliceCSV.
+pub(crate) fn kv_store_config_csv(
+    cfg: &MimirConfig,
+    section: &str,
+    path: &[&str],
+) -> Result<mimir_config::ingester::KVStoreConfig> {
+    let mut kv = crate::targets::kv_store_config(cfg, section, path)?;
+    kv.etcd.endpoints = split_csv_items(std::mem::take(&mut kv.etcd.endpoints));
+    Ok(kv)
+}
+
 pub(crate) fn effective_string_list(cfg: &MimirConfig, path: &[&str]) -> Result<Vec<String>> {
     let (section, rest) = path
         .split_first()
@@ -432,7 +315,7 @@ pub(crate) fn init(
     )
     .context("creating store-gateway ring KV client")?;
     let bucket = Arc::new(
-        BucketClient::from_config(&cfg.blocks_storage.bucket)
+        BucketClient::new_client(&cfg.blocks_storage.bucket, "store-gateway", Some(registry))
             .context("creating store-gateway bucket client")?,
     );
     let gateway = new_store_gateway(
@@ -761,5 +644,77 @@ mod tests {
         let c = config(&cfg, &overrides()).unwrap();
         assert_eq!(c.sharding_ring.instance_interface_names, vec!["ethX", "ethY"]);
         assert_eq!(c.sharding_ring.excluded_zones, vec!["zone-a", "zone-b"]);
+    }
+
+    fn cfg_from_args(args: &[&str]) -> MimirConfig {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let outcome = crate::cli::parse_cli_for_run("mimir", &args);
+        outcome.config.unwrap_or_else(|| panic!("{}", outcome.stderr))
+    }
+
+    #[test]
+    fn store_gateway_kv_yaml_etcd_endpoints_sequence_and_tls() {
+        let cfg = cfg_from_yaml(
+            "store_gateway:\n  sharding_ring:\n    kvstore:\n      store: etcd\n      etcd:\n        endpoints: [e1.example.com:2379, e2.example.com:2379]\n        tls_cert_path: /tls/cert\n        tls_min_version: VersionTLS12\n      consul:\n        watch_rate_limit: 3\n",
+        );
+        let c = config(&cfg, &overrides()).unwrap();
+        let kv = &c.sharding_ring.kvstore;
+        assert_eq!(kv.store, "etcd");
+        assert_eq!(kv.prefix, "collectors/");
+        assert_eq!(kv.etcd.endpoints, vec!["e1.example.com:2379", "e2.example.com:2379"]);
+        assert_eq!(kv.etcd.tls_cert_path, "/tls/cert");
+        assert_eq!(kv.etcd.tls_min_version, "VersionTLS12");
+        assert_eq!(kv.consul.watch_rate_limit, 3.0);
+    }
+
+    #[test]
+    fn store_gateway_kv_cli_flags_reach_config() {
+        let cfg = cfg_from_args(&[
+            "-target=store-gateway",
+            "-store-gateway.sharding-ring.store=etcd",
+            "-store-gateway.sharding-ring.etcd.endpoints=e1.example.com:2379",
+            "-store-gateway.sharding-ring.etcd.tls-enabled=true",
+            "-store-gateway.sharding-ring.etcd.tls-cert-path=/tls/cert",
+            "-store-gateway.sharding-ring.etcd.tls-key-path=/tls/key",
+            "-store-gateway.sharding-ring.etcd.tls-ca-path=/tls/ca",
+            "-store-gateway.sharding-ring.etcd.tls-server-name=etcd.example.com",
+            "-store-gateway.sharding-ring.etcd.tls-insecure-skip-verify=true",
+            "-store-gateway.sharding-ring.etcd.tls-cipher-suites=TLS_AES_128_GCM_SHA256",
+            "-store-gateway.sharding-ring.etcd.tls-min-version=VersionTLS13",
+            "-store-gateway.sharding-ring.consul.watch-rate-limit=7",
+            "-store-gateway.sharding-ring.consul.watch-burst-size=9",
+            "-store-gateway.sharding-ring.consul.cas-retry-delay=2s",
+        ]);
+        let c = config(&cfg, &overrides()).unwrap();
+        let kv = &c.sharding_ring.kvstore;
+        assert_eq!(kv.etcd.endpoints, vec!["e1.example.com:2379"]);
+        assert!(kv.etcd.tls_enabled);
+        assert_eq!(kv.etcd.tls_cert_path, "/tls/cert");
+        assert_eq!(kv.etcd.tls_key_path, "/tls/key");
+        assert_eq!(kv.etcd.tls_ca_path, "/tls/ca");
+        assert_eq!(kv.etcd.tls_server_name, "etcd.example.com");
+        assert!(kv.etcd.tls_insecure_skip_verify);
+        assert_eq!(kv.etcd.tls_cipher_suites, "TLS_AES_128_GCM_SHA256");
+        assert_eq!(kv.etcd.tls_min_version, "VersionTLS13");
+        assert_eq!(kv.consul.watch_rate_limit, 7.0);
+        assert_eq!(kv.consul.watch_burst_size, 9);
+        assert_eq!(kv.consul.cas_retry_delay, mimir_config::GoDuration::from_secs(2));
+    }
+
+    #[test]
+    fn store_gateway_bucket_client_registers_component_metrics() {
+        let dir = std::env::temp_dir().join(format!("mimir-sg-bucket-{}", std::process::id()));
+        let mut cfg = MimirConfig::default();
+        cfg.blocks_storage.bucket.backend_cfg.backend = "filesystem".to_string();
+        cfg.blocks_storage.bucket.backend_cfg.filesystem.dir = dir.display().to_string();
+        let registry = Registry::new();
+        BucketClient::new_client(&cfg.blocks_storage.bucket, "store-gateway", Some(&registry))
+            .unwrap();
+        let families = registry.gather();
+        assert!(
+            families.iter().any(|f| f.get_name().starts_with("thanos_objstore_bucket_")),
+            "{:?}",
+            families.iter().map(|f| f.get_name().to_string()).collect::<Vec<_>>()
+        );
     }
 }

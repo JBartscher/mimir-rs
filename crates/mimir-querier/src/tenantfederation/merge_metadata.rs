@@ -8,17 +8,21 @@ pub trait MetadataSupplier {
     fn metrics_metadata(&self, tenant_id: &str) -> Result<Vec<ScrapeMetadata>, String>;
 }
 
-pub trait TenantMetadataSupplier {
+pub trait TenantMetadataSupplier: Sync {
     fn metrics_metadata(&self, ctx: &TenantContext) -> Result<Vec<ScrapeMetadata>, String>;
 }
 
 pub struct MergeMetadataSupplier<'a> {
     next: &'a dyn TenantMetadataSupplier,
+    max_concurrency: usize,
 }
 
 impl<'a> MergeMetadataSupplier<'a> {
-    pub fn new(next: &'a dyn TenantMetadataSupplier, _max_concurrency: usize) -> Self {
-        Self { next }
+    pub fn new(next: &'a dyn TenantMetadataSupplier, max_concurrency: usize) -> Self {
+        Self {
+            next,
+            max_concurrency,
+        }
     }
 
     pub fn metrics_metadata(&self, ctx: &TenantContext) -> Result<Vec<ScrapeMetadata>, String> {
@@ -34,9 +38,16 @@ impl<'a> MergeMetadataSupplier<'a> {
         }
         let mut unique = std::collections::BTreeSet::new();
         let mut out = Vec::new();
-        for tenant_id in tenant_ids {
-            let ctx = TenantContext::new(tenant_id.clone());
-            let metadata = self.next.metrics_metadata(&ctx).map_err(|err| {
+        let results = super::merge_queryable::run_bounded(
+            &tenant_ids,
+            self.max_concurrency,
+            |tenant_id| {
+                let ctx = TenantContext::new(tenant_id.clone());
+                self.next.metrics_metadata(&ctx)
+            },
+        );
+        for (tenant_id, result) in tenant_ids.iter().zip(results) {
+            let metadata = result.map_err(|err| {
                 format!("unable to run federated metadata request for {tenant_id}: {err}")
             })?;
             for item in metadata {

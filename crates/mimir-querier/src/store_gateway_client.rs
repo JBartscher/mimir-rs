@@ -321,9 +321,7 @@ impl StoreGatewayClientFactory {
         &self,
         instance: &InstanceDesc,
     ) -> Result<Arc<dyn BlocksStoreClient>, String> {
-        let endpoint = crate::grpc_client::endpoint(&instance.addr, &self.client_cfg)?
-            .connect_timeout(self.client_cfg.connect_timeout);
-        let channel = endpoint.connect_lazy();
+        let channel = crate::grpc_client::channel(&instance.addr, &self.client_cfg)?;
         let transferred_bytes = self
             .transferred_bytes
             .with_label_values(&[instance.zone.as_str()]);

@@ -170,14 +170,41 @@ pub(crate) fn build_distributor_config(cfg: &MimirConfig) -> Result<Config> {
         min_backoff: extra_duration(cfg, &["distributor", "retry_after_header", "min_backoff"], "distributor.retry-after-header.min-backoff", Duration::from_secs(6)),
         max_backoff: extra_duration(cfg, &["distributor", "retry_after_header", "max_backoff"], "distributor.retry-after-header.max-backoff", Duration::from_secs(96)),
     };
-    let rcfg = mimir_config::ReactiveLimiterConfig {
-        enabled: extra_bool(cfg, &["distributor", "reactive_limiter", "enabled"], "distributor.reactive-limiter.enabled", false),
-        ..Default::default()
-    };
-    c.reactive_limiter = rcfg;
+    c.reactive_limiter = reactive_limiter_config(cfg);
     c.validate(&cfg.limits, cfg.compartments.enabled, cfg.compartments.write.num_compartments.max(0) as usize)
         .map_err(|e| anyhow!(e))?;
     Ok(c)
+}
+
+/// `distributor.reactive-limiter.*` (RegisterFlagsWithPrefixAndRejectionFactors with 1.0 / 2.0).
+pub(crate) fn reactive_limiter_config(cfg: &MimirConfig) -> mimir_config::ReactiveLimiterConfig {
+    let section = ["distributor", "reactive_limiter"];
+    let key = |k: &'static str| [section[0], section[1], k];
+    let flag = |f: &str| format!("distributor.reactive-limiter.{f}");
+    let uint = |k: &'static str, f: &str, d: u64| extra_i64(cfg, &key(k), &flag(f), d as i64).max(0) as u64;
+    let float = |k: &'static str, f: &str, d: f64| crate::targets::extra_f64(cfg, &key(k), &flag(f), d);
+    let dur = |k: &'static str, f: &str, d: Duration| {
+        mimir_config::GoDuration::from_nanos(
+            extra_duration(cfg, &key(k), &flag(f), d).as_nanos().min(i64::MAX as u128) as i64,
+        )
+    };
+    mimir_config::ReactiveLimiterConfig {
+        enabled: extra_bool(cfg, &key("enabled"), &flag("enabled"), false),
+        min_limit: uint("min_limit", "min-limit", 2),
+        max_limit: uint("max_limit", "max-limit", 200),
+        initial_limit: uint("initial_limit", "initial-limit", 20),
+        max_limit_factor: float("max_limit_factor", "max-limit-factor", 5.0),
+        max_limit_factor_decay: float("max_limit_factor_decay", "max-limit-factor-decay", 1.0),
+        min_limit_factor: float("min_limit_factor", "min-limit-factor", 1.2),
+        recent_window_min_duration: dur("recent_window_min_duration", "recent-window-min-duration", Duration::from_secs(1)),
+        recent_window_max_duration: dur("recent_window_max_duration", "recent-window-max-duration", Duration::from_secs(30)),
+        recent_window_min_samples: uint("recent_window_min_samples", "recent-window-min-samples", 50),
+        recent_quantile: float("recent_quantile", "recent-quantile", 0.9),
+        baseline_window_age: uint("baseline_window_age", "baseline-window-age", 10),
+        correlation_window: uint("correlation_window", "correlation-window", 50),
+        initial_rejection_factor: float("initial_rejection_factor", "initial-rejection-factor", 1.0),
+        max_rejection_factor: float("max_rejection_factor", "max-rejection-factor", 2.0),
+    }
 }
 
 /// `distributor.RingConfig` (`util.CommonRingConfig` registered with prefix `distributor.ring.`
@@ -204,12 +231,17 @@ pub(crate) fn distributor_ring_config(cfg: &MimirConfig) -> Result<DistributorRi
             .unwrap_or_default()
             .to_string()
     };
-    let duration = |key: &str, default: Duration| {
-        ring.get(key)
-            .and_then(serde_yaml::Value::as_str)
-            .and_then(|s| mimir_config::parse_go_duration(s).ok())
+    let duration = |key: &str, default: Duration| match ring.get(key) {
+        Some(serde_yaml::Value::String(s)) => mimir_config::parse_go_duration(s)
             .map(|ns| Duration::from_nanos(ns.max(0) as u64))
-            .unwrap_or(default)
+            .unwrap_or(default),
+        // GoDuration accepts a bare YAML number only as 0.
+        Some(serde_yaml::Value::Number(n))
+            if n.as_i64() == Some(0) || n.as_u64() == Some(0) || n.as_f64() == Some(0.0) =>
+        {
+            Duration::ZERO
+        }
+        _ => default,
     };
     let int = |key: &str, default: i64| {
         ring.get(key)
@@ -2391,5 +2423,80 @@ distributor:
             "unexpected gRPC error: {}",
             err.message()
         );
+    }
+}
+
+#[cfg(test)]
+mod reactive_limiter_tests {
+    use super::*;
+
+    fn cfg_from_args(args: &[&str]) -> MimirConfig {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let outcome = crate::cli::parse_cli_for_run("mimir", &args);
+        outcome.config.unwrap_or_else(|| panic!("{}", outcome.stderr))
+    }
+
+    #[test]
+    fn distributor_reactive_limiter_defaults_match_go_distributor() {
+        let c = reactive_limiter_config(&MimirConfig::default());
+        assert!(!c.enabled);
+        assert_eq!(c.min_limit, 2);
+        assert_eq!(c.max_limit, 200);
+        assert_eq!(c.initial_limit, 20);
+        assert_eq!(c.initial_rejection_factor, 1.0);
+        assert_eq!(c.max_rejection_factor, 2.0);
+    }
+
+    #[test]
+    fn distributor_reactive_limiter_flags_reach_config() {
+        let cfg = cfg_from_args(&[
+            "-target=distributor",
+            "-distributor.reactive-limiter.enabled=true",
+            "-distributor.reactive-limiter.min-limit=3",
+            "-distributor.reactive-limiter.max-limit=300",
+            "-distributor.reactive-limiter.initial-limit=30",
+            "-distributor.reactive-limiter.max-limit-factor=6",
+            "-distributor.reactive-limiter.max-limit-factor-decay=2",
+            "-distributor.reactive-limiter.min-limit-factor=1.5",
+            "-distributor.reactive-limiter.recent-window-min-duration=2s",
+            "-distributor.reactive-limiter.recent-window-max-duration=40s",
+            "-distributor.reactive-limiter.recent-window-min-samples=60",
+            "-distributor.reactive-limiter.recent-quantile=0.8",
+            "-distributor.reactive-limiter.baseline-window-age=11",
+            "-distributor.reactive-limiter.correlation-window=51",
+            "-distributor.reactive-limiter.initial-rejection-factor=1.5",
+            "-distributor.reactive-limiter.max-rejection-factor=2.5",
+        ]);
+        let c = reactive_limiter_config(&cfg);
+        let want = mimir_config::ReactiveLimiterConfig {
+            enabled: true,
+            min_limit: 3,
+            max_limit: 300,
+            initial_limit: 30,
+            max_limit_factor: 6.0,
+            max_limit_factor_decay: 2.0,
+            min_limit_factor: 1.5,
+            recent_window_min_duration: mimir_config::GoDuration::from_secs(2),
+            recent_window_max_duration: mimir_config::GoDuration::from_secs(40),
+            recent_window_min_samples: 60,
+            recent_quantile: 0.8,
+            baseline_window_age: 11,
+            correlation_window: 51,
+            initial_rejection_factor: 1.5,
+            max_rejection_factor: 2.5,
+        };
+        assert_eq!(c, want);
+    }
+
+    #[test]
+    fn distributor_ring_duration_accepts_bare_zero() {
+        let mut cfg = MimirConfig::default();
+        cfg.load_config_from_bytes(
+            b"distributor:\n  ring:\n    heartbeat_period: 0\n",
+            false,
+        )
+        .unwrap();
+        let ring = distributor_ring_config(&cfg).unwrap();
+        assert_eq!(ring.heartbeat_period, Duration::ZERO);
     }
 }

@@ -917,15 +917,18 @@ impl RealFrontendPool {
         if let Some(client) = self.clients.lock().get(address) {
             return Ok(client.clone());
         }
-        let endpoint = crate::grpc_client::endpoint(address, &self.grpc_config)
+        let channel = crate::grpc_client::channel(address, &self.grpc_config)
             .map_err(|err| Box::new(super::stream_writer::StreamError(err)) as BoxError)?;
         let channel = GrpcCompressionChannel::new(
-            endpoint.connect_lazy(),
+            channel,
             &self.grpc_config.grpc_compression,
             self.grpc_config.max_recv_msg_size,
             self.grpc_config.max_send_msg_size,
         );
-        let client = Arc::new(TonicFrontendClient::new(channel));
+        let client = Arc::new(
+            TonicFrontendClient::new(channel)
+                .with_cluster_validation_label(&self.grpc_config.cluster_validation_label),
+        );
         self.clients
             .lock()
             .insert(address.to_string(), client.clone());

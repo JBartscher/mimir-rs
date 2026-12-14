@@ -51,10 +51,14 @@ fn duration_field(cfg: &MimirConfig, path: &[&str], flag: &str, default: Duratio
     GoDuration::from_nanos(extra_duration(cfg, path, flag, default).as_nanos() as i64)
 }
 
-fn ring_config(cfg: &MimirConfig) -> RingConfig {
+fn ring_config(cfg: &MimirConfig) -> Result<RingConfig> {
     let mut c = RingConfig::default();
-    c.kvstore =
-        crate::targets::kv_store_config(cfg, "query_scheduler", &["ring"]).unwrap_or_default();
+    c.kvstore = crate::targets_storegateway::kv_store_config_csv(cfg, "query_scheduler", &["ring"])?;
+    c.instance_interface_names = crate::targets_storegateway::effective_string_list(
+        cfg,
+        &["query_scheduler", "ring", "instance_interface_names"],
+    )
+    .map_err(|e| anyhow!("query-scheduler init: {e}"))?;
     c.heartbeat_period = duration_field(
         cfg,
         &["query_scheduler", "ring", "heartbeat_period"],
@@ -97,10 +101,10 @@ fn ring_config(cfg: &MimirConfig) -> RingConfig {
         "query-scheduler.ring.instance-enable-ipv6",
         false,
     );
-    c
+    Ok(c)
 }
 
-fn discovery_config(cfg: &MimirConfig) -> DiscoveryConfig {
+fn discovery_config(cfg: &MimirConfig) -> Result<DiscoveryConfig> {
     let mut c = DiscoveryConfig::default();
     c.service_discovery_mode = extra_str(
         cfg,
@@ -114,11 +118,40 @@ fn discovery_config(cfg: &MimirConfig) -> DiscoveryConfig {
         "query-scheduler.max-used-instances",
         0,
     );
-    c.ring = ring_config(cfg);
-    c
+    c.ring = ring_config(cfg)?;
+    Ok(c)
 }
 
-pub(crate) fn scheduler_config(cfg: &MimirConfig) -> Config {
+fn grpc_client_config(cfg: &MimirConfig) -> mimir_scheduler::scheduler::GrpcClientConfig {
+    let g = crate::targets_querier::querier_config::grpc_client(
+        cfg,
+        &["query_scheduler", "grpc_client_config"],
+        "query-scheduler.grpc-client-config",
+    );
+    let d = mimir_scheduler::scheduler::GrpcClientConfig::default();
+    mimir_scheduler::scheduler::GrpcClientConfig {
+        max_recv_msg_size: g.max_recv_msg_size,
+        max_send_msg_size: g.max_send_msg_size,
+        grpc_compression: g.grpc_compression,
+        initial_stream_window_size: g.initial_stream_window_size.0.min(u32::MAX as u64) as u32,
+        initial_connection_window_size: g.initial_connection_window_size.0.min(u32::MAX as u64)
+            as u32,
+        tls_enabled: g.tls_enabled,
+        tls_cert_path: g.tls_cert_path,
+        tls_key_path: g.tls_key_path,
+        tls_ca_path: g.tls_ca_path,
+        tls_server_name: g.tls_server_name,
+        tls_insecure_skip_verify: g.tls_insecure_skip_verify,
+        tls_cipher_suites: g.tls_cipher_suites,
+        tls_min_version: g.tls_min_version,
+        connect_timeout: g.connect_timeout.as_std().unwrap_or(d.connect_timeout),
+        keepalive_time: g.keepalive_time.as_std().unwrap_or(d.keepalive_time),
+        keepalive_timeout: g.keepalive_timeout.as_std().unwrap_or(d.keepalive_timeout),
+        cluster_validation_label: g.cluster_validation.label,
+    }
+}
+
+pub(crate) fn scheduler_config(cfg: &MimirConfig) -> Result<Config> {
     let mut c = Config::default();
     c.max_outstanding_per_tenant = extra_i64(
         cfg,
@@ -156,19 +189,9 @@ pub(crate) fn scheduler_config(cfg: &MimirConfig) -> Config {
         "query-scheduler.queue-reservation-timeout",
         Duration::from_secs(5),
     );
-    c.grpc_client_config.cluster_validation_label = extra_str(
-        cfg,
-        &[
-            "query_scheduler",
-            "grpc_client_config",
-            "cluster_validation",
-            "label",
-        ],
-        "query-scheduler.grpc-client-config.cluster-validation.label",
-        "",
-    );
-    c.discovery = discovery_config(cfg);
-    c
+    c.grpc_client_config = grpc_client_config(cfg);
+    c.discovery = discovery_config(cfg)?;
+    Ok(c)
 }
 
 pub(crate) fn init(
@@ -179,7 +202,7 @@ pub(crate) fn init(
     logger: Arc<dyn Logger>,
     registry: &Registry,
 ) -> Result<QuerySchedulerModule> {
-    let mut scfg = scheduler_config(cfg);
+    let mut scfg = scheduler_config(cfg)?;
     // Go: initQueryScheduler sets SchedulerRing.ListenPort = cfg.Server.GRPCListenPort.
     scfg.discovery.ring.listen_port = grpc_listen_port;
     scfg.validate()
@@ -447,7 +470,7 @@ mod tests {
             ],
         );
         let cfg = outcome.config.expect("parse config");
-        let sc = scheduler_config(&cfg);
+        let sc = scheduler_config(&cfg).unwrap();
         let kv = &sc.discovery.ring.kvstore;
         assert_eq!(kv.store, "etcd");
         assert_eq!(kv.prefix, "qs/");
@@ -459,5 +482,55 @@ mod tests {
         assert_eq!(kv.etcd.username, "u1");
         assert_eq!(kv.multi.primary, "etcd");
         assert_eq!(kv.multi.secondary, "consul");
+    }
+
+    #[test]
+    fn scheduler_grpc_client_flags_and_ring_interface_names_reach_config() {
+        let args: Vec<String> = [
+            "-target=query-scheduler",
+            "-query-scheduler.grpc-client-config.grpc-max-recv-msg-size=1000",
+            "-query-scheduler.grpc-client-config.grpc-max-send-msg-size=2000",
+            "-query-scheduler.grpc-client-config.grpc-compression=snappy",
+            "-query-scheduler.grpc-client-config.initial-stream-window-size=1MiB",
+            "-query-scheduler.grpc-client-config.initial-connection-window-size=2MiB",
+            "-query-scheduler.grpc-client-config.tls-enabled=true",
+            "-query-scheduler.grpc-client-config.tls-cert-path=/tls/cert",
+            "-query-scheduler.grpc-client-config.tls-key-path=/tls/key",
+            "-query-scheduler.grpc-client-config.tls-ca-path=/tls/ca",
+            "-query-scheduler.grpc-client-config.tls-server-name=sched.example.com",
+            "-query-scheduler.grpc-client-config.tls-insecure-skip-verify=true",
+            "-query-scheduler.grpc-client-config.tls-cipher-suites=TLS_AES_128_GCM_SHA256",
+            "-query-scheduler.grpc-client-config.tls-min-version=VersionTLS12",
+            "-query-scheduler.grpc-client-config.connect-timeout=7s",
+            "-query-scheduler.grpc-client-config.keepalive-time=31s",
+            "-query-scheduler.grpc-client-config.keepalive-timeout=11s",
+            "-query-scheduler.grpc-client-config.cluster-validation.label=cluster-a",
+            "-query-scheduler.ring.instance-interface-names=ethA",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let outcome = crate::cli::parse_cli_for_run("mimir", &args);
+        let cfg = outcome.config.unwrap_or_else(|| panic!("{}", outcome.stderr));
+        let sc = scheduler_config(&cfg).unwrap();
+        let g = &sc.grpc_client_config;
+        assert_eq!(g.max_recv_msg_size, 1000);
+        assert_eq!(g.max_send_msg_size, 2000);
+        assert_eq!(g.grpc_compression, "snappy");
+        assert_eq!(g.initial_stream_window_size, 1048576);
+        assert_eq!(g.initial_connection_window_size, 2097152);
+        assert!(g.tls_enabled);
+        assert_eq!(g.tls_cert_path, "/tls/cert");
+        assert_eq!(g.tls_key_path, "/tls/key");
+        assert_eq!(g.tls_ca_path, "/tls/ca");
+        assert_eq!(g.tls_server_name, "sched.example.com");
+        assert!(g.tls_insecure_skip_verify);
+        assert_eq!(g.tls_cipher_suites, "TLS_AES_128_GCM_SHA256");
+        assert_eq!(g.tls_min_version, "VersionTLS12");
+        assert_eq!(g.connect_timeout, Duration::from_secs(7));
+        assert_eq!(g.keepalive_time, Duration::from_secs(31));
+        assert_eq!(g.keepalive_timeout, Duration::from_secs(11));
+        assert_eq!(g.cluster_validation_label, "cluster-a");
+        assert!(sc.discovery.ring.instance_interface_names.contains(&"ethA".to_string()));
     }
 }

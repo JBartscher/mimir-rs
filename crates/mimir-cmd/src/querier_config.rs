@@ -95,18 +95,23 @@ pub(crate) fn grpc_client(cfg: &MimirConfig, section: &[&str], prefix: &str) -> 
         &format!("{prefix}.backoff-retries"),
         d.backoff_config.max_retries,
     );
-    g.initial_stream_window_size.0 = i(
+    let bytes = |key: &str, flag: &str, default: u64| -> u64 {
+        let raw = s(key, flag, "");
+        if raw.is_empty() {
+            return i(key, flag, default as i64).max(0) as u64;
+        }
+        mimir_config::HumanBytes::parse_str(&raw).unwrap_or(default)
+    };
+    g.initial_stream_window_size.0 = bytes(
         "initial_stream_window_size",
         "initial-stream-window-size",
-        d.initial_stream_window_size.0 as i64,
-    )
-    .max(0) as u64;
-    g.initial_connection_window_size.0 = i(
+        d.initial_stream_window_size.0,
+    );
+    g.initial_connection_window_size.0 = bytes(
         "initial_connection_window_size",
         "initial-connection-window-size",
-        d.initial_connection_window_size.0 as i64,
-    )
-    .max(0) as u64;
+        d.initial_connection_window_size.0,
+    );
     g.tls_enabled = b("tls_enabled", "tls-enabled", d.tls_enabled);
     g.tls_cert_path = s("tls_cert_path", "tls-cert-path", "");
     g.tls_key_path = s("tls_key_path", "tls-key-path", "");
@@ -129,31 +134,11 @@ pub(crate) fn grpc_client(cfg: &MimirConfig, section: &[&str], prefix: &str) -> 
     g
 }
 
-/// Converts to the querier-side client config. Its endpoint builder only supports
-/// `tls_enabled` with the host's root CAs, so the other TLS options are rejected
-/// rather than silently ignored.
+/// Converts to the querier-side client config.
 pub(crate) fn proto_grpc_client(
     g: &GRPCClientConfig,
-    prefix: &str,
+    _prefix: &str,
 ) -> Result<mimir_proto::grpcclient::Config> {
-    let unsupported: Vec<&str> = [
-        (!g.tls_cert_path.is_empty(), "tls-cert-path"),
-        (!g.tls_key_path.is_empty(), "tls-key-path"),
-        (!g.tls_ca_path.is_empty(), "tls-ca-path"),
-        (!g.tls_server_name.is_empty(), "tls-server-name"),
-        (g.tls_insecure_skip_verify, "tls-insecure-skip-verify"),
-        (!g.tls_cipher_suites.is_empty(), "tls-cipher-suites"),
-        (!g.tls_min_version.is_empty(), "tls-min-version"),
-    ]
-    .into_iter()
-    .filter_map(|(set, flag)| set.then_some(flag))
-    .collect();
-    if !unsupported.is_empty() {
-        return Err(anyhow!(
-            "-{prefix}.{} is not supported yet: this gRPC client only supports -{prefix}.tls-enabled with the system root CAs",
-            unsupported.join(", -{prefix}.").replace("{prefix}", prefix)
-        ));
-    }
     let d = mimir_proto::grpcclient::Config::default();
     Ok(mimir_proto::grpcclient::Config {
         max_recv_msg_size: g.max_recv_msg_size.max(0) as usize,
@@ -168,6 +153,13 @@ pub(crate) fn proto_grpc_client(
         initial_stream_window_size: g.initial_stream_window_size.0,
         initial_connection_window_size: g.initial_connection_window_size.0,
         tls_enabled: g.tls_enabled,
+        tls_cert_path: g.tls_cert_path.clone(),
+        tls_key_path: g.tls_key_path.clone(),
+        tls_ca_path: g.tls_ca_path.clone(),
+        tls_server_name: g.tls_server_name.clone(),
+        tls_insecure_skip_verify: g.tls_insecure_skip_verify,
+        tls_cipher_suites: g.tls_cipher_suites.clone(),
+        tls_min_version: g.tls_min_version.clone(),
         connect_timeout: g.connect_timeout.as_std().unwrap_or(d.connect_timeout),
         connect_backoff_base_delay: g
             .connect_backoff_base_delay
