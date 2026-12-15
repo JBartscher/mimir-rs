@@ -91,6 +91,2457 @@ pub(crate) mod querier_api;
 pub(crate) const MODULE_NAME: &str = "querier";
 const QUERIER_RING_KEY: &str = "querier";
 
+const DISTRIBUTOR_QUERY_DURATION_BUCKETS: &[f64] = &[
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 30.0,
+];
+const LABELS_PER_SAMPLE_BUCKETS: &[f64] = &[5.0, 10.0, 15.0, 20.0, 25.0];
+
+#[derive(Clone)]
+pub(crate) struct IngesterClientMetrics {
+    pub request_duration: prometheus::HistogramVec,
+    pub transferred_bytes: prometheus::CounterVec,
+}
+
+#[derive(Clone)]
+pub(crate) struct QuerierOperationalMetrics {
+    pub ingester_client: Arc<IngesterClientMetrics>,
+    pub distributor_query_duration: prometheus::HistogramVec,
+}
+
+#[derive(Clone)]
+pub(crate) struct QuerierModuleOps {
+    pub metrics: Arc<QuerierOperationalMetrics>,
+    pub ingester_pool: Option<Arc<dyn mimir_distributor::query::IngesterClientPool>>,
+}
+
+type ModuleOpsRegistry = std::collections::HashMap<
+    usize,
+    (std::sync::Weak<RequestMetrics>, QuerierModuleOps),
+>;
+
+/// Per-QuerierModule operational bindings keyed by the module's unique `Arc<RequestMetrics>`,
+/// ensuring two querier instances sharing the same `Arc<Distributor>` remain isolated.
+static MODULE_OPS: std::sync::LazyLock<parking_lot::Mutex<ModuleOpsRegistry>> =
+    std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+
+pub(crate) fn bind_module_ops(
+    request_metrics: &Arc<RequestMetrics>,
+    ops: QuerierModuleOps,
+) {
+    let mut map = MODULE_OPS.lock();
+    map.retain(|_, (weak, _)| weak.strong_count() > 0);
+    map.insert(
+        Arc::as_ptr(request_metrics) as usize,
+        (Arc::downgrade(request_metrics), ops),
+    );
+}
+
+fn ops_for_module(module: &QuerierModule) -> Option<QuerierModuleOps> {
+    let key = Arc::as_ptr(&module.request_metrics) as usize;
+    let mut map = MODULE_OPS.lock();
+    if let Some((weak, ops)) = map.get(&key) {
+        if weak.upgrade().is_some() {
+            return Some(ops.clone());
+        }
+        map.remove(&key);
+    }
+    None
+}
+
+pub(crate) fn observe_distributor_query_duration_direct(
+    metrics: Option<&Arc<QuerierOperationalMetrics>>,
+    distributor: &Arc<Distributor>,
+    method: &str,
+    ok: bool,
+    elapsed: Duration,
+) {
+    let status = if ok { "200" } else { "500" };
+    if let Some(metrics) = metrics {
+        metrics
+            .distributor_query_duration
+            .with_label_values(&[method, status])
+            .observe(elapsed.as_secs_f64());
+    } else if let Some(dist_qd) = &distributor.metrics.query_duration {
+        dist_qd
+            .with_label_values(&[method, status])
+            .observe(elapsed.as_secs_f64());
+    }
+}
+
+pub(crate) fn observe_distributor_query_duration_for_module(
+    module: &QuerierModule,
+    distributor: &Arc<Distributor>,
+    method: &str,
+    ok: bool,
+    elapsed: Duration,
+) {
+    let ops = ops_for_module(module);
+    observe_distributor_query_duration_direct(
+        ops.as_ref().map(|o| &o.metrics),
+        distributor,
+        method,
+        ok,
+        elapsed,
+    );
+}
+
+fn grpc_code_to_go_string(code: tonic::Code) -> &'static str {
+    match code {
+        tonic::Code::Ok => "OK",
+        tonic::Code::Cancelled => "Canceled",
+        tonic::Code::Unknown => "Unknown",
+        tonic::Code::InvalidArgument => "InvalidArgument",
+        tonic::Code::DeadlineExceeded => "DeadlineExceeded",
+        tonic::Code::NotFound => "NotFound",
+        tonic::Code::AlreadyExists => "AlreadyExists",
+        tonic::Code::PermissionDenied => "PermissionDenied",
+        tonic::Code::ResourceExhausted => "ResourceExhausted",
+        tonic::Code::FailedPrecondition => "FailedPrecondition",
+        tonic::Code::Aborted => "Aborted",
+        tonic::Code::OutOfRange => "OutOfRange",
+        tonic::Code::Unimplemented => "Unimplemented",
+        tonic::Code::Internal => "Internal",
+        tonic::Code::Unavailable => "Unavailable",
+        tonic::Code::DataLoss => "DataLoss",
+        tonic::Code::Unauthenticated => "Unauthenticated",
+    }
+}
+
+fn mask_http_status_code(code: i32) -> String {
+    format!("{}xx", code / 100)
+}
+
+/// Ported from `dskit/middleware/grpc_instrumentation.go` (`UnaryClientInstrumentInterceptor`,
+/// `StreamClientInstrumentInterceptor`, `statusCodeToString`): masks HTTP status codes to
+/// families (`4xx`/`5xx`) and reports native gRPC status codes by Go name.
+fn grpc_status_label_from_tonic_status(status: &tonic::Status) -> String {
+    if let Some(http_resp) = crate::grpc::httpgrpc_response_from_error(status) {
+        if (100..=599).contains(&http_resp.code) {
+            return mask_http_status_code(http_resp.code);
+        }
+    }
+    grpc_code_to_go_string(status.code()).to_string()
+}
+
+fn grpc_status_label_from_query_error(err: &mimir_distributor::query::QueryError) -> String {
+    if let Some(http_resp) =
+        mimir_common::httpgrpcutil::grpc_roundtripper::http_response_from_error(err)
+    {
+        if (100..=599).contains(&http_resp.code) {
+            return mask_http_status_code(http_resp.code);
+        }
+        return http_resp.code.to_string();
+    }
+    if let Some(status) = mimir_common::errors::extract_status_from_error_chain(err) {
+        return grpc_status_label_from_tonic_status(&status);
+    }
+    if err.is_canceled() {
+        return "Canceled".to_string();
+    }
+    "Unknown".to_string()
+}
+
+fn grpc_status_label_from_stream_error(
+    err: &mimir_proto::client::streaming::StreamError,
+) -> String {
+    if err.is_canceled() {
+        return "Canceled".to_string();
+    }
+    if let Some(status) = mimir_common::errors::extract_status_from_error_chain(err) {
+        return grpc_status_label_from_tonic_status(&status);
+    }
+    "Unknown".to_string()
+}
+
+fn header_map_wire_bytes(headers: &http::HeaderMap) -> usize {
+    headers
+        .iter()
+        .map(|(k, v)| k.as_str().len() + v.as_bytes().len())
+        .sum()
+}
+
+#[derive(Clone)]
+struct WireRpcTracker {
+    operation: String,
+    zone: String,
+    metrics: Arc<IngesterClientMetrics>,
+    started: std::time::Instant,
+    finished: Arc<std::sync::atomic::AtomicBool>,
+    empty_eos_ok: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl WireRpcTracker {
+    fn add_bytes(&self, bytes: usize) {
+        if bytes > 0 {
+            self.metrics
+                .transferred_bytes
+                .with_label_values(&[self.zone.as_str()])
+                .inc_by(bytes as f64);
+        }
+    }
+
+    fn finish(&self, status: &str) {
+        if !self.finished.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            self.metrics
+                .request_duration
+                .with_label_values(&[self.operation.as_str(), status])
+                .observe(self.started.elapsed().as_secs_f64());
+        }
+    }
+}
+
+/// Extension carrying per-RPC tracking state between `WireInstrumentedIngesterQueryClient`
+/// and `WireBytesChannel`.
+#[derive(Clone)]
+struct WireRpcContext {
+    reached_transport: Arc<std::sync::atomic::AtomicBool>,
+    empty_eos_ok: Arc<std::sync::atomic::AtomicBool>,
+}
+
+struct WireOutBody {
+    inner: tonic::body::BoxBody,
+    tracker: WireRpcTracker,
+}
+
+impl hyper::body::Body for WireOutBody {
+    type Data = bytes::Bytes;
+    type Error = tonic::Status;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<std::result::Result<hyper::body::Frame<Self::Data>, Self::Error>>>
+    {
+        match std::pin::Pin::new(&mut self.inner).poll_frame(cx) {
+            std::task::Poll::Ready(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    self.tracker.add_bytes(data.len());
+                }
+                std::task::Poll::Ready(Some(Ok(frame)))
+            }
+            other => other,
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+}
+
+struct WireInBody<B> {
+    inner: B,
+    tracker: WireRpcTracker,
+}
+
+impl<B> Drop for WireInBody<B> {
+    fn drop(&mut self) {
+        let status = if self
+            .tracker
+            .empty_eos_ok
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            "OK"
+        } else {
+            "Canceled"
+        };
+        self.tracker.finish(status);
+    }
+}
+
+impl<B> hyper::body::Body for WireInBody<B>
+where
+    B: hyper::body::Body<Data = bytes::Bytes> + Unpin,
+{
+    type Data = bytes::Bytes;
+    type Error = B::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<std::result::Result<hyper::body::Frame<Self::Data>, Self::Error>>>
+    {
+        match std::pin::Pin::new(&mut self.inner).poll_frame(cx) {
+            std::task::Poll::Ready(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    self.tracker.add_bytes(data.len());
+                } else if let Some(trailers) = frame.trailers_ref() {
+                    self.tracker.add_bytes(header_map_wire_bytes(trailers));
+                    let label = tonic::Status::from_header_map(trailers)
+                        .map(|s| grpc_status_label_from_tonic_status(&s))
+                        .unwrap_or_else(|| "OK".to_string());
+                    self.tracker.finish(&label);
+                }
+                std::task::Poll::Ready(Some(Ok(frame)))
+            }
+            std::task::Poll::Ready(None) => {
+                self.tracker.finish("OK");
+                std::task::Poll::Ready(None)
+            }
+            std::task::Poll::Ready(Some(Err(err))) => {
+                self.tracker.finish("Unavailable");
+                std::task::Poll::Ready(Some(Err(err)))
+            }
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+}
+
+/// Transport-layer Tower service sitting BELOW `GrpcCompressionChannel` and ABOVE
+/// `tonic::transport::Channel`, matching Go `pkg/util/grpcstats/bytes_tracker.go`
+/// (`InHeader`, `InPayload`, `InTrailer`, `OutPayload` wire lengths including 5-byte gRPC
+/// framing and post-compression payload sizes) and `dskit/middleware/grpc_instrumentation.go`.
+#[derive(Clone)]
+struct WireBytesChannel<S = tonic::transport::Channel> {
+    inner: S,
+    zone: String,
+    metrics: Arc<IngesterClientMetrics>,
+}
+
+impl<S, B> tower::Service<http::Request<tonic::body::BoxBody>> for WireBytesChannel<S>
+where
+    S: tower::Service<http::Request<tonic::body::BoxBody>, Response = http::Response<B>>,
+    S::Future: Send + 'static,
+    S::Error: Send + 'static,
+    B: hyper::body::Body<Data = bytes::Bytes> + Unpin + Send + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    type Response = http::Response<WireInBody<B>>;
+    type Error = S::Error;
+    type Future = futures::future::BoxFuture<
+        'static,
+        std::result::Result<Self::Response, Self::Error>,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::result::Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: http::Request<tonic::body::BoxBody>) -> Self::Future {
+        let operation = req.uri().path().to_string();
+        let rpc_ctx = req.extensions().get::<WireRpcContext>().cloned();
+        if let Some(ctx) = &rpc_ctx {
+            ctx.reached_transport
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        let empty_eos_ok = rpc_ctx
+            .map(|c| c.empty_eos_ok)
+            .unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let tracker = WireRpcTracker {
+            operation,
+            zone: self.zone.clone(),
+            metrics: Arc::clone(&self.metrics),
+            started: std::time::Instant::now(),
+            finished: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            empty_eos_ok,
+        };
+        let (parts, body) = req.into_parts();
+        let out_body = tonic::body::BoxBody::new(WireOutBody {
+            inner: body,
+            tracker: tracker.clone(),
+        });
+        let fut = self.inner.call(http::Request::from_parts(parts, out_body));
+        Box::pin(async move {
+            match fut.await {
+                Ok(resp) => {
+                    tracker.add_bytes(header_map_wire_bytes(resp.headers()));
+                    if resp.headers().contains_key(tonic::Status::GRPC_STATUS) {
+                        let label = tonic::Status::from_header_map(resp.headers())
+                            .map(|s| grpc_status_label_from_tonic_status(&s))
+                            .unwrap_or_else(|| "OK".to_string());
+                        tracker.finish(&label);
+                    }
+                    let (parts, body) = resp.into_parts();
+                    Ok(http::Response::from_parts(
+                        parts,
+                        WireInBody {
+                            inner: body,
+                            tracker,
+                        },
+                    ))
+                }
+                Err(err) => {
+                    tracker.finish("Unavailable");
+                    Err(err)
+                }
+            }
+        })
+    }
+}
+
+struct WireQueryStreamClient {
+    inner: Box<dyn mimir_proto::client::streaming::QueryStreamClient>,
+    saw_any_series: bool,
+    empty_eos_ok: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[tonic::async_trait]
+impl mimir_proto::client::streaming::QueryStreamClient for WireQueryStreamClient {
+    async fn recv(
+        &mut self,
+    ) -> std::result::Result<
+        Option<mimir_proto::ingesterpb::QueryStreamResponse>,
+        mimir_proto::client::streaming::StreamError,
+    > {
+        let res = self.inner.recv().await?;
+        if let Some(msg) = &res {
+            if !msg.streaming_series.is_empty() || !msg.streaming_series_chunks.is_empty() {
+                self.saw_any_series = true;
+            }
+            if msg.is_end_of_series_stream && !self.saw_any_series {
+                self.empty_eos_ok
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        Ok(res)
+    }
+
+    fn close_send(&mut self) {
+        self.inner.close_send();
+    }
+}
+
+fn wire_request_with_user<T>(
+    message: T,
+    user: &str,
+    ctx: &mimir_ring::ring::replication_set_tracker::RingContext,
+    cluster_label: &str,
+    rpc_ctx: WireRpcContext,
+) -> std::result::Result<tonic::Request<T>, mimir_distributor::query::QueryError> {
+    use mimir_distributor::query::QueryError;
+    let mut request = tonic::Request::new(message);
+    request.extensions_mut().insert(rpc_ctx);
+    let md = request.metadata_mut();
+    if !user.is_empty() {
+        let value = user
+            .parse()
+            .map_err(|e| QueryError::message(format!("invalid tenant metadata: {e}")))?;
+        md.insert(mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME, value);
+    }
+    if !cluster_label.is_empty() {
+        let value = cluster_label
+            .parse()
+            .map_err(|e| QueryError::message(format!("invalid cluster validation label: {e}")))?;
+        md.insert(
+            crate::ingester_query_client::CLUSTER_VALIDATION_LABEL_MD_KEY,
+            value,
+        );
+    }
+    if let Some(consistency) = ctx
+        .value::<mimir_querier::api::ReadConsistencyContext, mimir_querier::api::ReadConsistencyContext>()
+    {
+        let mut entries: Vec<_> = mimir_querier::api::client_metadata(&consistency)
+            .into_iter()
+            .collect();
+        entries.sort();
+        for (key, value) in entries {
+            let key = tonic::metadata::MetadataKey::from_bytes(key.as_bytes()).map_err(|e| {
+                QueryError::message(format!("invalid read consistency metadata key: {e}"))
+            })?;
+            let value = value.parse().map_err(|e| {
+                QueryError::message(format!("invalid read consistency metadata: {e}"))
+            })?;
+            md.append(key, value);
+        }
+    }
+    Ok(request)
+}
+
+async fn wire_until_done<T>(
+    ctx: &mimir_ring::ring::replication_set_tracker::RingContext,
+    rpc: impl std::future::Future<Output = std::result::Result<T, tonic::Status>>,
+) -> std::result::Result<T, mimir_distributor::query::QueryError> {
+    tokio::select! {
+        biased;
+        _ = ctx.done() => Err(mimir_distributor::query::QueryError::canceled()),
+        res = rpc => res.map_err(mimir_distributor::query::QueryError::from),
+    }
+}
+
+struct WireResponseStream<T> {
+    inner: tonic::codec::Streaming<T>,
+    ctx: mimir_ring::ring::replication_set_tracker::RingContext,
+}
+
+impl<T: Send + 'static> mimir_distributor::query::ResponseStream<T> for WireResponseStream<T> {
+    fn recv<'a>(
+        &'a mut self,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<Option<T>, mimir_distributor::query::QueryError>,
+    > {
+        Box::pin(async move { wire_until_done(&self.ctx, self.inner.message()).await })
+    }
+}
+
+struct WireInstrumentedIngesterQueryClient {
+    client: mimir_proto::ingesterpb::ingester_client::IngesterClient<
+        crate::grpc::GrpcCompressionChannel<WireBytesChannel<tonic::transport::Channel>>,
+    >,
+    cluster_label: String,
+    metrics: Arc<IngesterClientMetrics>,
+}
+
+impl WireInstrumentedIngesterQueryClient {
+    fn new(
+        channel: tonic::transport::Channel,
+        settings: &mimir_common::grpc::GrpcClientSettings,
+        cluster_label: String,
+        zone: String,
+        metrics: Arc<IngesterClientMetrics>,
+    ) -> Self {
+        let wire = WireBytesChannel {
+            inner: channel,
+            zone,
+            metrics: Arc::clone(&metrics),
+        };
+        let compressed = crate::grpc::GrpcCompressionChannel::new(
+            wire,
+            &settings.grpc_compression,
+            settings.max_recv_msg_size,
+            settings.max_send_msg_size,
+        );
+        let client = mimir_proto::ingesterpb::ingester_client::IngesterClient::new(compressed)
+            .max_decoding_message_size(usize::MAX)
+            .max_encoding_message_size(usize::MAX);
+        Self {
+            client,
+            cluster_label,
+            metrics,
+        }
+    }
+
+    fn observe_pre_transport_error(
+        &self,
+        operation: &str,
+        started: std::time::Instant,
+        rpc_ctx: &WireRpcContext,
+        err: &mimir_distributor::query::QueryError,
+    ) {
+        if !rpc_ctx
+            .reached_transport
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            let status = grpc_status_label_from_query_error(err);
+            self.metrics
+                .request_duration
+                .with_label_values(&[operation, status.as_str()])
+                .observe(started.elapsed().as_secs_f64());
+        }
+    }
+}
+
+impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQueryClient {
+    fn query_stream<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::QueryRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            Box<dyn mimir_proto::client::streaming::QueryStreamClient>,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        let started = std::time::Instant::now();
+        let rpc_ctx = WireRpcContext {
+            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let request =
+            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        Box::pin(async move {
+            let mut client = self.client.clone();
+            let request = match request {
+                Ok(r) => r,
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/QueryStream",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    return Err(err);
+                }
+            };
+            match wire_until_done(ctx, client.query_stream(request)).await {
+                Ok(resp) => Ok(Box::new(WireQueryStreamClient {
+                    inner: Box::new(resp.into_inner()),
+                    saw_any_series: false,
+                    empty_eos_ok: rpc_ctx.empty_eos_ok,
+                }) as Box<dyn mimir_proto::client::streaming::QueryStreamClient>),
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/QueryStream",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    Err(err)
+                }
+            }
+        })
+    }
+
+    fn query_exemplars<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::ExemplarQueryRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            mimir_proto::ingesterpb::ExemplarQueryResponse,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        let started = std::time::Instant::now();
+        let rpc_ctx = WireRpcContext {
+            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let request =
+            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        Box::pin(async move {
+            let mut client = self.client.clone();
+            let request = match request {
+                Ok(r) => r,
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/QueryExemplars",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    return Err(err);
+                }
+            };
+            let res = wire_until_done(ctx, client.query_exemplars(request))
+                .await
+                .map(|r| r.into_inner());
+            if let Err(err) = &res {
+                self.observe_pre_transport_error(
+                    "/cortex.Ingester/QueryExemplars",
+                    started,
+                    &rpc_ctx,
+                    err,
+                );
+            }
+            res
+        })
+    }
+
+    fn label_values<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::LabelValuesRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            mimir_proto::ingesterpb::LabelValuesResponse,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        let started = std::time::Instant::now();
+        let rpc_ctx = WireRpcContext {
+            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let request =
+            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        Box::pin(async move {
+            let mut client = self.client.clone();
+            let request = match request {
+                Ok(r) => r,
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/LabelValues",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    return Err(err);
+                }
+            };
+            let res = wire_until_done(ctx, client.label_values(request))
+                .await
+                .map(|r| r.into_inner());
+            if let Err(err) = &res {
+                self.observe_pre_transport_error(
+                    "/cortex.Ingester/LabelValues",
+                    started,
+                    &rpc_ctx,
+                    err,
+                );
+            }
+            res
+        })
+    }
+
+    fn label_names<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::LabelNamesRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            mimir_proto::ingesterpb::LabelNamesResponse,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        let started = std::time::Instant::now();
+        let rpc_ctx = WireRpcContext {
+            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let request =
+            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        Box::pin(async move {
+            let mut client = self.client.clone();
+            let request = match request {
+                Ok(r) => r,
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/LabelNames",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    return Err(err);
+                }
+            };
+            let res = wire_until_done(ctx, client.label_names(request))
+                .await
+                .map(|r| r.into_inner());
+            if let Err(err) = &res {
+                self.observe_pre_transport_error(
+                    "/cortex.Ingester/LabelNames",
+                    started,
+                    &rpc_ctx,
+                    err,
+                );
+            }
+            res
+        })
+    }
+
+    fn metrics_for_label_matchers<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::MetricsForLabelMatchersRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            mimir_proto::ingesterpb::MetricsForLabelMatchersResponse,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        let started = std::time::Instant::now();
+        let rpc_ctx = WireRpcContext {
+            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let request =
+            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        Box::pin(async move {
+            let mut client = self.client.clone();
+            let request = match request {
+                Ok(r) => r,
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/MetricsForLabelMatchers",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    return Err(err);
+                }
+            };
+            let res = wire_until_done(ctx, client.metrics_for_label_matchers(request))
+                .await
+                .map(|r| r.into_inner());
+            if let Err(err) = &res {
+                self.observe_pre_transport_error(
+                    "/cortex.Ingester/MetricsForLabelMatchers",
+                    started,
+                    &rpc_ctx,
+                    err,
+                );
+            }
+            res
+        })
+    }
+
+    fn metrics_metadata<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::MetricsMetadataRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            mimir_proto::ingesterpb::MetricsMetadataResponse,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        let started = std::time::Instant::now();
+        let rpc_ctx = WireRpcContext {
+            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let request =
+            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        Box::pin(async move {
+            let mut client = self.client.clone();
+            let request = match request {
+                Ok(r) => r,
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/MetricsMetadata",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    return Err(err);
+                }
+            };
+            let res = wire_until_done(ctx, client.metrics_metadata(request))
+                .await
+                .map(|r| r.into_inner());
+            if let Err(err) = &res {
+                self.observe_pre_transport_error(
+                    "/cortex.Ingester/MetricsMetadata",
+                    started,
+                    &rpc_ctx,
+                    err,
+                );
+            }
+            res
+        })
+    }
+
+    fn label_names_and_values<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::LabelNamesAndValuesRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            Box<
+                dyn mimir_distributor::query::ResponseStream<
+                    mimir_proto::ingesterpb::LabelNamesAndValuesResponse,
+                >,
+            >,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        let started = std::time::Instant::now();
+        let rpc_ctx = WireRpcContext {
+            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let request =
+            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        Box::pin(async move {
+            let mut client = self.client.clone();
+            let request = match request {
+                Ok(r) => r,
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/LabelNamesAndValues",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    return Err(err);
+                }
+            };
+            match wire_until_done(ctx, client.label_names_and_values(request)).await {
+                Ok(resp) => Ok(Box::new(WireResponseStream {
+                    inner: resp.into_inner(),
+                    ctx: ctx.clone(),
+                })
+                    as Box<
+                        dyn mimir_distributor::query::ResponseStream<
+                            mimir_proto::ingesterpb::LabelNamesAndValuesResponse,
+                        >,
+                    >),
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/LabelNamesAndValues",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    Err(err)
+                }
+            }
+        })
+    }
+
+    fn label_values_cardinality<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::LabelValuesCardinalityRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            Box<
+                dyn mimir_distributor::query::ResponseStream<
+                    mimir_proto::ingesterpb::LabelValuesCardinalityResponse,
+                >,
+            >,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        let started = std::time::Instant::now();
+        let rpc_ctx = WireRpcContext {
+            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let request =
+            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        Box::pin(async move {
+            let mut client = self.client.clone();
+            let request = match request {
+                Ok(r) => r,
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/LabelValuesCardinality",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    return Err(err);
+                }
+            };
+            match wire_until_done(ctx, client.label_values_cardinality(request)).await {
+                Ok(resp) => Ok(Box::new(WireResponseStream {
+                    inner: resp.into_inner(),
+                    ctx: ctx.clone(),
+                })
+                    as Box<
+                        dyn mimir_distributor::query::ResponseStream<
+                            mimir_proto::ingesterpb::LabelValuesCardinalityResponse,
+                        >,
+                    >),
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/LabelValuesCardinality",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    Err(err)
+                }
+            }
+        })
+    }
+
+    fn active_series<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::ActiveSeriesRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            Box<
+                dyn mimir_distributor::query::ResponseStream<
+                    mimir_proto::ingesterpb::ActiveSeriesResponse,
+                >,
+            >,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        let started = std::time::Instant::now();
+        let rpc_ctx = WireRpcContext {
+            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let request =
+            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        Box::pin(async move {
+            let mut client = self.client.clone();
+            let request = match request {
+                Ok(r) => r,
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/ActiveSeries",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    return Err(err);
+                }
+            };
+            match wire_until_done(ctx, client.active_series(request)).await {
+                Ok(resp) => Ok(Box::new(WireResponseStream {
+                    inner: resp.into_inner(),
+                    ctx: ctx.clone(),
+                })
+                    as Box<
+                        dyn mimir_distributor::query::ResponseStream<
+                            mimir_proto::ingesterpb::ActiveSeriesResponse,
+                        >,
+                    >),
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/ActiveSeries",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    Err(err)
+                }
+            }
+        })
+    }
+
+    fn search_label_names<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::SearchLabelNamesRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            Box<
+                dyn mimir_distributor::query::ResponseStream<
+                    mimir_proto::ingesterpb::SearchResultBatch,
+                >,
+            >,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        let started = std::time::Instant::now();
+        let rpc_ctx = WireRpcContext {
+            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let request =
+            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        Box::pin(async move {
+            let mut client = self.client.clone();
+            let request = match request {
+                Ok(r) => r,
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/SearchLabelNames",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    return Err(err);
+                }
+            };
+            match wire_until_done(ctx, client.search_label_names(request)).await {
+                Ok(resp) => Ok(Box::new(WireResponseStream {
+                    inner: resp.into_inner(),
+                    ctx: ctx.clone(),
+                })
+                    as Box<
+                        dyn mimir_distributor::query::ResponseStream<
+                            mimir_proto::ingesterpb::SearchResultBatch,
+                        >,
+                    >),
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/SearchLabelNames",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    Err(err)
+                }
+            }
+        })
+    }
+
+    fn search_label_values<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::SearchLabelValuesRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            Box<
+                dyn mimir_distributor::query::ResponseStream<
+                    mimir_proto::ingesterpb::SearchResultBatch,
+                >,
+            >,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        let started = std::time::Instant::now();
+        let rpc_ctx = WireRpcContext {
+            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let request =
+            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        Box::pin(async move {
+            let mut client = self.client.clone();
+            let request = match request {
+                Ok(r) => r,
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/SearchLabelValues",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    return Err(err);
+                }
+            };
+            match wire_until_done(ctx, client.search_label_values(request)).await {
+                Ok(resp) => Ok(Box::new(WireResponseStream {
+                    inner: resp.into_inner(),
+                    ctx: ctx.clone(),
+                })
+                    as Box<
+                        dyn mimir_distributor::query::ResponseStream<
+                            mimir_proto::ingesterpb::SearchResultBatch,
+                        >,
+                    >),
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/SearchLabelValues",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    Err(err)
+                }
+            }
+        })
+    }
+
+    fn user_stats<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::UserStatsRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            mimir_proto::ingesterpb::UserStatsResponse,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        let started = std::time::Instant::now();
+        let rpc_ctx = WireRpcContext {
+            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let request =
+            wire_request_with_user(*req, user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        Box::pin(async move {
+            let mut client = self.client.clone();
+            let request = match request {
+                Ok(r) => r,
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/UserStats",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    return Err(err);
+                }
+            };
+            let res = wire_until_done(ctx, client.user_stats(request))
+                .await
+                .map(|r| r.into_inner());
+            if let Err(err) = &res {
+                self.observe_pre_transport_error(
+                    "/cortex.Ingester/UserStats",
+                    started,
+                    &rpc_ctx,
+                    err,
+                );
+            }
+            res
+        })
+    }
+
+    fn all_user_stats<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::UserStatsRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            mimir_proto::ingesterpb::UsersStatsResponse,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        let started = std::time::Instant::now();
+        let rpc_ctx = WireRpcContext {
+            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let request =
+            wire_request_with_user(*req, user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        Box::pin(async move {
+            let mut client = self.client.clone();
+            let request = match request {
+                Ok(r) => r,
+                Err(err) => {
+                    self.observe_pre_transport_error(
+                        "/cortex.Ingester/AllUserStats",
+                        started,
+                        &rpc_ctx,
+                        &err,
+                    );
+                    return Err(err);
+                }
+            };
+            let res = wire_until_done(ctx, client.all_user_stats(request))
+                .await
+                .map(|r| r.into_inner());
+            if let Err(err) = &res {
+                self.observe_pre_transport_error(
+                    "/cortex.Ingester/AllUserStats",
+                    started,
+                    &rpc_ctx,
+                    err,
+                );
+            }
+            res
+        })
+    }
+}
+
+struct WireInstrumentedIngesterQueryPool {
+    settings: mimir_common::grpc::GrpcClientSettings,
+    cluster_label: String,
+    metrics: Arc<IngesterClientMetrics>,
+    clients: parking_lot::Mutex<
+        std::collections::HashMap<(String, String), Arc<dyn mimir_distributor::query::IngesterQueryClient>>,
+    >,
+}
+
+impl WireInstrumentedIngesterQueryPool {
+    fn new(
+        cfg: &mimir_config::IngesterClientConfig,
+        metrics: Arc<IngesterClientMetrics>,
+    ) -> Result<Self> {
+        let (settings, cluster_label) = crate::ingester_query_client::ingester_client_settings(cfg)
+            .map_err(|e| anyhow!("invalid ingester client config: {e}"))?;
+        Ok(Self {
+            settings,
+            cluster_label,
+            metrics,
+            clients: parking_lot::Mutex::new(std::collections::HashMap::new()),
+        })
+    }
+}
+
+impl mimir_distributor::query::IngesterClientPool for WireInstrumentedIngesterQueryPool {
+    fn get_client_for_instance<'a>(
+        &'a self,
+        instance: &'a mimir_proto::ringpb::InstanceDesc,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            Arc<dyn mimir_distributor::query::IngesterQueryClient>,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        let key = (instance.addr.clone(), instance.zone.clone());
+        let existing = self.clients.lock().get(&key).cloned();
+        Box::pin(async move {
+            if let Some(client) = existing {
+                return Ok(client);
+            }
+            let channel = self
+                .settings
+                .connect(&key.0)
+                .map_err(mimir_distributor::query::QueryError::message)?
+                .connect()
+                .await
+                .map_err(|e| mimir_distributor::query::QueryError::message(e.to_string()))?;
+            let client: Arc<dyn mimir_distributor::query::IngesterQueryClient> =
+                Arc::new(WireInstrumentedIngesterQueryClient::new(
+                    channel,
+                    &self.settings,
+                    self.cluster_label.clone(),
+                    key.1.clone(),
+                    Arc::clone(&self.metrics),
+                ));
+            self.clients.lock().insert(key, Arc::clone(&client));
+            Ok(client)
+        })
+    }
+}
+
+struct InstrumentedIngesterClientPool {
+    inner: Arc<dyn mimir_distributor::query::IngesterClientPool>,
+    metrics: Arc<IngesterClientMetrics>,
+}
+
+impl mimir_distributor::query::IngesterClientPool for InstrumentedIngesterClientPool {
+    fn get_client_for_instance<'a>(
+        &'a self,
+        instance: &'a mimir_proto::ringpb::InstanceDesc,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            Arc<dyn mimir_distributor::query::IngesterQueryClient>,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        let zone = instance.zone.clone();
+        let metrics = Arc::clone(&self.metrics);
+        Box::pin(async move {
+            let inner = self.inner.get_client_for_instance(instance).await?;
+            Ok(Arc::new(InstrumentedIngesterQueryClient {
+                inner,
+                zone,
+                metrics,
+            }) as Arc<dyn mimir_distributor::query::IngesterQueryClient>)
+        })
+    }
+}
+
+struct InstrumentedIngesterQueryClient {
+    inner: Arc<dyn mimir_distributor::query::IngesterQueryClient>,
+    zone: String,
+    metrics: Arc<IngesterClientMetrics>,
+}
+
+const GRPC_FRAME_HEADER_LEN: usize = 5;
+
+impl InstrumentedIngesterQueryClient {
+    fn add_bytes(&self, bytes: usize) {
+        if bytes > 0 {
+            self.metrics
+                .transferred_bytes
+                .with_label_values(&[self.zone.as_str()])
+                .inc_by(bytes as f64);
+        }
+    }
+
+    fn observe_unary<T: prost::Message>(
+        &self,
+        operation: &str,
+        req_len: usize,
+        started: std::time::Instant,
+        res: &std::result::Result<T, mimir_distributor::query::QueryError>,
+    ) {
+        let elapsed = started.elapsed().as_secs_f64();
+        let status = match res {
+            Ok(resp) => {
+                self.add_bytes(GRPC_FRAME_HEADER_LEN + req_len);
+                self.add_bytes(GRPC_FRAME_HEADER_LEN + resp.encoded_len());
+                "OK".to_string()
+            }
+            Err(err) => grpc_status_label_from_query_error(err),
+        };
+        self.metrics
+            .request_duration
+            .with_label_values(&[operation, status.as_str()])
+            .observe(elapsed);
+    }
+}
+
+struct InstrumentedQueryStreamClient {
+    inner: Box<dyn mimir_proto::client::streaming::QueryStreamClient>,
+    operation: &'static str,
+    zone: String,
+    metrics: Arc<IngesterClientMetrics>,
+    started: std::time::Instant,
+    finished: bool,
+    saw_any_series: bool,
+    saw_empty_eos: bool,
+}
+
+impl InstrumentedQueryStreamClient {
+    fn finish(&mut self, status: &str) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        self.metrics
+            .request_duration
+            .with_label_values(&[self.operation, status])
+            .observe(self.started.elapsed().as_secs_f64());
+    }
+}
+
+impl Drop for InstrumentedQueryStreamClient {
+    fn drop(&mut self) {
+        let status = if self.saw_empty_eos { "OK" } else { "Canceled" };
+        self.finish(status);
+    }
+}
+
+#[tonic::async_trait]
+impl mimir_proto::client::streaming::QueryStreamClient for InstrumentedQueryStreamClient {
+    async fn recv(
+        &mut self,
+    ) -> std::result::Result<
+        Option<mimir_proto::ingesterpb::QueryStreamResponse>,
+        mimir_proto::client::streaming::StreamError,
+    > {
+        use prost::Message;
+        match self.inner.recv().await {
+            Ok(Some(msg)) => {
+                if !msg.streaming_series.is_empty()
+                    || !msg.streaming_series_chunks.is_empty()
+                {
+                    self.saw_any_series = true;
+                }
+                if msg.is_end_of_series_stream && !self.saw_any_series {
+                    self.saw_empty_eos = true;
+                }
+                self.metrics
+                    .transferred_bytes
+                    .with_label_values(&[self.zone.as_str()])
+                    .inc_by((GRPC_FRAME_HEADER_LEN + msg.encoded_len()) as f64);
+                Ok(Some(msg))
+            }
+            Ok(None) => {
+                self.finish("OK");
+                Ok(None)
+            }
+            Err(err) => {
+                let status = grpc_status_label_from_stream_error(&err);
+                self.finish(&status);
+                Err(err)
+            }
+        }
+    }
+
+    fn close_send(&mut self) {
+        self.inner.close_send();
+    }
+}
+
+struct InstrumentedResponseStream<T: prost::Message + Send + 'static> {
+    inner: Box<dyn mimir_distributor::query::ResponseStream<T>>,
+    operation: &'static str,
+    zone: String,
+    metrics: Arc<IngesterClientMetrics>,
+    started: std::time::Instant,
+    finished: bool,
+}
+
+impl<T: prost::Message + Send + 'static> InstrumentedResponseStream<T> {
+    fn finish(&mut self, status: &str) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        self.metrics
+            .request_duration
+            .with_label_values(&[self.operation, status])
+            .observe(self.started.elapsed().as_secs_f64());
+    }
+}
+
+impl<T: prost::Message + Send + 'static> Drop for InstrumentedResponseStream<T> {
+    fn drop(&mut self) {
+        self.finish("Canceled");
+    }
+}
+
+impl<T: prost::Message + Send + 'static> mimir_distributor::query::ResponseStream<T>
+    for InstrumentedResponseStream<T>
+{
+    fn recv<'a>(
+        &'a mut self,
+    ) -> futures::future::BoxFuture<'a, std::result::Result<Option<T>, mimir_distributor::query::QueryError>>
+    {
+        Box::pin(async move {
+            match self.inner.recv().await {
+                Ok(Some(msg)) => {
+                    self.metrics
+                        .transferred_bytes
+                        .with_label_values(&[self.zone.as_str()])
+                        .inc_by((GRPC_FRAME_HEADER_LEN + msg.encoded_len()) as f64);
+                    Ok(Some(msg))
+                }
+                Ok(None) => {
+                    self.finish("OK");
+                    Ok(None)
+                }
+                Err(err) => {
+                    let status = grpc_status_label_from_query_error(&err);
+                    self.finish(&status);
+                    Err(err)
+                }
+            }
+        })
+    }
+}
+
+impl mimir_distributor::query::IngesterQueryClient for InstrumentedIngesterQueryClient {
+    fn query_stream<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::QueryRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            Box<dyn mimir_proto::client::streaming::QueryStreamClient>,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        use prost::Message;
+        let started = std::time::Instant::now();
+        let req_len = req.encoded_len();
+        Box::pin(async move {
+            match self.inner.query_stream(ctx, user_id, req).await {
+                Ok(stream) => {
+                    self.add_bytes(GRPC_FRAME_HEADER_LEN + req_len);
+                    Ok(Box::new(InstrumentedQueryStreamClient {
+                        inner: stream,
+                        operation: "/cortex.Ingester/QueryStream",
+                        zone: self.zone.clone(),
+                        metrics: Arc::clone(&self.metrics),
+                        started,
+                        finished: false,
+                        saw_any_series: false,
+                        saw_empty_eos: false,
+                    }) as Box<dyn mimir_proto::client::streaming::QueryStreamClient>)
+                }
+                Err(err) => {
+                    let status = grpc_status_label_from_query_error(&err);
+                    self.metrics
+                        .request_duration
+                        .with_label_values(&["/cortex.Ingester/QueryStream", status.as_str()])
+                        .observe(started.elapsed().as_secs_f64());
+                    Err(err)
+                }
+            }
+        })
+    }
+
+    fn query_exemplars<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::ExemplarQueryRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            mimir_proto::ingesterpb::ExemplarQueryResponse,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        use prost::Message;
+        let started = std::time::Instant::now();
+        let req_len = req.encoded_len();
+        Box::pin(async move {
+            let res = self.inner.query_exemplars(ctx, user_id, req).await;
+            self.observe_unary("/cortex.Ingester/QueryExemplars", req_len, started, &res);
+            res
+        })
+    }
+
+    fn label_values<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::LabelValuesRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            mimir_proto::ingesterpb::LabelValuesResponse,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        use prost::Message;
+        let started = std::time::Instant::now();
+        let req_len = req.encoded_len();
+        Box::pin(async move {
+            let res = self.inner.label_values(ctx, user_id, req).await;
+            self.observe_unary("/cortex.Ingester/LabelValues", req_len, started, &res);
+            res
+        })
+    }
+
+    fn label_names<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::LabelNamesRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            mimir_proto::ingesterpb::LabelNamesResponse,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        use prost::Message;
+        let started = std::time::Instant::now();
+        let req_len = req.encoded_len();
+        Box::pin(async move {
+            let res = self.inner.label_names(ctx, user_id, req).await;
+            self.observe_unary("/cortex.Ingester/LabelNames", req_len, started, &res);
+            res
+        })
+    }
+
+    fn metrics_for_label_matchers<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::MetricsForLabelMatchersRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            mimir_proto::ingesterpb::MetricsForLabelMatchersResponse,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        use prost::Message;
+        let started = std::time::Instant::now();
+        let req_len = req.encoded_len();
+        Box::pin(async move {
+            let res = self.inner.metrics_for_label_matchers(ctx, user_id, req).await;
+            self.observe_unary(
+                "/cortex.Ingester/MetricsForLabelMatchers",
+                req_len,
+                started,
+                &res,
+            );
+            res
+        })
+    }
+
+    fn metrics_metadata<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::MetricsMetadataRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            mimir_proto::ingesterpb::MetricsMetadataResponse,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        use prost::Message;
+        let started = std::time::Instant::now();
+        let req_len = req.encoded_len();
+        Box::pin(async move {
+            let res = self.inner.metrics_metadata(ctx, user_id, req).await;
+            self.observe_unary("/cortex.Ingester/MetricsMetadata", req_len, started, &res);
+            res
+        })
+    }
+
+    fn label_names_and_values<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::LabelNamesAndValuesRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            Box<
+                dyn mimir_distributor::query::ResponseStream<
+                    mimir_proto::ingesterpb::LabelNamesAndValuesResponse,
+                >,
+            >,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        use prost::Message;
+        let started = std::time::Instant::now();
+        let req_len = req.encoded_len();
+        Box::pin(async move {
+            match self.inner.label_names_and_values(ctx, user_id, req).await {
+                Ok(stream) => {
+                    self.add_bytes(GRPC_FRAME_HEADER_LEN + req_len);
+                    Ok(Box::new(InstrumentedResponseStream {
+                        inner: stream,
+                        operation: "/cortex.Ingester/LabelNamesAndValues",
+                        zone: self.zone.clone(),
+                        metrics: Arc::clone(&self.metrics),
+                        started,
+                        finished: false,
+                    })
+                        as Box<
+                            dyn mimir_distributor::query::ResponseStream<
+                                mimir_proto::ingesterpb::LabelNamesAndValuesResponse,
+                            >,
+                        >)
+                }
+                Err(err) => {
+                    let status = grpc_status_label_from_query_error(&err);
+                    self.metrics
+                        .request_duration
+                        .with_label_values(&[
+                            "/cortex.Ingester/LabelNamesAndValues",
+                            status.as_str(),
+                        ])
+                        .observe(started.elapsed().as_secs_f64());
+                    Err(err)
+                }
+            }
+        })
+    }
+
+    fn label_values_cardinality<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::LabelValuesCardinalityRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            Box<
+                dyn mimir_distributor::query::ResponseStream<
+                    mimir_proto::ingesterpb::LabelValuesCardinalityResponse,
+                >,
+            >,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        use prost::Message;
+        let started = std::time::Instant::now();
+        let req_len = req.encoded_len();
+        Box::pin(async move {
+            match self.inner.label_values_cardinality(ctx, user_id, req).await {
+                Ok(stream) => {
+                    self.add_bytes(GRPC_FRAME_HEADER_LEN + req_len);
+                    Ok(Box::new(InstrumentedResponseStream {
+                        inner: stream,
+                        operation: "/cortex.Ingester/LabelValuesCardinality",
+                        zone: self.zone.clone(),
+                        metrics: Arc::clone(&self.metrics),
+                        started,
+                        finished: false,
+                    })
+                        as Box<
+                            dyn mimir_distributor::query::ResponseStream<
+                                mimir_proto::ingesterpb::LabelValuesCardinalityResponse,
+                            >,
+                        >)
+                }
+                Err(err) => {
+                    let status = grpc_status_label_from_query_error(&err);
+                    self.metrics
+                        .request_duration
+                        .with_label_values(&[
+                            "/cortex.Ingester/LabelValuesCardinality",
+                            status.as_str(),
+                        ])
+                        .observe(started.elapsed().as_secs_f64());
+                    Err(err)
+                }
+            }
+        })
+    }
+
+    fn active_series<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::ActiveSeriesRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            Box<
+                dyn mimir_distributor::query::ResponseStream<
+                    mimir_proto::ingesterpb::ActiveSeriesResponse,
+                >,
+            >,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        use prost::Message;
+        let started = std::time::Instant::now();
+        let req_len = req.encoded_len();
+        Box::pin(async move {
+            match self.inner.active_series(ctx, user_id, req).await {
+                Ok(stream) => {
+                    self.add_bytes(GRPC_FRAME_HEADER_LEN + req_len);
+                    Ok(Box::new(InstrumentedResponseStream {
+                        inner: stream,
+                        operation: "/cortex.Ingester/ActiveSeries",
+                        zone: self.zone.clone(),
+                        metrics: Arc::clone(&self.metrics),
+                        started,
+                        finished: false,
+                    })
+                        as Box<
+                            dyn mimir_distributor::query::ResponseStream<
+                                mimir_proto::ingesterpb::ActiveSeriesResponse,
+                            >,
+                        >)
+                }
+                Err(err) => {
+                    let status = grpc_status_label_from_query_error(&err);
+                    self.metrics
+                        .request_duration
+                        .with_label_values(&["/cortex.Ingester/ActiveSeries", status.as_str()])
+                        .observe(started.elapsed().as_secs_f64());
+                    Err(err)
+                }
+            }
+        })
+    }
+
+    fn search_label_names<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::SearchLabelNamesRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            Box<
+                dyn mimir_distributor::query::ResponseStream<
+                    mimir_proto::ingesterpb::SearchResultBatch,
+                >,
+            >,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        use prost::Message;
+        let started = std::time::Instant::now();
+        let req_len = req.encoded_len();
+        Box::pin(async move {
+            match self.inner.search_label_names(ctx, user_id, req).await {
+                Ok(stream) => {
+                    self.add_bytes(GRPC_FRAME_HEADER_LEN + req_len);
+                    Ok(Box::new(InstrumentedResponseStream {
+                        inner: stream,
+                        operation: "/cortex.Ingester/SearchLabelNames",
+                        zone: self.zone.clone(),
+                        metrics: Arc::clone(&self.metrics),
+                        started,
+                        finished: false,
+                    })
+                        as Box<
+                            dyn mimir_distributor::query::ResponseStream<
+                                mimir_proto::ingesterpb::SearchResultBatch,
+                            >,
+                        >)
+                }
+                Err(err) => {
+                    let status = grpc_status_label_from_query_error(&err);
+                    self.metrics
+                        .request_duration
+                        .with_label_values(&["/cortex.Ingester/SearchLabelNames", status.as_str()])
+                        .observe(started.elapsed().as_secs_f64());
+                    Err(err)
+                }
+            }
+        })
+    }
+
+    fn search_label_values<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::SearchLabelValuesRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            Box<
+                dyn mimir_distributor::query::ResponseStream<
+                    mimir_proto::ingesterpb::SearchResultBatch,
+                >,
+            >,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        use prost::Message;
+        let started = std::time::Instant::now();
+        let req_len = req.encoded_len();
+        Box::pin(async move {
+            match self.inner.search_label_values(ctx, user_id, req).await {
+                Ok(stream) => {
+                    self.add_bytes(GRPC_FRAME_HEADER_LEN + req_len);
+                    Ok(Box::new(InstrumentedResponseStream {
+                        inner: stream,
+                        operation: "/cortex.Ingester/SearchLabelValues",
+                        zone: self.zone.clone(),
+                        metrics: Arc::clone(&self.metrics),
+                        started,
+                        finished: false,
+                    })
+                        as Box<
+                            dyn mimir_distributor::query::ResponseStream<
+                                mimir_proto::ingesterpb::SearchResultBatch,
+                            >,
+                        >)
+                }
+                Err(err) => {
+                    let status = grpc_status_label_from_query_error(&err);
+                    self.metrics
+                        .request_duration
+                        .with_label_values(&[
+                            "/cortex.Ingester/SearchLabelValues",
+                            status.as_str(),
+                        ])
+                        .observe(started.elapsed().as_secs_f64());
+                    Err(err)
+                }
+            }
+        })
+    }
+
+    fn user_stats<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::UserStatsRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            mimir_proto::ingesterpb::UserStatsResponse,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        use prost::Message;
+        let started = std::time::Instant::now();
+        let req_len = req.encoded_len();
+        Box::pin(async move {
+            let res = self.inner.user_stats(ctx, user_id, req).await;
+            self.observe_unary("/cortex.Ingester/UserStats", req_len, started, &res);
+            res
+        })
+    }
+
+    fn all_user_stats<'a>(
+        &'a self,
+        ctx: &'a mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &'a str,
+        req: &'a mimir_proto::ingesterpb::UserStatsRequest,
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<
+            mimir_proto::ingesterpb::UsersStatsResponse,
+            mimir_distributor::query::QueryError,
+        >,
+    > {
+        use prost::Message;
+        let started = std::time::Instant::now();
+        let req_len = req.encoded_len();
+        Box::pin(async move {
+            let res = self.inner.all_user_stats(ctx, user_id, req).await;
+            self.observe_unary("/cortex.Ingester/AllUserStats", req_len, started, &res);
+            res
+        })
+    }
+}
+
+pub(crate) fn distributor_query_with_ops(
+    distributor: &Arc<Distributor>,
+    ops: Option<&QuerierModuleOps>,
+) -> mimir_distributor::query::DistributorQuery {
+    let base = &distributor.query;
+    let client_pool: Arc<dyn mimir_distributor::query::IngesterClientPool> = match ops {
+        Some(ops) => match &ops.ingester_pool {
+            Some(pool) => Arc::clone(pool),
+            None => Arc::new(InstrumentedIngesterClientPool {
+                inner: Arc::clone(&base.client_pool),
+                metrics: Arc::clone(&ops.metrics.ingester_client),
+            }),
+        },
+        None => Arc::clone(&base.client_pool),
+    };
+    mimir_distributor::query::DistributorQuery {
+        config: base.config.clone(),
+        limits: Arc::clone(&base.limits),
+        ingesters_ring: Arc::clone(&base.ingesters_ring),
+        partition_rings: base.partition_rings.clone(),
+        compartment_router: base.compartment_router.clone(),
+        client_pool,
+        compartments_hit: base.compartments_hit.clone(),
+    }
+}
+
+pub(crate) fn instrumented_distributor_query_for_module(
+    module: &QuerierModule,
+    distributor: &Arc<Distributor>,
+) -> mimir_distributor::query::DistributorQuery {
+    let ops = ops_for_module(module);
+    distributor_query_with_ops(distributor, ops.as_ref())
+}
+
+type FrontendHealthCheckFn =
+    dyn Fn(&str, Duration) -> futures::future::BoxFuture<'static, bool> + Send + Sync;
+
+struct CachedFrontendEntry {
+    client: Arc<dyn mimir_querier::worker::FrontendClient>,
+    unhealthy_since: Option<std::time::Instant>,
+}
+
+/// Health-checked frontend client pool maintaining `cortex_querier_query_frontend_clients`,
+/// matching Go `pkg/querier/worker/scheduler_processor.go:96-109` and
+/// `dskit/ring/client/pool.go:271-288`.
+struct HealthCheckedFrontendClientPool {
+    inner: Arc<dyn mimir_querier::worker::stream_writer::FrontendClientPool>,
+    clients: parking_lot::Mutex<std::collections::HashMap<String, CachedFrontendEntry>>,
+    clients_gauge: prometheus::Gauge,
+    health_check: Arc<FrontendHealthCheckFn>,
+    check_interval: Duration,
+    health_check_timeout: Duration,
+    grace_period: Duration,
+}
+
+async fn grpc_frontend_health_check(address: String, timeout: Duration) -> bool {
+    let endpoint = if address.contains("://") {
+        address
+    } else {
+        format!("http://{address}")
+    };
+    let check = async {
+        let ep = tonic::transport::Endpoint::from_shared(endpoint)
+            .ok()?
+            .connect_timeout(timeout)
+            .timeout(timeout);
+        let channel = ep.connect().await.ok()?;
+        let mut grpc = tonic::client::Grpc::new(channel);
+        grpc.ready().await.ok()?;
+        let path = http::uri::PathAndQuery::from_static("/grpc.health.v1.Health/Check");
+        let codec = tonic::codec::ProstCodec::<
+            crate::grpc::HealthCheckRequest,
+            crate::grpc::HealthCheckResponse,
+        >::default();
+        let resp = grpc
+            .unary(
+                tonic::Request::new(crate::grpc::HealthCheckRequest {
+                    service: String::new(),
+                }),
+                path,
+                codec,
+            )
+            .await
+            .ok()?;
+        // grpc.health.v1.HealthCheckResponse.ServingStatus.SERVING == 1
+        Some(resp.into_inner().status == 1)
+    };
+    tokio::time::timeout(timeout, check)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
+impl HealthCheckedFrontendClientPool {
+    fn new(
+        inner: Arc<dyn mimir_querier::worker::stream_writer::FrontendClientPool>,
+        clients_gauge: prometheus::Gauge,
+        check_interval: Duration,
+        health_check_timeout: Duration,
+        grace_period: Duration,
+    ) -> Arc<Self> {
+        clients_gauge.set(0.0);
+        let health_check: Arc<FrontendHealthCheckFn> = Arc::new(|addr, timeout| {
+            let addr = addr.to_string();
+            Box::pin(grpc_frontend_health_check(addr, timeout))
+        });
+        Arc::new(Self {
+            inner,
+            clients: parking_lot::Mutex::new(std::collections::HashMap::new()),
+            clients_gauge,
+            health_check,
+            check_interval,
+            health_check_timeout,
+            grace_period,
+        })
+    }
+
+    async fn remove_stale_clients(&self) {
+        let addresses: Vec<String> = self.clients.lock().keys().cloned().collect();
+        for addr in addresses {
+            let healthy = (self.health_check)(&addr, self.health_check_timeout).await;
+            let now = std::time::Instant::now();
+            let evicted = {
+                let mut clients = self.clients.lock();
+                if healthy {
+                    if let Some(entry) = clients.get_mut(&addr) {
+                        entry.unhealthy_since = None;
+                    }
+                    None
+                } else {
+                    let should_evict = match clients.get_mut(&addr) {
+                        Some(entry) => {
+                            let since = *entry.unhealthy_since.get_or_insert(now);
+                            now.duration_since(since) >= self.grace_period
+                        }
+                        None => false,
+                    };
+                    if should_evict {
+                        let removed = clients.remove(&addr).map(|e| e.client);
+                        self.clients_gauge.set(clients.len() as f64);
+                        removed
+                    } else {
+                        None
+                    }
+                }
+            };
+            if let Some(client) = evicted {
+                client.close();
+            }
+        }
+    }
+
+    fn close_all(&self) {
+        let drained: Vec<_> = {
+            let mut clients = self.clients.lock();
+            let items = clients.drain().map(|(_, e)| e.client).collect();
+            self.clients_gauge.set(0.0);
+            items
+        };
+        for client in drained {
+            client.close();
+        }
+    }
+
+    fn into_service(self: &Arc<Self>) -> Arc<dyn Service> {
+        let pool_run = Arc::clone(self);
+        let pool_stop = Arc::clone(self);
+        let interval = self.check_interval;
+        basic_service(
+            None,
+            Some(Box::new(move |ctx| {
+                let pool = Arc::clone(&pool_run);
+                Box::pin(async move {
+                    let mut ticker = tokio::time::interval(interval);
+                    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    ticker.tick().await;
+                    loop {
+                        tokio::select! {
+                            _ = ctx.canceled() => break,
+                            _ = ticker.tick() => {
+                                pool.remove_stale_clients().await;
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+            })),
+            Some(Box::new(move |_err| {
+                let pool = Arc::clone(&pool_stop);
+                Box::pin(async move {
+                    pool.close_all();
+                    Ok(())
+                })
+            })),
+        )
+    }
+}
+
+impl Drop for HealthCheckedFrontendClientPool {
+    fn drop(&mut self) {
+        self.close_all();
+    }
+}
+
+#[async_trait::async_trait]
+impl mimir_querier::worker::stream_writer::FrontendClientPool for HealthCheckedFrontendClientPool {
+    async fn get_client_for(
+        &self,
+        address: &str,
+    ) -> std::result::Result<
+        Arc<dyn mimir_querier::worker::FrontendClient>,
+        mimir_querier::worker::processor::BoxError,
+    > {
+        if let Some(entry) = self.clients.lock().get(address) {
+            return Ok(Arc::clone(&entry.client));
+        }
+        let client = self.inner.get_client_for(address).await?;
+        let mut clients = self.clients.lock();
+        let entry = clients
+            .entry(address.to_string())
+            .or_insert_with(|| CachedFrontendEntry {
+                client: Arc::clone(&client),
+                unhealthy_since: None,
+            });
+        let result = Arc::clone(&entry.client);
+        self.clients_gauge.set(clients.len() as f64);
+        Ok(result)
+    }
+}
+
+struct QuerierWorkerNotifications {
+    state: std::sync::Weak<mimir_querier::worker::worker::WorkerState>,
+}
+
+impl mimir_scheduler::schedulerdiscovery::Notifications for QuerierWorkerNotifications {
+    fn instance_added(&self, instance: mimir_scheduler::schedulerdiscovery::Instance) {
+        if let Some(state) = self.state.upgrade() {
+            mimir_querier::worker::worker::instance_added(&state, instance);
+        }
+    }
+
+    fn instance_removed(&self, instance: mimir_scheduler::schedulerdiscovery::Instance) {
+        if let Some(state) = self.state.upgrade() {
+            mimir_querier::worker::worker::instance_removed(&state, instance);
+        }
+    }
+
+    fn instance_changed(&self, instance: mimir_scheduler::schedulerdiscovery::Instance) {
+        if let Some(state) = self.state.upgrade() {
+            mimir_querier::worker::worker::instance_changed(&state, instance);
+        }
+    }
+}
+
+fn resolve_worker_hostname() -> Option<String> {
+    std::env::var("HOSTNAME")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::process::Command::new("hostname")
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .and_then(|out| {
+                    String::from_utf8(out.stdout)
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+        })
+}
+
+fn build_querier_worker_with_check_interval(
+    mut cfg: WorkerConfig,
+    http_handler: Arc<dyn RequestHandler>,
+    protobuf_handler: Arc<dyn ProtobufRequestHandler>,
+    logger: Arc<dyn Logger>,
+    registry: &Registry,
+    memberlist_kv: Option<Arc<MemberlistKv>>,
+    check_interval: Duration,
+    health_check_timeout: Duration,
+) -> Result<(
+    Arc<mimir_querier::worker::worker::QuerierWorker>,
+    Arc<HealthCheckedFrontendClientPool>,
+    String,
+)> {
+    if cfg.querier_id.is_empty() {
+        cfg.querier_id = resolve_worker_hostname()
+            .ok_or_else(|| anyhow!("failed to get hostname for configuring querier ID"))?;
+    }
+    if !cfg.is_scheduler_configured() {
+        return Err(anyhow!("no query-scheduler address"));
+    }
+    mimir_querier::worker::context::log_info(
+        &logger,
+        &[
+            ("msg", "Starting querier worker connected to query-scheduler"),
+            ("scheduler", &cfg.scheduler_address),
+        ],
+    );
+    let resolved_id = cfg.querier_id.clone();
+
+    let frontend_clients_gauge = prometheus::Gauge::with_opts(prometheus::Opts::new(
+        "cortex_querier_query_frontend_clients",
+        "The current number of clients connected to query-frontend.",
+    ))
+    .map_err(|e| anyhow!("creating query frontend clients metric: {e}"))?;
+    registry
+        .register(Box::new(frontend_clients_gauge.clone()))
+        .map_err(|e| anyhow!("registering query frontend clients metric: {e}"))?;
+
+    let mut processor = Arc::try_unwrap(
+        mimir_querier::worker::scheduler_processor::SchedulerProcessor::new(
+            &cfg,
+            http_handler,
+            protobuf_handler,
+            Arc::clone(&logger),
+            Some(registry),
+        ),
+    )
+    .ok()
+    .expect("fresh SchedulerProcessor has unique Arc");
+    let frontend_pool = HealthCheckedFrontendClientPool::new(
+        Arc::clone(&processor.frontend_pool),
+        frontend_clients_gauge,
+        check_interval,
+        health_check_timeout,
+        cfg.query_frontend_grpc_client_config.health_check_grace_period,
+    );
+    let frontend_pool_service = frontend_pool.into_service();
+    processor.frontend_pool =
+        Arc::clone(&frontend_pool) as Arc<dyn mimir_querier::worker::stream_writer::FrontendClientPool>;
+    let processor: Arc<dyn mimir_querier::worker::Processor> = Arc::new(Arc::new(processor));
+
+    let discovery_cfg = cfg.query_scheduler_discovery.clone();
+    let address = cfg.scheduler_address.clone();
+    let lookup_period = cfg.dns_lookup_period;
+    let discovery_registry = registry.clone();
+    type WorkerServiceFactory = dyn Fn(
+            Arc<mimir_querier::worker::worker::WorkerState>,
+        ) -> std::result::Result<Box<dyn Service>, String>
+        + Send
+        + Sync;
+    let factory: Arc<WorkerServiceFactory> = Arc::new(move |state| {
+        let notifications = Arc::new(QuerierWorkerNotifications {
+            state: Arc::downgrade(&state),
+        });
+        let service = mimir_scheduler::schedulerdiscovery::new_with_memberlist_and_registry(
+            discovery_cfg.clone(),
+            memberlist_kv.clone(),
+            address.clone(),
+            lookup_period,
+            "querier".to_string(),
+            notifications,
+            Some(&discovery_registry),
+        )?;
+        Ok(Box::new(service) as Box<dyn Service>)
+    });
+
+    let worker = mimir_querier::worker::worker::new_querier_worker_with_processor(
+        cfg.query_scheduler_grpc_client_config.clone(),
+        cfg.max_concurrent_requests,
+        logger,
+        processor,
+        Some(factory),
+        vec![frontend_pool_service],
+        None,
+    )
+    .map_err(|e| anyhow!("failed to create querier worker: {e}"))?;
+    Ok((worker, frontend_pool, resolved_id))
+}
+
+fn build_querier_worker(
+    cfg: WorkerConfig,
+    http_handler: Arc<dyn RequestHandler>,
+    protobuf_handler: Arc<dyn ProtobufRequestHandler>,
+    logger: Arc<dyn Logger>,
+    registry: &Registry,
+    memberlist_kv: Option<Arc<MemberlistKv>>,
+) -> Result<Arc<mimir_querier::worker::worker::QuerierWorker>> {
+    // Match Go pkg/querier/worker/scheduler_processor.go:101-106.
+    let (worker, _pool, _id) = build_querier_worker_with_check_interval(
+        cfg,
+        http_handler,
+        protobuf_handler,
+        logger,
+        registry,
+        memberlist_kv,
+        Duration::from_secs(5),
+        Duration::from_secs(1),
+    )?;
+    Ok(worker)
+}
+
+pub(crate) fn register_querier_operational_metrics(
+    registry: &Registry,
+    distributor: Option<&Arc<Distributor>>,
+    standalone_querier: bool,
+) -> Result<Arc<QuerierOperationalMetrics>> {
+    // Prometheus v1.NewAPI registers remote.NewReadHandler's two collectors even though Mimir
+    // routes /read to its own querier.RemoteReadHandler (which does not observe them).
+    let queries = prometheus::Gauge::with_opts(prometheus::Opts::new(
+        "prometheus_remote_read_handler_queries",
+        "The current number of remote read queries that are either in execution or queued on the handler.",
+    ))
+    .map_err(|e| anyhow!("creating remote read queries metric: {e}"))?;
+    registry
+        .register(Box::new(queries))
+        .map_err(|e| anyhow!("registering remote read queries metric: {e}"))?;
+
+    // Match Prometheus storage/remote/read_handler.go:68-76 native-only histogram options.
+    let mut gate_opts = mimir_common::native_histogram::HistogramOpts::new(
+        "prometheus_remote_read_handler_gate_wait_duration_seconds",
+        "How long a remote read request spent waiting for the concurrency gate, including requests canceled while waiting.",
+    );
+    gate_opts.native_histogram_bucket_factor = 1.1;
+    gate_opts.native_histogram_max_bucket_number = 100;
+    gate_opts.native_histogram_min_reset_duration = Duration::from_secs(3600);
+    let gate_wait = mimir_common::native_histogram::SingleHistogram::new(gate_opts)
+        .map_err(|e| anyhow!("creating remote read gate wait metric: {e}"))?;
+    registry
+        .register(Box::new(gate_wait))
+        .map_err(|e| anyhow!("registering remote read gate wait metric: {e}"))?;
+
+    let request_duration = prometheus::HistogramVec::new(
+        prometheus::HistogramOpts::new(
+            "cortex_ingester_client_request_duration_seconds",
+            "Time spent doing Ingester requests.",
+        )
+        .buckets(prometheus::exponential_buckets(0.001, 4.0, 8).unwrap_or_default()),
+        &["operation", "status_code"],
+    )
+    .map_err(|e| anyhow!("creating ingester client duration metric: {e}"))?;
+    registry
+        .register(Box::new(request_duration.clone()))
+        .map_err(|e| anyhow!("registering ingester client duration metric: {e}"))?;
+
+    let transferred_bytes = prometheus::CounterVec::new(
+        prometheus::Opts::new(
+            "cortex_ingester_client_transferred_bytes_total",
+            "Total bytes transferred to/from the ingester.",
+        ),
+        &["ingester_zone"],
+    )
+    .map_err(|e| anyhow!("creating ingester client bytes metric: {e}"))?;
+    registry
+        .register(Box::new(transferred_bytes.clone()))
+        .map_err(|e| anyhow!("registering ingester client bytes metric: {e}"))?;
+
+    if let Some(distributor) = distributor {
+        if let Some(old_qd) = &distributor.metrics.query_duration {
+            let _ = registry.unregister(Box::new(old_qd.clone()));
+        }
+        if standalone_querier {
+            if let Some(old_labels) = &distributor.metrics.labels_histogram {
+                let _ = registry.unregister(Box::new(old_labels.clone()));
+            }
+            let labels_per_sample = prometheus::Histogram::with_opts(
+                prometheus::HistogramOpts::new(
+                    "cortex_labels_per_sample",
+                    "Number of labels per sample.",
+                )
+                .buckets(LABELS_PER_SAMPLE_BUCKETS.to_vec()),
+            )
+            .map_err(|e| anyhow!("creating labels per sample metric: {e}"))?;
+            registry
+                .register(Box::new(labels_per_sample))
+                .map_err(|e| anyhow!("registering labels per sample metric: {e}"))?;
+        }
+    }
+
+    let distributor_query_duration = prometheus::HistogramVec::new(
+        prometheus::HistogramOpts::new(
+            "cortex_distributor_query_duration_seconds",
+            "Time spent executing expression and exemplar queries.",
+        )
+        .buckets(DISTRIBUTOR_QUERY_DURATION_BUCKETS.to_vec()),
+        &["method", "status_code"],
+    )
+    .map_err(|e| anyhow!("creating distributor query duration metric: {e}"))?;
+    registry
+        .register(Box::new(distributor_query_duration.clone()))
+        .map_err(|e| anyhow!("registering distributor query duration metric: {e}"))?;
+
+    Ok(Arc::new(QuerierOperationalMetrics {
+        ingester_client: Arc::new(IngesterClientMetrics {
+            request_duration,
+            transferred_bytes,
+        }),
+        distributor_query_duration,
+    }))
+}
+
 #[derive(Clone)]
 pub(crate) struct QuerierModule {
     pub queryable: Arc<dyn Queryable>,
@@ -198,6 +2649,7 @@ pub(crate) fn fallback_enabled(cfg: &MimirConfig) -> bool {
 pub(crate) struct DistributorAdapter {
     distributor: Arc<Distributor>,
     tenant: String,
+    ops: Option<QuerierModuleOps>,
 }
 
 pub(crate) const READ_CONSISTENCY_CONTEXT_KEY: &str = "querier.read-consistency";
@@ -223,8 +2675,12 @@ impl mimir_common::propagation::Extractor for ConsistencyExtractor {
         }
         let delay = carrier.get(qapi::READ_CONSISTENCY_MAX_DELAY_HEADER);
         if !delay.is_empty() {
-            if let Ok(delay) = qapi::parse_go_duration(&delay) {
-                consistency.max_delay = Some(delay);
+            if let Ok(nanos) =
+                mimir_frontend::querymiddleware::errors::parse_go_duration_nanos(&delay)
+            {
+                if nanos > 0 {
+                    consistency.max_delay = Some(Duration::from_nanos(nanos as u64));
+                }
             }
         }
         if consistency == mimir_querier::api::ReadConsistencyContext::default() {
@@ -326,12 +2782,37 @@ pub(crate) fn query_extractor(label_access_control_enabled: bool) -> mimir_commo
     mimir_common::propagation::MultiExtractor::new(extractors)
 }
 
+/// UTF-8 aware HTTP header carrier so canonical Go microsecond durations (`10µs`) survive
+/// header extraction instead of being dropped by `HeaderValue::to_str()` (ASCII-only).
+struct Utf8HttpHeaderCarrier<'a>(&'a HeaderMap);
+
+impl mimir_common::propagation::Carrier for Utf8HttpHeaderCarrier<'_> {
+    fn get(&self, key: &str) -> String {
+        self.0
+            .get(key)
+            .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    fn get_all(&self, key: &str) -> Vec<String> {
+        self.0
+            .get_all(key)
+            .iter()
+            .filter_map(|v| std::str::from_utf8(v.as_bytes()).ok().map(str::to_string))
+            .collect()
+    }
+
+    fn add(&mut self, _key: &str, _value: &str) {}
+    fn set_all(&mut self, _key: &str, _value: Vec<String>) {}
+}
+
 pub(crate) fn query_propagation_with(
     headers: &HeaderMap,
     label_access_control_enabled: bool,
 ) -> mimir_common::propagation::Context {
     use mimir_common::propagation::Extractor;
-    let carrier = mimir_common::propagation::HttpHeaderCarrier::from(headers.clone());
+    let carrier = Utf8HttpHeaderCarrier(headers);
     let background = mimir_common::propagation::Context::background();
     query_extractor(label_access_control_enabled)
         .extract_from_carrier(&background, &carrier)
@@ -339,8 +2820,37 @@ pub(crate) fn query_propagation_with(
 }
 
 impl DistributorAdapter {
+    #[cfg(test)]
     pub(crate) fn with_tenant(distributor: Arc<Distributor>, tenant: String) -> Self {
-        Self { distributor, tenant }
+        Self {
+            distributor,
+            tenant,
+            ops: None,
+        }
+    }
+
+    pub(crate) fn with_ops(
+        distributor: Arc<Distributor>,
+        tenant: String,
+        ops: Option<QuerierModuleOps>,
+    ) -> Self {
+        Self {
+            distributor,
+            tenant,
+            ops,
+        }
+    }
+
+    pub(crate) fn for_module(
+        module: &QuerierModule,
+        distributor: Arc<Distributor>,
+        tenant: String,
+    ) -> Self {
+        Self {
+            distributor,
+            tenant,
+            ops: ops_for_module(module),
+        }
     }
 
     fn metrics() -> QueryMetrics {
@@ -350,6 +2860,12 @@ impl DistributorAdapter {
     fn ctx(ctx: &LazyContext) -> QueryContext {
         let tenant_id = ctx.tenant_id.clone().unwrap_or_default();
         query_context_with_propagation(tenant_id, &ctx.propagation)
+    }
+}
+
+impl DistributorAdapter {
+    fn query(&self) -> mimir_distributor::query::DistributorQuery {
+        distributor_query_with_ops(&self.distributor, self.ops.as_ref())
     }
 }
 
@@ -365,13 +2881,23 @@ impl QuerierDistributor for DistributorAdapter {
         mimir_distributor::query::CombinedQueryStreamResponse,
         mimir_distributor::query::QueryError,
     > {
-        block_on(self.distributor.query_stream(
+        let query = self.query();
+        let started = std::time::Instant::now();
+        let res = block_on(query.query_stream(
             &Self::ctx(ctx),
             &Self::metrics(),
             from,
             to,
             matchers,
-        ))
+        ));
+        observe_distributor_query_duration_direct(
+            self.ops.as_ref().map(|o| &o.metrics),
+            &self.distributor,
+            "Distributor.QueryStream",
+            res.is_ok(),
+            started.elapsed(),
+        );
+        res
     }
 
     fn query_stream_shared(
@@ -385,14 +2911,25 @@ impl QuerierDistributor for DistributorAdapter {
         mimir_distributor::query::SharedCombinedQueryStreamResponse,
         mimir_distributor::query::QueryError,
     > {
-        block_on(self.distributor.query.query_stream_shared(
+        let query = self.query();
+        let started = std::time::Instant::now();
+        let res = block_on(query.query_stream_shared(
             &Self::ctx(ctx),
             &Self::metrics(),
             from,
             to,
             matchers,
-        ))
+        ));
+        observe_distributor_query_duration_direct(
+            self.ops.as_ref().map(|o| &o.metrics),
+            &self.distributor,
+            "Distributor.QueryStream",
+            res.is_ok(),
+            started.elapsed(),
+        );
+        res
     }
+
     fn metrics_for_label_matchers(
         &self,
         ctx: &LazyContext,
@@ -402,7 +2939,8 @@ impl QuerierDistributor for DistributorAdapter {
         matchers: &[PromLabelMatcher],
     ) -> std::result::Result<Vec<mimir_proto::compat::PromLabels>, mimir_distributor::query::QueryError> {
         let hints = hints.map(|h| mimir_proto::client::compat::SelectHints { limit: h.limit });
-        block_on(self.distributor.metrics_for_label_matchers(
+        let query = self.query();
+        block_on(query.metrics_for_label_matchers(
             &Self::ctx(ctx), from, through, hints.as_ref(), matchers,
         ))
     }
@@ -417,7 +2955,8 @@ impl QuerierDistributor for DistributorAdapter {
         matchers: &[PromLabelMatcher],
     ) -> std::result::Result<Vec<String>, mimir_distributor::query::QueryError> {
         let hints = hints.map(|h| mimir_proto::client::compat::LabelHints { limit: h.limit });
-        block_on(self.distributor.label_values_for_label_name(
+        let query = self.query();
+        block_on(query.label_values_for_label_name(
             &Self::ctx(ctx), from, to, label_name, hints.as_ref(), matchers,
         ))
     }
@@ -431,7 +2970,8 @@ impl QuerierDistributor for DistributorAdapter {
         matchers: &[PromLabelMatcher],
     ) -> std::result::Result<Vec<String>, mimir_distributor::query::QueryError> {
         let hints = hints.map(|h| mimir_proto::client::compat::LabelHints { limit: h.limit });
-        block_on(self.distributor.label_names(
+        let query = self.query();
+        block_on(query.label_names(
             &Self::ctx(ctx), from, to, hints.as_ref(), matchers,
         ))
     }
@@ -447,7 +2987,7 @@ impl QuerierDistributor for DistributorAdapter {
     ) -> Box<dyn SearchResultSet> {
         let params = distributor_search_params(params);
         let hints = distributor_search_hints(hints);
-        let query = &self.distributor.query;
+        let query = self.query();
         let qctx = Self::ctx(ctx);
         block_on(async {
             drain_distributor_search(
@@ -471,7 +3011,7 @@ impl QuerierDistributor for DistributorAdapter {
     ) -> Box<dyn SearchResultSet> {
         let params = distributor_search_params(params);
         let hints = distributor_search_hints(hints);
-        let query = &self.distributor.query;
+        let query = self.query();
         let qctx = Self::ctx(ctx);
         block_on(async {
             drain_distributor_search(
@@ -519,7 +3059,8 @@ impl DistributorAdapter {
             limit: request.limit,
             limit_per_metric: request.limit_per_metric,
         };
-        block_on(self.distributor.metrics_metadata(ctx, &req)).map(|items| {
+        let query = self.query();
+        block_on(query.metrics_metadata(ctx, &req)).map(|items| {
             items
                 .into_iter()
                 .map(|m| ScrapeMetadata {
@@ -2492,13 +5033,14 @@ fn build_querier_lifecycler(
             delegate,
         ));
     }
+    let reg = Registerer::new(registry).wrap_with_prefix("cortex_");
     Ok(BasicLifecycler::new(
         lifecycler_cfg,
         "querier",
         QUERIER_RING_KEY,
         kv,
         delegate,
-        None,
+        Some(&reg as &dyn mimir_ring::kv::AsRegisterer),
     ))
 }
 
@@ -2611,7 +5153,26 @@ pub(crate) fn init(
     } else {
         &engine_registries.ruler
     };
-    let plane = new_query_plane(
+    let module_ops = if owns_ring {
+        let op_metrics = register_querier_operational_metrics(
+            registry,
+            distributor.as_ref(),
+            !cfg.is_distributor_enabled(),
+        )?;
+        let wire_pool: Arc<dyn mimir_distributor::query::IngesterClientPool> = Arc::new(
+            WireInstrumentedIngesterQueryPool::new(
+                &cfg.ingester_client,
+                Arc::clone(&op_metrics.ingester_client),
+            )?,
+        );
+        Some(QuerierModuleOps {
+            metrics: op_metrics,
+            ingester_pool: Some(wire_pool),
+        })
+    } else {
+        None
+    };
+    let plane = new_query_plane_with_ops(
         cfg,
         &overrides,
         distributor.as_ref(),
@@ -2619,6 +5180,7 @@ pub(crate) fn init(
         planner.clone(),
         intermediate_cache.clone(),
         engine_registry,
+        module_ops.clone(),
     )?;
     let queryable = Arc::clone(&plane.queryable);
     let ruler_queryable = wrap_ruler_queryable_with_concurrency(
@@ -2698,6 +5260,9 @@ pub(crate) fn init(
     let engine = query_engine(cfg);
     let fallback = fallback_enabled(cfg);
     let request_metrics = Arc::new(RequestMetrics::new(Some(registry)));
+    if let Some(ops) = module_ops {
+        bind_module_ops(&request_metrics, ops);
+    }
     // Go hands the dispatcher the dskit server's own metrics (t.ServerMetrics).
     let server_metrics = Arc::new(match crate::server::metrics::process_server_metrics() {
         Some(server) => ServerMetrics {
@@ -2754,23 +5319,21 @@ pub(crate) fn init(
         let protobuf_handler: Arc<dyn ProtobufRequestHandler> = Arc::new(WorkerProtobufHandler {
             dispatcher: Arc::clone(&dispatcher),
         });
-        Some(
-            mimir_querier::worker::worker::new_querier_worker(
-                worker_cfg,
-                http_handler,
-                protobuf_handler,
-                Arc::clone(&logger),
-                Some(registry),
-                memberlist_kv,
-            )
-            .map_err(|e| anyhow!("failed to create querier worker: {e}"))?,
-        )
+        Some(build_querier_worker(
+            worker_cfg,
+            http_handler,
+            protobuf_handler,
+            Arc::clone(&logger),
+            registry,
+            memberlist_kv,
+        )?)
     } else {
         None
     };
     if let Some(worker) = worker {
         services.push((MODULE_NAME.to_string(), worker));
     }
+
     let service = services
         .first()
         .map(|(_, svc)| Arc::clone(svc))
@@ -3081,11 +5644,33 @@ pub(crate) fn new_query_plane(
     intermediate_cache: Option<Arc<dyn mimir_frontend::mimir_cache::Cache>>,
     registry: &Registry,
 ) -> Result<QueryPlane> {
+    new_query_plane_with_ops(
+        cfg,
+        overrides,
+        distributor,
+        store,
+        planner,
+        intermediate_cache,
+        registry,
+        None,
+    )
+}
+
+fn new_query_plane_with_ops(
+    cfg: &MimirConfig,
+    overrides: &Overrides,
+    distributor: Option<&Arc<Distributor>>,
+    store: Arc<dyn Queryable>,
+    planner: mimir_streamingpromql::engine::QueryPlanner,
+    intermediate_cache: Option<Arc<dyn mimir_frontend::mimir_cache::Cache>>,
+    registry: &Registry,
+    ops: Option<QuerierModuleOps>,
+) -> Result<QueryPlane> {
     let query_metrics = Arc::new(mimir_proto::client::streaming::QueryMetrics::new(Some(
         registry,
     )));
     let distributor_queryable = distributor.map(|distributor| {
-        let adapter = DistributorAdapter::with_tenant(Arc::clone(distributor), String::new());
+        let adapter = DistributorAdapter::with_ops(Arc::clone(distributor), String::new(), ops);
         let config_provider = {
             let overrides = overrides.clone();
             Arc::new(move |user: &str| {
@@ -3135,6 +5720,8 @@ pub(crate) fn new_query_plane(
         "querier.enable-delayed-name-removal-prometheus-engine",
         false,
     );
+    engine_opts.enable_experimental_functions = true;
+    engine_opts.enable_binop_fill_modifiers = true;
     if !mimir_engine || fallback {
         engine_opts.registry = Some(registry.clone());
     }
@@ -4621,6 +7208,1224 @@ mod fan_out_tests {
             old_dur,
             new_dur,
             old_dur.as_secs_f64() / new_dur.as_secs_f64().max(1e-9)
+        );
+    }
+
+    #[test]
+    fn classic_promql_engine_in_querier_enables_experimental_functions_and_fill_modifiers() {
+        let args: Vec<String> = ["-target=querier", "-querier.query-engine=prometheus"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let cfg = crate::cli::parse_cli_for_run("mimir", &args)
+            .config
+            .expect("parse querier config");
+        let overrides = Overrides::new(cfg.limits.clone());
+        let registry = Registry::new();
+        struct TestEmptyQueryable;
+        struct TestEmptyQuerier;
+        impl Queryable for TestEmptyQueryable {
+            fn querier(&self, _: i64, _: i64) -> std::result::Result<Box<dyn Querier>, String> {
+                Ok(Box::new(TestEmptyQuerier))
+            }
+        }
+        impl Querier for TestEmptyQuerier {
+            fn select(&self, _: &LazyContext, _: bool, _: Option<&SelectHints>, _: &[mimir_tsdb::matcher::LabelMatcher]) -> Box<dyn SeriesSet> {
+                Box::new(mimir_storage::series::ConcreteSeriesSet::from_sorted_series(Vec::new()))
+            }
+            fn label_values(&self, _: &LazyContext, _: &str, _: Option<&LabelHints>, _: &[mimir_tsdb::matcher::LabelMatcher]) -> std::result::Result<(Vec<String>, Annotations), String> {
+                Ok((Vec::new(), Annotations::new()))
+            }
+            fn label_names(&self, _: &LazyContext, _: Option<&LabelHints>, _: &[mimir_tsdb::matcher::LabelMatcher]) -> std::result::Result<(Vec<String>, Annotations), String> {
+                Ok((Vec::new(), Annotations::new()))
+            }
+            fn close(&self) -> std::result::Result<(), String> {
+                Ok(())
+            }
+        }
+        let store: Arc<dyn Queryable> = Arc::new(TestEmptyQueryable);
+        let planner = mimir_streamingpromql::engine::QueryPlanner::new(
+            mimir_streamingpromql::EngineOptions::default(),
+        );
+        let plane = new_query_plane(&cfg, &overrides, None, store, planner, None, &registry)
+            .expect("new_query_plane");
+
+        let storage: Arc<dyn classic::storage::Queryable> = Arc::new(ClassicQueryable {
+            inner: Arc::clone(&plane.queryable),
+            tenant_id: "tenant-a".to_string(),
+            propagation: mimir_common::propagation::Context::background(),
+        });
+        for query in [
+            "limitk(2, wt_gauge)",
+            "limit_ratio(0.5, wt_gauge)",
+            "double_exponential_smoothing(wt_gauge[3m], 0.3, 0.5)",
+            "mad_over_time(wt_gauge[3m])",
+            "info(wt_counter_total)",
+            "sort_by_label(wt_gauge, \"job\")",
+            "wt_gauge + on(job) group_left(tier) fill(0) wt_gauge_right",
+            "wt_gauge + on(job) group_left() fill_left(1) fill_right(2) wt_gauge_single",
+        ] {
+            let res = plane.classic_engine.new_instant_query(
+                Arc::clone(&storage),
+                None,
+                query,
+                1_000_000,
+            );
+            assert!(
+                res.is_ok(),
+                "classic engine rejected experimental query {query:?}: {:?}",
+                res.err()
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn querier_operational_metrics_observe_real_wire_ingester_and_native_histogram_cardinality()
+    {
+        use futures::future::BoxFuture;
+        use futures::FutureExt;
+        use mimir_distributor::distributor::{
+            Config as DistributorConfig, Distributor, IngesterPushClient, IngesterPushPool,
+        };
+        use mimir_distributor::query::MimirQueryRing;
+        use mimir_proto::ingesterpb;
+        use mimir_proto::ingesterpb::ingester_server::{Ingester, IngesterServer};
+        use mimir_proto::ringpb::{Desc as RingDesc, InstanceDesc, InstanceState};
+        use mimir_ring::kv::inmemory::InMemoryKv;
+        use mimir_ring::kv::KvClient;
+        use mimir_ring::ring::model::ring_desc_codec;
+        use mimir_ring::ring::replication_strategy::DefaultReplicationStrategy;
+        use mimir_ring::ring::{Ring, RingSettings};
+        use prost::Message as _;
+        use tokio::net::TcpListener;
+        use tokio_stream::wrappers::TcpListenerStream;
+
+        type BoxStream<T> = std::pin::Pin<
+            Box<dyn tokio_stream::Stream<Item = std::result::Result<T, tonic::Status>> + Send>,
+        >;
+
+        struct NoopPushPool;
+        impl IngesterPushPool for NoopPushPool {
+            fn get_client_for_instance<'a>(
+                &'a self,
+                _: &'a InstanceDesc,
+            ) -> BoxFuture<
+                'a,
+                std::result::Result<
+                    Arc<dyn IngesterPushClient>,
+                    Arc<dyn std::error::Error + Send + Sync>,
+                >,
+            > {
+                async {
+                    Err(Arc::new(std::io::Error::other("unused"))
+                        as Arc<dyn std::error::Error + Send + Sync>)
+                }
+                .boxed()
+            }
+        }
+
+        #[derive(Clone)]
+        struct WireTestIngester {
+            mode: Arc<parking_lot::Mutex<String>>,
+        }
+
+        #[tonic::async_trait]
+        impl Ingester for WireTestIngester {
+            async fn push(
+                &self,
+                _: tonic::Request<mimir_proto::cortexpb::WriteRequest>,
+            ) -> std::result::Result<tonic::Response<mimir_proto::cortexpb::WriteResponse>, tonic::Status>
+            {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+
+            type QueryStreamStream = BoxStream<ingesterpb::QueryStreamResponse>;
+
+            async fn query_stream(
+                &self,
+                req: tonic::Request<ingesterpb::QueryRequest>,
+            ) -> std::result::Result<tonic::Response<Self::QueryStreamStream>, tonic::Status> {
+                let metric = req
+                    .into_inner()
+                    .matchers
+                    .into_iter()
+                    .find(|m| m.name == "__name__")
+                    .map(|m| m.value)
+                    .unwrap_or_default();
+                let frames: Vec<std::result::Result<ingesterpb::QueryStreamResponse, tonic::Status>> =
+                    match metric.as_str() {
+                        "empty_eos" => vec![Ok(ingesterpb::QueryStreamResponse {
+                            is_end_of_series_stream: true,
+                            ..Default::default()
+                        })],
+                        "midstream_fail" => vec![
+                            Ok(ingesterpb::QueryStreamResponse {
+                                streaming_series: vec![ingesterpb::QueryStreamSeries {
+                                    labels: vec![mimir_proto::cortexpb::LabelPair::from_static(
+                                        "__name__",
+                                        "midstream_fail",
+                                    )],
+                                    chunk_count: 1,
+                                }],
+                                ..Default::default()
+                            }),
+                            Err(tonic::Status::unavailable("mid-stream trailer unavailable")),
+                        ],
+                        _ => vec![
+                            Ok(ingesterpb::QueryStreamResponse {
+                                streaming_series: vec![ingesterpb::QueryStreamSeries {
+                                    labels: vec![mimir_proto::cortexpb::LabelPair::from_static(
+                                        "__name__",
+                                        "up",
+                                    )],
+                                    chunk_count: 0,
+                                }],
+                                ..Default::default()
+                            }),
+                            Ok(ingesterpb::QueryStreamResponse {
+                                is_end_of_series_stream: true,
+                                ..Default::default()
+                            }),
+                        ],
+                    };
+                Ok(tonic::Response::new(Box::pin(tokio_stream::iter(frames))))
+            }
+
+            async fn query_exemplars(
+                &self,
+                _: tonic::Request<ingesterpb::ExemplarQueryRequest>,
+            ) -> std::result::Result<tonic::Response<ingesterpb::ExemplarQueryResponse>, tonic::Status>
+            {
+                Ok(tonic::Response::new(ingesterpb::ExemplarQueryResponse::default()))
+            }
+
+            async fn label_values(
+                &self,
+                _: tonic::Request<ingesterpb::LabelValuesRequest>,
+            ) -> std::result::Result<tonic::Response<ingesterpb::LabelValuesResponse>, tonic::Status>
+            {
+                let mode = self.mode.lock().clone();
+                match mode.as_str() {
+                    "http_429" => Err(crate::grpc::httpgrpc_error(429, "rate limited")),
+                    "unavailable" => Err(tonic::Status::unavailable("ingester unavailable")),
+                    _ => Ok(tonic::Response::new(ingesterpb::LabelValuesResponse {
+                        label_values: vec!["val-a".to_string()],
+                    })),
+                }
+            }
+
+            async fn label_names(
+                &self,
+                _: tonic::Request<ingesterpb::LabelNamesRequest>,
+            ) -> std::result::Result<tonic::Response<ingesterpb::LabelNamesResponse>, tonic::Status>
+            {
+                // Repetitive payload that compresses well under gzip.
+                let label_names = (0..128)
+                    .map(|i| format!("highly_compressible_repeated_label_name_{i:04}"))
+                    .collect();
+                Ok(tonic::Response::new(ingesterpb::LabelNamesResponse {
+                    label_names,
+                }))
+            }
+
+            async fn user_stats(
+                &self,
+                _: tonic::Request<ingesterpb::UserStatsRequest>,
+            ) -> std::result::Result<tonic::Response<ingesterpb::UserStatsResponse>, tonic::Status>
+            {
+                // Empty protobuf message (encoded_len == 0, wire frame == 5 bytes).
+                Ok(tonic::Response::new(ingesterpb::UserStatsResponse::default()))
+            }
+
+            async fn all_user_stats(
+                &self,
+                _: tonic::Request<ingesterpb::UserStatsRequest>,
+            ) -> std::result::Result<tonic::Response<ingesterpb::UsersStatsResponse>, tonic::Status>
+            {
+                Ok(tonic::Response::new(ingesterpb::UsersStatsResponse::default()))
+            }
+
+            async fn metrics_for_label_matchers(
+                &self,
+                _: tonic::Request<ingesterpb::MetricsForLabelMatchersRequest>,
+            ) -> std::result::Result<
+                tonic::Response<ingesterpb::MetricsForLabelMatchersResponse>,
+                tonic::Status,
+            > {
+                Ok(tonic::Response::new(
+                    ingesterpb::MetricsForLabelMatchersResponse::default(),
+                ))
+            }
+
+            async fn metrics_metadata(
+                &self,
+                _: tonic::Request<ingesterpb::MetricsMetadataRequest>,
+            ) -> std::result::Result<tonic::Response<ingesterpb::MetricsMetadataResponse>, tonic::Status>
+            {
+                Ok(tonic::Response::new(
+                    ingesterpb::MetricsMetadataResponse::default(),
+                ))
+            }
+
+            type LabelNamesAndValuesStream = BoxStream<ingesterpb::LabelNamesAndValuesResponse>;
+            async fn label_names_and_values(
+                &self,
+                _: tonic::Request<ingesterpb::LabelNamesAndValuesRequest>,
+            ) -> std::result::Result<
+                tonic::Response<Self::LabelNamesAndValuesStream>,
+                tonic::Status,
+            > {
+                Ok(tonic::Response::new(Box::pin(tokio_stream::iter(vec![Ok(
+                    ingesterpb::LabelNamesAndValuesResponse::default(),
+                )]))))
+            }
+
+            type LabelValuesCardinalityStream =
+                BoxStream<ingesterpb::LabelValuesCardinalityResponse>;
+            async fn label_values_cardinality(
+                &self,
+                _: tonic::Request<ingesterpb::LabelValuesCardinalityRequest>,
+            ) -> std::result::Result<
+                tonic::Response<Self::LabelValuesCardinalityStream>,
+                tonic::Status,
+            > {
+                Ok(tonic::Response::new(Box::pin(tokio_stream::iter(vec![Ok(
+                    ingesterpb::LabelValuesCardinalityResponse::default(),
+                )]))))
+            }
+
+            type ActiveSeriesStream = BoxStream<ingesterpb::ActiveSeriesResponse>;
+            async fn active_series(
+                &self,
+                _: tonic::Request<ingesterpb::ActiveSeriesRequest>,
+            ) -> std::result::Result<tonic::Response<Self::ActiveSeriesStream>, tonic::Status> {
+                let frame1 = ingesterpb::ActiveSeriesResponse {
+                    metric: vec![mimir_proto::cortexpb::Metric {
+                        labels: vec![mimir_proto::cortexpb::LabelPair::from_static(
+                            "__name__",
+                            "nh_metric",
+                        )],
+                    }],
+                    bucket_count: vec![8],
+                };
+                let frame2 = ingesterpb::ActiveSeriesResponse {
+                    metric: vec![mimir_proto::cortexpb::Metric {
+                        labels: vec![mimir_proto::cortexpb::LabelPair::from_static(
+                            "__name__",
+                            "nh_metric_2",
+                        )],
+                    }],
+                    bucket_count: vec![16],
+                };
+                Ok(tonic::Response::new(Box::pin(tokio_stream::iter(vec![
+                    Ok(frame1),
+                    Ok(frame2),
+                ]))))
+            }
+
+            type SearchLabelNamesStream = BoxStream<ingesterpb::SearchResultBatch>;
+            async fn search_label_names(
+                &self,
+                _: tonic::Request<ingesterpb::SearchLabelNamesRequest>,
+            ) -> std::result::Result<tonic::Response<Self::SearchLabelNamesStream>, tonic::Status>
+            {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+
+            type SearchLabelValuesStream = BoxStream<ingesterpb::SearchResultBatch>;
+            async fn search_label_values(
+                &self,
+                _: tonic::Request<ingesterpb::SearchLabelValuesRequest>,
+            ) -> std::result::Result<tonic::Response<Self::SearchLabelValuesStream>, tonic::Status>
+            {
+                Err(tonic::Status::unimplemented("unused"))
+            }
+        }
+
+        async fn start_ingester(
+            svc: WireTestIngester,
+            gzip: bool,
+        ) -> (String, tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+            let mut server = IngesterServer::new(svc)
+                .accept_compressed(tonic::codec::CompressionEncoding::Gzip)
+                .max_decoding_message_size(usize::MAX)
+                .max_encoding_message_size(usize::MAX);
+            if gzip {
+                server = server.send_compressed(tonic::codec::CompressionEncoding::Gzip);
+            }
+            let handle = tokio::spawn(async move {
+                let _ = tonic::transport::Server::builder()
+                    .add_service(server)
+                    .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async {
+                        let _ = rx.await;
+                    })
+                    .await;
+            });
+            (addr, tx, handle)
+        }
+
+        let mode_a = Arc::new(parking_lot::Mutex::new("ok".to_string()));
+        let mode_b = Arc::new(parking_lot::Mutex::new("ok".to_string()));
+        let (addr_a, stop_a, srv_a) = start_ingester(
+            WireTestIngester {
+                mode: Arc::clone(&mode_a),
+            },
+            true,
+        )
+        .await;
+        let (addr_b, stop_b, srv_b) = start_ingester(
+            WireTestIngester {
+                mode: Arc::clone(&mode_b),
+            },
+            false,
+        )
+        .await;
+
+        let kv = Arc::new(InMemoryKv::new(ring_desc_codec()));
+        let mut desc = RingDesc::default();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        desc.ingesters.insert(
+            "ing-a".to_string(),
+            InstanceDesc {
+                addr: addr_a.clone(),
+                timestamp: now,
+                state: InstanceState::Active as i32,
+                tokens: vec![100],
+                zone: "zone-a".to_string(),
+                ..Default::default()
+            },
+        );
+        desc.ingesters.insert(
+            "ing-b".to_string(),
+            InstanceDesc {
+                addr: addr_b.clone(),
+                timestamp: now,
+                state: InstanceState::Active as i32,
+                tokens: vec![200],
+                zone: "zone-b".to_string(),
+                ..Default::default()
+            },
+        );
+        kv.cas(
+            "ring",
+            Box::new(move |_| Ok(mimir_ring::kv::CasOutcome::Update(Box::new(desc.clone())))),
+        )
+        .await
+        .unwrap();
+        let ring = Ring::with_store_and_strategy(
+            RingSettings {
+                heartbeat_timeout: Duration::from_secs(60),
+                replication_factor: 1,
+                zone_awareness_enabled: false,
+                excluded_zones: Vec::new(),
+                subring_cache_disabled: false,
+            },
+            "ingester",
+            "ring",
+            kv,
+            Arc::new(DefaultReplicationStrategy),
+            None,
+        )
+        .unwrap();
+        let ring_svc = Arc::clone(&ring).into_service();
+        ring_svc
+            .start_async(ServiceContext::background())
+            .await
+            .unwrap();
+        ring_svc.await_running().await.unwrap();
+
+        let mut limits_cfg = mimir_config::LimitsConfig::default();
+        limits_cfg.cardinality_analysis_enabled = true;
+        let overrides = Arc::new(Overrides::new(limits_cfg.clone()));
+
+        let dist_reg = Registry::new();
+        let push_ring: Arc<dyn mimir_distributor::distributor::PushRing> = ring.clone();
+        let mut builder = Distributor::builder(
+            DistributorConfig::default(),
+            Arc::clone(&overrides),
+            push_ring,
+            Arc::new(NoopPushPool),
+        );
+        builder.reg = Some(dist_reg.clone());
+        builder.query_ring = Some(Arc::new(MimirQueryRing::new(Arc::clone(&ring))));
+        let shared_dist = Arc::new(builder.try_build().unwrap());
+
+        // Two distinct querier registries sharing the EXACT SAME Arc<Distributor> (proving F31/F32).
+        let reg_a = Registry::new();
+        let reg_b = Registry::new();
+        let ops_a_metrics = register_querier_operational_metrics(&reg_a, Some(&shared_dist), true)
+            .expect("register ops A");
+        let ops_b_metrics = register_querier_operational_metrics(&reg_b, Some(&shared_dist), true)
+            .expect("register ops B");
+
+        let mut icfg_gzip = mimir_config::IngesterClientConfig::default();
+        icfg_gzip.grpc_client_config.grpc_compression = "gzip".to_string();
+        let wire_pool_a: Arc<dyn mimir_distributor::query::IngesterClientPool> = Arc::new(
+            WireInstrumentedIngesterQueryPool::new(
+                &icfg_gzip,
+                Arc::clone(&ops_a_metrics.ingester_client),
+            )
+            .unwrap(),
+        );
+        let wire_pool_b: Arc<dyn mimir_distributor::query::IngesterClientPool> = Arc::new(
+            WireInstrumentedIngesterQueryPool::new(
+                &mimir_config::IngesterClientConfig::default(),
+                Arc::clone(&ops_b_metrics.ingester_client),
+            )
+            .unwrap(),
+        );
+        let ops_a = QuerierModuleOps {
+            metrics: Arc::clone(&ops_a_metrics),
+            ingester_pool: Some(Arc::clone(&wire_pool_a)),
+        };
+        let ops_b = QuerierModuleOps {
+            metrics: Arc::clone(&ops_b_metrics),
+            ingester_pool: Some(wire_pool_b),
+        };
+        let _ = &ops_b;
+
+        let scrape_bytes = |reg: &Registry, zone: &str| -> u64 {
+            reg.gather()
+                .iter()
+                .find(|mf| mf.get_name() == "cortex_ingester_client_transferred_bytes_total")
+                .and_then(|mf| {
+                    mf.get_metric().iter().find(|m| {
+                        m.get_label()
+                            .iter()
+                            .any(|l| l.get_name() == "ingester_zone" && l.get_value() == zone)
+                    })
+                })
+                .map(|m| m.get_counter().get_value() as u64)
+                .unwrap_or(0)
+        };
+        let scrape_rpc = |reg: &Registry, op: &str, code: &str| -> u64 {
+            reg.gather()
+                .iter()
+                .find(|mf| mf.get_name() == "cortex_ingester_client_request_duration_seconds")
+                .and_then(|mf| {
+                    mf.get_metric().iter().find(|m| {
+                        let labels: std::collections::HashMap<&str, &str> = m
+                            .get_label()
+                            .iter()
+                            .map(|l| (l.get_name(), l.get_value()))
+                            .collect();
+                        labels.get("operation") == Some(&op)
+                            && labels.get("status_code") == Some(&code)
+                    })
+                })
+                .map(|m| m.get_histogram().get_sample_count())
+                .unwrap_or(0)
+        };
+
+        // 1. Empty protobuf message (UserStats default -> encoded_len() == 0) STILL charges
+        // >= 10 wire bytes (5B outbound gRPC frame + 5B inbound gRPC frame + response headers/trailers).
+        let inst_b = InstanceDesc {
+            addr: addr_b.clone(),
+            zone: "zone-b".to_string(),
+            ..Default::default()
+        };
+        let client_b = wire_pool_a.get_client_for_instance(&inst_b).await.unwrap();
+        let rctx = mimir_ring::ring::replication_set_tracker::RingContext::background();
+        let before_empty = scrape_bytes(&reg_a, "zone-b");
+        let empty_req = ingesterpb::UserStatsRequest::default();
+        assert_eq!(empty_req.encoded_len(), 0);
+        let empty_resp = client_b
+            .user_stats(&rctx, "tenant-a", &empty_req)
+            .await
+            .unwrap();
+        assert_eq!(empty_resp.encoded_len(), 0);
+        let empty_delta = scrape_bytes(&reg_a, "zone-b") - before_empty;
+        assert!(
+            empty_delta >= 10,
+            "empty protobuf RPC must charge 5B out + 5B in gRPC frames + headers/trailers, got {empty_delta}"
+        );
+        assert_eq!(scrape_rpc(&reg_a, "/cortex.Ingester/UserStats", "OK"), 1);
+
+        // 2. Pre-send local validation failure (invalid metadata newline) charges ZERO wire bytes.
+        let before_invalid = scrape_bytes(&reg_a, "zone-b");
+        let invalid_res = client_b
+            .user_stats(&rctx, "bad
+tenant", &empty_req)
+            .await;
+        assert!(invalid_res.is_err());
+        assert_eq!(
+            scrape_bytes(&reg_a, "zone-b"),
+            before_invalid,
+            "pre-send local validation failure must not charge wire bytes"
+        );
+
+        // 3. Compressed response (gzip on zone-a): wire bytes charged MUST be strictly less than
+        // the uncompressed protobuf encoded_len() (proving post-compression wire length, not encoded_len).
+        let inst_a = InstanceDesc {
+            addr: addr_a.clone(),
+            zone: "zone-a".to_string(),
+            ..Default::default()
+        };
+        let client_a = wire_pool_a.get_client_for_instance(&inst_a).await.unwrap();
+        let before_comp = scrape_bytes(&reg_a, "zone-a");
+        let ln_resp = client_a
+            .label_names(&rctx, "tenant-a", &ingesterpb::LabelNamesRequest::default())
+            .await
+            .unwrap();
+        let uncompressed_len = ln_resp.encoded_len() as u64;
+        let comp_delta = scrape_bytes(&reg_a, "zone-a") - before_comp;
+        assert!(uncompressed_len > 5_000, "sanity: large response ({uncompressed_len})");
+        assert!(
+            comp_delta > 10 && comp_delta < uncompressed_len / 2,
+            "gzip response must charge compressed wire length + framing + headers/trailers ({comp_delta}), not uncompressed encoded_len ({uncompressed_len})"
+        );
+        assert_eq!(scrape_rpc(&reg_a, "/cortex.Ingester/LabelNames", "OK"), 1);
+
+        // 4. Deterministic RPC error classification:
+        // - httpgrpc 429 -> masked "4xx" (NOT "429")
+        // - native gRPC Unavailable -> "Unavailable"
+        *mode_b.lock() = "http_429".to_string();
+        assert!(client_b
+            .label_values(&rctx, "tenant-a", &ingesterpb::LabelValuesRequest::default())
+            .await
+            .is_err());
+        assert_eq!(scrape_rpc(&reg_a, "/cortex.Ingester/LabelValues", "4xx"), 1);
+        assert_eq!(scrape_rpc(&reg_a, "/cortex.Ingester/LabelValues", "429"), 0);
+
+        *mode_b.lock() = "unavailable".to_string();
+        assert!(client_b
+            .label_values(&rctx, "tenant-a", &ingesterpb::LabelValuesRequest::default())
+            .await
+            .is_err());
+        assert_eq!(
+            scrape_rpc(&reg_a, "/cortex.Ingester/LabelValues", "Unavailable"),
+            1
+        );
+        *mode_b.lock() = "ok".to_string();
+
+        // 5. QueryStream streaming cases via DistributorAdapter:
+        // (a) Multi-frame OK QueryStream across both ingesters.
+        let adapter_a = DistributorAdapter::with_ops(
+            Arc::clone(&shared_dist),
+            "tenant-a".to_string(),
+            Some(ops_a.clone()),
+        );
+        let lazy_ctx = LazyContext {
+            tenant_id: Some("tenant-a".to_string()),
+            propagation: mimir_common::propagation::Context::background(),
+        };
+        let qm = mimir_proto::client::streaming::QueryMetrics::new(None);
+        let up_matcher = mimir_proto::client::compat::PromLabelMatcher {
+            match_type: mimir_proto::client::compat::PromMatchType::MatchEqual,
+            name: "__name__".to_string(),
+            value: "up".to_string(),
+        };
+        let qs_ok = with_query_context(async {
+            let resp = adapter_a
+                .query_stream(&lazy_ctx, &qm, 0, 2000, std::slice::from_ref(&up_matcher))
+                .expect("QueryStream OK");
+            for reader in &resp.stream_readers {
+                let _ = reader.lock().await.get_chunks(0).await;
+            }
+            resp
+        })
+        .await;
+        drop(qs_ok);
+        assert_eq!(scrape_rpc(&reg_a, "/cortex.Ingester/QueryStream", "OK"), 2);
+
+        // (b) Empty end-of-series QueryStream dropped by distributor without polling EOF -> "OK",
+        // NOT "Canceled" (F37).
+        let empty_matcher = mimir_proto::client::compat::PromLabelMatcher {
+            match_type: mimir_proto::client::compat::PromMatchType::MatchEqual,
+            name: "__name__".to_string(),
+            value: "empty_eos".to_string(),
+        };
+        let qs_empty = with_query_context(async {
+            adapter_a
+                .query_stream(&lazy_ctx, &qm, 0, 2000, std::slice::from_ref(&empty_matcher))
+                .expect("empty EOS QueryStream must succeed")
+        })
+        .await;
+        drop(qs_empty);
+        assert_eq!(scrape_rpc(&reg_a, "/cortex.Ingester/QueryStream", "OK"), 4);
+        assert_eq!(
+            scrape_rpc(&reg_a, "/cortex.Ingester/QueryStream", "Canceled"),
+            0
+        );
+
+        // (c) Mid-stream Unavailable trailer on QueryStream -> "Unavailable", NOT "Unknown" (F34/F35).
+        let fail_matcher = mimir_proto::client::compat::PromLabelMatcher {
+            match_type: mimir_proto::client::compat::PromMatchType::MatchEqual,
+            name: "__name__".to_string(),
+            value: "midstream_fail".to_string(),
+        };
+        let _ = with_query_context(async {
+            adapter_a.query_stream(&lazy_ctx, &qm, 0, 2000, std::slice::from_ref(&fail_matcher))
+        })
+        .await;
+        assert!(
+            scrape_rpc(&reg_a, "/cortex.Ingester/QueryStream", "Unavailable") >= 1,
+            "mid-stream QueryStream Unavailable trailer must record Unavailable, not Unknown"
+        );
+        assert_eq!(
+            scrape_rpc(&reg_a, "/cortex.Ingester/QueryStream", "Unknown"),
+            0
+        );
+
+        // 6. Native-histogram cardinality route (/cardinality/active_native_histogram_metrics)
+        // MUST record ActiveSeries RPCs and wire bytes via per-module instrumentation (F1/F22/F41).
+        let req_metrics_a = Arc::new(RequestMetrics::new(Some(&reg_a)));
+        bind_module_ops(&req_metrics_a, ops_a.clone());
+        struct TestNoopQ;
+        struct TestNoopQuerier;
+        struct TestEmptySet;
+        impl mimir_storage::series::SeriesSet for TestEmptySet {
+            fn next(&mut self) -> bool { false }
+            fn at(&mut self) -> Option<Arc<dyn mimir_storage::series::Series>> { None }
+            fn err(&self) -> Option<String> { None }
+            fn warnings(&self) -> mimir_storage::series::Annotations {
+                mimir_storage::series::Annotations::new()
+            }
+        }
+        impl mimir_storage::lazyquery::Querier for TestNoopQuerier {
+            fn select(
+                &self,
+                _: &LazyContext,
+                _: bool,
+                _: Option<&SelectHints>,
+                _: &[mimir_tsdb::matcher::LabelMatcher],
+            ) -> Box<dyn mimir_storage::series::SeriesSet> {
+                Box::new(TestEmptySet)
+            }
+            fn label_values(
+                &self,
+                _: &LazyContext,
+                _: &str,
+                _: Option<&LabelHints>,
+                _: &[mimir_tsdb::matcher::LabelMatcher],
+            ) -> std::result::Result<(Vec<String>, mimir_storage::series::Annotations), String> {
+                Ok((Vec::new(), mimir_storage::series::Annotations::new()))
+            }
+            fn label_names(
+                &self,
+                _: &LazyContext,
+                _: Option<&LabelHints>,
+                _: &[mimir_tsdb::matcher::LabelMatcher],
+            ) -> std::result::Result<(Vec<String>, mimir_storage::series::Annotations), String> {
+                Ok((Vec::new(), mimir_storage::series::Annotations::new()))
+            }
+            fn close(&self) -> std::result::Result<(), String> { Ok(()) }
+        }
+        impl Queryable for TestNoopQ {
+            fn querier(
+                &self,
+                _: i64,
+                _: i64,
+            ) -> std::result::Result<Box<dyn mimir_storage::lazyquery::Querier>, String> {
+                Ok(Box::new(TestNoopQuerier))
+            }
+        }
+        let noop_q: Arc<dyn Queryable> = Arc::new(TestNoopQ);
+        let module_a = Arc::new(QuerierModule {
+            queryable: Arc::clone(&noop_q),
+            search_queryable: Arc::clone(&noop_q),
+            ruler_queryable: Arc::clone(&noop_q),
+            request_metrics: Arc::clone(&req_metrics_a),
+            classic_engine: Arc::new(classic::Engine::new(classic::engine::EngineOpts::default())),
+            streaming_engine: Arc::new(
+                StreamingEngine::new(
+                    mimir_streamingpromql::EngineOptions::default(),
+                    mimir_streamingpromql::QueryLimits::default(),
+                )
+                .unwrap(),
+            ),
+            service: basic_service(None, None, None),
+            ring: None,
+            extra_services: Vec::new(),
+            engine: "mimir".to_string(),
+            fallback: false,
+            overrides: Overrides::new(limits_cfg),
+            distributor: Some(Arc::clone(&shared_dist)),
+            register_query_api: true,
+            register_worker_module: false,
+            register_querier_ring: false,
+            tenant_federation_enabled: false,
+            tenant_federation_max_tenants: 0,
+            label_access_control_enabled: false,
+            exemplar_tenants_queried: None,
+            config: Arc::new(MimirConfig::default()),
+            query_timeout: Duration::from_secs(120),
+        });
+        let before_nh_bytes_a = scrape_bytes(&reg_a, "zone-a");
+        let before_nh_bytes_b = scrape_bytes(&reg_a, "zone-b");
+        let nh_http_resp = super::querier_api::serve_query_http(
+            Arc::clone(&module_a),
+            &mimir_proto::httpgrpcpb::HttpRequest {
+                method: "GET".to_string(),
+                url: "/prometheus/api/v1/cardinality/active_native_histogram_metrics?selector=%7B__name__%3D%22nh_metric%22%7D".to_string(),
+                headers: vec![mimir_proto::httpgrpcpb::Header {
+                    key: "X-Scope-OrgID".to_string(),
+                    values: vec!["tenant-a".to_string()],
+                }],
+                body: bytes::Bytes::new(),
+            },
+        )
+        .await;
+        assert_eq!(
+            nh_http_resp.code,
+            200,
+            "active_native_histogram_metrics failed: {}",
+            String::from_utf8_lossy(&nh_http_resp.body)
+        );
+        assert_eq!(scrape_rpc(&reg_a, "/cortex.Ingester/ActiveSeries", "OK"), 2);
+        assert!(scrape_bytes(&reg_a, "zone-a") > before_nh_bytes_a);
+        assert!(scrape_bytes(&reg_a, "zone-b") > before_nh_bytes_b);
+
+        // 7. Independent literal Go bucket bounds on distributor_query_duration_seconds (checking
+        // exact method/status series) and cortex_labels_per_sample (F43).
+        let families_a = reg_a.gather();
+        let dist_qd_mf = families_a
+            .iter()
+            .find(|mf| mf.get_name() == "cortex_distributor_query_duration_seconds")
+            .unwrap();
+        let ok_qd = dist_qd_mf
+            .get_metric()
+            .iter()
+            .find(|m| {
+                let labels: std::collections::HashMap<&str, &str> = m
+                    .get_label()
+                    .iter()
+                    .map(|l| (l.get_name(), l.get_value()))
+                    .collect();
+                labels.get("method") == Some(&"Distributor.QueryStream")
+                    && labels.get("status_code") == Some(&"200")
+            })
+            .expect("expected Distributor.QueryStream 200 series");
+        assert_eq!(ok_qd.get_histogram().get_sample_count(), 2);
+        let qd_bounds: Vec<f64> = ok_qd
+            .get_histogram()
+            .get_bucket()
+            .iter()
+            .map(|b| b.get_upper_bound())
+            .collect();
+        assert_eq!(
+            qd_bounds,
+            vec![0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 30.0]
+        );
+
+        let labels_mf = families_a
+            .iter()
+            .find(|mf| mf.get_name() == "cortex_labels_per_sample")
+            .unwrap();
+        let labels_bounds: Vec<f64> = labels_mf.get_metric()[0]
+            .get_histogram()
+            .get_bucket()
+            .iter()
+            .map(|b| b.get_upper_bound())
+            .collect();
+        assert_eq!(labels_bounds, vec![5.0, 10.0, 15.0, 20.0, 25.0]);
+
+        // 8. Native histogram fields on prometheus_remote_read_handler_gate_wait_duration_seconds (F26/F29/F30).
+        let rr_gate_mf = families_a
+            .iter()
+            .find(|mf| mf.get_name() == "prometheus_remote_read_handler_gate_wait_duration_seconds")
+            .unwrap();
+        let rr_hist = rr_gate_mf.get_metric()[0].get_histogram();
+        assert_eq!(rr_hist.get_sample_count(), 0);
+        assert!(rr_hist.get_bucket().is_empty());
+        assert_eq!(
+            rr_hist.unknown_fields.get(5).and_then(|v| v.varint.first().copied()),
+            Some(6),
+            "native histogram schema=3 (zigzag 6) required"
+        );
+
+        // 9. Registry isolation with a SHARED Arc<Distributor>: Querier B saw ZERO observations (F31/F32).
+        let families_b = reg_b.gather();
+        assert!(
+            families_b.iter().all(|mf| {
+                mf.get_name() != "cortex_ingester_client_request_duration_seconds"
+                    || mf.get_metric().is_empty()
+            }),
+            "Querier B sharing the same Arc<Distributor> must not observe Querier A's traffic"
+        );
+
+        // 10. Ruler-only path (ops=None) falls back to distributor.metrics.query_duration (F33).
+        let ruler_adapter = DistributorAdapter::with_tenant(
+            Arc::clone(&shared_dist),
+            "tenant-a".to_string(),
+        );
+        observe_distributor_query_duration_direct(
+            ruler_adapter.ops.as_ref().map(|o| &o.metrics),
+            &shared_dist,
+            "Distributor.QueryStream",
+            true,
+            Duration::from_millis(5),
+        );
+        let dist_qd_count = dist_reg
+            .gather()
+            .iter()
+            .find(|mf| mf.get_name() == "cortex_distributor_query_duration_seconds")
+            .and_then(|mf| mf.get_metric().first())
+            .map(|m| m.get_histogram().get_sample_count())
+            .unwrap_or(0);
+        assert_eq!(
+            dist_qd_count, 1,
+            "ruler-only path (no querier operational metrics) must still observe distributor.metrics.query_duration"
+        );
+
+        let _ = stop_a.send(());
+        let _ = stop_b.send(());
+        let _ = srv_a.await;
+        let _ = srv_b.await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn querier_worker_frontend_pool_tracks_real_health_eviction_and_resolves_hostname() {
+        use mimir_querier::worker::stream_writer::FrontendClientPool;
+        use tokio::net::TcpListener;
+        use tokio_stream::wrappers::TcpListenerStream;
+
+        async fn start_health_frontend() -> (
+            String,
+            Arc<std::sync::atomic::AtomicBool>,
+            tokio::sync::oneshot::Sender<()>,
+            tokio::task::JoinHandle<()>,
+        ) {
+            let shutdown_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let modules = crate::modules::ModuleStates::new();
+            modules.add("query-frontend", Arc::new(|| mimir_common::services::State::Running));
+            let health = crate::grpc::HealthService::new(Arc::clone(&shutdown_flag), modules);
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+            let handle = tokio::spawn(async move {
+                let _ = tonic::transport::Server::builder()
+                    .add_service(health)
+                    .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async {
+                        let _ = rx.await;
+                    })
+                    .await;
+            });
+            (addr, shutdown_flag, tx, handle)
+        }
+
+        let (fe1_addr, fe1_unhealthy, fe1_stop, fe1_srv) = start_health_frontend().await;
+        let (fe2_addr, _fe2_unhealthy, fe2_stop, fe2_srv) = start_health_frontend().await;
+
+        struct RecordingLogger(Arc<parking_lot::Mutex<Vec<String>>>);
+        impl Logger for RecordingLogger {
+            fn log(&self, _level: mimir_common::logging::LogLevel, kvs: &[(&str, &str)]) {
+                let line = kvs
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                self.0.lock().push(line);
+            }
+        }
+        struct NoopHttp;
+        #[async_trait::async_trait]
+        impl RequestHandler for NoopHttp {
+            async fn handle(
+                &self,
+                _: &mimir_querier::worker::context::WorkerContext,
+                _: &mimir_proto::httpgrpcpb::HttpRequest,
+            ) -> std::result::Result<
+                mimir_proto::httpgrpcpb::HttpResponse,
+                mimir_querier::worker::processor::BoxError,
+            > {
+                Ok(mimir_proto::httpgrpcpb::HttpResponse::default())
+            }
+        }
+        struct NoopPb;
+        #[async_trait::async_trait]
+        impl ProtobufRequestHandler for NoopPb {
+            async fn handle_protobuf(
+                &self,
+                _: &mimir_querier::worker::context::WorkerContext,
+                _: Option<&mimir_proto::prost_types::Any>,
+                _: mimir_common::propagation::MapCarrier,
+                _: Arc<dyn mimir_querier::worker::stream_writer::QueryResultWriter>,
+            ) {
+            }
+        }
+
+        let logs = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let worker_reg = Registry::new();
+        let mut wcfg = WorkerConfig::default();
+        wcfg.scheduler_address = "127.0.0.1:1".to_string();
+        // Default querier_id is empty -> must resolve real OS hostname (NOT literal "querier").
+        wcfg.querier_id.clear();
+        wcfg.query_frontend_grpc_client_config.health_check_grace_period = Duration::ZERO;
+
+        let (_worker, pool, resolved_id) = build_querier_worker_with_check_interval(
+            wcfg,
+            Arc::new(NoopHttp),
+            Arc::new(NoopPb),
+            Arc::new(RecordingLogger(Arc::clone(&logs))),
+            &worker_reg,
+            None,
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+        )
+        .expect("build_querier_worker_with_check_interval");
+
+        assert!(
+            !resolved_id.is_empty() && resolved_id != "querier",
+            "default querier_id must resolve OS hostname, not literal 'querier', got {resolved_id:?}"
+        );
+        assert!(
+            logs.lock()
+                .iter()
+                .any(|l| l.contains("Starting querier worker connected to query-scheduler")
+                    && l.contains("127.0.0.1:1")),
+            "worker startup log missing: {:?}",
+            *logs.lock()
+        );
+
+        let scrape_clients = || -> f64 {
+            worker_reg
+                .gather()
+                .into_iter()
+                .find(|mf| mf.get_name() == "cortex_querier_query_frontend_clients")
+                .expect("worker registry must contain cortex_querier_query_frontend_clients")
+                .get_metric()[0]
+                .get_gauge()
+                .get_value()
+        };
+
+        // Drive real production pool lifecycle (Service start -> connect -> reuse -> health eviction -> stop).
+        let pool_svc = pool.into_service();
+        pool_svc
+            .start_async(ServiceContext::background())
+            .await
+            .unwrap();
+        pool_svc.await_running().await.unwrap();
+
+        assert_eq!(scrape_clients(), 0.0);
+        let _ = pool.get_client_for(&fe1_addr).await.unwrap();
+        assert_eq!(scrape_clients(), 1.0);
+        // Re-fetching same address reuses cached client.
+        let _ = pool.get_client_for(&fe1_addr).await.unwrap();
+        assert_eq!(scrape_clients(), 1.0);
+        let _ = pool.get_client_for(&fe2_addr).await.unwrap();
+        assert_eq!(scrape_clients(), 2.0);
+
+        // Mark fe1 unhealthy (Health/Check returns NOT_SERVING) -> background pool health check
+        // evicts fe1 automatically and decrements gauge in worker_reg to 1.0.
+        fe1_unhealthy.store(true, std::sync::atomic::Ordering::Release);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while scrape_clients() != 1.0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for production health check to evict unhealthy frontend (gauge={})",
+                scrape_clients()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(scrape_clients(), 1.0);
+
+        // Stopping the pool service closes all remaining clients and resets gauge to 0.0.
+        pool_svc.stop_async();
+        pool_svc.await_terminated().await.unwrap();
+        assert_eq!(scrape_clients(), 0.0);
+
+        let _ = fe1_stop.send(());
+        let _ = fe2_stop.send(());
+        let _ = fe1_srv.await;
+        let _ = fe2_srv.await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_and_mqe_querier_extract_utf8_microsecond_max_delay_and_reject_i64_overflow() {
+        use mimir_common::propagation::{Carrier, Extractor};
+
+        struct MapCarrier(std::collections::HashMap<String, String>);
+        impl Carrier for MapCarrier {
+            fn get(&self, key: &str) -> String {
+                self.0.get(key).cloned().unwrap_or_default()
+            }
+            fn get_all(&self, key: &str) -> Vec<String> {
+                self.0.get(key).cloned().into_iter().collect()
+            }
+            fn add(&mut self, _: &str, _: &str) {}
+            fn set_all(&mut self, _: &str, _: Vec<String>) {}
+        }
+
+        let cases: &[(&str, Option<Duration>)] = &[
+            ("10us", Some(Duration::from_micros(10))),
+            ("10µs", Some(Duration::from_micros(10))),
+            ("10μs", Some(Duration::from_micros(10))),
+            ("1.001s", Some(Duration::from_nanos(1_001_000_000))),
+            ("9223372036854775807ns", Some(Duration::from_nanos(i64::MAX as u64))),
+            ("9223372036854775808ns", None),
+            ("3000000h", None),
+            ("-5s", None),
+            ("0s", None),
+        ];
+
+        // 1. Direct HTTP HeaderMap extraction (UTF-8 carrier) + MQE ConsistencyExtractor.
+        for &(raw, expected) in cases {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::HeaderName::from_static("x-read-consistency"),
+                axum::http::HeaderValue::from_static("eventual"),
+            );
+            headers.insert(
+                axum::http::HeaderName::from_static("x-read-consistency-max-delay"),
+                axum::http::HeaderValue::from_bytes(raw.as_bytes()).unwrap(),
+            );
+            let http_prop = query_propagation_with(&headers, false);
+            let http_cons = read_consistency(&http_prop).expect("consistency context");
+            assert_eq!(http_cons.level.as_deref(), Some("eventual"));
+            assert_eq!(
+                http_cons.max_delay, expected,
+                "HTTP query_propagation_with mismatch for {raw:?}"
+            );
+
+            let mut map = std::collections::HashMap::new();
+            map.insert(
+                mimir_querier::api::READ_CONSISTENCY_HEADER.to_string(),
+                "eventual".to_string(),
+            );
+            map.insert(
+                mimir_querier::api::READ_CONSISTENCY_MAX_DELAY_HEADER.to_string(),
+                raw.to_string(),
+            );
+            let mqe_prop = ConsistencyExtractor
+                .extract_from_carrier(&mimir_common::propagation::Context::background(), &MapCarrier(map))
+                .unwrap();
+            let mqe_cons = read_consistency(&mqe_prop).expect("MQE consistency context");
+            assert_eq!(mqe_cons.level.as_deref(), Some("eventual"));
+            assert_eq!(
+                mqe_cons.max_delay, expected,
+                "MQE ConsistencyExtractor mismatch for {raw:?}"
+            );
+        }
+
+        // 2. Full httpgrpc -> querier_api::serve_query_http -> Queryable::select end-to-end check
+        // proving UTF-8 "10µs" survives HttpRequest header reconstruction into the querier context.
+        let captured_delay: Arc<parking_lot::Mutex<Option<Duration>>> =
+            Arc::new(parking_lot::Mutex::new(None));
+        struct CaptureDelayQueryable(Arc<parking_lot::Mutex<Option<Duration>>>);
+        struct CaptureDelayQuerier(Arc<parking_lot::Mutex<Option<Duration>>>);
+        struct EmptySet;
+        impl mimir_storage::series::SeriesSet for EmptySet {
+            fn next(&mut self) -> bool {
+                false
+            }
+            fn at(&mut self) -> Option<Arc<dyn mimir_storage::series::Series>> {
+                None
+            }
+            fn err(&self) -> Option<String> {
+                None
+            }
+            fn warnings(&self) -> mimir_storage::series::Annotations {
+                mimir_storage::series::Annotations::new()
+            }
+        }
+        impl Queryable for CaptureDelayQueryable {
+            fn querier(
+                &self,
+                _: i64,
+                _: i64,
+            ) -> std::result::Result<Box<dyn mimir_storage::lazyquery::Querier>, String> {
+                Ok(Box::new(CaptureDelayQuerier(Arc::clone(&self.0))))
+            }
+        }
+        impl mimir_storage::lazyquery::Querier for CaptureDelayQuerier {
+            fn select(
+                &self,
+                ctx: &LazyContext,
+                _: bool,
+                _: Option<&SelectHints>,
+                _: &[mimir_tsdb::matcher::LabelMatcher],
+            ) -> Box<dyn mimir_storage::series::SeriesSet> {
+                *self.0.lock() = read_consistency(&ctx.propagation).and_then(|c| c.max_delay);
+                Box::new(EmptySet)
+            }
+            fn label_values(
+                &self,
+                _: &LazyContext,
+                _: &str,
+                _: Option<&LabelHints>,
+                _: &[mimir_tsdb::matcher::LabelMatcher],
+            ) -> std::result::Result<(Vec<String>, mimir_storage::series::Annotations), String> {
+                Ok((Vec::new(), mimir_storage::series::Annotations::new()))
+            }
+            fn label_names(
+                &self,
+                _: &LazyContext,
+                _: Option<&LabelHints>,
+                _: &[mimir_tsdb::matcher::LabelMatcher],
+            ) -> std::result::Result<(Vec<String>, mimir_storage::series::Annotations), String> {
+                Ok((Vec::new(), mimir_storage::series::Annotations::new()))
+            }
+            fn close(&self) -> std::result::Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let q: Arc<dyn Queryable> = Arc::new(CaptureDelayQueryable(Arc::clone(&captured_delay)));
+        let module = Arc::new(QuerierModule {
+            queryable: Arc::clone(&q),
+            search_queryable: Arc::clone(&q),
+            ruler_queryable: Arc::clone(&q),
+            request_metrics: Arc::new(RequestMetrics::new(None)),
+            classic_engine: Arc::new(classic::Engine::new(classic::engine::EngineOpts::default())),
+            streaming_engine: Arc::new(
+                StreamingEngine::new(
+                    mimir_streamingpromql::EngineOptions::default(),
+                    mimir_streamingpromql::QueryLimits::default(),
+                )
+                .unwrap(),
+            ),
+            service: basic_service(None, None, None),
+            ring: None,
+            extra_services: Vec::new(),
+            engine: "mimir".to_string(),
+            fallback: false,
+            overrides: Overrides::new(mimir_config::LimitsConfig::default()),
+            distributor: None,
+            register_query_api: true,
+            register_worker_module: false,
+            register_querier_ring: false,
+            tenant_federation_enabled: false,
+            tenant_federation_max_tenants: 0,
+            label_access_control_enabled: false,
+            exemplar_tenants_queried: None,
+            config: Arc::new(MimirConfig::default()),
+            query_timeout: Duration::from_secs(120),
+        });
+        let http_resp = super::querier_api::serve_query_http(
+            module,
+            &mimir_proto::httpgrpcpb::HttpRequest {
+                method: "GET".to_string(),
+                url: "/prometheus/api/v1/query?query=up&time=1000".to_string(),
+                headers: vec![
+                    mimir_proto::httpgrpcpb::Header {
+                        key: "X-Scope-OrgID".to_string(),
+                        values: vec!["tenant-a".to_string()],
+                    },
+                    mimir_proto::httpgrpcpb::Header {
+                        key: "X-Read-Consistency".to_string(),
+                        values: vec!["eventual".to_string()],
+                    },
+                    mimir_proto::httpgrpcpb::Header {
+                        key: "X-Read-Consistency-Max-Delay".to_string(),
+                        values: vec!["10µs".to_string()],
+                    },
+                ],
+                body: bytes::Bytes::new(),
+            },
+        )
+        .await;
+        assert_eq!(http_resp.code, 200);
+        assert_eq!(
+            *captured_delay.lock(),
+            Some(Duration::from_micros(10)),
+            "UTF-8 10µs header must survive httpgrpc -> serve_query_http -> Queryable::select"
         );
     }
 }

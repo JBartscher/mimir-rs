@@ -110,9 +110,18 @@ fn is_response_too_large(err: &QueryError) -> bool {
 }
 
 /// respondFromError plus the ErrResponseTooLarge special case.
-fn distributor_error(err: QueryError, hint: &str) -> Response {
+pub(super) fn distributor_error(err: QueryError, hint: &str) -> Response {
     if is_response_too_large(&err) {
         return http_error(413, &format!("{err}: {hint}"));
+    }
+    if let Some(http_resp) =
+        mimir_common::httpgrpcutil::grpc_roundtripper::http_response_from_error(&err)
+    {
+        return response(
+            http_resp.code as u16,
+            Some("text/plain; charset=utf-8"),
+            http_resp.body.to_vec(),
+        );
     }
     http_error(500, &err.to_string())
 }
@@ -172,7 +181,8 @@ pub(crate) async fn handle_label_names(module: &Arc<QuerierModule>, tenant: &str
         Err(response) => return response,
     };
     let ctx = query_context_with_propagation(checked.tenant.to_string(), &request.propagation);
-    let names = match distributor
+    let query = crate::targets_querier::instrumented_distributor_query_for_module(module, distributor);
+    let names = match query
         .label_names_and_values(&ctx, &prom_matchers(&matchers), count_method)
         .await
     {
@@ -220,8 +230,56 @@ pub(crate) async fn handle_label_values(module: &Arc<QuerierModule>, tenant: &st
         Ok(distributor) => distributor,
         Err(response) => return response,
     };
+    struct PinnedLabelNamesLimit {
+        inner: Arc<dyn mimir_distributor::query::QueryLimits>,
+        limit: usize,
+    }
+    impl mimir_distributor::query::QueryLimits for PinnedLabelNamesLimit {
+        fn ingestion_tenant_shard_size(&self, user_id: &str) -> usize {
+            self.inner.ingestion_tenant_shard_size(user_id)
+        }
+        fn ingestion_partitions_tenant_shard_size(&self, user_id: &str) -> usize {
+            self.inner.ingestion_partitions_tenant_shard_size(user_id)
+        }
+        fn query_ingesters_within(&self, user_id: &str) -> std::time::Duration {
+            self.inner.query_ingesters_within(user_id)
+        }
+        fn label_names_and_values_results_max_size_bytes(&self, user_id: &str) -> usize {
+            self.inner.label_names_and_values_results_max_size_bytes(user_id)
+        }
+        fn label_values_max_cardinality_label_names_per_request(&self, _user_id: &str) -> usize {
+            self.limit
+        }
+        fn active_series_results_max_size_bytes(&self, user_id: &str) -> usize {
+            self.inner.active_series_results_max_size_bytes(user_id)
+        }
+    }
     let ctx = query_context_with_propagation(checked.tenant.to_string(), &request.propagation);
-    let (series_count_total, cardinality) = match distributor
+    let mut query =
+        crate::targets_querier::instrumented_distributor_query_for_module(module, distributor);
+    let max_label_names = query
+        .limits
+        .label_values_max_cardinality_label_names_per_request(&ctx.user_id);
+    if label_names.len() > max_label_names {
+        let msg = format!(
+            "label values cardinality request label names limit (limit: {max_label_names} actual: {}) exceeded",
+            label_names.len()
+        );
+        let status = mimir_proto::grpcutilpb::status_with_http_response(
+            &mimir_proto::httpgrpcpb::HttpResponse {
+                code: 400,
+                headers: Vec::new(),
+                body: msg.clone().into_bytes().into(),
+            },
+            msg,
+        );
+        return distributor_error(QueryError::from(status), "try narrowing the label selector");
+    }
+    query.limits = Arc::new(PinnedLabelNamesLimit {
+        inner: query.limits,
+        limit: max_label_names,
+    });
+    let (series_count_total, cardinality) = match query
         .label_values_cardinality(&ctx, &label_names, &prom_matchers(&matchers), count_method)
         .await
     {
@@ -318,7 +376,8 @@ pub(crate) async fn handle_active_series(module: &Arc<QuerierModule>, tenant: &s
         Err(response) => return response,
     };
     let ctx = query_context_with_propagation(checked.tenant.to_string(), &request.propagation);
-    let series = match distributor.active_series(&ctx, &prom_matchers(&matchers)).await {
+    let query = crate::targets_querier::instrumented_distributor_query_for_module(module, distributor);
+    let series = match query.active_series(&ctx, &prom_matchers(&matchers)).await {
         Ok(series) => series,
         Err(err) => return distributor_error(err, "try increasing the requested shard count"),
     };
@@ -380,7 +439,8 @@ pub(crate) async fn handle_active_native_histogram_metrics(
         Err(response) => return response,
     };
     let ctx = query_context_with_propagation(checked.tenant.to_string(), &request.propagation);
-    let result = match distributor
+    let query = crate::targets_querier::instrumented_distributor_query_for_module(module, distributor);
+    let result = match query
         .active_native_histogram_metrics(&ctx, &prom_matchers(&matchers))
         .await
     {
@@ -426,7 +486,8 @@ pub(crate) async fn handle_user_stats(module: &Arc<QuerierModule>, tenant: &str,
         Err(err) => return http_error(500, &err),
     };
     let ctx = query_context_with_propagation(tenant.to_string(), &request.propagation);
-    match distributor.user_stats(&ctx, CardinalityCountMethod::InMemory).await {
+    let query = crate::targets_querier::instrumented_distributor_query_for_module(module, distributor);
+    match query.user_stats(&ctx, CardinalityCountMethod::InMemory).await {
         Ok(stats) => {
             let floats = [
                 json::std_float(stats.ingestion_rate),

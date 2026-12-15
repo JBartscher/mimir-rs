@@ -1115,6 +1115,7 @@ fn test_dispatcher_storage_error_type_by_error_id() {
 struct StalledQueryable {
     entered: Arc<std::sync::atomic::AtomicUsize>,
     exited: Arc<std::sync::atomic::AtomicUsize>,
+    entered_notify: Arc<tokio::sync::Notify>,
 }
 
 impl mimir_storage::lazyquery::Queryable for StalledQueryable {
@@ -1126,6 +1127,7 @@ impl mimir_storage::lazyquery::Queryable for StalledQueryable {
         Ok(Box::new(StalledQuerier {
             entered: Arc::clone(&self.entered),
             exited: Arc::clone(&self.exited),
+            entered_notify: Arc::clone(&self.entered_notify),
         }))
     }
 }
@@ -1135,6 +1137,7 @@ impl mimir_storage::lazyquery::Queryable for StalledQueryable {
 struct StalledQuerier {
     entered: Arc<std::sync::atomic::AtomicUsize>,
     exited: Arc<std::sync::atomic::AtomicUsize>,
+    entered_notify: Arc<tokio::sync::Notify>,
 }
 
 impl mimir_storage::lazyquery::Querier for StalledQuerier {
@@ -1162,6 +1165,7 @@ impl mimir_storage::lazyquery::Querier for StalledQuerier {
             }
         }
         self.entered.fetch_add(1, Ordering::SeqCst);
+        self.entered_notify.notify_waiters();
         let cancel = mimir_querier::query_context::query_cancellation(&ctx.propagation)
             .expect("the dispatcher attaches the query cancellation");
         let started = std::time::Instant::now();
@@ -1201,14 +1205,13 @@ impl mimir_storage::lazyquery::Querier for StalledQuerier {
 
 struct StalledRun {
     messages: Vec<QueryResultStreamRequest>,
-    elapsed: Duration,
     entered: usize,
     exited: usize,
 }
 
-async fn run_stalled_query(
+async fn run_stalled_query_with_cause(
     query_timeout: Option<Duration>,
-    cancel_worker_after: Option<Duration>,
+    cancel_worker: Option<(Duration, &'static str)>,
 ) -> StalledRun {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (engine, planner, _) = test_engine();
@@ -1223,6 +1226,7 @@ async fn run_stalled_query(
     );
     let entered = Arc::new(AtomicUsize::new(0));
     let exited = Arc::new(AtomicUsize::new(0));
+    let entered_notify = Arc::new(tokio::sync::Notify::new());
     let (_registry, request_metrics, server_metrics) = new_metrics();
     let stream = Arc::new(MockStream::new(Registry::new()));
     let mut dispatcher = Dispatcher::new(
@@ -1230,6 +1234,7 @@ async fn run_stalled_query(
         Some(Arc::new(StalledQueryable {
             entered: Arc::clone(&entered),
             exited: Arc::clone(&exited),
+            entered_notify: Arc::clone(&entered_notify),
         })),
         request_metrics,
         server_metrics,
@@ -1240,14 +1245,22 @@ async fn run_stalled_query(
         dispatcher = dispatcher.with_query_timeout(timeout);
     }
     let worker_ctx = tenant_context("tenant-1");
-    if let Some(after) = cancel_worker_after {
+    if let Some((after, cause)) = cancel_worker {
         let worker_ctx = worker_ctx.clone();
+        let entered_flag = Arc::clone(&entered);
+        let notify = Arc::clone(&entered_notify);
         tokio::spawn(async move {
-            tokio::time::sleep(after).await;
-            worker_ctx.cancel("query cancelled by the frontend");
+            let mut waiter = std::pin::pin!(notify.notified());
+            waiter.as_mut().enable();
+            if entered_flag.load(Ordering::SeqCst) == 0 {
+                waiter.await;
+            }
+            if !after.is_zero() {
+                tokio::time::sleep(after).await;
+            }
+            worker_ctx.cancel(cause);
         });
     }
-    let started = std::time::Instant::now();
     let handler_stream = stream.clone();
     let handler = tokio::task::spawn_blocking(move || {
         dispatcher.handle_protobuf(&worker_ctx, Some(&req), None, handler_stream);
@@ -1258,32 +1271,347 @@ async fn run_stalled_query(
         .expect("handler");
     StalledRun {
         messages: stream.messages(),
-        elapsed: started.elapsed(),
         entered: entered.load(Ordering::SeqCst),
         exited: exited.load(Ordering::SeqCst),
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn test_dispatcher_query_timeout_aborts_a_stalled_storage_stream() {
-    let run = run_stalled_query(Some(Duration::from_millis(150)), None).await;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (engine, planner, _) = test_engine();
+    let req = query_request(
+        &planner,
+        "my_series",
+        QueryTimeRange::new_instant(0),
+        false,
+        true,
+        1,
+        &[&[]],
+    );
+    let entered = Arc::new(AtomicUsize::new(0));
+    let exited = Arc::new(AtomicUsize::new(0));
+    let entered_notify = Arc::new(tokio::sync::Notify::new());
+    let (_registry, request_metrics, server_metrics) = new_metrics();
+    let stream = Arc::new(MockStream::new(Registry::new()));
+    let dispatcher = Dispatcher::new(
+        Some(Arc::new(engine)),
+        Some(Arc::new(StalledQueryable {
+            entered: Arc::clone(&entered),
+            exited: Arc::clone(&exited),
+            entered_notify: Arc::clone(&entered_notify),
+        })),
+        request_metrics,
+        server_metrics,
+        Arc::new(NoopExtractor),
+        Arc::new(NopLogger),
+    )
+    .with_query_timeout(Duration::from_secs(5));
+    let worker_ctx = tenant_context("tenant-1");
+    let handler_stream = stream.clone();
+    let mut entered_wait = std::pin::pin!(entered_notify.notified());
+    entered_wait.as_mut().enable();
+    let handler = tokio::task::spawn_blocking(move || {
+        dispatcher.handle_protobuf(&worker_ctx, Some(&req), None, handler_stream);
+    });
+    if entered.load(Ordering::SeqCst) == 0 {
+        entered_wait.await;
+    }
+    assert_eq!(1, entered.load(Ordering::SeqCst), "must enter stalled storage before deadline");
+    // Advance paused runtime clock past the 5s local deadline only after storage entry.
+    tokio::time::advance(Duration::from_secs(6)).await;
+    handler.await.expect("handler");
+    assert_eq!(1, entered.load(Ordering::SeqCst));
+    assert_eq!(1, exited.load(Ordering::SeqCst), "stalled storage stream must unwind cleanly");
+    let messages = stream.messages();
+    assert_eq!(1, messages.len(), "{messages:#?}");
+    let Some(Data::Error(error)) = &messages[0].data else {
+        panic!("expected a timeout error, got {messages:#?}");
+    };
+    assert_eq!(QueryErrorType::Internal as i32, error.r#type, "{error:?}");
+    assert_eq!(error.message, "context deadline exceeded: query timed out");
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn test_dispatcher_already_canceled_parent_beats_ready_local_timer() {
+    let (engine, planner, _) = test_engine();
+    let req = query_request(
+        &planner,
+        "my_series",
+        QueryTimeRange::new_instant(0),
+        false,
+        true,
+        1,
+        &[&[]],
+    );
+    let (_registry, request_metrics, server_metrics) = new_metrics();
+    let stream = Arc::new(MockStream::new(Registry::new()));
+    let dispatcher = Dispatcher::new(
+        Some(Arc::new(engine)),
+        Some(Arc::new(StalledQueryable {
+            entered: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            exited: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            entered_notify: Arc::new(tokio::sync::Notify::new()),
+        })),
+        request_metrics,
+        server_metrics,
+        Arc::new(NoopExtractor),
+        Arc::new(NopLogger),
+    )
+    .with_query_timeout(Duration::from_nanos(1));
+    let worker_ctx = tenant_context("tenant-1");
+    worker_ctx.cancel("context deadline exceeded");
+    let handler_stream = stream.clone();
+    tokio::task::spawn_blocking(move || {
+        dispatcher.handle_protobuf(&worker_ctx, Some(&req), None, handler_stream);
+    })
+    .await
+    .expect("handler");
+    let messages = stream.messages();
+    assert_eq!(1, messages.len(), "{messages:#?}");
+    let Some(Data::Error(error)) = &messages[0].data else {
+        panic!("expected a timeout error, got {messages:#?}");
+    };
+    assert_eq!(QueryErrorType::Timeout as i32, error.r#type, "{error:?}");
+    assert_eq!(error.message, "context deadline exceeded");
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn test_dispatcher_storage_error_not_overwritten_when_local_timer_fires_during_unwind() {
+    struct RacingErrorQueryable {
+        returned_notify: Arc<tokio::sync::Notify>,
+        allow_finish: Arc<tokio::sync::Notify>,
+    }
+    struct RacingErrorQuerier {
+        returned_notify: Arc<tokio::sync::Notify>,
+        allow_finish: Arc<tokio::sync::Notify>,
+    }
+    struct RacingErrSeriesSet(String);
+    impl mimir_storage::series::SeriesSet for RacingErrSeriesSet {
+        fn next(&mut self) -> bool {
+            false
+        }
+        fn at(&mut self) -> Option<Arc<dyn mimir_storage::series::Series>> {
+            None
+        }
+        fn err(&self) -> Option<String> {
+            Some(self.0.clone())
+        }
+        fn warnings(&self) -> mimir_storage::series::Annotations {
+            mimir_storage::series::Annotations::new()
+        }
+    }
+    impl mimir_storage::lazyquery::Queryable for RacingErrorQueryable {
+        fn querier(&self, _: i64, _: i64) -> Result<Box<dyn mimir_storage::lazyquery::Querier>, String> {
+            Ok(Box::new(RacingErrorQuerier {
+                returned_notify: Arc::clone(&self.returned_notify),
+                allow_finish: Arc::clone(&self.allow_finish),
+            }))
+        }
+    }
+    impl mimir_storage::lazyquery::Querier for RacingErrorQuerier {
+        fn select(
+            &self,
+            _: &mimir_storage::lazyquery::Context,
+            _: bool,
+            _: Option<&mimir_storage::lazyquery::SelectHints>,
+            _: &[mimir_tsdb::matcher::LabelMatcher],
+        ) -> Box<dyn mimir_storage::series::SeriesSet> {
+            self.returned_notify.notify_one();
+            tokio::runtime::Handle::current().block_on(self.allow_finish.notified());
+            // Return an independent storage timeout error AFTER the local timer has fired.
+            Box::new(RacingErrSeriesSet("query timed out in storage select".to_string()))
+        }
+        fn label_values(
+            &self,
+            _: &mimir_storage::lazyquery::Context,
+            _: &str,
+            _: Option<&mimir_storage::lazyquery::LabelHints>,
+            _: &[mimir_tsdb::matcher::LabelMatcher],
+        ) -> Result<(Vec<String>, mimir_storage::series::Annotations), String> {
+            Ok((Vec::new(), mimir_storage::series::Annotations::new()))
+        }
+        fn label_names(
+            &self,
+            _: &mimir_storage::lazyquery::Context,
+            _: Option<&mimir_storage::lazyquery::LabelHints>,
+            _: &[mimir_tsdb::matcher::LabelMatcher],
+        ) -> Result<(Vec<String>, mimir_storage::series::Annotations), String> {
+            Ok((Vec::new(), mimir_storage::series::Annotations::new()))
+        }
+        fn close(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let (engine, planner, _) = test_engine();
+    let req = query_request(
+        &planner,
+        "my_series",
+        QueryTimeRange::new_instant(0),
+        false,
+        true,
+        1,
+        &[&[]],
+    );
+    let returned_notify = Arc::new(tokio::sync::Notify::new());
+    let allow_finish = Arc::new(tokio::sync::Notify::new());
+    let (_registry, request_metrics, server_metrics) = new_metrics();
+    let stream = Arc::new(MockStream::new(Registry::new()));
+    let dispatcher = Dispatcher::new(
+        Some(Arc::new(engine)),
+        Some(Arc::new(RacingErrorQueryable {
+            returned_notify: Arc::clone(&returned_notify),
+            allow_finish: Arc::clone(&allow_finish),
+        })),
+        request_metrics,
+        server_metrics,
+        Arc::new(NoopExtractor),
+        Arc::new(NopLogger),
+    )
+    .with_query_timeout(Duration::from_secs(5));
+    let worker_ctx = tenant_context("tenant-1");
+    let handler_stream = stream.clone();
+    let handler = tokio::task::spawn_blocking(move || {
+        dispatcher.handle_protobuf(&worker_ctx, Some(&req), None, handler_stream);
+    });
+    returned_notify.notified().await;
+    // Fire local timer while storage select is unwinding with its own error.
+    tokio::time::advance(Duration::from_secs(6)).await;
+    tokio::task::yield_now().await;
+    allow_finish.notify_one();
+    handler.await.expect("handler");
+    let messages = stream.messages();
+    assert_eq!(1, messages.len(), "{messages:#?}");
+    let Some(Data::Error(error)) = &messages[0].data else {
+        panic!("expected a timeout error, got {messages:#?}");
+    };
+    assert_eq!(QueryErrorType::Timeout as i32, error.r#type, "{error:?}");
+    assert_eq!(error.message, "query timed out in storage select");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_dispatcher_inherited_deadline_returns_timeout_not_local_internal() {
+    let run = run_stalled_query_with_cause(
+        Some(Duration::from_secs(60)),
+        Some((Duration::ZERO, "context deadline exceeded")),
+    )
+    .await;
     assert_eq!(1, run.entered);
     assert_eq!(run.entered, run.exited, "a storage stream is still stuck");
-    assert!(run.elapsed >= Duration::from_millis(100), "{:?}", run.elapsed);
-    assert!(run.elapsed < Duration::from_secs(5), "{:?}", run.elapsed);
     assert_eq!(1, run.messages.len(), "{:#?}", run.messages);
     let Some(Data::Error(error)) = &run.messages[0].data else {
         panic!("expected a timeout error, got {:#?}", run.messages);
     };
     assert_eq!(QueryErrorType::Timeout as i32, error.r#type, "{error:?}");
+    assert!(
+        !error.message.contains("query timed out"),
+        "inherited deadline must not fabricate local timeout cause: {error:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_dispatcher_storage_query_timeout_remains_timeout() {
+    struct TimeoutStorageQueryable;
+    struct TimeoutStorageQuerier;
+    struct TimeoutSeriesSet;
+    impl mimir_storage::series::SeriesSet for TimeoutSeriesSet {
+        fn next(&mut self) -> bool {
+            false
+        }
+        fn at(&mut self) -> Option<Arc<dyn mimir_storage::series::Series>> {
+            None
+        }
+        fn err(&self) -> Option<String> {
+            Some("query timed out in storage select".to_string())
+        }
+        fn warnings(&self) -> mimir_storage::series::Annotations {
+            mimir_storage::series::Annotations::new()
+        }
+    }
+    impl mimir_storage::lazyquery::Queryable for TimeoutStorageQueryable {
+        fn querier(&self, _: i64, _: i64) -> Result<Box<dyn mimir_storage::lazyquery::Querier>, String> {
+            Ok(Box::new(TimeoutStorageQuerier))
+        }
+    }
+    impl mimir_storage::lazyquery::Querier for TimeoutStorageQuerier {
+        fn select(
+            &self,
+            _: &mimir_storage::lazyquery::Context,
+            _: bool,
+            _: Option<&mimir_storage::lazyquery::SelectHints>,
+            _: &[mimir_tsdb::matcher::LabelMatcher],
+        ) -> Box<dyn mimir_storage::series::SeriesSet> {
+            Box::new(TimeoutSeriesSet)
+        }
+        fn label_values(
+            &self,
+            _: &mimir_storage::lazyquery::Context,
+            _: &str,
+            _: Option<&mimir_storage::lazyquery::LabelHints>,
+            _: &[mimir_tsdb::matcher::LabelMatcher],
+        ) -> Result<(Vec<String>, mimir_storage::series::Annotations), String> {
+            Ok((Vec::new(), mimir_storage::series::Annotations::new()))
+        }
+        fn label_names(
+            &self,
+            _: &mimir_storage::lazyquery::Context,
+            _: Option<&mimir_storage::lazyquery::LabelHints>,
+            _: &[mimir_tsdb::matcher::LabelMatcher],
+        ) -> Result<(Vec<String>, mimir_storage::series::Annotations), String> {
+            Ok((Vec::new(), mimir_storage::series::Annotations::new()))
+        }
+        fn close(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let (engine, planner, _) = test_engine();
+    let req = query_request(
+        &planner,
+        "my_series",
+        QueryTimeRange::new_instant(0),
+        false,
+        true,
+        1,
+        &[&[]],
+    );
+    let (_registry, request_metrics, server_metrics) = new_metrics();
+    let stream = Arc::new(MockStream::new(Registry::new()));
+    let dispatcher = Dispatcher::new(
+        Some(Arc::new(engine)),
+        Some(Arc::new(TimeoutStorageQueryable)),
+        request_metrics,
+        server_metrics,
+        Arc::new(NoopExtractor),
+        Arc::new(NopLogger),
+    )
+    .with_query_timeout(Duration::from_secs(60));
+    let worker_ctx = tenant_context("tenant-1");
+    let handler_stream = stream.clone();
+    tokio::task::spawn_blocking(move || {
+        dispatcher.handle_protobuf(&worker_ctx, Some(&req), None, handler_stream);
+    })
+    .await
+    .expect("handler");
+    let messages = stream.messages();
+    assert_eq!(1, messages.len(), "{messages:#?}");
+    let Some(Data::Error(error)) = &messages[0].data else {
+        panic!("expected a timeout error, got {messages:#?}");
+    };
+    assert_eq!(QueryErrorType::Timeout as i32, error.r#type, "{error:?}");
+    assert_eq!(error.message, "query timed out in storage select");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_dispatcher_worker_cancellation_aborts_a_stalled_storage_stream() {
-    let run = run_stalled_query(Some(Duration::from_secs(60)), Some(Duration::from_millis(100))).await;
+    let run = run_stalled_query_with_cause(
+        Some(Duration::from_secs(60)),
+        Some((Duration::ZERO, "query cancelled by the frontend")),
+    )
+    .await;
     assert_eq!(1, run.entered);
     assert_eq!(run.entered, run.exited, "a storage stream is still stuck");
-    assert!(run.elapsed < Duration::from_secs(5), "{:?}", run.elapsed);
     assert_eq!(1, run.messages.len(), "{:#?}", run.messages);
     let Some(Data::Error(error)) = &run.messages[0].data else {
         panic!("expected a canceled error, got {:#?}", run.messages);
@@ -1293,9 +1621,13 @@ async fn test_dispatcher_worker_cancellation_aborts_a_stalled_storage_stream() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_dispatcher_zero_query_timeout_disables_the_deadline() {
-    let run = run_stalled_query(Some(Duration::ZERO), Some(Duration::from_millis(300))).await;
+    let run = run_stalled_query_with_cause(
+        Some(Duration::ZERO),
+        Some((Duration::from_millis(50), "query cancelled by the frontend")),
+    )
+    .await;
+    assert_eq!(1, run.entered);
     assert_eq!(run.entered, run.exited);
-    assert!(run.elapsed >= Duration::from_millis(250), "{:?}", run.elapsed);
     let Some(Data::Error(error)) = &run.messages[0].data else {
         panic!("expected a canceled error, got {:#?}", run.messages);
     };
@@ -1434,6 +1766,7 @@ load 10s
         panic!("expected a terminal timeout error, got {messages:#?}");
     };
     assert_eq!(QueryErrorType::Timeout as i32, error.r#type, "{error:?}");
+    assert_eq!(error.message, "context deadline exceeded");
     assert!(
         !messages.iter().any(|message| matches!(
             message.data,

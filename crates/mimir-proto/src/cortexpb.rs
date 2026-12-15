@@ -880,3 +880,65 @@ impl QueryErrorType {
         }
     }
 }
+
+#[cfg(test)]
+mod sample_neg_zero_tests {
+    use super::Sample;
+    use crate::timeseries::PreallocTimeseries;
+    use prost::Message;
+
+    #[test]
+    fn fresh_sample_omits_both_positive_and_negative_zero_matching_go_mimirpb() {
+        // Upstream Go pkg/mimirpb/mimir.pb.go Sample.MarshalToSizedBuffer / Size tests `m.Value != 0`,
+        // which omits field 1 for both +0.0 and -0.0 (leaving only tag 0x10 + varint timestamp).
+        let ts = 1_797_332_400_000_i64;
+        let expected_fresh_zero: Vec<u8> = {
+            let mut v = Vec::new();
+            prost::encoding::int64::encode(2, &ts, &mut v);
+            v
+        };
+
+        for value in [0.0_f64, -0.0_f64] {
+            let sample = Sample {
+                value,
+                timestamp_ms: ts,
+            };
+            let encoded = sample.encode_to_vec();
+            assert_eq!(encoded.len(), sample.encoded_len());
+            assert_eq!(encoded, expected_fresh_zero);
+            let decoded = Sample::decode(encoded.as_slice()).expect("decode fresh zero sample");
+            assert_eq!(decoded.value.to_bits(), 0.0_f64.to_bits());
+            assert_eq!(decoded.timestamp_ms, ts);
+        }
+
+        // Explicit field 1 carrying IEEE-754 -0.0 still decodes with the negative sign bit intact.
+        let mut explicit_neg_zero_sample = vec![0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80];
+        explicit_neg_zero_sample.extend_from_slice(&expected_fresh_zero);
+        let decoded = Sample::decode(explicit_neg_zero_sample.as_slice())
+            .expect("decode explicit -0.0 sample");
+        assert_eq!(decoded.value.to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(decoded.timestamp_ms, ts);
+    }
+
+    #[test]
+    fn prealloc_timeseries_cached_forwarding_preserves_explicit_negative_zero_wire_bytes() {
+        // Upstream Go pkg/mimirpb/timeseries.go PreallocTimeseries.Unmarshal caches marshalledData
+        // and forwards raw wire bytes verbatim when the series is unmodified.
+        let ts = 1_797_332_400_000_i64;
+        let mut raw_sample = vec![0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80];
+        prost::encoding::int64::encode(2, &ts, &mut raw_sample);
+
+        let mut raw_ts = Vec::new();
+        // Field 2 (samples): length-delimited embedded Sample with explicit -0.0.
+        prost::encoding::encode_key(2, prost::encoding::WireType::LengthDelimited, &mut raw_ts);
+        prost::encoding::encode_varint(raw_sample.len() as u64, &mut raw_ts);
+        raw_ts.extend_from_slice(&raw_sample);
+
+        let mut prealloc = PreallocTimeseries::default();
+        prealloc.unmarshal(&raw_ts).expect("unmarshal raw timeseries");
+        assert_eq!(prealloc.size(), raw_ts.len());
+        assert_eq!(prealloc.marshal(), raw_ts);
+        assert_eq!(prealloc.ts().samples.len(), 1);
+        assert_eq!(prealloc.ts().samples[0].value.to_bits(), (-0.0_f64).to_bits());
+    }
+}

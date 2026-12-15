@@ -2203,12 +2203,20 @@ pub struct ProtobufResponseStream {
     close_stream: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseReason {
+    Closed,
+    Completed,
+}
+
 struct ProtobufStreamState {
     response_started: bool,
     message: Option<Result<QueryResultStreamRequest, FrontendError>>,
     enqueue_error: Option<FrontendError>,
     messages_closed: bool,
     enqueue_consumed: bool,
+    delivered_count: u64,
+    close_reason: Option<CloseReason>,
 }
 
 impl ProtobufResponseStream {
@@ -2232,6 +2240,8 @@ impl ProtobufResponseStream {
                 enqueue_error: None,
                 messages_closed: false,
                 enqueue_consumed: false,
+                delivered_count: 0,
+                close_reason: None,
             }),
             notify: Arc::new(Notify::new()),
             response_started: Arc::new(Notify::new()),
@@ -2390,6 +2400,7 @@ impl ProtobufResponseStream {
             return Some(Err(err));
         }
         if let Some(message) = state.message.take() {
+            state.delivered_count = state.delivered_count.saturating_add(1);
             self.notify.notify_waiters();
             return Some(message);
         }
@@ -2473,13 +2484,51 @@ impl ProtobufResponseStream {
         send_cancel_bounded(&cancel_ch, self.query_id).await;
     }
 
+    /// Marks the stream as cleanly completed by the consumer after reading the final frame,
+    /// distinguishing normal post-delivery completion from caller cancellation. The first close
+    /// reason is immutable so an earlier abandonment cannot later be reclassified as completed.
+    pub fn close_completed(&self) {
+        self.close_with_reason(CloseReason::Completed);
+    }
+
+    pub fn is_cleanly_completed(&self) -> bool {
+        let state = self.state.lock();
+        state.close_reason == Some(CloseReason::Completed)
+            && state.delivered_count > 0
+            && state.message.is_none()
+    }
+
+    /// True if the stream was already closed while an unread frame remained buffered or before
+    /// any frame was delivered to the consumer.
+    pub fn has_buffered_message(&self) -> bool {
+        self.state.lock().message.is_some()
+    }
+
+    pub fn has_undelivered_closed(&self) -> bool {
+        if !self.is_closed() {
+            return false;
+        }
+        let state = self.state.lock();
+        state.message.is_some() || state.delivered_count == 0
+    }
+
     pub fn close(&self) {
+        self.close_with_reason(CloseReason::Closed);
+    }
+
+    fn close_with_reason(&self, reason: CloseReason) {
+        let started = {
+            let mut state = self.state.lock();
+            if state.close_reason.is_none() {
+                state.close_reason = Some(reason);
+            }
+            state.response_started
+        };
         let already_closed = self.is_closed.swap(true, Ordering::AcqRel);
         if !already_closed {
             self.notify_closed.notify_waiters();
             self.notify.notify_waiters();
         }
-        let started = self.state.lock().response_started;
         if started {
             if let Some(close) = self.close_stream.lock().clone() {
                 close();
@@ -2815,13 +2864,24 @@ impl Frontend {
         stream.write(Some(first_message), None).await?;
         loop {
             let msg = tokio::select! {
-                _ = stream.closed() => return Err(FrontendError::StreamClosed),
-                _ = stream.stream_context.cancelled() => return Err(stream.stream_context.cause()),
+                biased;
                 msg = messages.next() => msg,
+                _ = stream.closed() => {
+                    if stream.is_cleanly_completed() {
+                        return Ok(());
+                    }
+                    return Err(FrontendError::StreamClosed);
+                }
+                _ = stream.stream_context.cancelled() => return Err(stream.stream_context.cause()),
             };
             match msg {
                 Some(Ok(message)) => stream.write(Some(message), None).await?,
-                None => return Ok(()),
+                None => {
+                    if stream.has_undelivered_closed() {
+                        return Err(FrontendError::StreamClosed);
+                    }
+                    return Ok(());
+                }
                 Some(Err(err)) => {
                     let _ = stream.write(None, Some(err.clone())).await;
                     return Err(err);

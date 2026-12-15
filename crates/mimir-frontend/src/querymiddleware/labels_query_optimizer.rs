@@ -105,6 +105,7 @@ impl LabelsQueryOptimizer {
         };
         let codec_ctx = CodecContext {
             read_consistency: ctx.read_consistency.clone(),
+            read_consistency_max_delay: ctx.read_consistency_max_delay,
             user_id: Some(tenants.join("|")),
             ..Default::default()
         };
@@ -122,14 +123,10 @@ impl LabelsQueryOptimizer {
             return self.next.round_trip(req);
         };
         *encoded.extensions_mut() = req.extensions().clone();
-        for header in [
-            crate::labelaccess::HTTP_HEADER_KEY,
-            super::codec::READ_CONSISTENCY_MAX_DELAY_HEADER,
-        ] {
-            encoded.headers_mut().remove(header);
-            for value in req.headers().get_all(header) {
-                encoded.headers_mut().append(header, value.clone());
-            }
+        let lbac_header = crate::labelaccess::HTTP_HEADER_KEY;
+        encoded.headers_mut().remove(lbac_header);
+        for value in req.headers().get_all(lbac_header) {
+            encoded.headers_mut().append(lbac_header, value.clone());
         }
         if let Some(policies) = req.extensions().get::<crate::labelaccess::LabelPolicySet>() {
             crate::labelaccess::inject_label_matchers_http(encoded.headers_mut(), policies)
