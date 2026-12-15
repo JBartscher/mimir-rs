@@ -609,6 +609,14 @@ impl Distributor {
         if let Some(c) = pt.received_metadata(m) {
             c.inc_by(stats.metadata as f64);
         }
+        if let Some(c) = pt.received_bytes(m) {
+            let req_size = if state.uncompressed_body_size > 0 {
+                state.uncompressed_body_size
+            } else {
+                stats.rw1_size
+            };
+            c.inc_by(req_size as f64);
+        }
 
         let shard_size = tl
             .effective_ingestion_partitions_tenant_write_shard_size()

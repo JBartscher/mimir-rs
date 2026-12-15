@@ -874,6 +874,21 @@ impl IngestKafkaClient {
         Ok(Self { inner })
     }
 
+    pub fn from_config_with_kprom(
+        cfg: &KafkaConfig,
+        metrics: Option<Arc<super::kprom::KpromMetrics>>,
+    ) -> Result<Self, KafkaClientError> {
+        let inner = super::kafka_client::KafkaClient::from_config(cfg)?;
+        if let Some(m) = metrics {
+            inner.set_kprom(m);
+        }
+        Ok(Self { inner })
+    }
+
+    pub fn cached_partition_leader_node(&self, topic: &str, partition: i32) -> Option<i32> {
+        self.inner.cached_partition_leader_node(topic, partition)
+    }
+
     pub fn from_config_for_producer(
         cfg: &KafkaConfig,
         metrics: Option<KafkaClientExtendedMetrics>,
@@ -947,6 +962,87 @@ impl IngestKafkaClient {
     ) -> Result<i64, KafkaClientError> {
         self.inner
             .produce_with_write_ack(topic, partition, compression, records, on_written)
+            .await
+    }
+
+    pub async fn produce_multi(
+        &self,
+        batches: Vec<super::kafka_client::PartitionProduceBatch>,
+    ) -> Vec<Result<i64, KafkaClientError>> {
+        self.inner.produce_multi(batches).await
+    }
+
+    pub async fn produce_multi_with_write_ack(
+        &self,
+        batches: Vec<super::kafka_client::PartitionProduceBatch>,
+        on_written: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Vec<Result<i64, KafkaClientError>> {
+        self.inner
+            .produce_multi_with_write_ack(batches, on_written)
+            .await
+    }
+
+    pub async fn produce_multi_with_deadlines(
+        &self,
+        batches: Vec<super::kafka_client::PartitionProduceBatch>,
+        deadlines: Vec<Option<tokio::time::Instant>>,
+        close_rx: Option<tokio::sync::watch::Receiver<bool>>,
+        on_written: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Vec<Result<i64, KafkaClientError>> {
+        self.inner
+            .produce_multi_with_deadlines(batches, deadlines, close_rx, on_written)
+            .await
+    }
+
+    pub async fn produce_multi_once_with_deadlines(
+        &self,
+        batches: Vec<super::kafka_client::PartitionProduceBatch>,
+        deadlines: Vec<Option<tokio::time::Instant>>,
+        close_rx: Option<tokio::sync::watch::Receiver<bool>>,
+        on_written: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Vec<Result<i64, KafkaClientError>> {
+        self.inner
+            .produce_multi_once_with_deadlines(batches, deadlines, close_rx, on_written)
+            .await
+    }
+
+    pub async fn produce_single_once_with_write_ack(
+        &self,
+        batch: super::kafka_client::PartitionProduceBatch,
+        deadline: Option<tokio::time::Instant>,
+        close_rx: Option<tokio::sync::watch::Receiver<bool>>,
+        on_written: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Result<i64, KafkaClientError> {
+        self.inner
+            .produce_single_once_with_write_ack(batch, deadline, close_rx, on_written)
+            .await
+    }
+
+    pub async fn produce_multi_on_leader_once_detailed(
+        &self,
+        leader: Option<i32>,
+        batches: Vec<super::kafka_client::PartitionProduceBatch>,
+        deadlines: Vec<Option<tokio::time::Instant>>,
+        close_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Vec<super::kafka_client::PartitionProduceOutcome> {
+        self.inner
+            .produce_multi_on_leader_once_detailed(leader, batches, deadlines, close_rx)
+            .await
+    }
+
+    pub fn set_max_broker_write_bytes(&self, bytes: usize) {
+        self.inner.set_max_broker_write_bytes(bytes);
+    }
+
+    pub async fn produce_single_on_leader_once_detailed(
+        &self,
+        leader: Option<i32>,
+        batch: super::kafka_client::PartitionProduceBatch,
+        deadline: Option<tokio::time::Instant>,
+        close_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> super::kafka_client::PartitionProduceOutcome {
+        self.inner
+            .produce_single_on_leader_once_detailed(leader, batch, deadline, close_rx)
             .await
     }
 

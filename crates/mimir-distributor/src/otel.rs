@@ -1463,8 +1463,8 @@ impl OtlpMimirConverter {
                         opts,
                         resource,
                         scope,
-                        &family_name,
                         &append_opts,
+                        false,
                     );
                 }
             }
@@ -1478,8 +1478,8 @@ impl OtlpMimirConverter {
                         opts,
                         resource,
                         scope,
-                        &family_name,
                         &append_opts,
+                        true,
                     );
                 }
             }
@@ -1551,8 +1551,8 @@ impl OtlpMimirConverter {
         opts: &ConversionOptions,
         resource: &ResourceContext,
         scope: &ScopeContext,
-        family_name: &str,
         append_opts: &crate::otlpappender::AppendOptions,
+        include_exemplars: bool,
     ) {
         let mut labels = match create_attributes(
             &point.attributes,
@@ -1560,7 +1560,7 @@ impl OtlpMimirConverter {
             resource,
             scope,
             &mut self.label_cache,
-            &[("__name__", family_name)],
+            &[("__name__", append_opts.metric_family_name.as_str())],
         ) {
             Ok(labels) => labels,
             Err(err) => {
@@ -1568,15 +1568,17 @@ impl OtlpMimirConverter {
                 return;
             }
         };
-        let exemplars = match self.get_exemplars(&point.exemplars, opts) {
-            Ok(exemplars) => exemplars,
-            Err(err) => {
-                self.err.push(err);
-                return;
-            }
-        };
         let mut append_opts = append_opts.clone();
-        append_opts.exemplars = exemplars;
+        if include_exemplars {
+            let exemplars = match self.get_exemplars(&point.exemplars, opts) {
+                Ok(exemplars) => exemplars,
+                Err(err) => {
+                    self.err.push(err);
+                    return;
+                }
+            };
+            append_opts.exemplars = exemplars;
+        }
         let value = if point.flags & 1 != 0 {
             f64::from_bits(STALE_NAN_BITS)
         } else {
@@ -2431,23 +2433,40 @@ fn build_metric_name(
     if allow_utf8 {
         let mut result = name.to_string();
         if add_suffixes {
-            if unit == "1" && kind == MetricKind::Gauge {
-                result = trim_suffix_and_delimiter(&result, "ratio");
-                result.push_str("_ratio");
-            }
-            if kind == MetricKind::MonotonicCounter {
-                result = trim_suffix_and_delimiter(&result, "total");
-                result.push_str("_total");
-            }
+            // Match upstream otlptranslator MetricNamer.buildMetricName: trims happen top-to-bottom
+            // while suffix appends are deferred (LIFO: main_unit, per_unit, _total, _ratio).
+            let append_ratio = if unit == "1" && kind == MetricKind::Gauge {
+                result = trim_suffix_and_delimiter(&result, "ratio")?;
+                true
+            } else {
+                false
+            };
+            let append_total = if kind == MetricKind::MonotonicCounter {
+                result = trim_suffix_and_delimiter(&result, "total")?;
+                true
+            } else {
+                false
+            };
             let (main_unit, per_unit) = build_unit_suffixes(unit);
-            if !per_unit.is_empty() {
-                result = trim_suffix_and_delimiter(&result, &per_unit);
-                result.push('_');
-                result.push_str(&per_unit);
-            }
+            let append_per_unit = if !per_unit.is_empty() {
+                result = trim_suffix_and_delimiter(&result, &per_unit)?;
+                true
+            } else {
+                false
+            };
             if !main_unit.is_empty() && !result.ends_with(&main_unit) {
                 result.push('_');
                 result.push_str(&main_unit);
+            }
+            if append_per_unit {
+                result.push('_');
+                result.push_str(&per_unit);
+            }
+            if append_total {
+                result.push_str("_total");
+            }
+            if append_ratio {
+                result.push_str("_ratio");
             }
         }
         return Ok(result);
@@ -2524,12 +2543,19 @@ fn build_metric_name(
     Ok(normalized)
 }
 
-fn trim_suffix_and_delimiter(name: &str, suffix: &str) -> String {
-    if name.ends_with(suffix) && name.len() > suffix.len() + 1 {
-        name[..name.len() - suffix.len() - 1].to_string()
-    } else {
-        name.to_string()
+fn trim_suffix_and_delimiter(name: &str, suffix: &str) -> Result<String, String> {
+    if let Some(prefix) = name.strip_suffix(suffix) {
+        if prefix.len() > 1 {
+            let cut = prefix.len() - 1;
+            if !prefix.is_char_boundary(cut) {
+                return Err(format!(
+                    "trimming suffix {suffix:?} from metric {name:?} produced invalid UTF-8"
+                ));
+            }
+            return Ok(prefix[..cut].to_string());
+        }
     }
+    Ok(name.to_string())
 }
 
 fn is_valid_metric_char(c: char) -> bool {
@@ -3350,26 +3376,40 @@ pub fn write_otlp_response(
     })
 }
 
+#[derive(serde::Serialize)]
+struct GoExportMetricsServiceResponse<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    partial_success: Option<GoExportMetricsPartialSuccess<'a>>,
+}
+
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+
+#[derive(serde::Serialize)]
+struct GoExportMetricsPartialSuccess<'a> {
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    rejected_data_points: i64,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    error_message: &'a str,
+}
+
 pub fn marshal_export_response(
     content_type: Option<&str>,
     response: &otlp::ExportMetricsServiceResponse,
 ) -> (Vec<u8>, bool) {
     if content_type == Some(JSON_CONTENT_TYPE) {
-        let mut root = JsonMap::new();
-        if let Some(partial) = &response.partial_success {
-            let mut obj = JsonMap::new();
-            obj.insert(
-                "rejectedDataPoints".to_string(),
-                JsonValue::String(partial.rejected_data_points.to_string()),
-            );
-            obj.insert(
-                "errorMessage".to_string(),
-                JsonValue::String(partial.error_message.clone()),
-            );
-            root.insert("partialSuccess".to_string(), JsonValue::Object(obj));
-        }
+        // Matches Go encoding/json.Marshal on colmetricpb.ExportMetricsServiceResponse.
+        let wire = GoExportMetricsServiceResponse {
+            partial_success: response.partial_success.as_ref().map(|p| {
+                GoExportMetricsPartialSuccess {
+                    rejected_data_points: p.rejected_data_points,
+                    error_message: &p.error_message,
+                }
+            }),
+        };
         (
-            go_json_html_escape(serde_json::to_vec(&root).unwrap_or_else(|_| b"{}".to_vec())),
+            go_json_html_escape(serde_json::to_vec(&wire).unwrap_or_else(|_| b"{}".to_vec())),
             true,
         )
     } else {
@@ -3750,7 +3790,10 @@ where
             name_validation_scheme_override: scheme_override,
             ..OtlpPushRequest::default()
         };
-        let push_result = push(&mut push_req);
+        let push_result = crate::distributor::with_push_uncompressed_body_size(
+            push_req.uncompressed_body_size,
+            || push(&mut push_req),
+        );
         if let Err(err) = push_result {
             if mimir_common::errors::error_has_context_error(
                 err.as_ref(),
@@ -3761,6 +3804,26 @@ where
                     499,
                     1,
                     "push request context canceled",
+                );
+            }
+            if let Some(too_long) =
+                error_chain_find::<crate::validate::LabelValueTooLongError>(err.as_ref())
+            {
+                let value_trunc: String = too_long.label.value.chars().take(200).collect();
+                let series_trunc: String = too_long.series.chars().take(200).collect();
+                let msg = format!(
+                    "received a metric whose attribute value length of {} exceeds the limit of {}, attribute: '{}', value: '{}' (truncated) metric: '{}'. See: https://grafana.com/docs/grafana-cloud/send-data/otlp/otlp-format-considerations/#metrics-ingestion-limits",
+                    too_long.label.value.len(),
+                    too_long.limit,
+                    too_long.label.name,
+                    value_trunc,
+                    series_trunc,
+                );
+                return write_error_response(
+                    response_content_type.as_deref(),
+                    400,
+                    3,
+                    &msg,
                 );
             }
             let status = if let Some(otlp_err) = err.downcast_ref::<OtlpHttpError>() {
@@ -3962,6 +4025,7 @@ where
         // httpgrpc.Error(400), so the 413 branch in InfluxHandler never fires.
         if parsed.is_err() {
             let mut req = OtlpPushRequest {
+                source: cortexpb::write_request::SourceEnum::Api,
                 content_length: request.body().len() as i64,
                 uncompressed_body_size: 0,
                 ..OtlpPushRequest::default()
@@ -3976,11 +4040,15 @@ where
 
         let mut push_req = OtlpPushRequest {
             timeseries,
+            source: cortexpb::write_request::SourceEnum::Api,
             content_length: request.body().len() as i64,
             uncompressed_body_size: decoded_len,
             ..OtlpPushRequest::default()
         };
-        match push(&mut push_req) {
+        match crate::distributor::with_push_uncompressed_body_size(
+            push_req.uncompressed_body_size,
+            || push(&mut push_req),
+        ) {
             Ok(()) => {
                 let mut response = Response::builder()
                     .status(204)
