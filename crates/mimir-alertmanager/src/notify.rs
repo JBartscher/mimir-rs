@@ -87,14 +87,15 @@ impl ReceiverClient {
         url: &str,
         authorization: bool,
     ) -> Result<reqwest::RequestBuilder> {
-        match self {
-            Self::Direct(client) => Ok(client.request(method, url)),
-            Self::Firewall(client) => client.request(method, url).await,
+        let req = match self {
+            Self::Direct(client) => client.request(method, url),
+            Self::Firewall(client) => client.request(method, url).await?,
             Self::Configured(configured) => {
                 let request = configured.base.request(method, url).await?;
-                configured.auth.apply(request, authorization).await
+                configured.auth.apply(request, authorization).await?
             }
-        }
+        };
+        Ok(req)
     }
 
     pub async fn post(&self, url: &str) -> Result<reqwest::RequestBuilder> {
@@ -1022,6 +1023,21 @@ async fn post_json(client: &ReceiverClient, url: &str, body: &Value) -> Result<r
     let response = client
         .post(url)
         .await?
+        .header(reqwest::header::USER_AGENT, USER_AGENT_HEADER)
+        .json(body)
+        .send()
+        .await
+        .map_err(|e| NotifyError::Recoverable(redact_url(&e.to_string())))?;
+    Ok(response)
+}
+async fn post_json_plain(
+    client: &ReceiverClient,
+    url: &str,
+    body: &Value,
+) -> Result<reqwest::Response> {
+    let response = client
+        .post(url)
+        .await?
         .json(body)
         .send()
         .await
@@ -1052,6 +1068,9 @@ fn truncate_runes(s: &str, max: usize) -> (String, bool) {
         (s.into(), false)
     }
 }
+
+/// Go `notify.UserAgentHeader = version.ComponentUserAgent("Alertmanager")`.
+pub const USER_AGENT_HEADER: &str = "Alertmanager/";
 
 /// Webhook payload version 4.
 #[derive(Debug, Clone, Serialize)]
@@ -1919,7 +1938,9 @@ impl Notifier for Telegram {
         if self.config.message_thread_id != 0 {
             body["message_thread_id"] = json!(self.config.message_thread_id);
         }
-        check_response(post_json(&self.client, &url, &body).await?).await
+        // Go notify/telegram/telegram.go delegates to gopkg.in/telebot.v3, which
+        // sets Content-Type: application/json without Alertmanager/ User-Agent.
+        check_response(post_json_plain(&self.client, &url, &body).await?).await
     }
 }
 
@@ -2186,6 +2207,7 @@ impl Notifier for Incidentio {
             req = req.bearer_auth(self.config.alert_source_token.expose());
         }
         let resp = req
+            .header(reqwest::header::USER_AGENT, USER_AGENT_HEADER)
             .json(&msg)
             .send()
             .await
@@ -2251,7 +2273,15 @@ impl Notifier for Jira {
         } else {
             format!("{base}/search")
         };
-        let resp = post_json(&self.client, &search_url, &search).await?;
+        let resp = self
+            .client
+            .post(&search_url)
+            .await?
+            .header(reqwest::header::ACCEPT_LANGUAGE, "en")
+            .json(&search)
+            .send()
+            .await
+            .map_err(|e| NotifyError::Recoverable(redact_url(&e.to_string())))?;
         if !resp.status().is_success() {
             return check_response(resp).await;
         }
@@ -2277,6 +2307,7 @@ impl Notifier for Jira {
                     .client
                     .put(&url)
                     .await?
+                    .header(reqwest::header::ACCEPT_LANGUAGE, "en")
                     .json(&body)
                     .send()
                     .await
@@ -2285,7 +2316,16 @@ impl Notifier for Jira {
             }
             None => {
                 let url = format!("{base}/issue");
-                check_response(post_json(&self.client, &url, &body).await?).await
+                let resp = self
+                    .client
+                    .post(&url)
+                    .await?
+                    .header(reqwest::header::ACCEPT_LANGUAGE, "en")
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(|e| NotifyError::Recoverable(redact_url(&e.to_string())))?;
+                check_response(resp).await
             }
         }
     }
@@ -5953,6 +5993,168 @@ mod tests {
         let seen = seen.lock().unwrap();
         let body: Value = serde_json::from_str(request_body(&seen[0])).unwrap();
         assert_eq!(body, json!({"count": 1}));
+        // F51: match header name case-insensitively, assert single value case-sensitively.
+        let raw_headers = seen[0].split("\r\n\r\n").next().unwrap_or("");
+        let ua_values: Vec<&str> = raw_headers
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+            .map(|(_, v)| v.trim())
+            .collect();
+        assert_eq!(
+            ua_values,
+            vec!["Alertmanager/"],
+            "expected single exact User-Agent: Alertmanager/ header, got:\n{raw_headers}"
+        );
+    }
+
+    #[tokio::test]
+    async fn jira_does_not_force_alertmanager_user_agent() {
+        // F43: Go notify/jira/jira.go sets Content-Type and Accept-Language: en,
+        // NOT notify.UserAgentHeader.
+        let (addr, seen) = spawn_http_mock(false, |_| {
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\n\r\n{\"issues\":[]}"
+                .to_string()
+        })
+        .await;
+        let cfg = JiraConfig {
+            api_url: Some(crate::config::Url::parse(&format!("http://{addr}/rest/api/2")).unwrap()),
+            project: "OPS".into(),
+            issue_type: "Bug".into(),
+            summary: crate::config::JiraFieldConfig {
+                template: "{{ .CommonLabels.alertname }}".into(),
+                enable_update: None,
+            },
+            ..Default::default()
+        };
+        Jira::new(cfg)
+            .notify(&templating_ctx(), &[alert("A")])
+            .await
+            .unwrap();
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2, "expected Jira search + create requests");
+            for raw in seen.iter() {
+                let headers = raw.split("\r\n\r\n").next().unwrap_or("");
+                let ua_values: Vec<&str> = headers
+                    .lines()
+                    .filter_map(|l| l.split_once(':'))
+                    .filter(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+                    .map(|(_, v)| v.trim())
+                    .collect();
+                assert!(
+                    !ua_values.contains(&"Alertmanager/"),
+                    "Jira must not send Alertmanager/ User-Agent:\n{headers}"
+                );
+                assert!(
+                    headers.lines().any(|l| {
+                        l.split_once(':')
+                            .is_some_and(|(k, v)| k.eq_ignore_ascii_case("accept-language") && v.trim() == "en")
+                    }),
+                    "Jira must send Accept-Language: en:\n{headers}"
+                );
+            }
+        }
+
+        // F50: Jira search returning an existing issue must PUT /issue/<key> with
+        // Accept-Language: en and NO Alertmanager/ User-Agent.
+        let (put_addr, put_seen) = spawn_http_mock(false, |raw| {
+            if raw.starts_with("POST ") {
+                let body = r#"{"issues":[{"key":"OPS-42"}]}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+            } else {
+                http_ok()
+            }
+        })
+        .await;
+        let put_cfg = JiraConfig {
+            api_url: Some(
+                crate::config::Url::parse(&format!("http://{put_addr}/rest/api/2")).unwrap(),
+            ),
+            project: "OPS".into(),
+            issue_type: "Bug".into(),
+            summary: crate::config::JiraFieldConfig {
+                template: "{{ .CommonLabels.alertname }}".into(),
+                enable_update: None,
+            },
+            ..Default::default()
+        };
+        Jira::new(put_cfg)
+            .notify(&templating_ctx(), &[alert("A")])
+            .await
+            .unwrap();
+        let put_seen = put_seen.lock().unwrap();
+        assert_eq!(put_seen.len(), 2, "expected Jira search + PUT update");
+        assert!(put_seen[1].starts_with("PUT /rest/api/2/issue/OPS-42 "));
+        let put_headers = put_seen[1].split("\r\n\r\n").next().unwrap_or("");
+        assert!(!put_headers.lines().any(|l| {
+            l.split_once(':').is_some_and(|(k, v)| {
+                k.eq_ignore_ascii_case("user-agent") && v.trim() == "Alertmanager/"
+            })
+        }));
+        assert!(put_headers.lines().any(|l| {
+            l.split_once(':')
+                .is_some_and(|(k, v)| k.eq_ignore_ascii_case("accept-language") && v.trim() == "en")
+        }));
+    }
+
+    #[tokio::test]
+    async fn telegram_omits_alertmanager_user_agent_and_incidentio_sets_it() {
+        // F48/F49: Telegram uses telebot.v3, NOT notify.PostJSON.
+        let (tg_addr, tg_seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let tg_cfg = TelegramConfig {
+            api_url: Some(crate::config::Url::parse(&format!("http://{tg_addr}")).unwrap()),
+            bot_token: crate::config::Secret::from("tok"),
+            chat_id: 12345,
+            message: "hi".into(),
+            ..Default::default()
+        };
+        Telegram::new(tg_cfg)
+            .notify(&templating_ctx(), &[alert("A")])
+            .await
+            .unwrap();
+        {
+            let tg_seen = tg_seen.lock().unwrap();
+            assert_eq!(tg_seen.len(), 1);
+            let tg_headers = tg_seen[0].split("\r\n\r\n").next().unwrap_or("");
+            assert!(
+                !tg_headers.lines().any(|l| {
+                    l.split_once(':').is_some_and(|(k, v)| {
+                        k.eq_ignore_ascii_case("user-agent") && v.trim() == "Alertmanager/"
+                    })
+                }),
+                "Telegram must not send Alertmanager/ User-Agent:\n{tg_headers}"
+            );
+        }
+
+        // F50: Incident.io calls PostJSON and must send exact User-Agent: Alertmanager/.
+        let (inc_addr, inc_seen) = spawn_http_mock(false, |_| http_ok()).await;
+        let inc_cfg = IncidentioConfig {
+            url: Some(crate::config::Url::parse(&format!("http://{inc_addr}/alert")).unwrap()),
+            alert_source_token: crate::config::Secret::from("sec"),
+            ..Default::default()
+        };
+        Incidentio::new(inc_cfg)
+            .notify(&templating_ctx(), &[alert("A")])
+            .await
+            .unwrap();
+        let inc_seen = inc_seen.lock().unwrap();
+        assert_eq!(inc_seen.len(), 1);
+        let inc_headers = inc_seen[0].split("\r\n\r\n").next().unwrap_or("");
+        let ua_vals: Vec<&str> = inc_headers
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+            .map(|(_, v)| v.trim())
+            .collect();
+        assert_eq!(
+            ua_vals,
+            vec!["Alertmanager/"],
+            "Incident.io must send exact User-Agent: Alertmanager/\n{inc_headers}"
+        );
     }
 
     #[tokio::test]

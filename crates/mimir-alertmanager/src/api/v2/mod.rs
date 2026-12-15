@@ -7,6 +7,7 @@ pub mod engine;
 pub mod models;
 
 use axum::{
+    body::Bytes,
     extract::{Path, RawQuery, State},
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -226,9 +227,1439 @@ pub trait Engine: Send + Sync {
     async fn status(&self) -> Result<AlertmanagerStatus>;
 }
 
+const V1_DEPRECATION_BODY: &str = "{\"status\":\"deprecated\",\"error\":\"The Alertmanager v1 API was deprecated in version 0.16.0 and is removed as of version 0.27.0 - please use the equivalent route in the v2 API\"}\n";
+
+async fn v1_deprecated(method: axum::http::Method, uri: axum::http::Uri) -> Response {
+    tracing::warn!(
+        path = %uri.path(),
+        method = %method,
+        "v1 API received a request on a removed endpoint"
+    );
+    (
+        StatusCode::GONE,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        V1_DEPRECATION_BODY,
+    )
+        .into_response()
+}
+
+#[derive(serde::Serialize)]
+struct OpenApiError {
+    code: u16,
+    message: String,
+}
+
+/// Go `encoding/json.Marshal` escapes HTML-sensitive characters (`<`, `>`, `&`)
+/// as well as U+2028/U+2029 inside JSON strings.
+fn go_json_escape_html(json: String) -> String {
+    let mut out = String::with_capacity(json.len());
+    for ch in json.chars() {
+        match ch {
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Go `go-openapi/errors.ServeError`: writes `json.Marshal` bytes directly with
+/// NO trailing newline, HTML escaping, and fixed `{"code":...,"message":...}` field order.
+fn openapi_error(status: StatusCode, code: u16, message: impl Into<String>) -> Response {
+    let body = serde_json::to_string(&OpenApiError {
+        code,
+        message: message.into(),
+    })
+    .map(go_json_escape_html)
+    .unwrap_or_else(|_| "{}".into());
+    (
+        status,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response()
+}
+
+fn validate_uuid_path(id: &str) -> Option<Response> {
+    if uuid::Uuid::parse_str(id).is_err() {
+        return Some(openapi_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            601,
+            format!("silenceID in path must be of type uuid: {id:?}"),
+        ));
+    }
+    None
+}
+
+fn is_mime_tspecial(b: u8) -> bool {
+    matches!(
+        b,
+        b'(' | b')'
+            | b'<'
+            | b'>'
+            | b'@'
+            | b','
+            | b';'
+            | b':'
+            | b'\\'
+            | b'"'
+            | b'/'
+            | b'['
+            | b']'
+            | b'?'
+            | b'='
+    )
+}
+
+fn is_mime_token_char(b: u8) -> bool {
+    b > 0x20 && b < 0x7f && !is_mime_tspecial(b)
+}
+
+fn consume_mime_token(s: &str) -> (&str, &str) {
+    let len = s.bytes().take_while(|&b| is_mime_token_char(b)).count();
+    (&s[..len], &s[len..])
+}
+
+fn consume_mime_value(s: &str) -> Option<(String, &str)> {
+    if s.is_empty() {
+        return None;
+    }
+    if !s.starts_with('"') {
+        let (tok, rest) = consume_mime_token(s);
+        if tok.is_empty() {
+            return None;
+        }
+        return Some((tok.to_string(), rest));
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 1usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            let val = String::from_utf8(out)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+            return Some((val, &s[i + 1..]));
+        }
+        if b == b'\\' && i + 1 < bytes.len() && is_mime_tspecial(bytes[i + 1]) {
+            out.push(bytes[i + 1]);
+            i += 2;
+            continue;
+        }
+        if b == b'\r' || b == b'\n' {
+            return None;
+        }
+        out.push(b);
+        i += 1;
+    }
+    None
+}
+
+fn consume_media_param(v: &str) -> Option<(String, String, &str)> {
+    let rest = v.trim_start_matches(char::is_whitespace);
+    let rest = rest.strip_prefix(';')?;
+    let rest = rest.trim_start_matches(char::is_whitespace);
+    let (param, rest) = consume_mime_token(rest);
+    if param.is_empty() {
+        return None;
+    }
+    let key = param.to_ascii_lowercase();
+    let rest = rest.trim_start_matches(char::is_whitespace);
+    let rest = rest.strip_prefix('=')?;
+    let rest = rest.trim_start_matches(char::is_whitespace);
+    let (value, rest) = consume_mime_value(rest)?;
+    Some((key, value, rest))
+}
+
+fn check_media_type_disposition(s: &str) -> std::result::Result<(), &'static str> {
+    let (typ, rest) = consume_mime_token(s);
+    if typ.is_empty() {
+        return Err("mime: no media type");
+    }
+    if rest.is_empty() {
+        return Ok(());
+    }
+    let Some(after_slash) = rest.strip_prefix('/') else {
+        return Err("mime: expected slash after first token");
+    };
+    let (subtype, rest) = consume_mime_token(after_slash);
+    if subtype.is_empty() {
+        return Err("mime: expected token after slash");
+    }
+    if !rest.is_empty() {
+        return Err("mime: unexpected content after media subtype");
+    }
+    Ok(())
+}
+
+/// Go `mime/mediatype.go:ParseMediaType`: exact token, slash-adjacency,
+/// whitespace-around-equals, trailing-semicolon, and equal-duplicate rules.
+fn parse_media_type(v: &str) -> std::result::Result<String, &'static str> {
+    let (base, mut rest) = match v.find(';') {
+        Some(idx) => (&v[..idx], &v[idx..]),
+        None => (v, ""),
+    };
+    let mediatype = base.to_lowercase().trim().to_string();
+    check_media_type_disposition(&mediatype)?;
+
+    let mut params: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut continuations: std::collections::HashMap<
+        String,
+        std::collections::HashMap<String, String>,
+    > = std::collections::HashMap::new();
+
+    while !rest.is_empty() {
+        rest = rest.trim_start_matches(char::is_whitespace);
+        if rest.is_empty() {
+            break;
+        }
+        let Some((key, value, next_rest)) = consume_media_param(rest) else {
+            if rest.trim() == ";" {
+                break;
+            }
+            return Err("mime: invalid media parameter");
+        };
+        let target = if let Some((base_name, _)) = key.split_once('*') {
+            continuations.entry(base_name.to_string()).or_default()
+        } else {
+            &mut params
+        };
+        if let Some(existing) = target.get(&key) {
+            if existing != &value {
+                return Err("mime: duplicate parameter name");
+            }
+        }
+        target.insert(key, value);
+        rest = next_rest;
+    }
+    Ok(mediatype)
+}
+
+/// Go `go-openapi/runtime/headers.go:ContentType` + `middleware/validation.go`
+/// (`mediatype.MatchFirst` / `mediatype.Parse`): parse the complete Content-Type
+/// header, require a valid `type/subtype` (400 on either stage's parse failure),
+/// then match against `application/json` (415 on well-formed unsupported type).
+fn check_json_content_type_header(headers: &axum::http::HeaderMap) -> Option<Response> {
+    let orig = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let to_parse = if orig.is_empty() {
+        "application/octet-stream"
+    } else {
+        orig
+    };
+    let media_type = match parse_media_type(to_parse) {
+        Ok(mt) => mt,
+        Err(reason) => {
+            return Some(openapi_error(
+                StatusCode::BAD_REQUEST,
+                400,
+                format!("parsing Content-Type header from {orig:?} failed, because {reason}"),
+            ));
+        }
+    };
+    match media_type.find('/') {
+        Some(slash) if slash > 0 && slash + 1 < media_type.len() => {}
+        _ => {
+            return Some(openapi_error(
+                StatusCode::BAD_REQUEST,
+                400,
+                format!(
+                    "parsing Content-Type header from {media_type:?} failed, because mediatype: malformed: {media_type:?} has no subtype"
+                ),
+            ));
+        }
+    }
+    if media_type != "application/json" {
+        return Some(openapi_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            415,
+            format!(
+                "unsupported media type {media_type:?}, only [application/json] are allowed"
+            ),
+        ));
+    }
+    None
+}
+
+const MAX_POST_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+/// Check body presence and validate Content-Type BEFORE buffering the full payload
+/// (Go `go-openapi/runtime/request.go:HasBody` + `middleware/validation.go`).
+async fn extract_json_post_body(
+    req: axum::extract::Request,
+) -> std::result::Result<Bytes, Box<Response>> {
+    use axum::body::HttpBody;
+    use futures::StreamExt;
+
+    let (parts, body) = req.into_parts();
+    let cl_header = parts
+        .headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok());
+
+    if let Some(cl) = cl_header {
+        if cl > 0 {
+            if let Some(resp) = check_json_content_type_header(&parts.headers) {
+                return Err(Box::new(resp));
+            }
+            return axum::body::to_bytes(body, MAX_POST_BODY_BYTES)
+                .await
+                .map_err(|e| {
+                    Box::new(openapi_error(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        413,
+                        format!("failed to read request body: {e}"),
+                    ))
+                });
+        }
+        return Ok(Bytes::new());
+    }
+
+    if let Some(exact) = body.size_hint().exact() {
+        if exact > 0 {
+            if let Some(resp) = check_json_content_type_header(&parts.headers) {
+                return Err(Box::new(resp));
+            }
+            return axum::body::to_bytes(body, MAX_POST_BODY_BYTES)
+                .await
+                .map_err(|e| {
+                    Box::new(openapi_error(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        413,
+                        format!("failed to read request body: {e}"),
+                    ))
+                });
+        }
+        return Ok(Bytes::new());
+    }
+
+    // Streaming/chunked body with unknown length: peek first non-empty chunk before buffering.
+    let mut stream = body.into_data_stream();
+    let mut first_chunk: Option<Bytes> = None;
+    while let Some(next) = stream.next().await {
+        match next {
+            Ok(chunk) if chunk.is_empty() => continue,
+            Ok(chunk) => {
+                first_chunk = Some(chunk);
+                break;
+            }
+            Err(e) => {
+                return Err(Box::new(openapi_error(
+                    StatusCode::BAD_REQUEST,
+                    400,
+                    format!("failed to read request body: {e}"),
+                )));
+            }
+        }
+    }
+    let Some(first) = first_chunk else {
+        return Ok(Bytes::new());
+    };
+    if let Some(resp) = check_json_content_type_header(&parts.headers) {
+        return Err(Box::new(resp));
+    }
+    let mut out = Vec::with_capacity(first.len());
+    if first.len() > MAX_POST_BODY_BYTES {
+        return Err(Box::new(openapi_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            413,
+            "request body too large",
+        )));
+    }
+    out.extend_from_slice(&first);
+    while let Some(next) = stream.next().await {
+        let chunk = next.map_err(|e| {
+            Box::new(openapi_error(
+                StatusCode::BAD_REQUEST,
+                400,
+                format!("failed to read request body: {e}"),
+            ))
+        })?;
+        if out.len().saturating_add(chunk.len()) > MAX_POST_BODY_BYTES {
+            return Err(Box::new(openapi_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                413,
+                "request body too large",
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(out))
+}
+
+/// Go `encoding/json/scanner.go:isSpace`: ONLY space, tab, CR, LF (excludes form feed).
+fn is_go_json_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// Translate `serde_json` errors into Go `encoding/json.Decoder.Decode` diagnostics.
+fn format_go_json_error(body: &[u8], err: &serde_json::Error) -> String {
+    if err.is_eof() {
+        return "unexpected EOF".into();
+    }
+    if err.is_data() {
+        let msg = err.to_string();
+        if let Some(idx) = msg.rfind(" at line ") {
+            return msg[..idx].to_string();
+        }
+        return msg;
+    }
+    if err.is_syntax() {
+        let mut line = 1usize;
+        let mut col = 1usize;
+        let target_line = err.line();
+        let target_col = err.column();
+        let mut offending: Option<char> = None;
+        if let Ok(text) = std::str::from_utf8(body) {
+            for ch in text.chars() {
+                if line == target_line && col == target_col {
+                    offending = Some(ch);
+                    break;
+                }
+                if ch == '\n' {
+                    line += 1;
+                    col = 1;
+                } else {
+                    col += 1;
+                }
+            }
+        }
+        let msg = err.to_string();
+        if let Some(ch) = offending {
+            if msg.starts_with("key must be a string") {
+                return format!(
+                    "invalid character {ch:?} looking for beginning of object key string"
+                );
+            }
+            if msg.starts_with("expected value") {
+                return format!("invalid character {ch:?} looking for beginning of value");
+            }
+            if msg.starts_with("trailing characters") {
+                return format!("invalid character {ch:?} after top-level value");
+            }
+            if msg.starts_with("expected `:`") {
+                return format!("invalid character {ch:?} after object key");
+            }
+            if msg.starts_with("expected `,` or `}`") {
+                return format!("invalid character {ch:?} after object key:value pair");
+            }
+            if msg.starts_with("expected `,` or `]`") {
+                return format!("invalid character {ch:?} after array element");
+            }
+            if msg.starts_with("control character") {
+                return format!("invalid character {ch:?} in string literal");
+            }
+            return format!("invalid character {ch:?} looking for beginning of value");
+        }
+    }
+    err.to_string()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GoUrlEncoding {
+    Path,
+    Host,
+    Zone,
+    UserPassword,
+}
+
+fn unhex_byte(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Go `net/url/url.go:shouldEscape` for `encodeHost` / `encodeZone`.
+fn should_escape_host(c: u8) -> bool {
+    if c.is_ascii_alphanumeric() {
+        return false;
+    }
+    !matches!(
+        c,
+        b'!' | b'$'
+            | b'&'
+            | b'\''
+            | b'('
+            | b')'
+            | b'*'
+            | b'+'
+            | b','
+            | b';'
+            | b'='
+            | b':'
+            | b'['
+            | b']'
+            | b'<'
+            | b'>'
+            | b'"'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+    )
+}
+
+/// Go `net/url/url.go:unescape` validation pass.
+fn valid_go_unescape(s: &str, mode: GoUrlEncoding) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                let (Some(h1), Some(h2)) = (
+                    bytes.get(i + 1).copied().and_then(unhex_byte),
+                    bytes.get(i + 2).copied().and_then(unhex_byte),
+                ) else {
+                    return false;
+                };
+                let is_pct25 = &bytes[i..i + 3] == b"%25";
+                if mode == GoUrlEncoding::Host && h1 < 8 && !is_pct25 {
+                    return false;
+                }
+                if mode == GoUrlEncoding::Zone {
+                    let v = (h1 << 4) | h2;
+                    if !is_pct25 && v != b' ' && should_escape_host(v) {
+                        return false;
+                    }
+                }
+                i += 3;
+            }
+            b'+' => i += 1,
+            b => {
+                if matches!(mode, GoUrlEncoding::Host | GoUrlEncoding::Zone)
+                    && b < 0x80
+                    && should_escape_host(b)
+                {
+                    return false;
+                }
+                i += 1;
+            }
+        }
+    }
+    true
+}
+
+/// Go `net/url/url.go:validUserinfo`.
+fn valid_go_userinfo(s: &str) -> bool {
+    s.chars().all(|r| {
+        r.is_ascii_alphanumeric()
+            || matches!(
+                r,
+                '-' | '.'
+                    | '_'
+                    | ':'
+                    | '~'
+                    | '!'
+                    | '$'
+                    | '&'
+                    | '\''
+                    | '('
+                    | ')'
+                    | '*'
+                    | '+'
+                    | ','
+                    | ';'
+                    | '='
+                    | '%'
+                    | '@'
+            )
+    })
+}
+
+/// Go `net/url/url.go:validOptionalPort`.
+fn valid_go_optional_port(port: &str) -> bool {
+    if port.is_empty() {
+        return true;
+    }
+    let Some(digits) = port.strip_prefix(':') else {
+        return false;
+    };
+    digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Go `net/url/url.go:getScheme`. Returns `Err(())` on leading `:` ("missing protocol scheme").
+fn split_uri_scheme(s: &str) -> std::result::Result<(Option<&str>, &str), ()> {
+    let bytes = s.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b.is_ascii_alphabetic() {
+            continue;
+        }
+        if b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.') {
+            if i == 0 {
+                return Ok((None, s));
+            }
+            continue;
+        }
+        if b == b':' {
+            if i == 0 {
+                return Err(());
+            }
+            return Ok((Some(&s[..i]), &s[i + 1..]));
+        }
+        return Ok((None, s));
+    }
+    Ok((None, s))
+}
+
+/// Go `net/url/url.go:parseHost`.
+fn valid_go_host(host: &str, scheme: &str) -> bool {
+    if host.starts_with('[') {
+        let Some(i) = host.rfind(']') else {
+            return false;
+        };
+        if !valid_go_optional_port(&host[i + 1..]) {
+            return false;
+        }
+        if let Some(zone) = host[..i].find("%25") {
+            if !(valid_go_unescape(&host[..zone], GoUrlEncoding::Host)
+                && valid_go_unescape(&host[zone..i], GoUrlEncoding::Zone)
+                && valid_go_unescape(&host[i..], GoUrlEncoding::Host))
+            {
+                return false;
+            }
+            let ip_part = &host[1..zone];
+            let zone_part = &host[zone + 3..i];
+            return !zone_part.is_empty() && ip_part.parse::<std::net::Ipv6Addr>().is_ok();
+        }
+        if !valid_go_unescape(host, GoUrlEncoding::Host) {
+            return false;
+        }
+        return host[1..i].parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    if let Some(i) = host.rfind(':') {
+        if !valid_go_optional_port(&host[i..]) {
+            return false;
+        }
+        if (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && host[..i].contains(':')
+        {
+            return false;
+        }
+    }
+    valid_go_unescape(host, GoUrlEncoding::Host)
+}
+
+/// Go `net/url/url.go:parseAuthority`.
+fn valid_go_authority(authority: &str, scheme: &str) -> bool {
+    let Some(i) = authority.rfind('@') else {
+        return valid_go_host(authority, scheme);
+    };
+    if !valid_go_host(&authority[i + 1..], scheme) {
+        return false;
+    }
+    let userinfo = &authority[..i];
+    if !valid_go_userinfo(userinfo) {
+        return false;
+    }
+    if let Some((username, password)) = userinfo.split_once(':') {
+        valid_go_unescape(username, GoUrlEncoding::UserPassword)
+            && valid_go_unescape(password, GoUrlEncoding::UserPassword)
+    } else {
+        valid_go_unescape(userinfo, GoUrlEncoding::UserPassword)
+    }
+}
+
+/// Go `go-openapi/strfmt/default.go:isRequestURI`: strip optional `#fragment`
+/// and validate via Go `net/url.ParseRequestURI` (`parse(raw, viaRequest=true)`).
+fn is_request_uri(raw: &str) -> bool {
+    let raw = match raw.find('#') {
+        Some(idx) => &raw[..idx],
+        None => raw,
+    };
+    if raw.is_empty() || raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return false;
+    }
+    if raw == "*" {
+        return true;
+    }
+    let Ok((scheme, rest)) = split_uri_scheme(raw) else {
+        return false;
+    };
+    let (mut rest, _) = rest.split_once('?').unwrap_or((rest, ""));
+    if !rest.starts_with('/') {
+        return scheme.is_some();
+    }
+    // Go net/url/url.go:553 with viaRequest=true: only parse authority when a scheme is present.
+    if let Some(scheme_str) = scheme {
+        if let Some(after_slashes) = rest.strip_prefix("//") {
+            let (authority, path) = match after_slashes.find('/') {
+                Some(idx) => (&after_slashes[..idx], &after_slashes[idx..]),
+                None => (after_slashes, ""),
+            };
+            if !valid_go_authority(authority, scheme_str) {
+                return false;
+            }
+            rest = path;
+        }
+    }
+    valid_go_unescape(rest, GoUrlEncoding::Path)
+}
+
+fn go_unmarshal_type_err(got: &str, field: &str, go_type: &str) -> String {
+    if field.is_empty() {
+        format!("json: cannot unmarshal {got} into Go value of type {go_type}")
+    } else {
+        format!("json: cannot unmarshal {got} into Go struct field {field} of type {go_type}")
+    }
+}
+
+struct GoStringField<'a> {
+    field: &'static str,
+    go_type: &'static str,
+    is_ptr: bool,
+    target: &'a mut Option<String>,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for GoStringField<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<(), D::Error> {
+        struct V<'a>(&'a mut Option<String>, &'static str, &'static str, bool);
+        impl<'de> serde::de::Visitor<'de> for V<'_> {
+            type Value = ();
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("string or null")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<(), E> {
+                if self.3 {
+                    *self.0 = None;
+                }
+                Ok(())
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<(), E> {
+                *self.0 = Some(v.to_string());
+                Ok(())
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> std::result::Result<(), E> {
+                *self.0 = Some(v);
+                Ok(())
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("bool", self.1, self.2)))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("number", self.1, self.2)))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("number", self.1, self.2)))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("number", self.1, self.2)))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err("array", self.1, self.2)))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err("object", self.1, self.2)))
+            }
+        }
+        d.deserialize_any(V(self.target, self.field, self.go_type, self.is_ptr))
+    }
+}
+
+struct GoBoolPtrField<'a> {
+    field: &'static str,
+    target: &'a mut Option<bool>,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for GoBoolPtrField<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<(), D::Error> {
+        struct V<'a>(&'a mut Option<bool>, &'static str);
+        impl<'de> serde::de::Visitor<'de> for V<'_> {
+            type Value = ();
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("bool or null")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<(), E> {
+                *self.0 = None;
+                Ok(())
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> std::result::Result<(), E> {
+                *self.0 = Some(v);
+                Ok(())
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("string", self.1, "bool")))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("number", self.1, "bool")))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("number", self.1, "bool")))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("number", self.1, "bool")))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err("array", self.1, "bool")))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err("object", self.1, "bool")))
+            }
+        }
+        d.deserialize_any(V(self.target, self.field))
+    }
+}
+
+struct GoDateTimeField<'a> {
+    field: &'static str,
+    is_ptr: bool,
+    target: &'a mut Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for GoDateTimeField<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<(), D::Error> {
+        struct V<'a>(&'a mut Option<chrono::DateTime<chrono::Utc>>, &'static str, bool);
+        impl<'de> serde::de::Visitor<'de> for V<'_> {
+            type Value = ();
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("date-time string or null")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<(), E> {
+                if self.2 {
+                    *self.0 = None;
+                }
+                Ok(())
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<(), E> {
+                let dt = models::parse_strfmt_datetime(v).map_err(E::custom)?;
+                *self.0 = Some(dt);
+                Ok(())
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("bool", self.1, "strfmt.DateTime")))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("number", self.1, "strfmt.DateTime")))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("number", self.1, "strfmt.DateTime")))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("number", self.1, "strfmt.DateTime")))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err("array", self.1, "strfmt.DateTime")))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err("object", self.1, "strfmt.DateTime")))
+            }
+        }
+        d.deserialize_any(V(self.target, self.field, self.is_ptr))
+    }
+}
+
+struct GoMapStringValue(&'static str);
+
+impl<'de> serde::de::DeserializeSeed<'de> for GoMapStringValue {
+    type Value = String;
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<String, D::Error> {
+        struct V(&'static str);
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = String;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("string or null")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<String, E> {
+                // Go encoding/json/decode.go:698-703: null into string map element yields "".
+                Ok(String::new())
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<String, E> {
+                Ok(v.to_string())
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> std::result::Result<String, E> {
+                Ok(v)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<String, E> {
+                Err(E::custom(go_unmarshal_type_err("bool", self.0, "string")))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<String, E> {
+                Err(E::custom(go_unmarshal_type_err("number", self.0, "string")))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<String, E> {
+                Err(E::custom(go_unmarshal_type_err("number", self.0, "string")))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<String, E> {
+                Err(E::custom(go_unmarshal_type_err("number", self.0, "string")))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<String, A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err("array", self.0, "string")))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> std::result::Result<String, A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err("object", self.0, "string")))
+            }
+        }
+        d.deserialize_any(V(self.0))
+    }
+}
+
+struct GoLabelSetField<'a> {
+    field: &'static str,
+    target: &'a mut Option<std::collections::BTreeMap<String, String>>,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for GoLabelSetField<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<(), D::Error> {
+        struct V<'a>(&'a mut Option<std::collections::BTreeMap<String, String>>, &'static str);
+        impl<'de> serde::de::Visitor<'de> for V<'_> {
+            type Value = ();
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("object or null")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<(), E> {
+                *self.0 = None;
+                Ok(())
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
+                let target = self.0.get_or_insert_with(std::collections::BTreeMap::new);
+                while let Some(k) = map.next_key::<String>()? {
+                    let v = map.next_value_seed(GoMapStringValue(self.1))?;
+                    target.insert(k, v);
+                }
+                Ok(())
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("bool", self.1, "models.LabelSet")))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("number", self.1, "models.LabelSet")))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("number", self.1, "models.LabelSet")))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("number", self.1, "models.LabelSet")))
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("string", self.1, "models.LabelSet")))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err("array", self.1, "models.LabelSet")))
+            }
+        }
+        d.deserialize_any(V(self.target, self.field))
+    }
+}
+
+#[derive(Default)]
+struct WirePostableAlert {
+    labels: Option<std::collections::BTreeMap<String, String>>,
+    annotations: Option<std::collections::BTreeMap<String, String>>,
+    starts_at: Option<chrono::DateTime<chrono::Utc>>,
+    ends_at: Option<chrono::DateTime<chrono::Utc>>,
+    generator_url: Option<String>,
+}
+
+impl<'de> serde::Deserialize<'de> for WirePostableAlert {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = WirePostableAlert;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("alert object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<WirePostableAlert, A::Error> {
+                let mut out = WirePostableAlert::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    if key.eq_ignore_ascii_case("labels") {
+                        map.next_value_seed(GoLabelSetField {
+                            field: "Alert.labels",
+                            target: &mut out.labels,
+                        })?;
+                    } else if key.eq_ignore_ascii_case("annotations") {
+                        map.next_value_seed(GoLabelSetField {
+                            field: "PostableAlert.annotations",
+                            target: &mut out.annotations,
+                        })?;
+                    } else if key.eq_ignore_ascii_case("startsAt") {
+                        map.next_value_seed(GoDateTimeField {
+                            field: "PostableAlert.startsAt",
+                            is_ptr: false,
+                            target: &mut out.starts_at,
+                        })?;
+                    } else if key.eq_ignore_ascii_case("endsAt") {
+                        map.next_value_seed(GoDateTimeField {
+                            field: "PostableAlert.endsAt",
+                            is_ptr: false,
+                            target: &mut out.ends_at,
+                        })?;
+                    } else if key.eq_ignore_ascii_case("generatorURL") {
+                        map.next_value_seed(GoStringField {
+                            field: "Alert.generatorURL",
+                            go_type: "strfmt.URI",
+                            is_ptr: false,
+                            target: &mut out.generator_url,
+                        })?;
+                    } else {
+                        let _: serde::de::IgnoredAny = map.next_value()?;
+                    }
+                }
+                Ok(out)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<WirePostableAlert, E> {
+                Err(E::custom(go_unmarshal_type_err("bool", "", "models.PostableAlert")))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<WirePostableAlert, E> {
+                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableAlert")))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<WirePostableAlert, E> {
+                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableAlert")))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<WirePostableAlert, E> {
+                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableAlert")))
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<WirePostableAlert, E> {
+                Err(E::custom(go_unmarshal_type_err("string", "", "models.PostableAlert")))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<WirePostableAlert, A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err("array", "", "models.PostableAlert")))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct WirePostableAlerts(Vec<Option<WirePostableAlert>>);
+
+impl<'de> serde::Deserialize<'de> for WirePostableAlerts {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = WirePostableAlerts;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("alerts array or null")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<WirePostableAlerts, E> {
+                // Go models.PostableAlerts is a slice; top-level null binds nil slice (empty batch).
+                Ok(WirePostableAlerts(Vec::new()))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<WirePostableAlerts, A::Error> {
+                let mut items = Vec::new();
+                while let Some(elem) = seq.next_element::<Option<WirePostableAlert>>()? {
+                    items.push(elem);
+                }
+                Ok(WirePostableAlerts(items))
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<WirePostableAlerts, E> {
+                Err(E::custom(go_unmarshal_type_err("bool", "", "models.PostableAlerts")))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<WirePostableAlerts, E> {
+                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableAlerts")))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<WirePostableAlerts, E> {
+                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableAlerts")))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<WirePostableAlerts, E> {
+                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableAlerts")))
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<WirePostableAlerts, E> {
+                Err(E::custom(go_unmarshal_type_err("string", "", "models.PostableAlerts")))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> std::result::Result<WirePostableAlerts, A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err("object", "", "models.PostableAlerts")))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+#[derive(Default)]
+struct WireMatcher {
+    is_equal: Option<bool>,
+    is_regex: Option<bool>,
+    name: Option<String>,
+    value: Option<String>,
+}
+
+impl<'de> serde::Deserialize<'de> for WireMatcher {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = WireMatcher;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("matcher object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<WireMatcher, A::Error> {
+                let mut out = WireMatcher::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    if key.eq_ignore_ascii_case("isEqual") {
+                        map.next_value_seed(GoBoolPtrField {
+                            field: "Matcher.isEqual",
+                            target: &mut out.is_equal,
+                        })?;
+                    } else if key.eq_ignore_ascii_case("isRegex") {
+                        map.next_value_seed(GoBoolPtrField {
+                            field: "Matcher.isRegex",
+                            target: &mut out.is_regex,
+                        })?;
+                    } else if key.eq_ignore_ascii_case("name") {
+                        map.next_value_seed(GoStringField {
+                            field: "Matcher.name",
+                            go_type: "string",
+                            is_ptr: true,
+                            target: &mut out.name,
+                        })?;
+                    } else if key.eq_ignore_ascii_case("value") {
+                        map.next_value_seed(GoStringField {
+                            field: "Matcher.value",
+                            go_type: "string",
+                            is_ptr: true,
+                            target: &mut out.value,
+                        })?;
+                    } else {
+                        let _: serde::de::IgnoredAny = map.next_value()?;
+                    }
+                }
+                Ok(out)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<WireMatcher, E> {
+                Err(E::custom(go_unmarshal_type_err("bool", "", "models.Matcher")))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<WireMatcher, E> {
+                Err(E::custom(go_unmarshal_type_err("number", "", "models.Matcher")))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<WireMatcher, E> {
+                Err(E::custom(go_unmarshal_type_err("number", "", "models.Matcher")))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<WireMatcher, E> {
+                Err(E::custom(go_unmarshal_type_err("number", "", "models.Matcher")))
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<WireMatcher, E> {
+                Err(E::custom(go_unmarshal_type_err("string", "", "models.Matcher")))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<WireMatcher, A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err("array", "", "models.Matcher")))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct GoMatchersField<'a>(&'a mut Option<Vec<Option<WireMatcher>>>);
+
+impl<'de> serde::de::DeserializeSeed<'de> for GoMatchersField<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<(), D::Error> {
+        struct V<'a>(&'a mut Option<Vec<Option<WireMatcher>>>);
+        impl<'de> serde::de::Visitor<'de> for V<'_> {
+            type Value = ();
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("matchers array or null")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<(), E> {
+                *self.0 = None;
+                Ok(())
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<(), A::Error> {
+                let mut items = Vec::new();
+                while let Some(elem) = seq.next_element::<Option<WireMatcher>>()? {
+                    items.push(elem);
+                }
+                *self.0 = Some(items);
+                Ok(())
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("bool", "Silence.matchers", "models.Matchers")))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("number", "Silence.matchers", "models.Matchers")))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("number", "Silence.matchers", "models.Matchers")))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("number", "Silence.matchers", "models.Matchers")))
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<(), E> {
+                Err(E::custom(go_unmarshal_type_err("string", "Silence.matchers", "models.Matchers")))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err("object", "Silence.matchers", "models.Matchers")))
+            }
+        }
+        d.deserialize_any(V(self.0))
+    }
+}
+
+#[derive(Default)]
+struct WirePostableSilence {
+    id: Option<String>,
+    annotations: Option<std::collections::BTreeMap<String, String>>,
+    comment: Option<String>,
+    created_by: Option<String>,
+    ends_at: Option<chrono::DateTime<chrono::Utc>>,
+    matchers: Option<Vec<Option<WireMatcher>>>,
+    starts_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl<'de> serde::Deserialize<'de> for WirePostableSilence {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = WirePostableSilence;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("silence object or null")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<WirePostableSilence, E> {
+                // Go decodes top-level null into zero PostableSilence, which then fails
+                // required-field validation (comment in body is required, 422/602).
+                Ok(WirePostableSilence::default())
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<WirePostableSilence, A::Error> {
+                let mut out = WirePostableSilence::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    if key.eq_ignore_ascii_case("id") {
+                        map.next_value_seed(GoStringField {
+                            field: "PostableSilence.id",
+                            go_type: "string",
+                            is_ptr: false,
+                            target: &mut out.id,
+                        })?;
+                    } else if key.eq_ignore_ascii_case("annotations") {
+                        map.next_value_seed(GoLabelSetField {
+                            field: "Silence.annotations",
+                            target: &mut out.annotations,
+                        })?;
+                    } else if key.eq_ignore_ascii_case("comment") {
+                        map.next_value_seed(GoStringField {
+                            field: "Silence.comment",
+                            go_type: "string",
+                            is_ptr: true,
+                            target: &mut out.comment,
+                        })?;
+                    } else if key.eq_ignore_ascii_case("createdBy") {
+                        map.next_value_seed(GoStringField {
+                            field: "Silence.createdBy",
+                            go_type: "string",
+                            is_ptr: true,
+                            target: &mut out.created_by,
+                        })?;
+                    } else if key.eq_ignore_ascii_case("endsAt") {
+                        map.next_value_seed(GoDateTimeField {
+                            field: "Silence.endsAt",
+                            is_ptr: true,
+                            target: &mut out.ends_at,
+                        })?;
+                    } else if key.eq_ignore_ascii_case("matchers") {
+                        map.next_value_seed(GoMatchersField(&mut out.matchers))?;
+                    } else if key.eq_ignore_ascii_case("startsAt") {
+                        map.next_value_seed(GoDateTimeField {
+                            field: "Silence.startsAt",
+                            is_ptr: true,
+                            target: &mut out.starts_at,
+                        })?;
+                    } else {
+                        let _: serde::de::IgnoredAny = map.next_value()?;
+                    }
+                }
+                Ok(out)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<WirePostableSilence, E> {
+                Err(E::custom(go_unmarshal_type_err("bool", "", "models.PostableSilence")))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<WirePostableSilence, E> {
+                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableSilence")))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<WirePostableSilence, E> {
+                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableSilence")))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<WirePostableSilence, E> {
+                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableSilence")))
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<WirePostableSilence, E> {
+                Err(E::custom(go_unmarshal_type_err("string", "", "models.PostableSilence")))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<WirePostableSilence, A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err("array", "", "models.PostableSilence")))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// Go `json.NewDecoder(reader).Decode(&target)`: skip leading JSON whitespace
+/// (space/tab/CR/LF only), return `Ok(None)` on EOF, otherwise decode exactly ONE
+/// JSON value without requiring EOF afterward.
+fn decode_single_json_value<T: for<'de> serde::Deserialize<'de>>(
+    body: &[u8],
+    param_name: &str,
+) -> std::result::Result<Option<T>, Box<Response>> {
+    let start = body
+        .iter()
+        .position(|&b| !is_go_json_space(b));
+    let Some(start) = start else {
+        return Ok(None);
+    };
+    let trimmed = &body[start..];
+    // Go json.Decoder.Decode first scans & validates syntax of the single JSON value
+    // before unmarshaling into the typed target (so "{not json" produces a syntax
+    // error even when the target expects an array).
+    let mut syntax_de = serde_json::Deserializer::from_slice(trimmed);
+    if let Err(err) = <serde::de::IgnoredAny as serde::Deserialize>::deserialize(&mut syntax_de) {
+        let reason = format_go_json_error(trimmed, &err);
+        return Err(Box::new(openapi_error(
+            StatusCode::BAD_REQUEST,
+            400,
+            format!("parsing {param_name} body from \"\" failed, because {reason}"),
+        )));
+    }
+    let mut de = serde_json::Deserializer::from_slice(trimmed);
+    match T::deserialize(&mut de) {
+        Ok(val) => Ok(Some(val)),
+        Err(err) => {
+            let reason = format_go_json_error(trimmed, &err);
+            Err(Box::new(openapi_error(
+                StatusCode::BAD_REQUEST,
+                400,
+                format!("parsing {param_name} body from \"\" failed, because {reason}"),
+            )))
+        }
+    }
+}
+
+fn validate_wire_alerts(items: &[Option<WirePostableAlert>]) -> Option<Response> {
+    // Go PostableAlerts.Validate -> PostableAlert.Validate -> Alert.Validate:
+    // check generatorURL format then required labels, emitting first violation.
+    for (i, item) in items.iter().enumerate() {
+        let Some(a) = item else {
+            continue;
+        };
+        if let Some(url) = &a.generator_url {
+            if !url.is_empty() && !is_request_uri(url) {
+                return Some(openapi_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    601,
+                    format!("{i}.generatorURL in body must be of type uri: {url:?}"),
+                ));
+            }
+        }
+        if a.labels.is_none() {
+            return Some(openapi_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                602,
+                format!("{i}.labels in body is required"),
+            ));
+        }
+    }
+    None
+}
+
+fn validate_wire_silence(s: &WirePostableSilence) -> Option<Response> {
+    // Go Silence.Validate field order (models/silence.go:64-94) flattened by
+    // errors.ServeError to the first leaf violation.
+    if s.comment.is_none() {
+        return Some(openapi_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            602,
+            "comment in body is required",
+        ));
+    }
+    if s.created_by.is_none() {
+        return Some(openapi_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            602,
+            "createdBy in body is required",
+        ));
+    }
+    if s.ends_at.is_none() {
+        return Some(openapi_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            602,
+            "endsAt in body is required",
+        ));
+    }
+    match &s.matchers {
+        None => {
+            return Some(openapi_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                602,
+                "matchers in body is required",
+            ));
+        }
+        Some(items) if items.is_empty() => {
+            return Some(openapi_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                612,
+                "matchers in body should have at least 1 items",
+            ));
+        }
+        Some(items) => {
+            for (i, item) in items.iter().enumerate() {
+                let Some(m) = item else {
+                    continue;
+                };
+                if m.is_regex.is_none() {
+                    return Some(openapi_error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        602,
+                        format!("matchers.{i}.isRegex in body is required"),
+                    ));
+                }
+                if m.name.is_none() {
+                    return Some(openapi_error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        602,
+                        format!("matchers.{i}.name in body is required"),
+                    ));
+                }
+                if m.value.is_none() {
+                    return Some(openapi_error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        602,
+                        format!("matchers.{i}.value in body is required"),
+                    ));
+                }
+            }
+        }
+    }
+    if s.starts_at.is_none() {
+        return Some(openapi_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            602,
+            "startsAt in body is required",
+        ));
+    }
+    None
+}
+
 pub fn router<E: Engine + 'static>(engine: Arc<E>) -> Router {
     Router::new()
         .route("/", get(|| async { StatusCode::OK }))
+        // Go api/v1_deprecation_router.go: 410 Gone JSON on all removed v1 routes.
+        .route("/api/v1/status", get(v1_deprecated))
+        .route("/api/v1/receivers", get(v1_deprecated))
+        .route("/api/v1/alerts", get(v1_deprecated).post(v1_deprecated))
+        .route("/api/v1/silences", get(v1_deprecated).post(v1_deprecated))
+        .route(
+            "/api/v1/silence/:sid",
+            get(v1_deprecated).delete(v1_deprecated),
+        )
         .route(
             "/api/v2/alerts",
             get(get_alerts::<E>).post(post_alerts::<E>),
@@ -254,10 +1685,41 @@ async fn get_alerts<E: Engine + 'static>(
 }
 async fn post_alerts<E: Engine + 'static>(
     State(e): State<Arc<E>>,
-    Json(a): Json<Vec<PostableAlert>>,
-) -> Result<StatusCode> {
-    e.post_alerts(a).await?;
-    Ok(StatusCode::OK)
+    req: axum::extract::Request,
+) -> Response {
+    let body = match extract_json_post_body(req).await {
+        Ok(b) => b,
+        Err(resp) => return *resp,
+    };
+    let wire = match decode_single_json_value::<WirePostableAlerts>(&body, "alerts") {
+        Ok(Some(w)) => w.0,
+        Ok(None) => {
+            return openapi_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                602,
+                "alerts in body is required",
+            );
+        }
+        Err(resp) => return *resp,
+    };
+    if let Some(resp) = validate_wire_alerts(&wire) {
+        return resp;
+    }
+    let alerts: Vec<PostableAlert> = wire
+        .into_iter()
+        .flatten()
+        .map(|a| PostableAlert {
+            labels: a.labels.unwrap_or_default(),
+            annotations: a.annotations.unwrap_or_default(),
+            starts_at: a.starts_at,
+            ends_at: a.ends_at,
+            generator_url: a.generator_url.unwrap_or_default(),
+        })
+        .collect();
+    match e.post_alerts(alerts).await {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(err) => err.into_response(),
+    }
 }
 async fn get_alert_groups<E: Engine + 'static>(
     State(e): State<Arc<E>>,
@@ -277,23 +1739,75 @@ async fn get_silences<E: Engine + 'static>(
 async fn get_silence<E: Engine + 'static>(
     State(e): State<Arc<E>>,
     Path(id): Path<String>,
-) -> Result<Json<GettableSilence>> {
-    Ok(Json(e.silence(id).await?))
+) -> Response {
+    if let Some(resp) = validate_uuid_path(&id) {
+        return resp;
+    }
+    match e.silence(id).await {
+        Ok(s) => Json(s).into_response(),
+        Err(err) => err.into_response(),
+    }
 }
 async fn post_silences<E: Engine + 'static>(
     State(e): State<Arc<E>>,
-    Json(s): Json<PostableSilence>,
-) -> Result<Json<SilenceID>> {
-    Ok(Json(SilenceID {
-        silence_id: e.set_silence(s).await?,
-    }))
+    req: axum::extract::Request,
+) -> Response {
+    let body = match extract_json_post_body(req).await {
+        Ok(b) => b,
+        Err(resp) => return *resp,
+    };
+    let wire = match decode_single_json_value::<WirePostableSilence>(&body, "silence") {
+        Ok(Some(w)) => w,
+        Ok(None) => {
+            return openapi_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                602,
+                "silence in body is required",
+            );
+        }
+        Err(resp) => return *resp,
+    };
+    if let Some(resp) = validate_wire_silence(&wire) {
+        return resp;
+    }
+    let silence = PostableSilence {
+        id: wire.id.unwrap_or_default(),
+        silence: Silence {
+            matchers: wire
+                .matchers
+                .unwrap_or_default()
+                .into_iter()
+                .flatten()
+                .map(|m| Matcher {
+                    name: m.name.unwrap_or_default(),
+                    value: m.value.unwrap_or_default(),
+                    is_regex: m.is_regex.unwrap_or(false),
+                    is_equal: m.is_equal.unwrap_or(true),
+                })
+                .collect(),
+            starts_at: wire.starts_at.unwrap(),
+            ends_at: wire.ends_at.unwrap(),
+            created_by: wire.created_by.unwrap_or_default(),
+            comment: wire.comment.unwrap_or_default(),
+            annotations: wire.annotations.unwrap_or_default(),
+        },
+    };
+    match e.set_silence(silence).await {
+        Ok(silence_id) => Json(SilenceID { silence_id }).into_response(),
+        Err(err) => err.into_response(),
+    }
 }
 async fn delete_silence<E: Engine + 'static>(
     State(e): State<Arc<E>>,
     Path(id): Path<String>,
-) -> Result<StatusCode> {
-    e.delete_silence(id).await?;
-    Ok(StatusCode::OK)
+) -> Response {
+    if let Some(resp) = validate_uuid_path(&id) {
+        return resp;
+    }
+    match e.delete_silence(id).await {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(err) => err.into_response(),
+    }
 }
 async fn get_receivers<E: Engine + 'static>(
     State(e): State<Arc<E>>,
@@ -430,5 +1944,695 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let _ = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0);
+    }
+
+    #[tokio::test]
+    async fn v1_routes_return_410_gone_deprecation_json() {
+        use tower::ServiceExt;
+
+        // F68/F69: capture tracing WARN events and compare against independent Go bytes literal.
+        #[derive(Default)]
+        struct WarnCapture(std::sync::Mutex<Vec<(tracing::Level, String)>>);
+        impl tracing::Subscriber for WarnCapture {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                struct Vis(String);
+                impl tracing::field::Visit for Vis {
+                    fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                        use std::fmt::Write;
+                        let _ = write!(self.0, "{}={:?};", f.name(), v);
+                    }
+                    fn record_str(&mut self, f: &tracing::field::Field, v: &str) {
+                        use std::fmt::Write;
+                        let _ = write!(self.0, "{}={};", f.name(), v);
+                    }
+                }
+                let mut vis = Vis(String::new());
+                event.record(&mut vis);
+                self.0.lock().unwrap().push((*event.metadata().level(), vis.0));
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+
+        const EXPECTED_GO_V1_BODY: &[u8] = b"{\"status\":\"deprecated\",\"error\":\"The Alertmanager v1 API was deprecated in version 0.16.0 and is removed as of version 0.27.0 - please use the equivalent route in the v2 API\"}\n";
+        let capture = Arc::new(WarnCapture::default());
+        let app = router(Arc::new(E));
+        for (method, path) in [
+            ("POST", "/api/v1/alerts"),
+            ("GET", "/api/v1/alerts"),
+            ("GET", "/api/v1/status"),
+            ("GET", "/api/v1/receivers"),
+            ("GET", "/api/v1/silences"),
+            ("POST", "/api/v1/silences"),
+            ("GET", "/api/v1/silence/abc"),
+            ("DELETE", "/api/v1/silence/abc"),
+        ] {
+            let before = capture.0.lock().unwrap().len();
+            let _guard = tracing::subscriber::set_default(Arc::clone(&capture));
+            let resp = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            drop(_guard);
+            assert_eq!(resp.status(), StatusCode::GONE, "{method} {path}");
+            assert_eq!(
+                resp.headers()
+                    .get(axum::http::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("application/json")
+            );
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(bytes.as_ref(), EXPECTED_GO_V1_BODY, "{method} {path}");
+            let events = capture.0.lock().unwrap();
+            let found = events[before..].iter().any(|(lvl, msg)| {
+                *lvl == tracing::Level::WARN
+                    && msg.contains(&format!("path={path}"))
+                    && msg.contains(&format!("method={method}"))
+            });
+            assert!(found, "expected WARN event with path={path} method={method}, got {:?}", &events[before..]);
+        }
+    }
+
+    #[tokio::test]
+    async fn v2_openapi_validation_status_codes_and_json_bodies() {
+        use tower::ServiceExt;
+        let app = router(Arc::new(E));
+
+        let post_raw = |uri: &str, ct: Option<&str>, body: &str| {
+            let app = app.clone();
+            let uri = uri.to_string();
+            let ct = ct.map(str::to_string);
+            let body = body.to_string();
+            async move {
+                let mut builder = axum::http::Request::builder().method("POST").uri(uri);
+                if let Some(ct) = ct {
+                    builder = builder.header("content-type", ct);
+                }
+                let resp = app
+                    .oneshot(builder.body(axum::body::Body::from(body)).unwrap())
+                    .await
+                    .unwrap();
+                let status = resp.status();
+                let content_type = resp
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (status, content_type, String::from_utf8(bytes.to_vec()).unwrap())
+            }
+        };
+
+        // 1. Exact raw bytes (no trailing newline, exact Go encoding/json diagnostic)
+        // on malformed JSON for both POST /api/v2/alerts and POST /api/v2/silences (F10, F28, F29).
+        let (st, ct, raw) = post_raw("/api/v2/alerts", Some("application/json"), "{not json").await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(ct.as_deref(), Some("application/json"));
+        assert_eq!(
+            raw,
+            r#"{"code":400,"message":"parsing alerts body from \"\" failed, because invalid character 'n' looking for beginning of object key string"}"#
+        );
+        let (st, ct, raw) =
+            post_raw("/api/v2/silences", Some("application/json"), "{not json").await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(ct.as_deref(), Some("application/json"));
+        assert_eq!(
+            raw,
+            r#"{"code":400,"message":"parsing silence body from \"\" failed, because invalid character 'n' looking for beginning of object key string"}"#
+        );
+
+        // 2. Content-Type validation runs BEFORE JSON decoding & body buffering (F2, F29, F34, F38).
+        for uri in ["/api/v2/alerts", "/api/v2/silences"] {
+            // Unsupported Content-Type with INVALID JSON body -> still 415 (proves check runs before decode).
+            let (st, ct, raw) = post_raw(uri, Some("text/plain"), "{not valid json").await;
+            assert_eq!(st, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{uri}");
+            assert_eq!(ct.as_deref(), Some("application/json"));
+            assert_eq!(
+                raw,
+                r#"{"code":415,"message":"unsupported media type \"text/plain\", only [application/json] are allowed"}"#
+            );
+            // Missing Content-Type with invalid JSON body -> defaults to application/octet-stream -> 415.
+            let (st, _, raw) = post_raw(uri, None, "{not valid json").await;
+            assert_eq!(st, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{uri} missing ct");
+            assert_eq!(
+                raw,
+                r#"{"code":415,"message":"unsupported media type \"application/octet-stream\", only [application/json] are allowed"}"#
+            );
+            // Malformed Content-Type parameter -> 400 parse error BEFORE binding (F2/F29).
+            let (st, _, raw) = post_raw(uri, Some("application/json; charset"), "[]").await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{uri} malformed param");
+            assert_eq!(
+                raw,
+                r#"{"code":400,"message":"parsing Content-Type header from \"application/json; charset\" failed, because mime: invalid media parameter"}"#
+            );
+            // Invalid subtype -> 400 parse error (not 415).
+            let (st, _, raw) = post_raw(uri, Some("application/"), "[]").await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{uri} invalid subtype");
+            assert_eq!(
+                raw,
+                r#"{"code":400,"message":"parsing Content-Type header from \"application/\" failed, because mime: expected token after slash"}"#
+            );
+            // Oversized (>2 MiB) text/plain POST -> 415 BEFORE body limit rejection (F34).
+            let big = "x".repeat(MAX_POST_BODY_BYTES + 1024);
+            let resp = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header("content-type", "text/plain")
+                        .header("content-length", big.len().to_string())
+                        .body(axum::body::Body::from(big))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE, "{uri} oversized text/plain");
+        }
+        // F1: Go mime/mediatype.go spacing, duplicate params, and bare-token validation.
+        for ct in [
+            "application/json; charset=utf-8",
+            "application/json; charset = utf-8",
+            "application/json; charset=utf-8; charset=utf-8",
+            r#"application/json; charset="utf-8"; charset=utf-8"#,
+        ] {
+            let (st, _, raw) = post_raw("/api/v2/alerts", Some(ct), "[]").await;
+            assert_eq!(st, StatusCode::OK, "expected 200 for {ct:?}, got {raw}");
+        }
+        let (st, _, raw) = post_raw("/api/v2/alerts", Some("application /json"), "[]").await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "space before slash must fail: {raw}");
+        assert_eq!(
+            raw,
+            r#"{"code":400,"message":"parsing Content-Type header from \"application /json\" failed, because mime: expected slash after first token"}"#
+        );
+        let (st, _, raw) = post_raw(
+            "/api/v2/alerts",
+            Some("application/json; charset=utf-8; charset=latin1"),
+            "[]",
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "conflicting duplicate param must fail: {raw}");
+        assert_eq!(
+            raw,
+            r#"{"code":400,"message":"parsing Content-Type header from \"application/json; charset=utf-8; charset=latin1\" failed, because mime: duplicate parameter name"}"#
+        );
+        let (st, _, raw) = post_raw("/api/v2/alerts", Some("text"), "[]").await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "bare token has no subtype -> 400: {raw}");
+        assert_eq!(
+            raw,
+            r#"{"code":400,"message":"parsing Content-Type header from \"text\" failed, because mediatype: malformed: \"text\" has no subtype"}"#
+        );
+
+        // 3. Empty / JSON-whitespace-only -> 422 code 602; form-feed & truncated -> 400 (F5, F30, F35).
+        for (uri, field) in [("/api/v2/alerts", "alerts"), ("/api/v2/silences", "silence")] {
+            for body in ["", "   \t\r\n "] {
+                let (st, _, raw) = post_raw(uri, Some("application/json"), body).await;
+                assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{uri} {body:?}");
+                assert_eq!(
+                    raw,
+                    format!(r#"{{"code":602,"message":"{field} in body is required"}}"#)
+                );
+            }
+            // Form feed is NOT JSON whitespace in Go -> 400 syntax error.
+            let (st, _, raw) = post_raw(uri, Some("application/json"), "\x0c").await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{uri} form feed");
+            assert!(raw.contains(&format!("parsing {field} body")), "{raw}");
+            // Truncated nonempty JSON -> Go stream decoder "unexpected EOF".
+            let (st, _, raw) = post_raw(uri, Some("application/json"), "{").await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{uri} truncated");
+            assert_eq!(
+                raw,
+                format!(
+                    r#"{{"code":400,"message":"parsing {field} body from \"\" failed, because unexpected EOF"}}"#
+                )
+            );
+        }
+
+        // 4. Alert OpenAPI schema validation, HTML escaping, valid URIs & element index order (F28, F32, F39).
+        let (st, _, raw) = post_raw("/api/v2/alerts", Some("application/json"), "[{}]").await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            raw,
+            r#"{"code":602,"message":"0.labels in body is required"}"#
+        );
+        // Second element (index 1) violates BOTH generatorURL (with '&' and '<') and missing labels;
+        // generatorURL must be reported first with index 1 and Go HTML-escaped JSON bytes!
+        let (st, _, raw) = post_raw(
+            "/api/v2/alerts",
+            Some("application/json"),
+            r#"[{"labels":{"alertname":"ok"}},{"generatorURL":"bad&<url>"}]"#,
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            raw,
+            r#"{"code":601,"message":"1.generatorURL in body must be of type uri: \"bad\u0026\u003curl\u003e\""}"#
+        );
+        // F2: Go net/url.ParseRequestURI acceptance (including schemeless rooted //path) & host rejection.
+        for valid_uri in [
+            "*",
+            "/graph?g0.expr=%ZZ",
+            "//service:tag/path",
+            "https://host#@frag",
+            "https://[fe80::1%25en0]:8080/path",
+            "mailto:ops@example.com",
+        ] {
+            let body = format!(r#"[{{"labels":{{"alertname":"A"}},"generatorURL":{valid_uri:?}}}]"#);
+            let (st, _, raw) = post_raw("/api/v2/alerts", Some("application/json"), &body).await;
+            assert_eq!(st, StatusCode::OK, "expected valid URI {valid_uri:?}, got {raw}");
+        }
+        for bad_uri in [
+            "http://bad host/path",
+            "http://%41/path",
+            "http://bad user@host/path",
+            ":missing-scheme",
+        ] {
+            let body = format!(r#"[{{"labels":{{"alertname":"A"}},"generatorURL":{bad_uri:?}}}]"#);
+            let (st, _, raw) = post_raw("/api/v2/alerts", Some("application/json"), &body).await;
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "expected 422 for {bad_uri:?}, got {raw}");
+            assert!(raw.contains(r#""code":601"#), "expected code 601 for {bad_uri:?}, got {raw}");
+        }
+
+        // 5. Typed-bind errors -> exact Go 400 parse error bodies on BOTH routes (F30, F31, F40).
+        for (uri, body, expected) in [
+            (
+                "/api/v2/silences",
+                r#"{"matchers":[{"name":"a","value":"b","isRegex":false}],"startsAt":"2099-01-01T00:00:00Z","endsAt":"2099-01-02T00:00:00Z","createdBy":123,"comment":"c"}"#,
+                r#"{"code":400,"message":"parsing silence body from \"\" failed, because json: cannot unmarshal number into Go struct field Silence.createdBy of type string"}"#,
+            ),
+            (
+                "/api/v2/silences",
+                r#"{"matchers":"not-array","startsAt":"2099-01-01T00:00:00Z","endsAt":"2099-01-02T00:00:00Z","createdBy":"u","comment":"c"}"#,
+                r#"{"code":400,"message":"parsing silence body from \"\" failed, because json: cannot unmarshal string into Go struct field Silence.matchers of type models.Matchers"}"#,
+            ),
+            (
+                "/api/v2/silences",
+                r#"{"matchers":[{"name":"a","value":"b","isRegex":false}],"startsAt":"not-a-date","endsAt":"2099-01-02T00:00:00Z","createdBy":"u","comment":"c"}"#,
+                r#"{"code":400,"message":"parsing silence body from \"\" failed, because parsing time \"not-a-date\" as \"2006-01-02\": cannot parse \"not-a-date\" as \"2006\""}"#,
+            ),
+            (
+                "/api/v2/alerts",
+                r#"[{"labels":{"alertname":"A"},"startsAt":"not-a-date"}]"#,
+                r#"{"code":400,"message":"parsing alerts body from \"\" failed, because parsing time \"not-a-date\" as \"2006-01-02\": cannot parse \"not-a-date\" as \"2006\""}"#,
+            ),
+        ] {
+            let (st, _, raw) = post_raw(uri, Some("application/json"), body).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{uri} {body}");
+            assert_eq!(raw, expected);
+        }
+
+        // 6. Multiple missing silence fields ({}) -> first leaf violation only: comment (code 602) (F30, F31, F34).
+        let (st, _, raw) = post_raw("/api/v2/silences", Some("application/json"), "{}").await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            raw,
+            r#"{"code":602,"message":"comment in body is required"}"#
+        );
+
+        // 7. Empty matchers: [] -> 422 JSON code 612 (exact raw body, no trailing LF).
+        let (st, ct, raw) = post_raw(
+            "/api/v2/silences",
+            Some("application/json"),
+            r#"{"matchers":[],"startsAt":"2026-01-01T00:00:00Z","endsAt":"2026-01-02T00:00:00Z","createdBy":"u","comment":"c"}"#,
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(ct.as_deref(), Some("application/json"));
+        assert_eq!(
+            raw,
+            r#"{"code":612,"message":"matchers in body should have at least 1 items"}"#
+        );
+
+        // 8. Missing createdBy -> 422 JSON code 602.
+        let (st, _, raw) = post_raw(
+            "/api/v2/silences",
+            Some("application/json"),
+            r#"{"matchers":[{"name":"a","value":"b","isRegex":false}],"startsAt":"2026-01-01T00:00:00Z","endsAt":"2026-01-02T00:00:00Z","comment":"c"}"#,
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            raw,
+            r#"{"code":602,"message":"createdBy in body is required"}"#
+        );
+
+        // 9. Date-only strfmt.DateTime values accepted (F32).
+        let (st, _, _) = post_raw(
+            "/api/v2/silences",
+            Some("application/json"),
+            r#"{"matchers":[{"name":"a","value":"b","isRegex":false}],"startsAt":"2099-01-01","endsAt":"2099-01-02","createdBy":"u","comment":"c"}"#,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 10. Non-UUID on GET & DELETE /api/v2/silence/not-a-uuid -> 422 JSON code 601 (exact raw body).
+        for method in ["GET", "DELETE"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(method)
+                        .uri("/api/v2/silence/not-a-uuid")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "{method}");
+            assert_eq!(resp.headers()["content-type"], "application/json");
+            let raw = String::from_utf8(
+                axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
+            .unwrap();
+            assert_eq!(
+                raw,
+                r#"{"code":601,"message":"silenceID in path must be of type uuid: \"not-a-uuid\""}"#
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn post_silence_omitted_and_null_is_equal_default_to_positive_match() {
+        // F35, F36, F37: POST valid silences with omitted isEqual, explicit null isEqual,
+        // and explicit false isEqual through the real engine and verify matcher polarity.
+        use tower::ServiceExt;
+        let silences = Arc::new(crate::silence::Silences::new(std::time::Duration::from_secs(
+            3600,
+        )));
+        let silencer = Arc::new(crate::silence::Silencer::new(Arc::clone(&silences)));
+        let cfg = crate::config::Config::load("route:\n  receiver: r\nreceivers:\n- name: r\n")
+            .unwrap();
+        let disp = Arc::new(crate::dispatch::Dispatcher::new(
+            crate::dispatch::Route::new(cfg.route.as_ref().unwrap()),
+            cfg.intervener(),
+        ));
+        let mut engine = engine::AlertmanagerEngine::new(
+            Arc::new(crate::provider::mem::MemAlerts::new()),
+            Arc::clone(&silences),
+            disp,
+            Arc::new(parking_lot::RwLock::new(cfg)),
+        );
+        engine.silencer = Some(Arc::clone(&silencer));
+        let app = router(Arc::new(engine));
+
+        let starts = (chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
+        let ends = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+
+        // Omitted isEqual -> defaults to true (positive equality).
+        let body_omitted = format!(
+            r#"{{"matchers":[{{"name":"env","value":"prod","isRegex":false}}],"startsAt":"{starts}","endsAt":"{ends}","createdBy":"u","comment":"omitted"}}"#
+        );
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v2/silences")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body_omitted))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let id_omitted: SilenceID = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+
+        // Explicit null isEqual -> defaults to true (positive equality).
+        let body_null = format!(
+            r#"{{"matchers":[{{"name":"tier","value":"gold","isRegex":false,"isEqual":null}}],"startsAt":"{starts}","endsAt":"{ends}","createdBy":"u","comment":"null"}}"#
+        );
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v2/silences")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body_null))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let id_null: SilenceID = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+
+        // Explicit false isEqual -> negative equality (!=).
+        let body_false = format!(
+            r#"{{"matchers":[{{"name":"region","value":"eu","isRegex":false,"isEqual":false}}],"startsAt":"{starts}","endsAt":"{ends}","createdBy":"u","comment":"neg"}}"#
+        );
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v2/silences")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body_false))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let id_false: SilenceID = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+
+        // Verify actual muting behavior.
+        let prod_labels = std::collections::BTreeMap::from([
+            ("env".into(), "prod".into()),
+            ("region".into(), "eu".into()),
+        ]);
+        let dev_labels = std::collections::BTreeMap::from([
+            ("env".into(), "dev".into()),
+            ("region".into(), "eu".into()),
+        ]);
+        let gold_labels = std::collections::BTreeMap::from([
+            ("tier".into(), "gold".into()),
+            ("region".into(), "eu".into()),
+        ]);
+        let us_labels = std::collections::BTreeMap::from([
+            ("env".into(), "dev".into()),
+            ("region".into(), "us".into()),
+        ]);
+        assert!(silencer.mutes(&prod_labels).contains(&id_omitted.silence_id));
+        assert!(!silencer.mutes(&dev_labels).contains(&id_omitted.silence_id));
+        assert!(silencer.mutes(&gold_labels).contains(&id_null.silence_id));
+        assert!(!silencer.mutes(&dev_labels).contains(&id_null.silence_id));
+        assert!(silencer.mutes(&us_labels).contains(&id_false.silence_id));
+        assert!(!silencer.mutes(&dev_labels).contains(&id_false.silence_id));
+    }
+
+    #[tokio::test]
+    async fn post_go_json_binding_case_folding_duplicates_nulls_and_single_value_framing() {
+        // F3, F5, F41: verify actual bound models through a capturing Engine.
+        use tower::ServiceExt;
+
+        #[derive(Default)]
+        struct CaptureEngine {
+            alerts: std::sync::Mutex<Vec<Vec<PostableAlert>>>,
+            silences: std::sync::Mutex<Vec<PostableSilence>>,
+        }
+        #[async_trait::async_trait]
+        impl Engine for CaptureEngine {
+            async fn alerts(&self, _: AlertQuery) -> Result<Vec<GettableAlert>> { Ok(vec![]) }
+            async fn post_alerts(&self, alerts: Vec<PostableAlert>) -> Result<()> {
+                self.alerts.lock().unwrap().push(alerts);
+                Ok(())
+            }
+            async fn alert_groups(&self, _: AlertQuery) -> Result<Vec<AlertGroup>> { Ok(vec![]) }
+            async fn silences(&self, _: SilenceQuery) -> Result<Vec<GettableSilence>> { Ok(vec![]) }
+            async fn silence(&self, _: String) -> Result<GettableSilence> {
+                Err(ApiError::NotFound("x".into()))
+            }
+            async fn set_silence(&self, silence: PostableSilence) -> Result<String> {
+                self.silences.lock().unwrap().push(silence);
+                Ok("captured".into())
+            }
+            async fn delete_silence(&self, _: String) -> Result<()> { Ok(()) }
+            async fn receivers(&self, _: Vec<String>) -> Result<Vec<Receiver>> { Ok(vec![]) }
+            async fn status(&self) -> Result<AlertmanagerStatus> {
+                E.status().await
+            }
+        }
+
+        let eng = Arc::new(CaptureEngine::default());
+        let app = router(Arc::clone(&eng));
+
+        // 1. Case-insensitive Labels/StartsAt, duplicate Labels merging, null map value -> "",
+        //    AND trailing second JSON value ignored (single-value framing).
+        let body = r#"[{"Labels":{"alertname":"A","empty":null},"labels":{"env":"prod"},"StartsAt":"2030-05-01T10:20:30+02:00","endsAt":"2030-05-01"}][{"ignored":true}]"#;
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v2/alerts")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        {
+            let batches = eng.alerts.lock().unwrap();
+            assert_eq!(batches.len(), 1);
+            assert_eq!(batches[0].len(), 1);
+            let a = &batches[0][0];
+            assert_eq!(a.labels.get("alertname").map(String::as_str), Some("A"));
+            assert_eq!(a.labels.get("env").map(String::as_str), Some("prod"));
+            assert_eq!(a.labels.get("empty").map(String::as_str), Some(""));
+            assert_eq!(
+                a.starts_at,
+                Some(Utc.with_ymd_and_hms(2030, 5, 1, 8, 20, 30).unwrap())
+            );
+            assert_eq!(
+                a.ends_at,
+                Some(Utc.with_ymd_and_hms(2030, 5, 1, 0, 0, 0).unwrap())
+            );
+        }
+
+        // 2. Top-level JSON null on POST /api/v2/alerts -> 200 OK with empty batch.
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v2/alerts")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from("null"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(eng.alerts.lock().unwrap().last().unwrap().is_empty());
+
+        // 3. Top-level JSON null on POST /api/v2/silences -> 422 code 602 comment required.
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v2/silences")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from("null"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let raw = String::from_utf8(
+            axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert_eq!(raw, r#"{"code":602,"message":"comment in body is required"}"#);
+
+        // 4. Case-insensitive silence fields, duplicate field last-wins, trailing value ignored,
+        //    and exact captured DateTime instants (date-only + offset).
+        let sil_body = r#"{"Matchers":[{"Name":"env","Value":"prod","IsRegex":false}],"StartsAt":"2030-05-01","EndsAt":"2030-05-02T12:00:00.123+0200","CreatedBy":"old","createdBy":"alice","Comment":"hi"}{"trailing":1}"#;
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v2/silences")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(sil_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let sils = eng.silences.lock().unwrap();
+        assert_eq!(sils.len(), 1);
+        assert_eq!(sils[0].silence.created_by, "alice");
+        assert_eq!(sils[0].silence.comment, "hi");
+        assert_eq!(
+            sils[0].silence.starts_at,
+            Utc.with_ymd_and_hms(2030, 5, 1, 0, 0, 0).unwrap()
+        );
+        assert_eq!(
+            sils[0].silence.ends_at,
+            Utc.with_ymd_and_hms(2030, 5, 2, 10, 0, 0).unwrap()
+                + chrono::Duration::milliseconds(123)
+        );
+    }
+
+    #[tokio::test]
+    async fn generator_url_rejects_invalid_ipv6_literals_and_http_multiple_colons() {
+        assert!(!is_request_uri("http://[not-an-ip]/"));
+        assert!(!is_request_uri("http://[127.0.0.1]/"));
+        assert!(!is_request_uri("http://[fe80::1%25]/"));
+        assert!(!is_request_uri("http://host:1:2/"));
+        assert!(!is_request_uri("https://host:1:2/"));
+        assert!(!is_request_uri("HTTP://host:1:2/"));
+        assert!(is_request_uri("http://[::1]:9090/"));
+        assert!(is_request_uri("http://[fe80::1%25eth0]:9090/"));
+        assert!(is_request_uri("custom://host:1:2/"));
+
+        use tower::ServiceExt;
+        let app = router(Arc::new(E));
+        for bad in ["http://[not-an-ip]/", "http://host:1:2/"] {
+            let body = format!(r#"[{{"labels":{{"alertname":"a"}},"generatorURL":"{bad}"}}]"#);
+            let resp = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/api/v2/alerts")
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "for {bad}");
+            let raw = String::from_utf8(
+                axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
+            .unwrap();
+            assert!(raw.contains(r#""code":601"#), "expected 601 for {bad}, got {raw}");
+        }
     }
 }

@@ -567,11 +567,12 @@ pub fn postprocess(s: &mut Silence) {
         }
         s.matchers.clear();
     }
-    if s.comment.is_empty() {
-        if let Some(c) = s.comments.first() {
-            s.comment = c.comment.clone();
-            s.created_by = c.author.clone();
-        }
+    // Go silence/silence.go:1244-1248,1347-1351: upgrade legacy comments list
+    // unconditionally and clear the deprecated repeated field.
+    if let Some(c) = s.comments.first() {
+        s.comment = c.comment.clone();
+        s.created_by = c.author.clone();
+        s.comments.clear();
     }
 }
 pub fn validate(s: &Silence) -> Result<()> {
@@ -701,9 +702,22 @@ fn ts(t: DateTime<Utc>) -> prost_types::Timestamp {
 fn ts_time(t: Option<&prost_types::Timestamp>) -> Option<DateTime<Utc>> {
     t.and_then(|t| Utc.timestamp_opt(t.seconds, t.nanos.max(0) as u32).single())
 }
+/// Go `prepareSilenceForMarshalling`: mirror the first matcher set into
+/// legacy field 2 `matchers` so older Alertmanager peers and wire decoders
+/// observe both `matchers` and `matcher_sets`.
+fn prepare_silence_for_marshalling(s: &mut Silence) {
+    if let Some(first) = s.matcher_sets.first() {
+        s.matchers = first.matchers.clone();
+    }
+}
+
 fn encode_delimited(m: &MeshSilence) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(m.encoded_len() + 10);
-    m.encode_length_delimited(&mut out)?;
+    let mut mesh_copy = m.clone();
+    if let Some(sil) = mesh_copy.silence.as_mut() {
+        prepare_silence_for_marshalling(sil);
+    }
+    let mut out = Vec::with_capacity(mesh_copy.encoded_len() + 10);
+    mesh_copy.encode_length_delimited(&mut out)?;
     Ok(out)
 }
 fn decode_state<R: Read>(mut r: R) -> Result<BTreeMap<String, MeshEntry>> {
@@ -713,10 +727,12 @@ fn decode_state<R: Read>(mut r: R) -> Result<BTreeMap<String, MeshEntry>> {
     let mut out = BTreeMap::new();
     while !slice.is_empty() {
         let m = MeshSilence::decode_length_delimited(&mut slice)?;
-        let s = m.silence.ok_or(Error::InvalidState)?;
+        let mut s = m.silence.ok_or(Error::InvalidState)?;
         if s.id.is_empty() {
             return Err(Error::InvalidState);
         }
+        // Go silence/silence.go:1384,1409-1417: normalize legacy field 2 matchers on decode.
+        postprocess(&mut s);
         out.insert(
             s.id.clone(),
             MeshEntry {
@@ -878,12 +894,111 @@ mod tests {
     fn snapshot_roundtrip() {
         let s = Silences::new(Duration::from_secs(3600));
         let now = Utc::now();
-        s.set_at(sil("", now, now + chrono::Duration::hours(1)), now)
-            .unwrap();
+        // F52: two distinguishable matcher sets so we pin that field 2 mirrors ONLY set 0
+        // while both sets survive in field 8.
+        let mut two_sets = sil("", now, now + chrono::Duration::hours(1));
+        two_sets.matcher_sets = vec![
+            MatcherSet {
+                matchers: vec![Matcher {
+                    r#type: MatcherType::Equal as i32,
+                    name: "alertname".into(),
+                    pattern: "FirstSet".into(),
+                }],
+            },
+            MatcherSet {
+                matchers: vec![Matcher {
+                    r#type: MatcherType::Equal as i32,
+                    name: "env".into(),
+                    pattern: "SecondSet".into(),
+                }],
+            },
+        ];
+        two_sets.matchers.clear();
+        s.set_at(two_sets, now).unwrap();
+        let version_before = s.version();
         let b = s.marshal_binary().unwrap();
+
+        let mut slice = b.as_slice();
+        let raw = MeshSilence::decode_length_delimited(&mut slice).unwrap();
+        let raw_sil = raw.silence.unwrap();
+        assert_eq!(raw_sil.matcher_sets.len(), 2);
+        assert_eq!(raw_sil.matchers, raw_sil.matcher_sets[0].matchers);
+        assert_ne!(raw_sil.matchers, raw_sil.matcher_sets[1].matchers);
+
+        // F44: merging our own marshalled state back into the originating store must be a no-op
+        // with unchanged version (postprocess clears legacy field 2 on decode).
+        s.merge(&b).unwrap();
+        assert_eq!(s.version(), version_before);
+
         let s2 = Silences::new(Duration::from_secs(3600));
         s2.load_snapshot(b.as_slice()).unwrap();
         assert_eq!(s2.len(), 1);
+        let (loaded, _) = s2.query(&Query::default());
+        assert_eq!(loaded[0].matcher_sets.len(), 2);
+        assert!(loaded[0].matchers.is_empty());
+
+        // F51/F52/F54: raw legacy-only MeshSilence (field 2 matchers, no field 8 matcher_sets,
+        // AND deprecated comments list alongside non-empty scalar comment/created_by) must
+        // promote field 2 into matcher_sets[0], clear matchers, overwrite scalar comment/created_by
+        // from comments[0], clear comments, and match labels properly.
+        let legacy_sil = Silence {
+            id: "legacy-1".into(),
+            matchers: vec![Matcher {
+                r#type: MatcherType::Equal as i32,
+                name: "env".into(),
+                pattern: "legacy-prod".into(),
+            }],
+            matcher_sets: vec![],
+            starts_at: Some(ts(now)),
+            ends_at: Some(ts(now + chrono::Duration::hours(1))),
+            updated_at: Some(ts(now)),
+            created_by: "stale-scalar-author".into(),
+            comment: "stale-scalar-comment".into(),
+            comments: vec![Comment {
+                author: "legacy-author".into(),
+                comment: "legacy-comment".into(),
+                timestamp: Some(ts(now)),
+            }],
+            ..Default::default()
+        };
+        let legacy_mesh = MeshSilence {
+            silence: Some(legacy_sil),
+            expires_at: Some(ts(now + chrono::Duration::hours(2))),
+        };
+        let mut raw_legacy = Vec::new();
+        legacy_mesh.encode_length_delimited(&mut raw_legacy).unwrap();
+
+        let s_snap = Silences::new(Duration::from_secs(3600));
+        s_snap.load_snapshot(raw_legacy.as_slice()).unwrap();
+        let (snap_sils, _) = s_snap.query(&Query::default());
+        assert_eq!(snap_sils.len(), 1);
+        assert_eq!(snap_sils[0].matcher_sets.len(), 1);
+        assert_eq!(snap_sils[0].matcher_sets[0].matchers[0].name, "env");
+        assert_eq!(snap_sils[0].matcher_sets[0].matchers[0].pattern, "legacy-prod");
+        assert!(snap_sils[0].matchers.is_empty());
+        assert_eq!(snap_sils[0].created_by, "legacy-author");
+        assert_eq!(snap_sils[0].comment, "legacy-comment");
+        assert!(snap_sils[0].comments.is_empty());
+        let sil_snap = Silencer::new(Arc::new(s_snap));
+        assert_eq!(
+            sil_snap.mutes_at(&BTreeMap::from([("env".into(), "legacy-prod".into())]), now),
+            vec!["legacy-1".to_string()]
+        );
+
+        let s_merge = Silences::new(Duration::from_secs(3600));
+        s_merge.merge(&raw_legacy).unwrap();
+        let (merged_sils, _) = s_merge.query(&Query::default());
+        assert_eq!(merged_sils.len(), 1);
+        assert_eq!(merged_sils[0].created_by, "legacy-author");
+        assert_eq!(merged_sils[0].comment, "legacy-comment");
+        assert!(merged_sils[0].comments.is_empty());
+        assert!(merged_sils[0].matchers.is_empty());
+        assert_eq!(merged_sils[0].matcher_sets.len(), 1);
+        // Re-marshalled bytes must NOT carry the deprecated comments list.
+        let re_bytes = s_merge.marshal_binary().unwrap();
+        let mut re_slice = re_bytes.as_slice();
+        let re_decoded = MeshSilence::decode_length_delimited(&mut re_slice).unwrap();
+        assert!(re_decoded.silence.unwrap().comments.is_empty());
     }
     #[test]
     fn rejects_all_empty_matchers() {

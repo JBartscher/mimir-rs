@@ -20,34 +20,43 @@ pub struct Location {
 #[derive(Debug, Clone)]
 enum LocationKind {
     Utc,
-    Fixed(FixedOffset),
+    Fixed(FixedOffset, String),
     Zone(ZoneInfo),
 }
 
+const PLATFORM_ZONE_SOURCES: &[&str] = &[
+    "/usr/share/zoneinfo",
+    "/usr/share/lib/zoneinfo",
+    "/usr/lib/locale/TZ",
+    "/usr/lib/zoneinfo",
+    "/etc/zoneinfo",
+];
+
 impl Location {
-    /// Resolve a location name using the same names accepted by Go's tzdata.
+    /// Resolve a location name using Go `time.LoadLocation` semantics.
     pub fn load(name: &str) -> Result<Self, String> {
+        let tz = std::env::var("TZ").ok();
+        let zoneinfo = std::env::var("ZONEINFO").ok();
+        Self::load_with_env(name, tz.as_deref(), zoneinfo.as_deref())
+    }
+
+    fn load_with_env(
+        name: &str,
+        tz: Option<&str>,
+        zoneinfo: Option<&str>,
+    ) -> Result<Self, String> {
         match name {
-            "" | "UTC" | "Etc/UTC" | "Etc/GMT" | "GMT" | "Zulu" => Ok(Self {
-                name: name.into(),
+            "" | "UTC" => Ok(Self {
+                name: "UTC".into(),
                 kind: LocationKind::Utc,
             }),
-            "Local" => Ok(Self {
-                name: name.into(),
-                kind: LocationKind::Fixed(local_offset()),
-            }),
-            _ if name.starts_with('+') || name.starts_with('-') => {
-                parse_offset(name).map(|o| Self {
-                    name: name.into(),
-                    kind: LocationKind::Fixed(o),
-                })
-            }
+            "Local" => Ok(Self::init_local(tz, zoneinfo)),
             _ => {
-                for base in ["/usr/share/zoneinfo", "/usr/lib/zoneinfo", "/etc/zoneinfo"] {
-                    let p = Path::new(base).join(name);
-                    if p.is_file() {
-                        let bytes = fs::read(&p)
-                            .map_err(|e| format!("unable to read timezone {name}: {e}"))?;
+                if name.contains("..") || name.starts_with('/') || name.starts_with('\\') {
+                    return Err("time: invalid location name".into());
+                }
+                if let Some(zi) = zoneinfo.filter(|s| !s.is_empty()) {
+                    if let Some(bytes) = load_tzinfo_from_dir_or_zip(zi, name)? {
                         return ZoneInfo::parse(&bytes)
                             .map(|z| Self {
                                 name: name.into(),
@@ -56,18 +65,111 @@ impl Location {
                             .map_err(|e| format!("unable to parse timezone {name}: {e}"));
                     }
                 }
-                Err(format!("unknown time zone {name}"))
+                for base in PLATFORM_ZONE_SOURCES {
+                    if let Ok(Some(bytes)) = load_tzinfo_from_dir_or_zip(base, name) {
+                        return ZoneInfo::parse(&bytes)
+                            .map(|z| Self {
+                                name: name.into(),
+                                kind: LocationKind::Zone(z),
+                            })
+                            .map_err(|e| format!("unable to parse timezone {name}: {e}"));
+                    }
+                }
+                match name {
+                    "Etc/UTC" | "Zulu" => Ok(Self {
+                        name: name.into(),
+                        kind: LocationKind::Utc,
+                    }),
+                    "Etc/GMT" | "GMT" => Ok(Self {
+                        name: name.into(),
+                        kind: LocationKind::Fixed(Utc.fix(), "GMT".into()),
+                    }),
+                    _ => Err(format!("unknown time zone {name}")),
+                }
+            }
+        }
+    }
+
+    /// Go `time/zoneinfo_unix.go:initLocal`:
+    /// - unset TZ -> /etc/localtime (or UTC fallback)
+    /// - empty TZ -> UTC
+    /// - TZ starting with optional ':' then '/' -> file path
+    /// - TZ non-empty named zone -> load from ZONEINFO/platform sources (or UTC fallback)
+    fn init_local(tz: Option<&str>, zoneinfo: Option<&str>) -> Self {
+        match tz {
+            None => {
+                if let Ok(bytes) = fs::read("/etc/localtime") {
+                    if let Ok(z) = ZoneInfo::parse(&bytes) {
+                        return Self {
+                            name: "Local".into(),
+                            kind: LocationKind::Zone(z),
+                        };
+                    }
+                }
+            }
+            Some("") => {}
+            Some(raw) => {
+                let tz_val = raw.strip_prefix(':').unwrap_or(raw);
+                if tz_val.starts_with('/') {
+                    if let Ok(bytes) = fs::read(tz_val) {
+                        if let Ok(z) = ZoneInfo::parse(&bytes) {
+                            let loc_name = if tz_val == "/etc/localtime" {
+                                "Local"
+                            } else {
+                                tz_val
+                            };
+                            return Self {
+                                name: loc_name.into(),
+                                kind: LocationKind::Zone(z),
+                            };
+                        }
+                    }
+                } else if !tz_val.is_empty() && tz_val != "UTC" {
+                    if let Some(zi) = zoneinfo.filter(|s| !s.is_empty()) {
+                        if let Ok(Some(bytes)) = load_tzinfo_from_dir_or_zip(zi, tz_val) {
+                            if let Ok(z) = ZoneInfo::parse(&bytes) {
+                                return Self {
+                                    name: tz_val.into(),
+                                    kind: LocationKind::Zone(z),
+                                };
+                            }
+                        }
+                    }
+                    for base in PLATFORM_ZONE_SOURCES {
+                        if let Ok(Some(bytes)) = load_tzinfo_from_dir_or_zip(base, tz_val) {
+                            if let Ok(z) = ZoneInfo::parse(&bytes) {
+                                return Self {
+                                    name: tz_val.into(),
+                                    kind: LocationKind::Zone(z),
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            name: "UTC".into(),
+            kind: LocationKind::Utc,
+        }
+    }
+
+    /// Convert a UTC timestamp into this location, returning both the converted
+    /// timestamp and the active zone abbreviation (e.g. \`EST\` / \`EDT\`, \`UTC\`).
+    pub fn convert_with_name(&self, t: DateTime<Utc>) -> (DateTime<FixedOffset>, String) {
+        match &self.kind {
+            LocationKind::Utc => (t.with_timezone(&Utc).fixed_offset(), "UTC".into()),
+            LocationKind::Fixed(o, abbr) => (t.with_timezone(o), abbr.clone()),
+            LocationKind::Zone(z) => {
+                let (off, abbr) = z.zone_at(t.timestamp());
+                (t.with_timezone(&off), abbr)
             }
         }
     }
 
     /// Convert a UTC timestamp into this location.
     pub fn convert(&self, t: DateTime<Utc>) -> DateTime<FixedOffset> {
-        match &self.kind {
-            LocationKind::Utc => t.with_timezone(&Utc).fixed_offset(),
-            LocationKind::Fixed(o) => t.with_timezone(o),
-            LocationKind::Zone(z) => t.with_timezone(&z.offset_at(t.timestamp())),
-        }
+        self.convert_with_name(t).0
     }
 }
 
@@ -87,23 +189,108 @@ impl<'de> Deserialize<'de> for Location {
         Self::load(&s).map_err(serde::de::Error::custom)
     }
 }
-fn local_offset() -> FixedOffset {
-    Utc::now().with_timezone(&chrono::Local).offset().fix()
-}
-fn parse_offset(s: &str) -> Result<FixedOffset, String> {
-    let sign = if s.starts_with('-') { -1 } else { 1 };
-    let raw = s[1..].replace(':', "");
-    if raw.len() != 4 || !raw.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("invalid UTC offset {s}"));
+fn load_tzinfo_from_dir_or_zip(source: &str, name: &str) -> Result<Option<Vec<u8>>, String> {
+    let base = Path::new(source);
+    if base.is_dir() {
+        let p = base.join(name);
+        if p.is_file() {
+            return fs::read(&p)
+                .map(Some)
+                .map_err(|e| format!("unable to read timezone {name}: {e}"));
+        }
+        return Ok(None);
     }
-    let h: i32 = raw[..2]
-        .parse()
-        .map_err(|_| format!("invalid UTC offset {s}"))?;
-    let m: i32 = raw[2..]
-        .parse()
-        .map_err(|_| format!("invalid UTC offset {s}"))?;
-    FixedOffset::east_opt(sign * (h * 3600 + m * 60))
-        .ok_or_else(|| format!("invalid UTC offset {s}"))
+    if base.is_file() {
+        return load_tzinfo_from_zip(base, name);
+    }
+    Ok(None)
+}
+
+/// Minimal safe ZIP reader matching Go `time/zoneinfo_read.go:loadTzinfoFromZip`
+/// (supports STORED and DEFLATED entries).
+fn load_tzinfo_from_zip(zip_path: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    const MAX_TZIF_BYTES: u64 = 16 * 1024 * 1024;
+    let buf = fs::read(zip_path).map_err(|e| format!("unable to read zoneinfo zip: {e}"))?;
+    if buf.len() < 22 {
+        return Ok(None);
+    }
+    let min_eocd = buf.len().saturating_sub(22 + 65535);
+    let mut eocd = None;
+    let mut pos = buf.len() - 22;
+    loop {
+        if &buf[pos..pos + 4] == b"PK\x05\x06" {
+            eocd = Some(pos);
+            break;
+        }
+        if pos == min_eocd {
+            break;
+        }
+        pos -= 1;
+    }
+    let Some(eocd) = eocd else {
+        return Ok(None);
+    };
+    let entries = u16::from_le_bytes([buf[eocd + 10], buf[eocd + 11]]) as usize;
+    let cd_offset = u32::from_le_bytes([
+        buf[eocd + 16],
+        buf[eocd + 17],
+        buf[eocd + 18],
+        buf[eocd + 19],
+    ]) as usize;
+    let mut cur = cd_offset;
+    for _ in 0..entries {
+        if cur + 46 > buf.len() || &buf[cur..cur + 4] != b"PK\x01\x02" {
+            break;
+        }
+        let method = u16::from_le_bytes([buf[cur + 10], buf[cur + 11]]);
+        let comp_size = u32::from_le_bytes([
+            buf[cur + 20],
+            buf[cur + 21],
+            buf[cur + 22],
+            buf[cur + 23],
+        ]) as usize;
+        let name_len = u16::from_le_bytes([buf[cur + 28], buf[cur + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([buf[cur + 30], buf[cur + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([buf[cur + 32], buf[cur + 33]]) as usize;
+        let local_off = u32::from_le_bytes([
+            buf[cur + 42],
+            buf[cur + 43],
+            buf[cur + 44],
+            buf[cur + 45],
+        ]) as usize;
+        let Some(entry_name) = buf.get(cur + 46..cur + 46 + name_len) else {
+            break;
+        };
+        if entry_name == name.as_bytes() {
+            if local_off + 30 > buf.len() || &buf[local_off..local_off + 4] != b"PK\x03\x04" {
+                return Err(format!("corrupt zip header for timezone {name}"));
+            }
+            let l_name_len =
+                u16::from_le_bytes([buf[local_off + 26], buf[local_off + 27]]) as usize;
+            let l_extra_len =
+                u16::from_le_bytes([buf[local_off + 28], buf[local_off + 29]]) as usize;
+            let data_start = local_off + 30 + l_name_len + l_extra_len;
+            let Some(raw) = buf.get(data_start..data_start.saturating_add(comp_size)) else {
+                return Err(format!("truncated zip entry for timezone {name}"));
+            };
+            return match method {
+                0 => Ok(Some(raw.to_vec())),
+                8 => {
+                    let mut dec = flate2::read::DeflateDecoder::new(raw).take(MAX_TZIF_BYTES);
+                    let mut out = Vec::new();
+                    dec.read_to_end(&mut out)
+                        .map_err(|e| format!("unable to inflate timezone {name}: {e}"))?;
+                    Ok(Some(out))
+                }
+                other => Err(format!(
+                    "unsupported zip compression method {other} for timezone {name}"
+                )),
+            };
+        }
+        cur = cur + 46 + name_len + extra_len + comment_len;
+    }
+    Ok(None)
 }
 
 /// Inclusive integer range used by calendar interval fields.
@@ -500,10 +687,16 @@ impl Intervener {
 }
 
 #[derive(Debug, Clone)]
+struct ZoneType {
+    offset: FixedOffset,
+    name: String,
+}
+
+#[derive(Debug, Clone)]
 struct ZoneInfo {
     transitions: Vec<i64>,
     indices: Vec<usize>,
-    types: Vec<FixedOffset>,
+    types: Vec<ZoneType>,
 }
 impl ZoneInfo {
     fn parse(data: &[u8]) -> Result<Self, String> {
@@ -533,31 +726,42 @@ impl ZoneInfo {
             return Err("tzfile has no local time types".into());
         }
         let version = *data.get(4).ok_or_else(|| "truncated tzfile".to_string())?;
-        let (data_start, timecnt_actual, typecnt_actual) = if version == b'2'
-            || version == b'3'
-            || version == b'4'
-        {
+        let is_v2 = matches!(version, b'2' | b'3' | b'4');
+        let (data_start, timecnt_actual, typecnt_actual, charcnt_actual) = if is_v2 {
             let h1 =
                 44 + timecnt * 4 + timecnt + typecnt * 6 + charcnt + leap * 8 + ttisstd + ttisgmt;
-            let (a, b, c, d, e, f) = header(data, h1)?;
-            let _ = (a, b, d, f);
-            (h1 + 44, c, e)
+            let (_isut2, _isstd2, _leap2, timecnt2, typecnt2, charcnt2) = header(data, h1)?;
+            (h1 + 44, timecnt2, typecnt2, charcnt2)
         } else {
-            (44, timecnt, typecnt)
+            (44, timecnt, typecnt, charcnt)
         };
         let mut o = data_start;
         let mut trans = Vec::with_capacity(timecnt_actual);
-        for _ in 0..timecnt_actual {
-            let x = data
-                .get(o..o + 8)
-                .ok_or_else(|| "truncated tzfile transitions".to_string())?;
-            trans.push(i64::from_be_bytes([
-                x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7],
-            ]));
-            o += 8;
+        if is_v2 {
+            for _ in 0..timecnt_actual {
+                let x = data
+                    .get(o..o + 8)
+                    .ok_or_else(|| "truncated tzfile transitions".to_string())?;
+                trans.push(i64::from_be_bytes([
+                    x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7],
+                ]));
+                o += 8;
+            }
+        } else {
+            for _ in 0..timecnt_actual {
+                let x = data
+                    .get(o..o + 4)
+                    .ok_or_else(|| "truncated tzfile transitions".to_string())?;
+                trans.push(i64::from(i32::from_be_bytes([x[0], x[1], x[2], x[3]])));
+                o += 4;
+            }
         }
         let idx_start = o;
         o += timecnt_actual;
+        let abbrevs_start = o + typecnt_actual * 6;
+        let abbrevs = data
+            .get(abbrevs_start..abbrevs_start + charcnt_actual)
+            .ok_or_else(|| "truncated tzfile abbreviations".to_string())?;
         let mut types = Vec::with_capacity(typecnt_actual);
         for i in 0..typecnt_actual {
             let p = o + i * 6;
@@ -567,7 +771,18 @@ impl ZoneInfo {
             let secs = i32::from_be_bytes([x[0], x[1], x[2], x[3]]);
             let off =
                 FixedOffset::east_opt(secs).ok_or_else(|| "invalid tzfile offset".to_string())?;
-            types.push(off);
+            let desig_idx = x[5] as usize;
+            let abbr = abbrevs
+                .get(desig_idx..)
+                .map(|tail| {
+                    let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
+                    String::from_utf8_lossy(&tail[..end]).into_owned()
+                })
+                .unwrap_or_default();
+            types.push(ZoneType {
+                offset: off,
+                name: abbr,
+            });
         }
         let indices = data
             .get(idx_start..idx_start + timecnt_actual)
@@ -581,10 +796,14 @@ impl ZoneInfo {
             types,
         })
     }
-    fn offset_at(&self, ts: i64) -> FixedOffset {
-        let utc = Utc.fix();
+    fn zone_at(&self, ts: i64) -> (FixedOffset, String) {
+        let utc = (Utc.fix(), "UTC".to_string());
         if self.transitions.is_empty() {
-            return self.types.first().copied().unwrap_or(utc);
+            return self
+                .types
+                .first()
+                .map(|t| (t.offset, t.name.clone()))
+                .unwrap_or(utc);
         }
         let idx = match self.transitions.binary_search(&ts) {
             Ok(i) => i,
@@ -592,7 +811,10 @@ impl ZoneInfo {
             Err(i) => i - 1,
         };
         let ty = self.indices.get(idx).copied().unwrap_or(0);
-        self.types.get(ty).copied().unwrap_or(utc)
+        self.types
+            .get(ty)
+            .map(|t| (t.offset, t.name.clone()))
+            .unwrap_or(utc)
     }
 }
 
@@ -628,5 +850,132 @@ times: [{start_time: '09:00', end_time: '17:00'}]
     #[test]
     fn unknown_location_fails() {
         assert!(serde_yaml::from_str::<TimeInterval>("location: Not/AZone").is_err());
+    }
+
+    fn build_minimal_tzif(offset_secs: i32, abbr: &str) -> Vec<u8> {
+        let mut abbr_bytes = abbr.as_bytes().to_vec();
+        abbr_bytes.push(0);
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"TZif");
+        buf.push(0);
+        buf.extend_from_slice(&[0u8; 15]);
+        for v in [0u32, 0, 0, 0, 1, abbr_bytes.len() as u32] {
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+        buf.extend_from_slice(&offset_secs.to_be_bytes());
+        buf.push(0);
+        buf.push(0);
+        buf.extend_from_slice(&abbr_bytes);
+        buf
+    }
+
+    fn build_stored_zip(entry_name: &str, payload: &[u8]) -> Vec<u8> {
+        let name = entry_name.as_bytes();
+        let mut z = Vec::new();
+        z.extend_from_slice(b"PK\x03\x04");
+        z.extend_from_slice(&20u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        z.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        z.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(name);
+        z.extend_from_slice(payload);
+        let cd_offset = z.len() as u32;
+        z.extend_from_slice(b"PK\x01\x02");
+        z.extend_from_slice(&20u16.to_le_bytes());
+        z.extend_from_slice(&20u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        z.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        z.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(name);
+        let cd_size = z.len() as u32 - cd_offset;
+        z.extend_from_slice(b"PK\x05\x06");
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&1u16.to_le_bytes());
+        z.extend_from_slice(&1u16.to_le_bytes());
+        z.extend_from_slice(&cd_size.to_le_bytes());
+        z.extend_from_slice(&cd_offset.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z
+    }
+
+    #[test]
+    fn load_location_honors_tz_zoneinfo_dir_zip_and_invalid_name_error() {
+        let july = Utc.with_ymd_and_hms(2025, 7, 15, 12, 0, 0).unwrap();
+
+        for bad in ["../UTC", "/etc/localtime", "\\UTC", "America/../New_York"] {
+            assert_eq!(
+                Location::load_with_env(bad, None, None).unwrap_err(),
+                "time: invalid location name",
+                "for {bad}"
+            );
+        }
+
+        let loc_empty_tz = Location::load_with_env("Local", Some(""), None).unwrap();
+        let (dt, abbr) = loc_empty_tz.convert_with_name(july);
+        assert_eq!(dt.offset().local_minus_utc(), 0);
+        assert_eq!(abbr, "UTC");
+
+        if Path::new("/usr/share/zoneinfo/America/New_York").is_file() {
+            let loc_ny = Location::load_with_env("Local", Some("America/New_York"), None).unwrap();
+            let (dt, abbr) = loc_ny.convert_with_name(july);
+            assert_eq!(dt.offset().local_minus_utc(), -4 * 3600);
+            assert_eq!(abbr, "EDT");
+
+            let loc_path = Location::load_with_env(
+                "Local",
+                Some(":/usr/share/zoneinfo/America/New_York"),
+                None,
+            )
+            .unwrap();
+            let (dt_p, abbr_p) = loc_path.convert_with_name(july);
+            assert_eq!(dt_p.offset().local_minus_utc(), -4 * 3600);
+            assert_eq!(abbr_p, "EDT");
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let custom_dir = tmp.path().join("Custom");
+        fs::create_dir_all(&custom_dir).unwrap();
+        let tz_bytes = build_minimal_tzif(5 * 3600 + 30 * 60, "CSTX");
+        fs::write(custom_dir.join("ZoneA"), &tz_bytes).unwrap();
+        let loc_dir = Location::load_with_env(
+            "Custom/ZoneA",
+            None,
+            Some(tmp.path().to_str().unwrap()),
+        )
+        .unwrap();
+        let (dt_d, abbr_d) = loc_dir.convert_with_name(july);
+        assert_eq!(dt_d.offset().local_minus_utc(), 5 * 3600 + 30 * 60);
+        assert_eq!(abbr_d, "CSTX");
+
+        let zip_path = tmp.path().join("zoneinfo.zip");
+        let zip_bytes = build_stored_zip("Custom/ZoneZip", &tz_bytes);
+        fs::write(&zip_path, &zip_bytes).unwrap();
+        let loc_zip = Location::load_with_env(
+            "Custom/ZoneZip",
+            None,
+            Some(zip_path.to_str().unwrap()),
+        )
+        .unwrap();
+        let (dt_z, abbr_z) = loc_zip.convert_with_name(july);
+        assert_eq!(dt_z.offset().local_minus_utc(), 5 * 3600 + 30 * 60);
+        assert_eq!(abbr_z, "CSTX");
     }
 }
