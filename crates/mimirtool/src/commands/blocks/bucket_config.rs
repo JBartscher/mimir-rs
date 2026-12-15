@@ -15,6 +15,7 @@ pub(crate) struct PrefixedLogger {
     level: Level,
     enabled: bool,
     prefix: Vec<(&'static str, String)>,
+    sink: Option<std::sync::Arc<std::sync::Mutex<Vec<u8>>>>,
 }
 
 impl PrefixedLogger {
@@ -28,13 +29,23 @@ impl PrefixedLogger {
                 level,
                 enabled: true,
                 prefix,
+                sink: None,
             },
             None => Self {
                 level: Level::Info,
                 enabled: false,
                 prefix,
+                sink: None,
             },
         }
+    }
+
+    pub(crate) fn with_sink(
+        mut self,
+        sink: Option<std::sync::Arc<std::sync::Mutex<Vec<u8>>>>,
+    ) -> Self {
+        self.sink = sink;
+        self
     }
 
     fn emit(&self, level: Level, msg: Option<&str>, fields: &[(&str, String)]) {
@@ -54,10 +65,16 @@ impl PrefixedLogger {
             kvs.push(("msg", msg));
         }
         kvs.extend(fields.iter().map(|(k, v)| (*k, v.as_str())));
-        eprintln!(
-            "{}",
-            mimir_common::logging::format_logfmt_line(&kvs).trim_end_matches('\n')
-        );
+        let line = mimir_common::logging::format_logfmt_line(&kvs);
+        let trimmed = line.trim_end_matches('\n');
+        if let Some(sink) = &self.sink {
+            if let Ok(mut buf) = sink.lock() {
+                use std::io::Write;
+                let _ = writeln!(&mut *buf, "{trimmed}");
+            }
+        } else {
+            eprintln!("{trimmed}");
+        }
     }
 
     pub(crate) fn info(&self, msg: &str, fields: &[(&str, String)]) {
@@ -484,6 +501,15 @@ pub(crate) fn parse_time_flag(value: &str) -> Option<i64> {
 
 pub(crate) fn format_rfc3339_ms(ms: i64) -> String {
     mimir_common::time::format_rfc3339(ms)
+}
+
+pub(crate) fn format_rfc3339_nano_ms(ms: i64) -> String {
+    let time = if ms >= 0 {
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms as u64)
+    } else {
+        std::time::UNIX_EPOCH - std::time::Duration::from_millis(ms.unsigned_abs())
+    };
+    mimir_common::logging::format_rfc3339_nano_utc(time)
 }
 
 pub(crate) fn format_duration_ms(ms: i64) -> String {

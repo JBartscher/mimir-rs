@@ -198,3 +198,81 @@ fn backfill_validation_error_with_conflict_text_is_a_failure() {
         .expect_err("422 on block start must fail the command");
     assert!(err.to_string().contains("blocks failed to upload 1 block(s)"), "{err}");
 }
+
+fn parse_logfmt_field(line: &str, key: &str) -> Option<String> {
+    let prefix = format!("{key}=");
+    let rest = line.split_once(&prefix)?.1;
+    if let Some(quoted) = rest.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = quoted.chars();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => {
+                    if let Some(esc) = chars.next() {
+                        out.push(esc);
+                    }
+                }
+                '"' => return Some(out),
+                _ => out.push(ch),
+            }
+        }
+        Some(out)
+    } else {
+        Some(rest.split_whitespace().next().unwrap_or("").to_string())
+    }
+}
+
+#[test]
+fn backfill_cli_logs_original_path_argument() {
+    let block_id = Ulid::from_parts(4000, 0);
+    let temp = tempfile::tempdir().unwrap();
+    // Include a space in the parent directory so logfmt quotes the path value, and a trailing
+    // slash on the CLI argument to verify filepath.Clean parity with upstream backfill.go.
+    let block_dir = temp.path().join("with space").join(block_id.to_string());
+    write_block(&block_dir, block_id);
+    let block_dir_clean = block_dir.display().to_string();
+    let block_dir_arg = format!("{block_dir_clean}/");
+
+    // start, files(index), finish, check
+    let server = TestServer::start(4);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_mimirtool"))
+        .args([
+            "backfill",
+            "--address",
+            &server.url,
+            "--id",
+            "test",
+            "--sleep-time",
+            "1ms",
+            &block_dir_arg,
+        ])
+        .output()
+        .expect("run mimirtool backfill");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "mimirtool backfill failed (status={:?}): {stderr}",
+        output.status
+    );
+
+    for expected_msg in [
+        r#"msg="making request to start block upload""#,
+        r#"msg="uploading block file""#,
+        r#"msg="block uploaded successfully""#,
+    ] {
+        let line = stderr
+            .lines()
+            .find(|line| line.contains(expected_msg))
+            .unwrap_or_else(|| panic!("missing {expected_msg} log in stderr: {stderr}"));
+        assert_eq!(
+            parse_logfmt_field(line, "path").as_deref(),
+            Some(block_dir_clean.as_str()),
+            "expected cleaned path {block_dir_clean:?} in log: {line}"
+        );
+        assert_eq!(
+            parse_logfmt_field(line, "block").as_deref(),
+            Some(block_id.to_string().as_str()),
+            "expected block {block_id} in log: {line}"
+        );
+    }
+}
