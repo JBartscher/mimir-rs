@@ -1,8 +1,11 @@
 //! Ported from github.com/grafana/mimir/pkg/mimirpb/compat.go,
 //! compat_slice.go, custom.go, errors.go, query_response_extra.go, and validate.go.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
 use prost::Message as _;
@@ -179,41 +182,367 @@ impl PromLabels {
 
     /// Returns the Prometheus `stringlabels` flat-buffer byte size (`labels.Labels.ByteSize()`).
     pub fn byte_size(&self) -> usize {
-        fn size_len(len: usize) -> usize {
-            if len < 255 { 1 } else { 4 }
-        }
         self.labels
             .iter()
-            .filter(|l| !l.value.is_empty())
-            .map(|l| size_len(l.name.len()) + l.name.len() + size_len(l.value.len()) + l.value.len())
+            .map(|l| {
+                stringlabel_size_len(l.name.len())
+                    + l.name.len()
+                    + stringlabel_size_len(l.value.len())
+                    + l.value.len()
+            })
             .sum()
     }
 
     /// Computes Prometheus `labels.Labels.Hash()` (`xxhash64` seed 0 over the `stringlabels` buffer).
     pub fn hash(&self) -> u64 {
-        fn update_len_str(h: &mut Xxh64, s: &str) {
-            let len = s.len();
-            if len < 255 {
-                h.update(&[len as u8]);
-            } else {
-                h.update(&[
-                    255u8,
-                    (len & 0xff) as u8,
-                    ((len >> 8) & 0xff) as u8,
-                    ((len >> 16) & 0xff) as u8,
-                ]);
-            }
-            h.update(s.as_bytes());
+        hash_stringlabels_iter(
+            self.labels
+                .iter()
+                .map(|l| (l.name.as_bytes(), l.value.as_bytes())),
+        )
+    }
+
+    pub fn try_encode_stringlabels_bytes(&self) -> Result<Bytes, &'static str> {
+        if self.labels.is_empty() {
+            return Ok(Bytes::new());
         }
-        let mut h = Xxh64::new(0);
+        let mut cap = 0usize;
         for l in &self.labels {
-            if l.value.is_empty() {
-                continue;
+            let nlen = l.name.len();
+            let vlen = l.value.len();
+            if nlen > MAX_STRINGLABEL_LEN || vlen > MAX_STRINGLABEL_LEN {
+                return Err("string too long to encode as label");
             }
-            update_len_str(&mut h, &l.name);
-            update_len_str(&mut h, &l.value);
+            cap = cap
+                .checked_add(
+                    stringlabel_size_len(nlen) + nlen + stringlabel_size_len(vlen) + vlen,
+                )
+                .ok_or("string too long to encode as label")?;
         }
-        h.digest()
+        let mut data = Vec::with_capacity(cap);
+        for l in &self.labels {
+            push_stringlabel_bytes(&mut data, l.name.as_bytes());
+            push_stringlabel_bytes(&mut data, l.value.as_bytes());
+        }
+        Ok(Bytes::from(data))
+    }
+
+    pub fn encode_stringlabels_bytes(&self) -> Bytes {
+        self.try_encode_stringlabels_bytes()
+            .expect("string too long to encode as label")
+    }
+}
+
+pub const MAX_STRINGLABEL_LEN: usize = (1 << 24) - 1;
+
+#[inline]
+fn stringlabel_size_len(len: usize) -> usize {
+    if len < 255 { 1 } else { 4 }
+}
+
+#[inline]
+fn push_stringlabel_bytes(buf: &mut Vec<u8>, s: &[u8]) {
+    let len = s.len();
+    debug_assert!(len <= MAX_STRINGLABEL_LEN);
+    if len < 255 {
+        buf.push(len as u8);
+    } else {
+        buf.push(255u8);
+        buf.push((len & 0xff) as u8);
+        buf.push(((len >> 8) & 0xff) as u8);
+        buf.push(((len >> 16) & 0xff) as u8);
+    }
+    buf.extend_from_slice(s);
+}
+
+#[inline]
+fn write_stringlabel_into_buf(buf: &mut [u8], pos: &mut usize, s: &[u8]) {
+    let len = s.len();
+    if len < 255 {
+        buf[*pos] = len as u8;
+        *pos += 1;
+    } else {
+        buf[*pos] = 255u8;
+        buf[*pos + 1] = (len & 0xff) as u8;
+        buf[*pos + 2] = ((len >> 8) & 0xff) as u8;
+        buf[*pos + 3] = ((len >> 16) & 0xff) as u8;
+        *pos += 4;
+    }
+    buf[*pos..*pos + len].copy_from_slice(s);
+    *pos += len;
+}
+
+#[inline]
+fn update_stringlabel_hasher(h: &mut Xxh64, s: &[u8]) {
+    let len = s.len();
+    if len < 255 {
+        h.update(&[len as u8]);
+    } else {
+        h.update(&[
+            255u8,
+            (len & 0xff) as u8,
+            ((len >> 8) & 0xff) as u8,
+            ((len >> 16) & 0xff) as u8,
+        ]);
+    }
+    h.update(s);
+}
+
+fn hash_stringlabels_iter<'a>(iter: impl Iterator<Item = (&'a [u8], &'a [u8])>) -> u64 {
+    let mut stack = [0u8; NON_STABLE_HASH_FAST_PATH_CAP];
+    let mut pos = 0usize;
+    let mut hasher: Option<Xxh64> = None;
+    for (name, value) in iter {
+        if let Some(ref mut h) = hasher {
+            update_stringlabel_hasher(h, name);
+            update_stringlabel_hasher(h, value);
+            continue;
+        }
+        let needed =
+            stringlabel_size_len(name.len()) + name.len() + stringlabel_size_len(value.len()) + value.len();
+        if pos + needed <= stack.len() {
+            write_stringlabel_into_buf(&mut stack, &mut pos, name);
+            write_stringlabel_into_buf(&mut stack, &mut pos, value);
+        } else {
+            let mut h = Xxh64::new(0);
+            h.update(&stack[..pos]);
+            update_stringlabel_hasher(&mut h, name);
+            update_stringlabel_hasher(&mut h, value);
+            hasher = Some(h);
+        }
+    }
+    match hasher {
+        Some(h) => h.digest(),
+        None => xxh64(&stack[..pos], 0),
+    }
+}
+
+#[inline]
+fn bytes_as_lossy_str(b: &[u8]) -> Cow<'_, str> {
+    match std::str::from_utf8(b) {
+        Ok(s) => Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(b),
+    }
+}
+
+#[inline]
+pub fn are_label_pairs_sorted_by_name(ls: &[cortexpb::LabelPair]) -> bool {
+    for i in 1..ls.len() {
+        let prev = bytes_as_lossy_str(&ls[i - 1].name);
+        let cur = bytes_as_lossy_str(&ls[i].name);
+        if cur.as_ref() < prev.as_ref() {
+            return false;
+        }
+    }
+    true
+}
+
+#[inline]
+pub fn are_label_adapters_sorted_by_name(ls: &[LabelAdapter]) -> bool {
+    for i in 1..ls.len() {
+        if ls[i].name < ls[i - 1].name {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn hash_label_adapters(ls: &[LabelAdapter]) -> u64 {
+    if are_label_adapters_sorted_by_name(ls) {
+        hash_stringlabels_iter(ls.iter().map(|l| (l.name.as_bytes(), l.value.as_bytes())))
+    } else {
+        let mut idxs: Vec<usize> = (0..ls.len()).collect();
+        idxs.sort_by(|&a, &b| ls[a].name.cmp(&ls[b].name));
+        hash_stringlabels_iter(
+            idxs.into_iter()
+                .map(|i| (ls[i].name.as_bytes(), ls[i].value.as_bytes())),
+        )
+    }
+}
+
+pub fn hash_label_pairs(ls: &[cortexpb::LabelPair]) -> u64 {
+    if !are_label_pairs_sorted_by_name(ls) {
+        return from_label_pairs_to_labels(ls).hash();
+    }
+    let mut stack = [0u8; NON_STABLE_HASH_FAST_PATH_CAP];
+    let mut pos = 0usize;
+    let mut hasher: Option<Xxh64> = None;
+    for l in ls {
+        let name = bytes_as_lossy_str(&l.name);
+        let value = bytes_as_lossy_str(&l.value);
+        let nb = name.as_bytes();
+        let vb = value.as_bytes();
+        if let Some(ref mut h) = hasher {
+            update_stringlabel_hasher(h, nb);
+            update_stringlabel_hasher(h, vb);
+            continue;
+        }
+        let needed =
+            stringlabel_size_len(nb.len()) + nb.len() + stringlabel_size_len(vb.len()) + vb.len();
+        if pos + needed <= stack.len() {
+            write_stringlabel_into_buf(&mut stack, &mut pos, nb);
+            write_stringlabel_into_buf(&mut stack, &mut pos, vb);
+        } else {
+            let mut h = Xxh64::new(0);
+            h.update(&stack[..pos]);
+            update_stringlabel_hasher(&mut h, nb);
+            update_stringlabel_hasher(&mut h, vb);
+            hasher = Some(h);
+        }
+    }
+    match hasher {
+        Some(h) => h.digest(),
+        None => xxh64(&stack[..pos], 0),
+    }
+}
+
+pub fn prom_labels_eq_adapters(a: &PromLabels, b: &[LabelAdapter]) -> bool {
+    a.labels.len() == b.len()
+        && a.labels
+            .iter()
+            .zip(b.iter())
+            .all(|(x, y)| x.name == y.name && x.value == y.value)
+}
+
+pub fn prom_labels_eq_pairs(a: &PromLabels, b: &[cortexpb::LabelPair]) -> bool {
+    a.labels.len() == b.len()
+        && a.labels.iter().zip(b.iter()).all(|(x, y)| {
+            let yn = bytes_as_lossy_str(&y.name);
+            let yv = bytes_as_lossy_str(&y.value);
+            x.name == yn.as_ref() && x.value == yv.as_ref()
+        })
+}
+
+pub fn from_label_pairs_to_labels(ls: &[cortexpb::LabelPair]) -> PromLabels {
+    let mut labels: Vec<PromLabel> = ls
+        .iter()
+        .map(|l| PromLabel {
+            name: String::from_utf8_lossy(&l.name).into_owned(),
+            value: String::from_utf8_lossy(&l.value).into_owned(),
+        })
+        .collect();
+    if !labels.windows(2).all(|w| w[0].name <= w[1].name) {
+        labels.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    PromLabels { labels }
+}
+
+#[derive(Debug)]
+struct SharedPromLabelsInner {
+    labels: PromLabels,
+    stringlabels: Option<Bytes>,
+}
+
+/// Reference-counted `PromLabels` with pre-encoded `stringlabels` bytes for zero-copy sharing
+/// across deduplicators, loser trees, and TSDB `Labels` wrappers.
+#[derive(Clone, Debug)]
+pub struct SharedPromLabels {
+    inner: Arc<SharedPromLabelsInner>,
+}
+
+impl SharedPromLabels {
+    pub fn new(labels: PromLabels) -> Self {
+        let stringlabels = labels.try_encode_stringlabels_bytes().ok();
+        Self {
+            inner: Arc::new(SharedPromLabelsInner {
+                labels,
+                stringlabels,
+            }),
+        }
+    }
+
+    pub fn empty() -> Self {
+        static EMPTY: OnceLock<Arc<SharedPromLabelsInner>> = OnceLock::new();
+        Self {
+            inner: Arc::clone(EMPTY.get_or_init(|| {
+                Arc::new(SharedPromLabelsInner {
+                    labels: PromLabels::default(),
+                    stringlabels: Some(Bytes::new()),
+                })
+            })),
+        }
+    }
+
+    #[inline]
+    pub fn as_prom_labels(&self) -> &PromLabels {
+        &self.inner.labels
+    }
+
+    #[inline]
+    pub fn try_stringlabels_bytes(&self) -> Result<Bytes, &'static str> {
+        self.inner
+            .stringlabels
+            .clone()
+            .ok_or("string too long to encode as label")
+    }
+
+    #[inline]
+    pub fn stringlabels_bytes(&self) -> Bytes {
+        self.try_stringlabels_bytes()
+            .expect("string too long to encode as label")
+    }
+
+    #[inline]
+    pub fn ptr_eq(a: &Self, b: &Self) -> bool {
+        Arc::ptr_eq(&a.inner, &b.inner)
+    }
+}
+
+impl Default for SharedPromLabels {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl Deref for SharedPromLabels {
+    type Target = PromLabels;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.inner.labels
+    }
+}
+
+impl AsRef<PromLabels> for PromLabels {
+    #[inline]
+    fn as_ref(&self) -> &PromLabels {
+        self
+    }
+}
+
+impl AsRef<PromLabels> for SharedPromLabels {
+    #[inline]
+    fn as_ref(&self) -> &PromLabels {
+        &self.inner.labels
+    }
+}
+
+impl From<PromLabels> for SharedPromLabels {
+    fn from(labels: PromLabels) -> Self {
+        Self::new(labels)
+    }
+}
+
+impl PartialEq for SharedPromLabels {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner) || self.inner.labels == other.inner.labels
+    }
+}
+
+impl Eq for SharedPromLabels {}
+
+impl PartialEq<PromLabels> for SharedPromLabels {
+    #[inline]
+    fn eq(&self, other: &PromLabels) -> bool {
+        &self.inner.labels == other
+    }
+}
+
+impl PartialEq<SharedPromLabels> for PromLabels {
+    #[inline]
+    fn eq(&self, other: &SharedPromLabels) -> bool {
+        self == &other.inner.labels
     }
 }
 
@@ -291,17 +620,17 @@ pub fn from_label_adapters_to_labels(ls: &[LabelAdapter]) -> PromLabels {
 }
 
 pub fn from_label_adapters_to_labels_with_copy(ls: &[LabelAdapter]) -> PromLabels {
-    let copied = ContiguousLabels::from_labels(
-        &ls.iter()
-            .map(|l| PromLabel {
-                name: l.name.clone(),
-                value: l.value.clone(),
-            })
-            .collect::<Vec<_>>(),
-    );
-    PromLabels {
-        labels: copied.to_vec(),
+    let mut labels: Vec<PromLabel> = ls
+        .iter()
+        .map(|l| PromLabel {
+            name: l.name.clone(),
+            value: l.value.clone(),
+        })
+        .collect();
+    if !labels.windows(2).all(|w| w[0].name <= w[1].name) {
+        labels.sort_by(|a, b| a.name.cmp(&b.name));
     }
+    PromLabels { labels }
 }
 
 pub fn from_labels_to_label_adapters(ls: &PromLabels) -> Vec<LabelAdapter> {
@@ -1334,5 +1663,128 @@ impl PreallocatingMetric {
             }
         }
         Some(num_labels)
+    }
+}
+
+#[cfg(test)]
+mod shared_labels_tests {
+    use super::*;
+
+    #[test]
+    fn hash_pairs_and_adapters_match_prom_labels_hash_including_overflow_and_invalid_utf8() {
+        let small = vec![
+            cortexpb::LabelPair::from_strs("__name__", "up"),
+            cortexpb::LabelPair::from_strs("empty", ""),
+            cortexpb::LabelPair::from_strs("job", "prometheus"),
+        ];
+        let small_prom = from_label_pairs_to_labels(&small);
+        let small_adapters: Vec<LabelAdapter> = small.iter().map(LabelAdapter::from).collect();
+        assert_eq!(hash_label_pairs(&small), small_prom.hash());
+        assert_eq!(hash_label_adapters(&small_adapters), small_prom.hash());
+        assert!(prom_labels_eq_pairs(&small_prom, &small));
+        assert!(prom_labels_eq_adapters(&small_prom, &small_adapters));
+
+        let long_val = "x".repeat(600);
+        let large = vec![
+            cortexpb::LabelPair::from_strs("a", &long_val),
+            cortexpb::LabelPair::from_strs("b", &long_val),
+        ];
+        let large_prom = from_label_pairs_to_labels(&large);
+        let large_adapters: Vec<LabelAdapter> = large.iter().map(LabelAdapter::from).collect();
+        assert_eq!(hash_label_pairs(&large), large_prom.hash());
+        assert_eq!(hash_label_adapters(&large_adapters), large_prom.hash());
+        assert!(prom_labels_eq_pairs(&large_prom, &large));
+
+        let invalid = vec![cortexpb::LabelPair {
+            name: Bytes::from_static(b"bad"),
+            value: Bytes::from_static(&[0xff, 0xfe, b'a']),
+        }];
+        let invalid_prom = from_label_pairs_to_labels(&invalid);
+        assert_eq!(hash_label_pairs(&invalid), invalid_prom.hash());
+        assert!(prom_labels_eq_pairs(&invalid_prom, &invalid));
+
+        // Golden stringlabels bytes & xxhash64 parity (including empty value, 254/255-byte lengths,
+        // >1024-byte overflow, and lossy UTF-8).
+        let mut expected_small_bytes = Vec::new();
+        for (n, v) in [("__name__", "up"), ("empty", ""), ("job", "prometheus")] {
+            expected_small_bytes.push(n.len() as u8);
+            expected_small_bytes.extend_from_slice(n.as_bytes());
+            expected_small_bytes.push(v.len() as u8);
+            expected_small_bytes.extend_from_slice(v.as_bytes());
+        }
+        let shared = SharedPromLabels::new(small_prom.clone());
+        assert_eq!(shared, small_prom);
+        assert_eq!(small_prom, shared);
+        assert_eq!(shared.try_stringlabels_bytes().unwrap().as_ref(), expected_small_bytes.as_slice());
+        let expected_small_hash = xxh64(&expected_small_bytes, 0);
+        assert_eq!(small_prom.hash(), expected_small_hash);
+        assert_eq!(hash_label_pairs(&small), expected_small_hash);
+        assert_eq!(hash_label_adapters(&small_adapters), expected_small_hash);
+
+        // Two sets differing only by an empty-valued label must have distinct hashes (matches Go).
+        let without_empty = PromLabels::from_strings(&["__name__", "up", "job", "prometheus"]);
+        assert_ne!(small_prom.hash(), without_empty.hash());
+
+        // 254-byte (1-byte length prefix) vs 255-byte (4-byte length prefix) boundary check.
+        let v254 = "a".repeat(254);
+        let v255 = "b".repeat(255);
+        let boundary = PromLabels::from_strings(&["k1", &v254, "k2", &v255]);
+        let mut expected_boundary = Vec::new();
+        expected_boundary.push(2);
+        expected_boundary.extend_from_slice(b"k1");
+        expected_boundary.push(254);
+        expected_boundary.extend_from_slice(v254.as_bytes());
+        expected_boundary.push(2);
+        expected_boundary.extend_from_slice(b"k2");
+        expected_boundary.extend_from_slice(&[255, 255, 0, 0]);
+        expected_boundary.extend_from_slice(v255.as_bytes());
+        assert_eq!(boundary.try_encode_stringlabels_bytes().unwrap().as_ref(), expected_boundary.as_slice());
+        assert_eq!(boundary.hash(), xxh64(&expected_boundary, 0));
+
+        // Unsorted pairs & adapters canonicalize to identical sorted labels & hashes.
+        let reversed_pairs = vec![
+            cortexpb::LabelPair::from_strs("job", "prometheus"),
+            cortexpb::LabelPair::from_strs("empty", ""),
+            cortexpb::LabelPair::from_strs("__name__", "up"),
+        ];
+        let reversed_adapters: Vec<LabelAdapter> =
+            reversed_pairs.iter().map(LabelAdapter::from).collect();
+        assert_eq!(from_label_pairs_to_labels(&reversed_pairs), small_prom);
+        assert_eq!(from_label_adapters_to_labels_with_copy(&reversed_adapters), small_prom);
+        assert_eq!(hash_label_pairs(&reversed_pairs), expected_small_hash);
+        assert_eq!(hash_label_adapters(&reversed_adapters), expected_small_hash);
+
+        // Oversized label (>= 2^24 bytes) must return Err rather than silently wrapping 24-bit length.
+        let oversized = PromLabels {
+            labels: vec![PromLabel {
+                name: "k".to_string(),
+                value: "z".repeat(MAX_STRINGLABEL_LEN + 1),
+            }],
+        };
+        assert!(oversized.try_encode_stringlabels_bytes().is_err());
+        let oversized_shared = SharedPromLabels::new(oversized);
+        assert!(oversized_shared.try_stringlabels_bytes().is_err());
+    }
+
+    #[test]
+    fn byte_size_matches_encoded_stringlabels_len_including_empty_values() {
+        let single_empty = PromLabels::from_strings(&["a", ""]);
+        let single_shared = SharedPromLabels::new(single_empty.clone());
+        let single_encoded = single_shared.try_stringlabels_bytes().unwrap();
+        assert_eq!(single_encoded.len(), 3);
+        assert_eq!(single_empty.byte_size(), single_encoded.len());
+
+        let long_name = "k".repeat(255);
+        let cases = [
+            PromLabels::default(),
+            single_empty,
+            PromLabels::from_strings(&["__name__", "up", "empty", "", "job", "api"]),
+            PromLabels::from_strings(&[&long_name, "", "z", &"v".repeat(255)]),
+        ];
+        for labels in cases {
+            let shared = SharedPromLabels::new(labels.clone());
+            let encoded = shared.try_stringlabels_bytes().unwrap();
+            assert_eq!(labels.byte_size(), encoded.len());
+        }
     }
 }
