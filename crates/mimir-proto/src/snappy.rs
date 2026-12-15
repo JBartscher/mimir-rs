@@ -74,8 +74,25 @@ pub fn compress_framed(input: &[u8]) -> std::io::Result<Vec<u8>> {
     Ok(out)
 }
 
+#[inline]
+pub fn max_framed_compress_reserve(input_len: usize) -> usize {
+    let chunks = input_len.div_ceil(MAX_SNAPPY_BLOCK_SIZE).max(1);
+    10 + input_len + chunks * 8
+}
+
+/// Compresses `input` using Snappy framing format directly into a `BytesMut`, reserving capacity
+/// once up front to avoid reallocations across 64 KiB Snappy blocks.
+///
+/// Uses Go's exact whole-block compressibility decision (`snappy.NewBufferedWriter`).
+pub fn compress_framed_bytes_mut(input: &[u8], out: &mut BytesMut) -> std::io::Result<()> {
+    out.reserve(max_framed_compress_reserve(input.len()));
+    compress_framed_buf(input, out)
+}
+
 /// Compresses `input` using Snappy framing format directly into any `BufMut` (e.g. `BytesMut`
 /// or `Vec<u8>`) using a thread-local `snap::raw::Encoder` without allocating a 64 KiB buffer.
+///
+/// Uses Go's exact whole-block compressibility decision (`snappy.NewBufferedWriter`).
 pub fn compress_framed_buf<B: BufMut>(input: &[u8], out: &mut B) -> std::io::Result<()> {
     out.put_slice(b"\xff\x06\x00\x00sNaPpY");
     if input.is_empty() {
@@ -93,36 +110,43 @@ pub fn compress_framed_buf<B: BufMut>(input: &[u8], out: &mut B) -> std::io::Res
     })
 }
 
+#[inline(always)]
+fn put_chunk_header<B: BufMut>(out: &mut B, chunk_type: u8, payload_len: usize, crc: u32) {
+    let crc_le = crc.to_le_bytes();
+    let hdr = [
+        chunk_type,
+        (payload_len & 0xff) as u8,
+        ((payload_len >> 8) & 0xff) as u8,
+        ((payload_len >> 16) & 0xff) as u8,
+        crc_le[0],
+        crc_le[1],
+        crc_le[2],
+        crc_le[3],
+    ];
+    out.put_slice(&hdr);
+}
+
 fn compress_chunks_with<B: BufMut>(
     enc: &mut snap::raw::Encoder,
     scratch: &mut Vec<u8>,
     input: &[u8],
     out: &mut B,
 ) -> std::io::Result<()> {
+    let max_needed = snap::raw::max_compress_len(input.len().min(MAX_SNAPPY_BLOCK_SIZE));
+    if scratch.len() < max_needed {
+        scratch.resize(max_needed, 0);
+    }
+
     for chunk in input.chunks(MAX_SNAPPY_BLOCK_SIZE) {
         let crc = crate::s2::masked_crc32c(chunk);
-        let max_comp = snap::raw::max_compress_len(chunk.len());
-        if scratch.len() < max_comp {
-            scratch.resize(max_comp, 0);
-        }
         let comp_len = enc
             .compress(chunk, scratch)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
         if comp_len < chunk.len() - (chunk.len() / 8) {
-            let payload_len = 4 + comp_len;
-            out.put_u8(CHUNK_TYPE_COMPRESSED);
-            out.put_u8((payload_len & 0xff) as u8);
-            out.put_u8(((payload_len >> 8) & 0xff) as u8);
-            out.put_u8(((payload_len >> 16) & 0xff) as u8);
-            out.put_slice(&crc.to_le_bytes());
+            put_chunk_header(out, CHUNK_TYPE_COMPRESSED, 4 + comp_len, crc);
             out.put_slice(&scratch[..comp_len]);
         } else {
-            let payload_len = 4 + chunk.len();
-            out.put_u8(CHUNK_TYPE_UNCOMPRESSED);
-            out.put_u8((payload_len & 0xff) as u8);
-            out.put_u8(((payload_len >> 8) & 0xff) as u8);
-            out.put_u8(((payload_len >> 16) & 0xff) as u8);
-            out.put_slice(&crc.to_le_bytes());
+            put_chunk_header(out, CHUNK_TYPE_UNCOMPRESSED, 4 + chunk.len(), crc);
             out.put_slice(chunk);
         }
     }
@@ -131,6 +155,7 @@ fn compress_chunks_with<B: BufMut>(
 
 /// Compresses `input` using Snappy framing format into `out` (appending to `out`).
 pub fn compress_framed_into(input: &[u8], out: &mut Vec<u8>) -> std::io::Result<()> {
+    out.reserve(max_framed_compress_reserve(input.len()));
     compress_framed_buf(input, out)
 }
 
@@ -333,11 +358,11 @@ pub fn encode_grpc_frame(payload: &[u8], compress: bool) -> std::io::Result<Byte
         buf.put_slice(payload);
         return Ok(buf.freeze());
     }
-    let compressed = compress_framed(payload)?;
-    let mut buf = BytesMut::with_capacity(5 + compressed.len());
-    buf.put_u8(1);
-    buf.put_u32(compressed.len() as u32);
-    buf.put_slice(&compressed);
+    let mut buf = BytesMut::with_capacity(5 + max_framed_compress_reserve(payload.len()));
+    buf.extend_from_slice(&[1, 0, 0, 0, 0]);
+    compress_framed_buf(payload, &mut buf)?;
+    let comp_len = (buf.len() - 5) as u32;
+    buf[1..5].copy_from_slice(&comp_len.to_be_bytes());
     Ok(buf.freeze())
 }
 
@@ -532,5 +557,109 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(bounded_dst.capacity(), 16);
         assert!(bounded_dst.is_empty());
+    }
+
+    #[test]
+    fn exact_whole_block_compress_framed_bytes_mut_roundtrips_and_never_grows_after_reserve() {
+        let mut state: u64 = 0xfeed_face_cafe_beef;
+        let mut next_rand = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state & 0xff) as u8
+        };
+
+        // Mixed incompressible + compressible 4-block payload:
+        // Block 0 & 1 incompressible, block 2 compressible, block 3 incompressible.
+        let mut input = Vec::with_capacity(256 * 1024);
+        for _ in 0..131_072 {
+            input.push(next_rand());
+        }
+        for i in 0..65_536usize {
+            input.push(b"http_requests_total,cluster=prod-eu,job=api "[i % 44]);
+        }
+        for _ in 0..65_536 {
+            input.push(next_rand());
+        }
+        let mut out = BytesMut::new();
+        compress_framed_bytes_mut(&input, &mut out).unwrap();
+        assert!(out.len() < input.len() - 40_000, "expected block 2 to compress: {}", out.len());
+        let mut ref_out = Vec::new();
+        std::io::Read::read_to_end(&mut snap::read::FrameDecoder::new(&out[..]), &mut ref_out)
+            .unwrap();
+        assert_eq!(ref_out, input);
+        assert_eq!(decompress_framed(&out).unwrap(), input);
+
+        // Adversarial mixed-compressibility block (Go snappy.NewBufferedWriter parity):
+        // Block 0: incompressible 64 KiB; Block 1: zeros except incompressible 2 KiB windows at
+        // offset 0 and offset 32 KiB. Whole-block decision MUST compress block 1 (0x00) well
+        // under 100 KiB.
+        let mut adversarial = vec![0u8; 2 * MAX_SNAPPY_BLOCK_SIZE];
+        for b in &mut adversarial[..MAX_SNAPPY_BLOCK_SIZE] {
+            *b = next_rand();
+        }
+        for b in &mut adversarial[MAX_SNAPPY_BLOCK_SIZE..MAX_SNAPPY_BLOCK_SIZE + 2048] {
+            *b = next_rand();
+        }
+        let mid = MAX_SNAPPY_BLOCK_SIZE + MAX_SNAPPY_BLOCK_SIZE / 2;
+        for b in &mut adversarial[mid..mid + 2048] {
+            *b = next_rand();
+        }
+        let mut exact_out = BytesMut::new();
+        compress_framed_bytes_mut(&adversarial, &mut exact_out).unwrap();
+        let blk1_hdr_off = 10 + 8 + MAX_SNAPPY_BLOCK_SIZE;
+        assert_eq!(exact_out[10], CHUNK_TYPE_UNCOMPRESSED);
+        assert_eq!(exact_out[blk1_hdr_off], CHUNK_TYPE_COMPRESSED);
+        assert!(
+            exact_out.len() < 100 * 1024,
+            "exact whole-block encode must fit 100 KiB limit, got {}",
+            exact_out.len()
+        );
+        let mut dec_exact = Vec::new();
+        std::io::Read::read_to_end(&mut snap::read::FrameDecoder::new(&exact_out[..]), &mut dec_exact)
+            .unwrap();
+        assert_eq!(dec_exact, adversarial);
+        assert_eq!(decompress_framed(&exact_out).unwrap(), adversarial);
+
+        // F13: Verify zero output capacity growth after initial reserve for multi-block
+        // incompressible input with a partial final block, both empty and nonempty destination.
+        let mut incomp = vec![0u8; 2 * MAX_SNAPPY_BLOCK_SIZE + 1234];
+        for b in &mut incomp {
+            *b = next_rand();
+        }
+        let expected_wire_len = max_framed_compress_reserve(incomp.len());
+        for prefix in [&[][..], &[1u8, 0, 0, 0, 0][..]] {
+            let mut dst = BytesMut::from(prefix);
+            dst.reserve(expected_wire_len);
+            let cap_after_reserve = dst.capacity();
+            let ptr_after_reserve = dst.as_ptr();
+            compress_framed_buf(&incomp, &mut dst).unwrap();
+            assert_eq!(
+                dst.len(),
+                prefix.len() + expected_wire_len,
+                "incompressible multi-block + partial tail must match exact reserve bound"
+            );
+            assert_eq!(
+                dst.capacity(),
+                cap_after_reserve,
+                "output BytesMut must not reallocate after initial reserve"
+            );
+            assert_eq!(
+                dst.as_ptr(),
+                ptr_after_reserve,
+                "output BytesMut buffer address must remain stable after initial reserve"
+            );
+            assert_eq!(decompress_framed(&dst[prefix.len()..]).unwrap(), incomp);
+
+            // Same check via compress_framed_bytes_mut on a pre-reserved nonempty destination.
+            let mut dst2 = BytesMut::from(prefix);
+            dst2.reserve(expected_wire_len);
+            let cap2 = dst2.capacity();
+            let ptr2 = dst2.as_ptr();
+            compress_framed_bytes_mut(&incomp, &mut dst2).unwrap();
+            assert_eq!(dst2.capacity(), cap2);
+            assert_eq!(dst2.as_ptr(), ptr2);
+            assert_eq!(dst2, dst);
+        }
     }
 }

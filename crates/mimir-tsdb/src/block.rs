@@ -3,15 +3,16 @@
 //! Ported from github.com/prometheus/prometheus/tsdb/block.go
 //! and github.com/grafana/mimir/pkg/storage/tsdb/block/meta.go.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
+use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use parking_lot::{Condvar, Mutex, MutexGuard};
+use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
@@ -537,6 +538,48 @@ pub fn repair_bad_index_version(dir: &Path) -> Result<(), BlockError> {
     Ok(())
 }
 
+const MAX_BLOCK_SHARD_HASH_CACHE_ENTRIES: usize = 131_072;
+
+#[derive(Default, Clone, Copy, Debug)]
+struct FastU64BuildHasher;
+
+struct FastU64Hasher(u64);
+
+impl Hasher for FastU64Hasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        for &b in bytes {
+            h = h.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(u64::from(b));
+        }
+        self.0 = h;
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        let mut z = i.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        self.0 = z ^ (z >> 31);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+impl BuildHasher for FastU64BuildHasher {
+    type Hasher = FastU64Hasher;
+
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        FastU64Hasher(0)
+    }
+}
+
+type BlockShardHashMap = hashbrown::HashMap<u64, u64, FastU64BuildHasher>;
+
 /// Opened immutable on-disk Prometheus ULID block (`tsdb.Block`).
 #[derive(Debug)]
 pub struct Block {
@@ -553,6 +596,9 @@ pub struct Block {
     compaction_deletable: AtomicBool,
     readers: Arc<BlockReaders>,
     lookup_planner: OnceLock<Arc<dyn Any + Send + Sync>>,
+    shard_hash_cache: OnceLock<RwLock<BlockShardHashMap>>,
+    #[cfg(test)]
+    shard_hash_computations: AtomicU64,
 }
 
 impl Block {
@@ -611,6 +657,9 @@ impl Block {
             compaction_deletable,
             readers: Arc::new(BlockReaders::default()),
             lookup_planner: OnceLock::new(),
+            shard_hash_cache: OnceLock::new(),
+            #[cfg(test)]
+            shard_hash_computations: AtomicU64::new(0),
         })
     }
 
@@ -743,9 +792,40 @@ impl Block {
         )
     }
 
+    #[inline]
+    fn shard_hash_cache(&self) -> &RwLock<BlockShardHashMap> {
+        self.shard_hash_cache.get_or_init(|| {
+            let cap = (self.meta.stats.num_series as usize)
+                .min(MAX_BLOCK_SHARD_HASH_CACHE_ENTRIES)
+                .min(4096);
+            RwLock::new(BlockShardHashMap::with_capacity_and_hasher(
+                cap,
+                FastU64BuildHasher,
+            ))
+        })
+    }
+
+    /// Returns Prometheus `StableHash` for `ref_id` using this immutable block's bounded
+    /// lazy shard-hash cache. Errors are never cached.
+    pub(crate) fn series_stable_hash_cached(&self, ref_id: u64) -> Result<u64, IndexError> {
+        let cache = self.shard_hash_cache();
+        if let Some(&h) = cache.read().get(&ref_id) {
+            return Ok(h);
+        }
+        #[cfg(test)]
+        self.shard_hash_computations.fetch_add(1, Ordering::Relaxed);
+        let h = self.index.series_stable_hash(ref_id)?;
+        let mut w = cache.write();
+        if w.len() < MAX_BLOCK_SHARD_HASH_CACHE_ENTRIES {
+            w.insert(ref_id, h);
+        }
+        Ok(h)
+    }
+
     /// Computes or returns cached Prometheus `StableHash` values for `refs` stored in the
-    /// `PostingsForMatchersCache` entry's singleflight `slot` (automatically evicted with the
-    /// postings entry). Errors are never cached so corrupt blocks always return `IndexError`.
+    /// `PostingsForMatchersCache` entry's singleflight `slot` (backed by this immutable block's
+    /// bounded lazy shard-hash cache). Errors are never cached so corrupt blocks always return
+    /// `IndexError`.
     pub(crate) fn resolve_shard_hashes_in_slot(
         &self,
         refs: &[u64],
@@ -758,9 +838,33 @@ impl Block {
         if let Some(ref cached) = *guard {
             return Ok(cached.as_ref().map(Arc::clone));
         }
-        let mut hashes = Vec::with_capacity(refs.len());
-        for &r in refs {
-            hashes.push(self.index.series_stable_hash(r)?);
+        let cache = self.shard_hash_cache();
+        let mut hashes = vec![0u64; refs.len()];
+        let mut misses: Vec<(usize, u64)> = Vec::new();
+        {
+            let r = cache.read();
+            for (pos, &ref_id) in refs.iter().enumerate() {
+                if let Some(&h) = r.get(&ref_id) {
+                    hashes[pos] = h;
+                } else {
+                    misses.push((pos, ref_id));
+                }
+            }
+        }
+        if !misses.is_empty() {
+            for &(pos, ref_id) in &misses {
+                #[cfg(test)]
+                self.shard_hash_computations.fetch_add(1, Ordering::Relaxed);
+                hashes[pos] = self.index.series_stable_hash(ref_id)?;
+            }
+            let mut w = cache.write();
+            let remaining = MAX_BLOCK_SHARD_HASH_CACHE_ENTRIES.saturating_sub(w.len());
+            if remaining > 0 {
+                w.reserve(misses.len().min(remaining));
+                for &(pos, ref_id) in misses.iter().take(remaining) {
+                    w.insert(ref_id, hashes[pos]);
+                }
+            }
         }
         let arc: Arc<[u64]> = Arc::from(hashes);
         *guard = Some(Some(Arc::clone(&arc)));
@@ -1084,6 +1188,136 @@ mod tests {
         assert!(
             weak_hashes.upgrade().is_none(),
             "shard hashes must be freed immediately when postings cache entry is removed"
+        );
+    }
+
+    #[test]
+    fn block_shard_hash_cache_reuses_hashes_across_distinct_slots_and_never_caches_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let uid = {
+            let db = crate::db::Tsdb::open(dir.path(), crate::db::TsdbOptions::default()).unwrap();
+            let mut app = db.appender();
+            for i in 0..64 {
+                let pod = format!("p-{i:03}");
+                app.append_float(
+                    None,
+                    &[("__name__", "up"), ("pod", pod.as_str())],
+                    1_000,
+                    i as f64,
+                )
+                .unwrap();
+            }
+            app.commit().unwrap();
+            let uid = db.compact_head_all().unwrap().unwrap();
+            db.close().unwrap();
+            uid
+        };
+        let blk = Block::open(dir.path().join(uid.to_string())).unwrap();
+        let m = [LabelMatcher::new(crate::matcher::MatchType::Equal, "__name__", "up").unwrap()];
+        let refs = blk.postings_for_matchers(&m).unwrap();
+        assert!(!refs.is_empty());
+
+        // Lazily unallocated until first sharded query.
+        assert!(blk.shard_hash_cache.get().is_none());
+
+        assert_eq!(refs.len(), 64);
+        assert_eq!(blk.shard_hash_computations.load(Ordering::Relaxed), 0);
+
+        let fresh_slot = || -> crate::postings_cache::ShardHashSlot {
+            let cache = crate::postings_cache::PostingsForMatchersCache::new(
+                crate::postings_cache::PostingsForMatchersCacheConfig::default(),
+            );
+            let sm = [LabelMatcher::new(crate::matcher::MatchType::Equal, "__name__", "slot").unwrap()];
+            cache
+                .get_or_compute_with_shard_slot_for_source(1, &sm, true, || Ok::<Vec<u64>, ()>(vec![1]))
+                .unwrap()
+                .1
+                .unwrap()
+        };
+
+        // Slot 1 populates refs[..40]: must compute exactly 40 hashes.
+        let slot1 = fresh_slot();
+        let h1 = blk
+            .resolve_shard_hashes_in_slot(&refs[..40], Some(&slot1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(blk.shard_hash_cache.get().unwrap().read().len(), 40);
+        assert_eq!(blk.shard_hash_computations.load(Ordering::Relaxed), 40);
+
+        // Slot 2 has partial overlap refs[20..64] (20 hits + 24 misses): must compute ONLY 24 hashes.
+        let slot2 = fresh_slot();
+        let h2 = blk
+            .resolve_shard_hashes_in_slot(&refs[20..], Some(&slot2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(&h1[20..40], &h2[..20]);
+        assert_eq!(blk.shard_hash_cache.get().unwrap().read().len(), 64);
+        assert_eq!(blk.shard_hash_computations.load(Ordering::Relaxed), 64);
+
+        // Slot 3 covers all 64 refs: ZERO new underlying index hash computations.
+        let slot3 = fresh_slot();
+        let h3 = blk
+            .resolve_shard_hashes_in_slot(&refs, Some(&slot3))
+            .unwrap()
+            .unwrap();
+        assert_eq!(&h3[..40], &*h1);
+        assert_eq!(&h3[20..], &*h2);
+        assert_eq!(blk.shard_hash_computations.load(Ordering::Relaxed), 64);
+
+        // Non-slot cached lookups must ALSO do ZERO new index hash computations.
+        for (&r, &h) in refs.iter().zip(h3.iter()) {
+            assert_eq!(blk.series_stable_hash_cached(r).unwrap(), h);
+            assert_eq!(h, blk.index().series_labels(r).unwrap().stable_hash());
+        }
+        assert_eq!(blk.shard_hash_computations.load(Ordering::Relaxed), 64);
+
+        // Invalid ref must return error and must not poison the cache or slot (F14).
+        let bad_slot = fresh_slot();
+        let comp_before_bad = blk.shard_hash_computations.load(Ordering::Relaxed);
+        assert!(blk.resolve_shard_hashes_in_slot(&[u64::MAX / 32], Some(&bad_slot)).is_err());
+        assert!(bad_slot.lock().is_none(), "failed lookup must leave slot uninitialized");
+        assert_eq!(blk.shard_hash_computations.load(Ordering::Relaxed), comp_before_bad + 1);
+        assert!(blk.resolve_shard_hashes_in_slot(&[u64::MAX / 32], Some(&bad_slot)).is_err());
+        assert!(bad_slot.lock().is_none(), "repeated failed lookup must leave slot uninitialized");
+        assert_eq!(blk.shard_hash_computations.load(Ordering::Relaxed), comp_before_bad + 2);
+        assert!(blk.series_stable_hash_cached(u64::MAX / 32).is_err());
+        assert_eq!(blk.shard_hash_cache.get().unwrap().read().len(), refs.len());
+
+        // Enforce MAX_BLOCK_SHARD_HASH_CACHE_ENTRIES bound on BOTH insertion paths when only
+        // 1 cache slot remains.
+        {
+            let mut w = blk.shard_hash_cache.get().unwrap().write();
+            w.clear();
+            w.reserve(MAX_BLOCK_SHARD_HASH_CACHE_ENTRIES);
+            for i in 0..(MAX_BLOCK_SHARD_HASH_CACHE_ENTRIES - 1) {
+                w.insert(0x8000_0000_0000_0000u64 | (i as u64), i as u64);
+            }
+        }
+        let cap_slot = fresh_slot();
+        let capped_h = blk
+            .resolve_shard_hashes_in_slot(&refs[..4], Some(&cap_slot))
+            .unwrap()
+            .unwrap();
+        assert_eq!(&*capped_h, &h3[..4]);
+        assert_eq!(
+            blk.shard_hash_cache.get().unwrap().read().len(),
+            MAX_BLOCK_SHARD_HASH_CACHE_ENTRIES
+        );
+
+        // Same cap check for non-slot insertion path (`series_stable_hash_cached`).
+        {
+            let mut w = blk.shard_hash_cache.get().unwrap().write();
+            w.clear();
+            for i in 0..(MAX_BLOCK_SHARD_HASH_CACHE_ENTRIES - 1) {
+                w.insert(0x8000_0000_0000_0000u64 | (i as u64), i as u64);
+            }
+        }
+        for i in 0..4 {
+            assert_eq!(blk.series_stable_hash_cached(refs[i]).unwrap(), h3[i]);
+        }
+        assert_eq!(
+            blk.shard_hash_cache.get().unwrap().read().len(),
+            MAX_BLOCK_SHARD_HASH_CACHE_ENTRIES
         );
     }
 }
