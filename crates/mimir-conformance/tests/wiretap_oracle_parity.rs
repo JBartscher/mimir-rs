@@ -9,7 +9,10 @@ use std::sync::Arc;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use mimir_common::httpgrpcutil::extract_from_httpgrpc_request;
-use mimir_common::tracing::{extract_from_exact_headers, PropagatorSet, TraceContext};
+use mimir_common::tracing::{
+    export_span_with_runtime, extract_from_exact_headers, start_server_span_context_with_runtime,
+    ExportedSpan, PropagatorSet, SpanAttrValue, TraceContext,
+};
 use mimir_conformance::oracle::{ensure_go_oracle_built, invoke_oracle};
 use mimir_frontend::v2::{
     propagation_context_with_propagators, FrontendRequest, FrontendRequestPayload,
@@ -118,13 +121,15 @@ struct OracleSpanIn {
 #[derive(Serialize)]
 struct HttpgrpcTraceCarrierIn {
     propagators: String,
+    #[serde(default)]
+    sampler_mode: String,
     incoming_http: Vec<OracleHeader>,
     raw_httpgrpc_headers: Vec<OracleHeader>,
     active_span: Option<OracleSpanIn>,
     verify_rust_headers: Vec<OracleHeader>,
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct ExtractedCarrierOut {
     valid: bool,
     trace_id: String,
@@ -133,6 +138,12 @@ struct ExtractedCarrierOut {
     tracestate: String,
     baggage: String,
     jaeger_debug_id: String,
+    #[serde(default)]
+    child_sampled: bool,
+    #[serde(default)]
+    child_traceparent: String,
+    #[serde(default)]
+    child_uber_trace_id: String,
 }
 
 #[derive(Deserialize)]
@@ -251,6 +262,13 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
         ("none", PropagatorSet::none()),
     ];
 
+    let strip_probe = |out: &ExtractedCarrierOut| -> ExtractedCarrierOut {
+        let mut out = out.clone();
+        out.child_sampled = false;
+        out.child_traceparent.clear();
+        out.child_uber_trace_id.clear();
+        out
+    };
     let rust_extract_out = |headers: &[OracleHeader], props: &PropagatorSet| -> ExtractedCarrierOut {
         let req = HttpRequest {
             method: "GET".to_string(),
@@ -274,6 +292,9 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
                 tracestate: String::new(),
                 baggage: tc.baggage.unwrap_or_default(),
                 jaeger_debug_id: tc.jaeger_debug_id.unwrap_or_default(),
+                child_sampled: false,
+                child_traceparent: String::new(),
+                child_uber_trace_id: String::new(),
             };
         }
         ExtractedCarrierOut {
@@ -284,6 +305,9 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
             tracestate: tc.tracestate.unwrap_or_default(),
             baggage: tc.baggage.unwrap_or_default(),
             jaeger_debug_id: tc.jaeger_debug_id.unwrap_or_default(),
+            child_sampled: false,
+            child_traceparent: String::new(),
+            child_uber_trace_id: String::new(),
         }
     };
 
@@ -295,6 +319,7 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
         );
         let go_in = HttpgrpcTraceCarrierIn {
             propagators: env_prop.to_string(),
+            sampler_mode: String::new(),
             incoming_http: incoming_http
                 .iter()
                 .map(|(k, v)| OracleHeader {
@@ -327,13 +352,14 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
             "appended carrier headers must match Go in exact order/values for OTEL_PROPAGATORS={env_prop:?}"
         );
         assert_eq!(
-            go_out.rust_extracted, go_out.go_extracted,
+            strip_probe(&go_out.rust_extracted),
+            strip_probe(&go_out.go_extracted),
             "Go extraction of Rust headers must equal Go extraction of Go headers for OTEL_PROPAGATORS={env_prop:?}"
         );
         // Rust's own carrier extraction must match Go's extraction on canonical-caller + lowercase-frontend pass-through.
         assert_eq!(
             rust_extract_out(&rust_headers, &prop_set),
-            go_out.go_extracted,
+            strip_probe(&go_out.go_extracted),
             "Rust extract_from_httpgrpc_request must equal Go extraction for OTEL_PROPAGATORS={env_prop:?}"
         );
 
@@ -410,6 +436,7 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
             "httpgrpc-trace-carrier",
             &HttpgrpcTraceCarrierIn {
                 propagators: env_prop.to_string(),
+                sampler_mode: String::new(),
                 incoming_http: Vec::new(),
                 raw_httpgrpc_headers: conflicting_raw.clone(),
                 active_span: None,
@@ -426,7 +453,8 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
 
         let rust_from_req = rust_extract_out(&conflicting_raw, &props);
         assert_eq!(
-            rust_from_req, go_conflict.go_extracted,
+            rust_from_req,
+            strip_probe(&go_conflict.go_extracted),
             "Rust extract_from_httpgrpc_request must match Go for conflicting parents under {env_prop}"
         );
 
@@ -456,6 +484,7 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
         "httpgrpc-trace-carrier",
         &HttpgrpcTraceCarrierIn {
             propagators: "tracecontext".to_string(),
+            sampler_mode: String::new(),
             incoming_http: Vec::new(),
             raw_httpgrpc_headers: vec![OracleHeader {
                 key: "traceparent".to_string(),
@@ -475,11 +504,88 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
     .expect("go-oracle raw lowercase append parity");
 
     assert_eq!(rust_raw_headers, go_raw_out.headers);
-    assert_eq!(go_raw_out.rust_extracted, go_raw_out.go_extracted);
+    assert_eq!(
+        strip_probe(&go_raw_out.rust_extracted),
+        strip_probe(&go_raw_out.go_extracted)
+    );
     assert_eq!(
         rust_extract_out(&rust_raw_headers, &PropagatorSet::from_spec("tracecontext")),
-        go_raw_out.go_extracted
+        strip_probe(&go_raw_out.go_extracted)
     );
+
+    // Also test scheduler reinjection (inject_into_httpgrpc_request) on the exact same
+    // pre-existing lowercase traceparent input: must APPEND (matching Go HttpgrpcHeadersCarrier.Set).
+    let mut sched_http_req = HttpRequest {
+        method: "GET".to_string(),
+        url: "/prometheus/api/v1/metadata".to_string(),
+        headers: vec![Header {
+            key: "traceparent".to_string(),
+            values: vec![existing_tp.to_string()],
+        }],
+        body: Default::default(),
+    };
+    mimir_common::httpgrpcutil::inject_into_httpgrpc_request(
+        &mut sched_http_req,
+        &active,
+        &PropagatorSet::from_spec("tracecontext"),
+    );
+    let rust_sched_headers: Vec<OracleHeader> = sched_http_req
+        .headers
+        .into_iter()
+        .map(|h| OracleHeader {
+            key: h.key,
+            values: h.values,
+        })
+        .collect();
+    assert_eq!(
+        rust_sched_headers, go_raw_out.headers,
+        "scheduler reinjection must match Go append-only HttpgrpcHeadersCarrier.Set"
+    );
+    assert_eq!(
+        rust_extract_out(&rust_sched_headers, &PropagatorSet::from_spec("tracecontext")),
+        strip_probe(&go_raw_out.go_extracted)
+    );
+
+    // Malformed W3C tracestate and baggage: valid traceparent survives, invalid tracestate is
+    // dropped, and invalid baggage members are discarded while valid members survive.
+    for (case_name, ts, bag) in [
+        ("invalid_both", "not-a-member", "missing-equals"),
+        ("partial_baggage", "vendor=ok,BadKey=1", "missing-equals,a=1,a=2"),
+        ("truncated_utf8_baggage", "vendor=ok,vendor=dup", "x=%E2%82,ok=1"),
+        ("exact_oversize_padded_baggage", "vendor=ok", &format!("{}a=1", " ".repeat(8190))),
+    ] {
+        let malformed_raw = vec![
+            OracleHeader {
+                key: "traceparent".to_string(),
+                values: vec![existing_tp.to_string()],
+            },
+            OracleHeader {
+                key: "tracestate".to_string(),
+                values: vec![ts.to_string()],
+            },
+            OracleHeader {
+                key: "baggage".to_string(),
+                values: vec![bag.to_string()],
+            },
+        ];
+        let go_mal: HttpgrpcTraceCarrierOut = invoke_oracle(
+            "httpgrpc-trace-carrier",
+            &HttpgrpcTraceCarrierIn {
+                propagators: String::new(),
+                sampler_mode: String::new(),
+                incoming_http: Vec::new(),
+                raw_httpgrpc_headers: malformed_raw.clone(),
+                active_span: None,
+                verify_rust_headers: malformed_raw.clone(),
+            },
+        )
+        .unwrap_or_else(|e| panic!("go-oracle malformed {case_name}: {e}"));
+        assert_eq!(
+            rust_extract_out(&malformed_raw, &PropagatorSet::default()),
+            strip_probe(&go_mal.go_extracted),
+            "malformed W3C header parity mismatch for {case_name}"
+        );
+    }
 
     // Go JaegerDebuggingPropagator reads literal "Jaeger-Debug-Id", not lowercase "jaeger-debug-id".
     for (hdr_key, expected_dbg) in [
@@ -494,6 +600,7 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
             "httpgrpc-trace-carrier",
             &HttpgrpcTraceCarrierIn {
                 propagators: String::new(),
+                sampler_mode: String::new(),
                 incoming_http: Vec::new(),
                 raw_httpgrpc_headers: dbg_raw.clone(),
                 active_span: None,
@@ -504,7 +611,245 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
         assert_eq!(go_dbg.go_extracted.jaeger_debug_id, expected_dbg);
         assert_eq!(
             rust_extract_out(&dbg_raw, &PropagatorSet::default()),
-            go_dbg.go_extracted
+            strip_probe(&go_dbg.go_extracted)
+        );
+    }
+}
+
+#[test]
+fn oracle_jaeger_debug_flag_vs_jaeger_debug_id_and_legacy_sampler_parity() {
+    ensure_go_oracle_built().expect("build go-oracle");
+
+    struct NopLog;
+    impl mimir_common::logging::Logger for NopLog {
+        fn log(&self, _level: mimir_common::logging::LogLevel, _fields: &[(&str, &str)]) {}
+    }
+
+    static ENV_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _env_lock = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+
+    let cases = [
+        (
+            "uber_f3_no_dbg_otel_always_off",
+            "",
+            "",
+            vec![OracleHeader {
+                key: "uber-trace-id".to_string(),
+                values: vec!["000000000000100100000000000000cd:1122334455667788:0:3".to_string()],
+            }],
+        ),
+        (
+            "uber_f3_no_dbg_legacy_const0",
+            "",
+            "legacy_jaeger_const0",
+            vec![OracleHeader {
+                key: "uber-trace-id".to_string(),
+                values: vec!["000000000000100100000000000000cd:1122334455667788:0:3".to_string()],
+            }],
+        ),
+        (
+            "jaeger_debug_id_otel_always_off",
+            "",
+            "",
+            vec![
+                OracleHeader {
+                    key: "traceparent".to_string(),
+                    values: vec![
+                        "00-000000000000100100000000000000ce-1122334455667788-00".to_string(),
+                    ],
+                },
+                OracleHeader {
+                    key: "Jaeger-Debug-Id".to_string(),
+                    values: vec!["dbg-oracle-live".to_string()],
+                },
+            ],
+        ),
+        (
+            "jaeger_debug_id_legacy_const0_unsampled_parent",
+            "",
+            "legacy_jaeger_const0",
+            vec![
+                OracleHeader {
+                    key: "traceparent".to_string(),
+                    values: vec![
+                        "00-000000000000100100000000000000cf-1122334455667788-00".to_string(),
+                    ],
+                },
+                OracleHeader {
+                    key: "Jaeger-Debug-Id".to_string(),
+                    values: vec!["dbg-oracle-legacy".to_string()],
+                },
+            ],
+        ),
+        (
+            "jaeger_debug_id_legacy_const0_sampled_parent_suppresses_attr",
+            "",
+            "legacy_jaeger_const0",
+            vec![
+                OracleHeader {
+                    key: "traceparent".to_string(),
+                    values: vec![
+                        "00-000000000000100100000000000000d1-1122334455667788-01".to_string(),
+                    ],
+                },
+                OracleHeader {
+                    key: "Jaeger-Debug-Id".to_string(),
+                    values: vec!["dbg-oracle-legacy-sampled".to_string()],
+                },
+            ],
+        ),
+        (
+            "jaeger_debug_id_non_jaeger_prop_tracecontext",
+            "tracecontext",
+            "",
+            vec![
+                OracleHeader {
+                    key: "traceparent".to_string(),
+                    values: vec![
+                        "00-000000000000100100000000000000d0-1122334455667788-00".to_string(),
+                    ],
+                },
+                OracleHeader {
+                    key: "Jaeger-Debug-Id".to_string(),
+                    values: vec!["dbg-oracle-ignored".to_string()],
+                },
+            ],
+        ),
+    ];
+
+    for (name, env_prop, sampler_mode, raw_headers) in cases {
+        let go_out: HttpgrpcTraceCarrierOut = invoke_oracle(
+            "httpgrpc-trace-carrier",
+            &HttpgrpcTraceCarrierIn {
+                propagators: env_prop.to_string(),
+                sampler_mode: sampler_mode.to_string(),
+                incoming_http: Vec::new(),
+                raw_httpgrpc_headers: raw_headers.clone(),
+                active_span: None,
+                verify_rust_headers: Vec::new(),
+            },
+        )
+        .unwrap_or_else(|e| panic!("go-oracle failed for {name}: {e}"));
+
+        // Build the Rust runtime from isolated environment variables matching Go's probe
+        // (exercising build_tracing_runtime_from_env sampler & propagator selection!).
+        let saved_env: Vec<(String, String)> = std::env::vars()
+            .filter(|(k, _)| k.starts_with("JAEGER_") || k.starts_with("OTEL_"))
+            .collect();
+        for (k, _) in &saved_env {
+            std::env::remove_var(k);
+        }
+        if !env_prop.is_empty() {
+            std::env::set_var("OTEL_PROPAGATORS", env_prop);
+        }
+        if sampler_mode == "legacy_jaeger_const0" {
+            std::env::set_var("JAEGER_ENDPOINT", "http://127.0.0.1:1/api/traces");
+            std::env::set_var("JAEGER_SAMPLER_TYPE", "const");
+            std::env::set_var("JAEGER_SAMPLER_PARAM", "0");
+        } else {
+            std::env::set_var("OTEL_TRACES_EXPORTER", "otlp");
+            std::env::set_var("OTEL_TRACES_SAMPLER", "always_off");
+        }
+        let captured = Arc::new(parking_lot::Mutex::new(Vec::<ExportedSpan>::new()));
+        let cap_clone = Arc::clone(&captured);
+        let rt = mimir_common::tracing::build_tracing_runtime_from_env(
+            "oracle",
+            &NopLog,
+            Some(Arc::new(move |s| cap_clone.lock().push(s))),
+        )
+        .unwrap_or_else(|e| panic!("build_tracing_runtime_from_env failed for {name}: {e}"));
+        // Restore environment immediately.
+        let to_clear: Vec<String> = std::env::vars()
+            .map(|(k, _)| k)
+            .filter(|k| k.starts_with("JAEGER_") || k.starts_with("OTEL_"))
+            .collect();
+        for k in to_clear {
+            std::env::remove_var(k);
+        }
+        for (k, v) in saved_env {
+            std::env::set_var(k, v);
+        }
+        let props = rt.propagators.clone();
+
+        let req = HttpRequest {
+            method: "GET".to_string(),
+            url: "/prometheus/api/v1/metadata".to_string(),
+            headers: raw_headers
+                .iter()
+                .map(|h| Header {
+                    key: h.key.clone(),
+                    values: h.values.clone(),
+                })
+                .collect(),
+            body: Default::default(),
+        };
+        let extracted = extract_from_httpgrpc_request(&req, &props);
+        let (child, parent_span_id) = start_server_span_context_with_runtime(&rt, &extracted, false);
+        if child.is_sampled() {
+            let mut span = ExportedSpan {
+                service_name: "oracle".to_string(),
+                trace_id: child.trace_id,
+                span_id: child.span_id,
+                parent_span_id,
+                name: "probe".to_string(),
+                kind: 1,
+                start_time_unix_nano: 1,
+                end_time_unix_nano: 2,
+                attributes: Vec::new(),
+                status_error: false,
+            };
+            if let Some(ref ts) = child.tracestate {
+                span.set_trace_state(ts.clone());
+            }
+            export_span_with_runtime(&rt, span);
+        }
+        let rust_dbg_attr = captured
+            .lock()
+            .first()
+            .and_then(|s| {
+                s.regular_attributes().find_map(|a| {
+                    (a.key == "jaeger-debug-id")
+                        .then(|| match &a.value {
+                            SpanAttrValue::String(v) => Some(v.clone()),
+                            _ => None,
+                        })
+                        .flatten()
+                })
+            })
+            .unwrap_or_default();
+
+        assert_eq!(
+            child.is_sampled(),
+            go_out.go_extracted.child_sampled,
+            "{name}: child sampled mismatch vs Go"
+        );
+        assert_eq!(
+            rust_dbg_attr, go_out.go_extracted.jaeger_debug_id,
+            "{name}: jaeger-debug-id span attribute mismatch vs Go"
+        );
+        let rust_injected = child.inject_headers(&props);
+        let rust_tp = rust_injected
+            .iter()
+            .find(|(k, _)| *k == "traceparent")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("");
+        let rust_utid = rust_injected
+            .iter()
+            .find(|(k, _)| *k == "uber-trace-id")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("");
+        // Compare flags suffixes (span IDs are random per run).
+        assert_eq!(
+            rust_tp.rsplit('-').next().unwrap_or(""),
+            go_out.go_extracted.child_traceparent.rsplit('-').next().unwrap_or(""),
+            "{name}: traceparent flags mismatch (rust={rust_tp:?}, go={:?})",
+            go_out.go_extracted.child_traceparent
+        );
+        assert_eq!(
+            rust_utid.rsplit(':').next().unwrap_or(""),
+            go_out.go_extracted.child_uber_trace_id.rsplit(':').next().unwrap_or(""),
+            "{name}: uber-trace-id flags mismatch (rust={rust_utid:?}, go={:?})",
+            go_out.go_extracted.child_uber_trace_id
         );
     }
 }

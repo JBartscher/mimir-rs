@@ -42,6 +42,7 @@ use tempfile::tempdir;
 use tower::ServiceExt;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
+static RECORDED_SPANS_TEST_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static RECORDED_SPANS: OnceLock<Arc<Mutex<Vec<ExportedSpan>>>> = OnceLock::new();
 
 #[derive(Default)]
@@ -54,25 +55,28 @@ impl Logger for NoopLogger {
 fn ensure_recording_tracing() -> &'static Arc<Mutex<Vec<ExportedSpan>>> {
     let spans = RECORDED_SPANS.get_or_init(|| Arc::new(Mutex::new(Vec::new())));
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let prev_exp = std::env::var("OTEL_TRACES_EXPORTER").ok();
-    let prev_prop = std::env::var("OTEL_PROPAGATORS").ok();
+    // Isolate ALL ambient JAEGER_* / OTEL_* env vars so runner config cannot force legacy Jaeger mode (F22).
+    let saved: Vec<(String, String)> = std::env::vars()
+        .filter(|(k, _)| k.starts_with("JAEGER_") || k.starts_with("OTEL_"))
+        .collect();
+    for (k, _) in &saved {
+        std::env::remove_var(k);
+    }
     std::env::set_var("OTEL_TRACES_EXPORTER", "otlp");
     std::env::set_var("OTEL_PROPAGATORS", "jaeger,tracecontext");
     let sink = Arc::clone(spans);
-    let _ = init_otel_or_jaeger_from_env(
+    init_otel_or_jaeger_from_env(
         "mimir-test",
         &NoopLogger,
         Some(Arc::new(move |span| {
             sink.lock().unwrap_or_else(|e| e.into_inner()).push(span);
         })),
-    );
-    match prev_exp {
-        Some(v) => std::env::set_var("OTEL_TRACES_EXPORTER", v),
-        None => std::env::remove_var("OTEL_TRACES_EXPORTER"),
-    }
-    match prev_prop {
-        Some(v) => std::env::set_var("OTEL_PROPAGATORS", v),
-        None => std::env::remove_var("OTEL_PROPAGATORS"),
+    )
+    .expect("OTel tracing initialization must succeed in isolated env");
+    std::env::remove_var("OTEL_TRACES_EXPORTER");
+    std::env::remove_var("OTEL_PROPAGATORS");
+    for (k, v) in saved {
+        std::env::set_var(k, v);
     }
     spans
 }
@@ -298,6 +302,9 @@ runtime_config:
 /// preserves trace_id on series-only batches without metadata, and logs canonical tenant_id + trace_id.
 #[test]
 fn w17_obs_04_ingest_storage_trace_and_error_log_parity() {
+    let _span_test_guard = RECORDED_SPANS_TEST_LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .blocking_lock();
     let _spans = ensure_recording_tracing();
 
     // 1. SampledOnlyPropagator preserves tracestate & 0x02/0x03 flags and rejects 0x04/0xff/uppercase.
@@ -718,6 +725,10 @@ fn w17_obs_06_hidden_cli_flags_registered_validated_and_hidden_from_help() {
 /// JAEGER_TAGS resource attributes, jaeger-debug-id span attribute, and default OTLP endpoint.
 #[tokio::test]
 async fn w17_obs_07_traceparent_httpgrpc_and_otel_jaeger_parity() {
+    let _span_test_guard = RECORDED_SPANS_TEST_LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await;
     let spans = ensure_recording_tracing();
 
     // 1. parse_traceparent reserved v0 flags & FlagsRandom (0x02) preservation.
@@ -744,6 +755,10 @@ async fn w17_obs_07_traceparent_httpgrpc_and_otel_jaeger_parity() {
                     values: vec![format!("00-{parent_tid}-{parent_sid}-01")],
                 },
                 HttpGrpcHeader {
+                    key: "tracestate".to_string(),
+                    values: vec!["vendor=bridge".to_string()],
+                },
+                HttpGrpcHeader {
                     key: "User-Agent".to_string(),
                     values: vec!["w17-test/1.0".to_string()],
                 },
@@ -755,8 +770,8 @@ async fn w17_obs_07_traceparent_httpgrpc_and_otel_jaeger_parity() {
         .into_inner();
     assert_eq!(resp.code, 200);
 
-    // Also test jaeger-debug-id propagation on uber-trace-id debug flag (0x02).
-    let dbg_resp = bridge
+    // uber-trace-id flags=3 (wire debug bit) must NOT fabricate a jaeger-debug-id span attribute.
+    let f3_resp = bridge
         .handle(tonic::Request::new(HttpRequest {
             method: "GET".to_string(),
             url: "/ready".to_string(),
@@ -764,6 +779,28 @@ async fn w17_obs_07_traceparent_httpgrpc_and_otel_jaeger_parity() {
                 key: "uber-trace-id".to_string(),
                 values: vec!["70e8b02d28e4337b:70e8b02d28e4337c:0:3".to_string()],
             }],
+            body: Bytes::new(),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(f3_resp.code, 200);
+
+    // Literal Jaeger-Debug-Id header stamps the jaeger-debug-id span attribute.
+    let dbg_resp = bridge
+        .handle(tonic::Request::new(HttpRequest {
+            method: "GET".to_string(),
+            url: "/ready".to_string(),
+            headers: vec![
+                HttpGrpcHeader {
+                    key: "traceparent".to_string(),
+                    values: vec![format!("00-{parent_tid}-{parent_sid}-00")],
+                },
+                HttpGrpcHeader {
+                    key: "Jaeger-Debug-Id".to_string(),
+                    values: vec!["w17-dbg-1".to_string()],
+                },
+            ],
             body: Bytes::new(),
         }))
         .await
@@ -786,7 +823,7 @@ async fn w17_obs_07_traceparent_httpgrpc_and_otel_jaeger_parity() {
     assert_eq!(notfound_err.code(), tonic::Code::NotFound);
 
     let recorded = spans.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    assert_eq!(recorded.len(), 3, "expected 3 exported spans");
+    assert_eq!(recorded.len(), 4, "expected 4 exported spans");
 
     let s0 = &recorded[0];
     assert_eq!(
@@ -804,17 +841,29 @@ async fn w17_obs_07_traceparent_httpgrpc_and_otel_jaeger_parity() {
     assert!(has_attr(s0, "http.route", "ready"));
     assert!(has_attr(s0, "user_agent.original", "w17-test/1.0"));
     assert!(has_attr(s0, "url.path", "/ready"));
+    assert_eq!(
+        s0.trace_state(),
+        Some("vendor=bridge"),
+        "HttpGrpcBridge must preserve parent tracestate on exported child span (F28)"
+    );
 
     let s1 = &recorded[1];
     assert!(
-        has_attr(s1, "jaeger-debug-id", "1"),
-        "expected jaeger-debug-id span attribute, got: {:?}",
+        !s1.attributes.iter().any(|a| a.key == "jaeger-debug-id"),
+        "uber-trace-id flags=3 must not fabricate jaeger-debug-id attribute, got: {:?}",
         s1.attributes
     );
 
     let s2 = &recorded[2];
-    assert_eq!(s2.name, "HTTP GET - notfound");
-    assert!(has_attr(s2, "http.route", "notfound"));
+    assert!(
+        has_attr(s2, "jaeger-debug-id", "w17-dbg-1"),
+        "expected literal Jaeger-Debug-Id span attribute, got: {:?}",
+        s2.attributes
+    );
+
+    let s3 = &recorded[3];
+    assert_eq!(s3.name, "HTTP GET - notfound");
+    assert!(has_attr(s3, "http.route", "notfound"));
 
     // 3. JAEGER_TAGS resource attributes & default OTLP endpoint when OTEL_TRACES_EXPORTER=otlp.
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());

@@ -582,7 +582,7 @@ async fn s2_05_create_new_traces_links_http_semconv_overflow_event_and_grpc_semc
     });
     let app = Router::new()
         .route("/config", on(MethodFilter::GET, || async { "ok" }))
-        .layer(axum::middleware::from_fn_with_state(cfg, dskit_http_middleware));
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&cfg), dskit_http_middleware));
 
     let incoming_tid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let incoming_sid = "1111111111111111";
@@ -610,10 +610,47 @@ async fn s2_05_create_new_traces_links_http_semconv_overflow_event_and_grpc_semc
         .expect("exported HTTP span");
     assert_ne!(http_span.trace_id, [0xaa; 16], "create_new_traces must start new root trace");
     assert!(http_span.parent_span_id.is_none());
+    assert_eq!(
+        http_span.trace_state(),
+        None,
+        "create_new_traces new root span must NOT inherit parent tracestate (only on link, F28)"
+    );
     assert_eq!(http_span.links().len(), 1, "expected 1 SpanLink to incoming trace");
     assert_eq!(http_span.links()[0].trace_id, [0xaa; 16]);
     assert_eq!(http_span.links()[0].span_id, [0x11; 8]);
     assert_eq!(http_span.links()[0].trace_state.as_deref(), Some("congo=t61rcWkgMzE"));
+
+    // Also verify HTTP middleware WITHOUT create_new_traces preserves parent tracestate on child span (F28).
+    spans.lock().clear();
+    let cfg_child = Arc::new(HttpMiddlewareConfig {
+        create_new_traces: false,
+        ..(*cfg).clone()
+    });
+    let app_child = Router::new()
+        .route("/config", on(MethodFilter::GET, || async { "ok" }))
+        .layer(axum::middleware::from_fn_with_state(cfg_child, dskit_http_middleware));
+    let mut req_child = Request::builder()
+        .method(Method::GET)
+        .uri("/config")
+        .header("traceparent", format!("00-{incoming_tid}-{incoming_sid}-01"))
+        .header("tracestate", "congo=childState")
+        .body(Body::empty())
+        .unwrap();
+    req_child.extensions_mut().insert(ServedOverHttp {
+        remote_addr: "127.0.0.1:9999".parse().unwrap(),
+    });
+    let resp_child = app_child.oneshot(req_child).await.unwrap();
+    assert_eq!(resp_child.status(), StatusCode::OK);
+    let _ = resp_child.into_body().collect().await.unwrap();
+    let child_http_span = spans
+        .lock()
+        .iter()
+        .find(|s| s.name.starts_with("HTTP GET"))
+        .cloned()
+        .expect("exported child HTTP span");
+    assert_eq!(child_http_span.trace_id, [0xaa; 16]);
+    assert_eq!(child_http_span.parent_span_id, Some([0x11; 8]));
+    assert_eq!(child_http_span.trace_state(), Some("congo=childState"));
 
     let has_str = |s: &ExportedSpan, k: &str, v: &str| {
         s.regular_attributes()
@@ -643,7 +680,7 @@ async fn s2_05_create_new_traces_links_http_semconv_overflow_event_and_grpc_semc
             && matches!(&a.value, SpanAttrValue::StringArray(v) if v.len() == 5)
     }));
 
-    // 2. gRPC server span semconv attributes (rpc.system, rpc.service, rpc.method, rpc.grpc.status_code).
+    // 2. gRPC server span semconv v1.43 attributes (otelgrpc v0.72: rpc.system.name, full rpc.method, rpc.response.status_code, server.address/port, trace_state).
     spans.lock().clear();
     let srv_cfg = ServerConfig {
         http_listen_address: "127.0.0.1".to_string(),
@@ -676,6 +713,9 @@ async fn s2_05_create_new_traces_links_http_semconv_overflow_event_and_grpc_semc
             .parse()
             .unwrap(),
     );
+    check_req
+        .metadata_mut()
+        .insert("tracestate", "vendor=grpc-test".parse().unwrap());
     let mut g = tonic::client::Grpc::new(ch);
     g.ready().await.unwrap();
     let _: tonic::Response<mimir_cmd::grpc::HealthCheckResponse> = g
@@ -700,9 +740,71 @@ async fn s2_05_create_new_traces_links_http_semconv_overflow_event_and_grpc_semc
         assert!(Instant::now() < deadline, "timed out waiting for gRPC span");
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    assert!(has_str(&grpc_span, "rpc.system", "grpc"));
-    assert!(has_str(&grpc_span, "rpc.service", "grpc.health.v1.Health"));
-    assert!(has_str(&grpc_span, "rpc.method", "Check"));
-    assert!(has_int(&grpc_span, "rpc.grpc.status_code", 0));
+    assert!(has_str(&grpc_span, "rpc.system.name", "grpc"));
+    assert!(has_str(&grpc_span, "rpc.method", "grpc.health.v1.Health/Check"));
+    assert!(has_str(&grpc_span, "rpc.response.status_code", "OK"));
+    assert!(has_str(&grpc_span, "server.address", &grpc_addr.ip().to_string()));
+    assert!(has_int(&grpc_span, "server.port", i64::from(grpc_addr.port())));
+    assert!(!grpc_span.status_error);
+    for old_key in ["rpc.service", "rpc.grpc.status_code", "rpc.system"] {
+        assert!(
+            !grpc_span.attributes.iter().any(|a| a.key == old_key),
+            "superseded attribute {old_key:?} must not be emitted alongside new semconv keys: {:?}",
+            grpc_span.attributes
+        );
+    }
+    assert_eq!(grpc_span.trace_state(), Some("vendor=grpc-test"));
+    let otlp_json = mimir_cmd::app::span_to_otlp_json_with_resource(&grpc_span, &[]);
+    assert_eq!(
+        otlp_json["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["traceState"],
+        "vendor=grpc-test"
+    );
+
+    // Also invoke a failing RPC (unknown service -> UNIMPLEMENTED) and assert error status_code
+    // and absence of superseded attributes.
+    let mut bad_req = tonic::Request::new(mimir_cmd::grpc::HealthCheckRequest {
+        service: String::new(),
+    });
+    bad_req.metadata_mut().insert(
+        "traceparent",
+        "00-dddddddddddddddddddddddddddddddd-3333333333333333-01"
+            .parse()
+            .unwrap(),
+    );
+    g.ready().await.unwrap();
+    let bad_res: Result<tonic::Response<mimir_cmd::grpc::HealthCheckResponse>, tonic::Status> = g
+        .unary(
+            bad_req,
+            http::uri::PathAndQuery::from_static("/unknown.Svc/MissingMethod"),
+            tonic::codec::ProstCodec::default(),
+        )
+        .await;
+    assert_eq!(bad_res.unwrap_err().code(), tonic::Code::Unimplemented);
+
+    let err_deadline = Instant::now() + Duration::from_secs(3);
+    let err_span = loop {
+        if let Some(s) = spans
+            .lock()
+            .iter()
+            .find(|s| s.name == "unknown.Svc/MissingMethod")
+            .cloned()
+        {
+            break s;
+        }
+        assert!(Instant::now() < err_deadline, "timed out waiting for error gRPC span");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert!(has_str(&err_span, "rpc.system.name", "grpc"));
+    assert!(has_str(&err_span, "rpc.method", "unknown.Svc/MissingMethod"));
+    assert!(has_str(&err_span, "rpc.response.status_code", "UNIMPLEMENTED"));
+    assert!(err_span.status_error);
+    for old_key in ["rpc.service", "rpc.grpc.status_code", "rpc.system"] {
+        assert!(
+            !err_span.attributes.iter().any(|a| a.key == old_key),
+            "superseded attribute {old_key:?} must not be emitted on error span: {:?}",
+            err_span.attributes
+        );
+    }
+
     running.shutdown().await;
 }

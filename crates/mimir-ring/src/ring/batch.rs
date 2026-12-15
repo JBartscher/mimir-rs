@@ -266,12 +266,22 @@ where
     let callback = Arc::new(callback);
     let mut handles = Vec::with_capacity(instances.len());
 
+    let parent_trace = mimir_common::tracing::current_propagation_context();
     for (_, inst) in instances {
         let cb = Arc::clone(&callback);
         let tr = Arc::clone(&tracker);
         let ice = Arc::clone(&is_client_error);
+        let trace_ctx = parent_trace.clone();
         handles.push(tokio::spawn(async move {
-            let res = cb(inst.desc, inst.indexes).await;
+            let res = match trace_ctx {
+                Some(tc) => {
+                    mimir_common::tracing::with_trace_context(tc, async move {
+                        cb(inst.desc, inst.indexes).await
+                    })
+                    .await
+                }
+                None => cb(inst.desc, inst.indexes).await,
+            };
             tr.record(&inst.item_trackers, res.err(), ice.as_ref());
         }));
     }
@@ -295,5 +305,117 @@ where
         _ = ctx.done() => {
             Err(ctx.cause().unwrap_or_else(|| Arc::new(ContextError::Canceled)))
         }
+    }
+}
+
+#[cfg(test)]
+mod trace_propagation_tests {
+    use super::*;
+    use mimir_proto::ringpb::{InstanceDesc, InstanceState};
+
+    struct SingleInstanceBatchRing(InstanceDesc);
+    impl DoBatchRing for SingleInstanceBatchRing {
+        fn get_replication_set(
+            &self,
+            _key: u32,
+            _op: Operation,
+        ) -> Result<ReplicationSet, RingError> {
+            Ok(ReplicationSet {
+                instances: vec![self.0.clone()],
+                max_errors: 0,
+                max_unavailable_zones: 0,
+                zone_awareness_enabled: false,
+                partition_id: 0,
+            })
+        }
+        fn replication_factor(&self) -> usize {
+            1
+        }
+        fn instances_count(&self) -> usize {
+            1
+        }
+    }
+
+    #[tokio::test]
+    async fn do_batch_propagates_trace_context_into_spawned_tasks() {
+        let ring = SingleInstanceBatchRing(InstanceDesc {
+            id: "ing-1".to_string(),
+            addr: "127.0.0.1:9095".to_string(),
+            state: InstanceState::Active as i32,
+            ..Default::default()
+        });
+        let expected = mimir_common::tracing::TraceContext {
+            trace_id: [0xaa; 16],
+            span_id: [0xbb; 8],
+            sampled: true,
+            trace_flags: 0x01,
+            remote: false,
+            jaeger_debug_id: None,
+            tracestate: Some("vendor=batch".to_string()),
+            baggage: Some("region=west".to_string()),
+        };
+        let observed_entry = Arc::new(parking_lot::Mutex::new(None));
+        let observed_future = Arc::new(parking_lot::Mutex::new(None));
+        let entry_cb = Arc::clone(&observed_entry);
+        let future_cb = Arc::clone(&observed_future);
+        mimir_common::tracing::with_trace_context(expected.clone(), async {
+            do_batch(
+                &RingContext::background(),
+                Operation::new(&[InstanceState::Active], &[]),
+                &ring,
+                &[123u32],
+                move |_inst, _idxs| {
+                    // Capture synchronously at closure entry BEFORE returning the future!
+                    *entry_cb.lock() = mimir_common::tracing::current_propagation_context();
+                    let future_cb = Arc::clone(&future_cb);
+                    async move {
+                        *future_cb.lock() = mimir_common::tracing::current_propagation_context();
+                        Ok(())
+                    }
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        })
+        .await;
+        assert_eq!(
+            observed_entry.lock().clone(),
+            Some(expected.clone()),
+            "do_batch must scope trace context at callback closure entry"
+        );
+        assert_eq!(observed_future.lock().clone(), Some(expected));
+
+        // Baggage-only context (no valid trace/span IDs) must also propagate at entry and inside future.
+        let bag_only = mimir_common::tracing::TraceContext {
+            baggage: Some("env=bag-only".to_string()),
+            ..Default::default()
+        };
+        let observed_bag_entry = Arc::new(parking_lot::Mutex::new(None));
+        let observed_bag_future = Arc::new(parking_lot::Mutex::new(None));
+        let bag_entry_cb = Arc::clone(&observed_bag_entry);
+        let bag_future_cb = Arc::clone(&observed_bag_future);
+        mimir_common::tracing::with_trace_context(bag_only.clone(), async {
+            do_batch(
+                &RingContext::background(),
+                Operation::new(&[InstanceState::Active], &[]),
+                &ring,
+                &[123u32],
+                move |_inst, _idxs| {
+                    *bag_entry_cb.lock() = mimir_common::tracing::current_propagation_context();
+                    let bag_future_cb = Arc::clone(&bag_future_cb);
+                    async move {
+                        *bag_future_cb.lock() = mimir_common::tracing::current_propagation_context();
+                        Ok(())
+                    }
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        })
+        .await;
+        assert_eq!(observed_bag_entry.lock().clone(), Some(bag_only.clone()));
+        assert_eq!(observed_bag_future.lock().clone(), Some(bag_only));
     }
 }
