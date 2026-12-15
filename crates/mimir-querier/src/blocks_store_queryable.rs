@@ -3086,6 +3086,7 @@ struct StoreTaskBatch<T, Failure, Run> {
     failure: Failure,
     run: Run,
     snapshot: mimir_proto::client::streaming::QueryContextSnapshot,
+    trace_ctx: Option<mimir_common::tracing::TraceContext>,
     rt_handle: Option<tokio::runtime::Handle>,
     next_task: AtomicUsize,
     in_flight: AtomicUsize,
@@ -3155,24 +3156,30 @@ where
 
     fn run_worker(&self) {
         let _entered = self.rt_handle.as_ref().map(|h| h.enter());
-        self.snapshot.sync_scope(|| {
-            while let Some(idx) = self.try_claim() {
-                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let out = self.exec(idx);
-                    self.store(idx, out);
-                }));
-                if let Err(panic) = res {
-                    self.req_cancel.cancel_with("store-gateway request panicked");
-                    let mut guard = self.first_panic.lock();
-                    if guard.is_none() {
-                        *guard = Some(panic);
+        let run_tasks = || {
+            self.snapshot.sync_scope(|| {
+                while let Some(idx) = self.try_claim() {
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let out = self.exec(idx);
+                        self.store(idx, out);
+                    }));
+                    if let Err(panic) = res {
+                        self.req_cancel.cancel_with("store-gateway request panicked");
+                        let mut guard = self.first_panic.lock();
+                        if guard.is_none() {
+                            *guard = Some(panic);
+                        }
+                        self.finish_in_flight();
+                        break;
                     }
                     self.finish_in_flight();
-                    break;
                 }
-                self.finish_in_flight();
-            }
-        });
+            });
+        };
+        mimir_common::tracing::with_sync_trace_context(
+            self.trace_ctx.clone().unwrap_or_default(),
+            run_tasks,
+        )
     }
 
     fn wait_in_flight(&self) {
@@ -3245,6 +3252,7 @@ where
         failure,
         run,
         snapshot: mimir_proto::client::streaming::QueryContextSnapshot::capture(),
+        trace_ctx: mimir_common::tracing::current_propagation_context(),
         rt_handle: tokio::runtime::Handle::try_current().ok(),
         next_task: AtomicUsize::new(1),
         in_flight: AtomicUsize::new(0),
@@ -4614,5 +4622,118 @@ mod fan_out_tests {
                 (30, 18, not_reset as i32),
             ]
         );
+    }
+
+    #[test]
+    fn run_store_tasks_propagates_trace_context_and_baggage_to_worker_pool_without_leaking() {
+        let pool = StoreTaskPool::new(1);
+        let ctx = BlocksStoreQueryContext::for_tenant("user");
+        let client: Arc<dyn BlocksStoreClient> = MockClient::labels(&Rendezvous::new());
+        let caller_tid = std::thread::current().id();
+        let expected_tc = mimir_common::tracing::TraceContext {
+            trace_id: [0x12; 16],
+            span_id: [0x34; 8],
+            sampled: true,
+            trace_flags: 0x01,
+            remote: false,
+            jaeger_debug_id: None,
+            tracestate: Some("vendor=v1".to_string()),
+            baggage: Some("tenant=user,env=prod".to_string()),
+        };
+
+        // 1. Traced batch on helper worker using bounded Rendezvous (never deadlocks on missing helper).
+        let rv1 = Rendezvous::new();
+        let worker_tid_1 = Arc::new(parking_lot::Mutex::new(None));
+        let tasks: Vec<(Arc<dyn BlocksStoreClient>, Vec<Ulid>)> = (0..2)
+            .map(|i| (Arc::clone(&client), vec![Ulid::from_parts(i as u64, 0)]))
+            .collect();
+        let rv1_in = Arc::clone(&rv1);
+        let wt1_in = Arc::clone(&worker_tid_1);
+
+        let (captured, failed) = mimir_common::tracing::with_sync_trace_context(
+            expected_tc.clone(),
+            || {
+                run_store_tasks_on_pool(
+                    &pool,
+                    &ctx,
+                    tasks,
+                    |_: &Option<mimir_common::tracing::TraceContext>| None,
+                    move |_req_ctx, _client, block_ids| {
+                        rv1_in.meet();
+                        if block_ids[0].timestamp_ms() == 1 {
+                            let tid = std::thread::current().id();
+                            assert_ne!(
+                                tid, caller_tid,
+                                "task 1 must execute on mimir-store-task worker thread"
+                            );
+                            *wt1_in.lock() = Some(tid);
+                        }
+                        mimir_common::tracing::current_propagation_context()
+                    },
+                )
+            },
+        );
+        rv1.assert_concurrent("traced store batch must meet helper worker");
+        assert!(failed.is_none());
+        let first_helper_tid = worker_tid_1.lock().expect("helper ran task 1");
+        assert_eq!(captured, vec![Some(expected_tc.clone()), Some(expected_tc)]);
+
+        // 2. Baggage-only batch (no valid span ID) must propagate baggage on the reused helper.
+        let baggage_only = mimir_common::tracing::TraceContext {
+            baggage: Some("tenant=baggage-only".to_string()),
+            ..mimir_common::tracing::TraceContext::default()
+        };
+        let rv_bag = Rendezvous::new();
+        let tasks_bag: Vec<(Arc<dyn BlocksStoreClient>, Vec<Ulid>)> = (0..2)
+            .map(|i| (Arc::clone(&client), vec![Ulid::from_parts(i as u64, 0)]))
+            .collect();
+        let rv_bag_in = Arc::clone(&rv_bag);
+        let (captured_bag, failed_bag) = mimir_common::tracing::with_sync_trace_context(
+            baggage_only.clone(),
+            || {
+                run_store_tasks_on_pool(
+                    &pool,
+                    &ctx,
+                    tasks_bag,
+                    |_: &Option<mimir_common::tracing::TraceContext>| None,
+                    move |_req_ctx, _client, block_ids| {
+                        rv_bag_in.meet();
+                        if block_ids[0].timestamp_ms() == 1 {
+                            assert_eq!(std::thread::current().id(), first_helper_tid);
+                        }
+                        mimir_common::tracing::current_propagation_context()
+                    },
+                )
+            },
+        );
+        rv_bag.assert_concurrent("baggage-only store batch must meet helper worker");
+        assert!(failed_bag.is_none());
+        assert_eq!(
+            captured_bag,
+            vec![Some(baggage_only.clone()), Some(baggage_only)]
+        );
+
+        // 3. Reusing the same worker thread without an active trace or baggage must observe None.
+        let rv2 = Rendezvous::new();
+        let tasks2: Vec<(Arc<dyn BlocksStoreClient>, Vec<Ulid>)> = (0..2)
+            .map(|i| (Arc::clone(&client), vec![Ulid::from_parts(i as u64, 0)]))
+            .collect();
+        let rv2_in = Arc::clone(&rv2);
+        let (captured2, failed2) = run_store_tasks_on_pool(
+            &pool,
+            &ctx,
+            tasks2,
+            |_: &Option<mimir_common::tracing::TraceContext>| None,
+            move |_req_ctx, _client, block_ids| {
+                rv2_in.meet();
+                if block_ids[0].timestamp_ms() == 1 {
+                    assert_eq!(std::thread::current().id(), first_helper_tid);
+                }
+                mimir_common::tracing::current_propagation_context()
+            },
+        );
+        rv2.assert_concurrent("untraced store batch must meet reused helper worker");
+        assert!(failed2.is_none());
+        assert_eq!(captured2, vec![None, None]);
     }
 }

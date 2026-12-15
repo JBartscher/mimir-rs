@@ -48,7 +48,7 @@ struct IngesterClientSpanInner {
     runtime_override: Option<Arc<TracingRuntime>>,
 }
 
-struct IngesterClientSpan {
+pub(crate) struct IngesterClientSpan {
     inner: Option<IngesterClientSpanInner>,
 }
 
@@ -83,7 +83,7 @@ impl IngesterClientSpan {
         }
     }
 
-    fn finish(mut self, code: i32) {
+    pub(crate) fn finish(mut self, code: i32) {
         if let Some(inner) = self.inner.take() {
             Self::export_inner(inner, code);
         }
@@ -115,7 +115,7 @@ fn tonic_status_grpc_code(status: &tonic::Status) -> i32 {
     }
 }
 
-fn query_error_grpc_code(err: &QueryError, ctx: &RingContext) -> i32 {
+pub(crate) fn query_error_grpc_code(err: &QueryError, ctx: &RingContext) -> i32 {
     if let Some(status) = (err as &(dyn std::error::Error + 'static))
         .source()
         .and_then(|s| s.downcast_ref::<tonic::Status>())
@@ -138,7 +138,7 @@ fn query_error_grpc_code(err: &QueryError, ctx: &RingContext) -> i32 {
     tonic::Code::Unknown as i32
 }
 
-fn finish_client_span<T>(
+pub(crate) fn finish_client_span<T>(
     span: Option<IngesterClientSpan>,
     res: &Result<T, QueryError>,
     ctx: &RingContext,
@@ -153,7 +153,7 @@ fn finish_client_span<T>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn request_with_user_and_tracing<T>(
+pub(crate) fn request_with_user_and_tracing<T>(
     message: T,
     user: &str,
     ctx: &RingContext,
@@ -262,7 +262,7 @@ fn grpc_error(error: tonic::Status) -> QueryError {
 }
 
 /// Awaits an RPC, dropping it (which cancels the HTTP/2 stream) as soon as `ctx` is done.
-async fn until_done<T>(
+pub(crate) async fn until_done<T>(
     ctx: &RingContext,
     rpc: impl std::future::Future<Output = Result<T, tonic::Status>>,
 ) -> Result<T, QueryError> {
@@ -273,10 +273,32 @@ async fn until_done<T>(
     }
 }
 
-struct TracedQueryStreamClient {
+pub(crate) struct TracedQueryStreamClient {
     inner: tonic::codec::Streaming<ingesterpb::QueryStreamResponse>,
     ctx: RingContext,
     span: Option<IngesterClientSpan>,
+    saw_any_series: bool,
+}
+
+impl TracedQueryStreamClient {
+    pub(crate) fn new(
+        inner: tonic::codec::Streaming<ingesterpb::QueryStreamResponse>,
+        ctx: RingContext,
+        span: Option<IngesterClientSpan>,
+    ) -> Self {
+        Self {
+            inner,
+            ctx,
+            span,
+            saw_any_series: false,
+        }
+    }
+
+    pub(crate) fn finish_ok(&mut self) {
+        if let Some(span) = self.span.take() {
+            span.finish(0);
+        }
+    }
 }
 
 #[tonic::async_trait]
@@ -297,7 +319,15 @@ impl QueryStreamClient for TracedQueryStreamClient {
             res = self.inner.message() => res,
         };
         match next {
-            Ok(Some(msg)) => Ok(Some(msg)),
+            Ok(Some(msg)) => {
+                if !msg.streaming_series.is_empty() || !msg.streaming_series_chunks.is_empty() {
+                    self.saw_any_series = true;
+                }
+                if msg.is_end_of_series_stream && !self.saw_any_series {
+                    self.finish_ok();
+                }
+                Ok(Some(msg))
+            }
             Ok(None) => {
                 if let Some(span) = self.span.take() {
                     span.finish(0);
@@ -332,6 +362,16 @@ pub(crate) struct GrpcResponseStream<T> {
     inner: tonic::codec::Streaming<T>,
     ctx: RingContext,
     span: Option<IngesterClientSpan>,
+}
+
+impl<T> GrpcResponseStream<T> {
+    pub(crate) fn new(
+        inner: tonic::codec::Streaming<T>,
+        ctx: RingContext,
+        span: Option<IngesterClientSpan>,
+    ) -> Self {
+        Self { inner, ctx, span }
+    }
 }
 
 impl<T: Send + 'static> ResponseStream<T> for GrpcResponseStream<T> {
@@ -445,11 +485,11 @@ impl IngesterQueryClient for GrpcIngesterQueryClient {
                 "/cortex.Ingester/QueryStream",
             )?;
             match until_done(ctx, client.query_stream(request)).await {
-                Ok(r) => Ok(Box::new(TracedQueryStreamClient {
-                    inner: r.into_inner(),
-                    ctx: ctx.clone(),
+                Ok(r) => Ok(Box::new(TracedQueryStreamClient::new(
+                    r.into_inner(),
+                    ctx.clone(),
                     span,
-                }) as Box<dyn QueryStreamClient>),
+                )) as Box<dyn QueryStreamClient>),
                 Err(err) => {
                     if let Some(span) = span {
                         span.finish(query_error_grpc_code(&err, ctx));

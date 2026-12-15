@@ -476,7 +476,7 @@ where
 }
 
 struct WireQueryStreamClient {
-    inner: Box<dyn mimir_proto::client::streaming::QueryStreamClient>,
+    inner: crate::ingester_query_client::TracedQueryStreamClient,
     saw_any_series: bool,
     empty_eos_ok: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -497,6 +497,7 @@ impl mimir_proto::client::streaming::QueryStreamClient for WireQueryStreamClient
             if msg.is_end_of_series_stream && !self.saw_any_series {
                 self.empty_eos_ok
                     .store(true, std::sync::atomic::Ordering::Release);
+                self.inner.finish_ok();
             }
         }
         Ok(res)
@@ -507,85 +508,16 @@ impl mimir_proto::client::streaming::QueryStreamClient for WireQueryStreamClient
     }
 }
 
-fn wire_request_with_user<T>(
-    message: T,
-    user: &str,
-    ctx: &mimir_ring::ring::replication_set_tracker::RingContext,
-    cluster_label: &str,
-    rpc_ctx: WireRpcContext,
-) -> std::result::Result<tonic::Request<T>, mimir_distributor::query::QueryError> {
-    use mimir_distributor::query::QueryError;
-    let mut request = tonic::Request::new(message);
-    request.extensions_mut().insert(rpc_ctx);
-    let md = request.metadata_mut();
-    if !user.is_empty() {
-        let value = user
-            .parse()
-            .map_err(|e| QueryError::message(format!("invalid tenant metadata: {e}")))?;
-        md.insert(mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME, value);
-    }
-    if !cluster_label.is_empty() {
-        let value = cluster_label
-            .parse()
-            .map_err(|e| QueryError::message(format!("invalid cluster validation label: {e}")))?;
-        md.insert(
-            crate::ingester_query_client::CLUSTER_VALIDATION_LABEL_MD_KEY,
-            value,
-        );
-    }
-    if let Some(consistency) = ctx
-        .value::<mimir_querier::api::ReadConsistencyContext, mimir_querier::api::ReadConsistencyContext>()
-    {
-        let mut entries: Vec<_> = mimir_querier::api::client_metadata(&consistency)
-            .into_iter()
-            .collect();
-        entries.sort();
-        for (key, value) in entries {
-            let key = tonic::metadata::MetadataKey::from_bytes(key.as_bytes()).map_err(|e| {
-                QueryError::message(format!("invalid read consistency metadata key: {e}"))
-            })?;
-            let value = value.parse().map_err(|e| {
-                QueryError::message(format!("invalid read consistency metadata: {e}"))
-            })?;
-            md.append(key, value);
-        }
-    }
-    Ok(request)
-}
-
-async fn wire_until_done<T>(
-    ctx: &mimir_ring::ring::replication_set_tracker::RingContext,
-    rpc: impl std::future::Future<Output = std::result::Result<T, tonic::Status>>,
-) -> std::result::Result<T, mimir_distributor::query::QueryError> {
-    tokio::select! {
-        biased;
-        _ = ctx.done() => Err(mimir_distributor::query::QueryError::canceled()),
-        res = rpc => res.map_err(mimir_distributor::query::QueryError::from),
-    }
-}
-
-struct WireResponseStream<T> {
-    inner: tonic::codec::Streaming<T>,
-    ctx: mimir_ring::ring::replication_set_tracker::RingContext,
-}
-
-impl<T: Send + 'static> mimir_distributor::query::ResponseStream<T> for WireResponseStream<T> {
-    fn recv<'a>(
-        &'a mut self,
-    ) -> futures::future::BoxFuture<
-        'a,
-        std::result::Result<Option<T>, mimir_distributor::query::QueryError>,
-    > {
-        Box::pin(async move { wire_until_done(&self.ctx, self.inner.message()).await })
-    }
-}
-
 struct WireInstrumentedIngesterQueryClient {
     client: mimir_proto::ingesterpb::ingester_client::IngesterClient<
         crate::grpc::GrpcCompressionChannel<WireBytesChannel<tonic::transport::Channel>>,
     >,
     cluster_label: String,
+    addr: String,
+    default_timeout: Option<Duration>,
     metrics: Arc<IngesterClientMetrics>,
+    #[cfg(test)]
+    tracing_override: Option<Arc<mimir_common::tracing::TracingRuntime>>,
 }
 
 impl WireInstrumentedIngesterQueryClient {
@@ -593,8 +525,11 @@ impl WireInstrumentedIngesterQueryClient {
         channel: tonic::transport::Channel,
         settings: &mimir_common::grpc::GrpcClientSettings,
         cluster_label: String,
+        addr: String,
         zone: String,
+        default_timeout: Option<Duration>,
         metrics: Arc<IngesterClientMetrics>,
+        #[cfg(test)] tracing_override: Option<Arc<mimir_common::tracing::TracingRuntime>>,
     ) -> Self {
         let wire = WireBytesChannel {
             inner: channel,
@@ -613,8 +548,56 @@ impl WireInstrumentedIngesterQueryClient {
         Self {
             client,
             cluster_label,
+            addr,
+            default_timeout,
             metrics,
+            #[cfg(test)]
+            tracing_override,
         }
+    }
+
+    fn new_rpc_ctx() -> WireRpcContext {
+        WireRpcContext {
+            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    fn build_request<T>(
+        &self,
+        message: T,
+        user: &str,
+        ctx: &mimir_ring::ring::replication_set_tracker::RingContext,
+        full_method: &'static str,
+        rpc_ctx: WireRpcContext,
+    ) -> std::result::Result<
+        (
+            tonic::Request<T>,
+            Option<crate::ingester_query_client::IngesterClientSpan>,
+        ),
+        mimir_distributor::query::QueryError,
+    > {
+        #[cfg(test)]
+        let rt_ref = self
+            .tracing_override
+            .as_deref()
+            .or_else(|| mimir_common::tracing::global_tracing());
+        #[cfg(not(test))]
+        let rt_ref = mimir_common::tracing::global_tracing();
+        let (mut request, span) = crate::ingester_query_client::request_with_user_and_tracing(
+            message,
+            user,
+            ctx,
+            &self.cluster_label,
+            self.default_timeout,
+            full_method,
+            &self.addr,
+            rt_ref,
+            #[cfg(test)]
+            self.tracing_override.clone(),
+        )?;
+        request.extensions_mut().insert(rpc_ctx);
+        Ok((request, span))
     }
 
     fn observe_pre_transport_error(
@@ -635,6 +618,95 @@ impl WireInstrumentedIngesterQueryClient {
                 .observe(started.elapsed().as_secs_f64());
         }
     }
+
+    async fn run_unary<Req, Resp, Fut, Call>(
+        &self,
+        ctx: &mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &str,
+        full_method: &'static str,
+        req: Req,
+        call: Call,
+    ) -> std::result::Result<Resp, mimir_distributor::query::QueryError>
+    where
+        Call: FnOnce(
+            mimir_proto::ingesterpb::ingester_client::IngesterClient<
+                crate::grpc::GrpcCompressionChannel<WireBytesChannel<tonic::transport::Channel>>,
+            >,
+            tonic::Request<Req>,
+        ) -> Fut,
+        Fut: std::future::Future<
+            Output = std::result::Result<tonic::Response<Resp>, tonic::Status>,
+        >,
+    {
+        let started = std::time::Instant::now();
+        let rpc_ctx = Self::new_rpc_ctx();
+        let (request, span) = match self.build_request(req, user_id, ctx, full_method, rpc_ctx.clone()) {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.observe_pre_transport_error(full_method, started, &rpc_ctx, &err);
+                return Err(err);
+            }
+        };
+        let res = crate::ingester_query_client::until_done(ctx, call(self.client.clone(), request))
+            .await
+            .map(|r| r.into_inner());
+        crate::ingester_query_client::finish_client_span(span, &res, ctx);
+        if let Err(err) = &res {
+            self.observe_pre_transport_error(full_method, started, &rpc_ctx, err);
+        }
+        res
+    }
+
+    async fn run_response_stream<Req, Resp, Fut, Call>(
+        &self,
+        ctx: &mimir_ring::ring::replication_set_tracker::RingContext,
+        user_id: &str,
+        full_method: &'static str,
+        req: Req,
+        call: Call,
+    ) -> std::result::Result<
+        Box<dyn mimir_distributor::query::ResponseStream<Resp>>,
+        mimir_distributor::query::QueryError,
+    >
+    where
+        Resp: Send + 'static,
+        Call: FnOnce(
+            mimir_proto::ingesterpb::ingester_client::IngesterClient<
+                crate::grpc::GrpcCompressionChannel<WireBytesChannel<tonic::transport::Channel>>,
+            >,
+            tonic::Request<Req>,
+        ) -> Fut,
+        Fut: std::future::Future<
+            Output = std::result::Result<
+                tonic::Response<tonic::codec::Streaming<Resp>>,
+                tonic::Status,
+            >,
+        >,
+    {
+        let started = std::time::Instant::now();
+        let rpc_ctx = Self::new_rpc_ctx();
+        let (request, span) = match self.build_request(req, user_id, ctx, full_method, rpc_ctx.clone()) {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.observe_pre_transport_error(full_method, started, &rpc_ctx, &err);
+                return Err(err);
+            }
+        };
+        match crate::ingester_query_client::until_done(ctx, call(self.client.clone(), request)).await {
+            Ok(resp) => Ok(Box::new(crate::ingester_query_client::GrpcResponseStream::new(
+                resp.into_inner(),
+                ctx.clone(),
+                span,
+            )) as Box<dyn mimir_distributor::query::ResponseStream<Resp>>),
+            Err(err) => {
+                if let Some(span) = span {
+                    span.finish(crate::ingester_query_client::query_error_grpc_code(&err, ctx));
+                }
+                self.observe_pre_transport_error(full_method, started, &rpc_ctx, &err);
+                Err(err)
+            }
+        }
+    }
 }
 
 impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQueryClient {
@@ -650,17 +722,18 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
             mimir_distributor::query::QueryError,
         >,
     > {
-        let started = std::time::Instant::now();
-        let rpc_ctx = WireRpcContext {
-            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let request =
-            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        let req = req.clone();
         Box::pin(async move {
-            let mut client = self.client.clone();
-            let request = match request {
-                Ok(r) => r,
+            let started = std::time::Instant::now();
+            let rpc_ctx = Self::new_rpc_ctx();
+            let (request, span) = match self.build_request(
+                req,
+                user_id,
+                ctx,
+                "/cortex.Ingester/QueryStream",
+                rpc_ctx.clone(),
+            ) {
+                Ok(pair) => pair,
                 Err(err) => {
                     self.observe_pre_transport_error(
                         "/cortex.Ingester/QueryStream",
@@ -671,13 +744,25 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
                     return Err(err);
                 }
             };
-            match wire_until_done(ctx, client.query_stream(request)).await {
-                Ok(resp) => Ok(Box::new(WireQueryStreamClient {
-                    inner: Box::new(resp.into_inner()),
-                    saw_any_series: false,
-                    empty_eos_ok: rpc_ctx.empty_eos_ok,
-                }) as Box<dyn mimir_proto::client::streaming::QueryStreamClient>),
+            let mut client = self.client.clone();
+            match crate::ingester_query_client::until_done(ctx, client.query_stream(request)).await {
+                Ok(resp) => {
+                    let traced = crate::ingester_query_client::TracedQueryStreamClient::new(
+                        resp.into_inner(),
+                        ctx.clone(),
+                        span,
+                    );
+                    Ok(Box::new(WireQueryStreamClient {
+                        inner: traced,
+                        saw_any_series: false,
+                        empty_eos_ok: rpc_ctx.empty_eos_ok,
+                    })
+                        as Box<dyn mimir_proto::client::streaming::QueryStreamClient>)
+                }
                 Err(err) => {
+                    if let Some(span) = span {
+                        span.finish(crate::ingester_query_client::query_error_grpc_code(&err, ctx));
+                    }
                     self.observe_pre_transport_error(
                         "/cortex.Ingester/QueryStream",
                         started,
@@ -702,39 +787,12 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
             mimir_distributor::query::QueryError,
         >,
     > {
-        let started = std::time::Instant::now();
-        let rpc_ctx = WireRpcContext {
-            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let request =
-            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        let req = req.clone();
         Box::pin(async move {
-            let mut client = self.client.clone();
-            let request = match request {
-                Ok(r) => r,
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/QueryExemplars",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    return Err(err);
-                }
-            };
-            let res = wire_until_done(ctx, client.query_exemplars(request))
-                .await
-                .map(|r| r.into_inner());
-            if let Err(err) = &res {
-                self.observe_pre_transport_error(
-                    "/cortex.Ingester/QueryExemplars",
-                    started,
-                    &rpc_ctx,
-                    err,
-                );
-            }
-            res
+            self.run_unary(ctx, user_id, "/cortex.Ingester/QueryExemplars", req, |mut c, r| async move {
+                c.query_exemplars(r).await
+            })
+            .await
         })
     }
 
@@ -750,39 +808,12 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
             mimir_distributor::query::QueryError,
         >,
     > {
-        let started = std::time::Instant::now();
-        let rpc_ctx = WireRpcContext {
-            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let request =
-            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        let req = req.clone();
         Box::pin(async move {
-            let mut client = self.client.clone();
-            let request = match request {
-                Ok(r) => r,
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/LabelValues",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    return Err(err);
-                }
-            };
-            let res = wire_until_done(ctx, client.label_values(request))
-                .await
-                .map(|r| r.into_inner());
-            if let Err(err) = &res {
-                self.observe_pre_transport_error(
-                    "/cortex.Ingester/LabelValues",
-                    started,
-                    &rpc_ctx,
-                    err,
-                );
-            }
-            res
+            self.run_unary(ctx, user_id, "/cortex.Ingester/LabelValues", req, |mut c, r| async move {
+                c.label_values(r).await
+            })
+            .await
         })
     }
 
@@ -798,39 +829,12 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
             mimir_distributor::query::QueryError,
         >,
     > {
-        let started = std::time::Instant::now();
-        let rpc_ctx = WireRpcContext {
-            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let request =
-            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        let req = req.clone();
         Box::pin(async move {
-            let mut client = self.client.clone();
-            let request = match request {
-                Ok(r) => r,
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/LabelNames",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    return Err(err);
-                }
-            };
-            let res = wire_until_done(ctx, client.label_names(request))
-                .await
-                .map(|r| r.into_inner());
-            if let Err(err) = &res {
-                self.observe_pre_transport_error(
-                    "/cortex.Ingester/LabelNames",
-                    started,
-                    &rpc_ctx,
-                    err,
-                );
-            }
-            res
+            self.run_unary(ctx, user_id, "/cortex.Ingester/LabelNames", req, |mut c, r| async move {
+                c.label_names(r).await
+            })
+            .await
         })
     }
 
@@ -846,39 +850,16 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
             mimir_distributor::query::QueryError,
         >,
     > {
-        let started = std::time::Instant::now();
-        let rpc_ctx = WireRpcContext {
-            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let request =
-            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        let req = req.clone();
         Box::pin(async move {
-            let mut client = self.client.clone();
-            let request = match request {
-                Ok(r) => r,
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/MetricsForLabelMatchers",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    return Err(err);
-                }
-            };
-            let res = wire_until_done(ctx, client.metrics_for_label_matchers(request))
-                .await
-                .map(|r| r.into_inner());
-            if let Err(err) = &res {
-                self.observe_pre_transport_error(
-                    "/cortex.Ingester/MetricsForLabelMatchers",
-                    started,
-                    &rpc_ctx,
-                    err,
-                );
-            }
-            res
+            self.run_unary(
+                ctx,
+                user_id,
+                "/cortex.Ingester/MetricsForLabelMatchers",
+                req,
+                |mut c, r| async move { c.metrics_for_label_matchers(r).await },
+            )
+            .await
         })
     }
 
@@ -894,39 +875,12 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
             mimir_distributor::query::QueryError,
         >,
     > {
-        let started = std::time::Instant::now();
-        let rpc_ctx = WireRpcContext {
-            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let request =
-            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        let req = req.clone();
         Box::pin(async move {
-            let mut client = self.client.clone();
-            let request = match request {
-                Ok(r) => r,
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/MetricsMetadata",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    return Err(err);
-                }
-            };
-            let res = wire_until_done(ctx, client.metrics_metadata(request))
-                .await
-                .map(|r| r.into_inner());
-            if let Err(err) = &res {
-                self.observe_pre_transport_error(
-                    "/cortex.Ingester/MetricsMetadata",
-                    started,
-                    &rpc_ctx,
-                    err,
-                );
-            }
-            res
+            self.run_unary(ctx, user_id, "/cortex.Ingester/MetricsMetadata", req, |mut c, r| async move {
+                c.metrics_metadata(r).await
+            })
+            .await
         })
     }
 
@@ -946,47 +900,16 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
             mimir_distributor::query::QueryError,
         >,
     > {
-        let started = std::time::Instant::now();
-        let rpc_ctx = WireRpcContext {
-            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let request =
-            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        let req = req.clone();
         Box::pin(async move {
-            let mut client = self.client.clone();
-            let request = match request {
-                Ok(r) => r,
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/LabelNamesAndValues",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    return Err(err);
-                }
-            };
-            match wire_until_done(ctx, client.label_names_and_values(request)).await {
-                Ok(resp) => Ok(Box::new(WireResponseStream {
-                    inner: resp.into_inner(),
-                    ctx: ctx.clone(),
-                })
-                    as Box<
-                        dyn mimir_distributor::query::ResponseStream<
-                            mimir_proto::ingesterpb::LabelNamesAndValuesResponse,
-                        >,
-                    >),
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/LabelNamesAndValues",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    Err(err)
-                }
-            }
+            self.run_response_stream(
+                ctx,
+                user_id,
+                "/cortex.Ingester/LabelNamesAndValues",
+                req,
+                |mut c, r| async move { c.label_names_and_values(r).await },
+            )
+            .await
         })
     }
 
@@ -1006,47 +929,16 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
             mimir_distributor::query::QueryError,
         >,
     > {
-        let started = std::time::Instant::now();
-        let rpc_ctx = WireRpcContext {
-            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let request =
-            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        let req = req.clone();
         Box::pin(async move {
-            let mut client = self.client.clone();
-            let request = match request {
-                Ok(r) => r,
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/LabelValuesCardinality",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    return Err(err);
-                }
-            };
-            match wire_until_done(ctx, client.label_values_cardinality(request)).await {
-                Ok(resp) => Ok(Box::new(WireResponseStream {
-                    inner: resp.into_inner(),
-                    ctx: ctx.clone(),
-                })
-                    as Box<
-                        dyn mimir_distributor::query::ResponseStream<
-                            mimir_proto::ingesterpb::LabelValuesCardinalityResponse,
-                        >,
-                    >),
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/LabelValuesCardinality",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    Err(err)
-                }
-            }
+            self.run_response_stream(
+                ctx,
+                user_id,
+                "/cortex.Ingester/LabelValuesCardinality",
+                req,
+                |mut c, r| async move { c.label_values_cardinality(r).await },
+            )
+            .await
         })
     }
 
@@ -1066,47 +958,16 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
             mimir_distributor::query::QueryError,
         >,
     > {
-        let started = std::time::Instant::now();
-        let rpc_ctx = WireRpcContext {
-            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let request =
-            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        let req = req.clone();
         Box::pin(async move {
-            let mut client = self.client.clone();
-            let request = match request {
-                Ok(r) => r,
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/ActiveSeries",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    return Err(err);
-                }
-            };
-            match wire_until_done(ctx, client.active_series(request)).await {
-                Ok(resp) => Ok(Box::new(WireResponseStream {
-                    inner: resp.into_inner(),
-                    ctx: ctx.clone(),
-                })
-                    as Box<
-                        dyn mimir_distributor::query::ResponseStream<
-                            mimir_proto::ingesterpb::ActiveSeriesResponse,
-                        >,
-                    >),
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/ActiveSeries",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    Err(err)
-                }
-            }
+            self.run_response_stream(
+                ctx,
+                user_id,
+                "/cortex.Ingester/ActiveSeries",
+                req,
+                |mut c, r| async move { c.active_series(r).await },
+            )
+            .await
         })
     }
 
@@ -1126,47 +987,16 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
             mimir_distributor::query::QueryError,
         >,
     > {
-        let started = std::time::Instant::now();
-        let rpc_ctx = WireRpcContext {
-            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let request =
-            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        let req = req.clone();
         Box::pin(async move {
-            let mut client = self.client.clone();
-            let request = match request {
-                Ok(r) => r,
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/SearchLabelNames",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    return Err(err);
-                }
-            };
-            match wire_until_done(ctx, client.search_label_names(request)).await {
-                Ok(resp) => Ok(Box::new(WireResponseStream {
-                    inner: resp.into_inner(),
-                    ctx: ctx.clone(),
-                })
-                    as Box<
-                        dyn mimir_distributor::query::ResponseStream<
-                            mimir_proto::ingesterpb::SearchResultBatch,
-                        >,
-                    >),
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/SearchLabelNames",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    Err(err)
-                }
-            }
+            self.run_response_stream(
+                ctx,
+                user_id,
+                "/cortex.Ingester/SearchLabelNames",
+                req,
+                |mut c, r| async move { c.search_label_names(r).await },
+            )
+            .await
         })
     }
 
@@ -1186,47 +1016,16 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
             mimir_distributor::query::QueryError,
         >,
     > {
-        let started = std::time::Instant::now();
-        let rpc_ctx = WireRpcContext {
-            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let request =
-            wire_request_with_user(req.clone(), user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        let req = req.clone();
         Box::pin(async move {
-            let mut client = self.client.clone();
-            let request = match request {
-                Ok(r) => r,
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/SearchLabelValues",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    return Err(err);
-                }
-            };
-            match wire_until_done(ctx, client.search_label_values(request)).await {
-                Ok(resp) => Ok(Box::new(WireResponseStream {
-                    inner: resp.into_inner(),
-                    ctx: ctx.clone(),
-                })
-                    as Box<
-                        dyn mimir_distributor::query::ResponseStream<
-                            mimir_proto::ingesterpb::SearchResultBatch,
-                        >,
-                    >),
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/SearchLabelValues",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    Err(err)
-                }
-            }
+            self.run_response_stream(
+                ctx,
+                user_id,
+                "/cortex.Ingester/SearchLabelValues",
+                req,
+                |mut c, r| async move { c.search_label_values(r).await },
+            )
+            .await
         })
     }
 
@@ -1242,39 +1041,12 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
             mimir_distributor::query::QueryError,
         >,
     > {
-        let started = std::time::Instant::now();
-        let rpc_ctx = WireRpcContext {
-            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let request =
-            wire_request_with_user(*req, user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        let req = *req;
         Box::pin(async move {
-            let mut client = self.client.clone();
-            let request = match request {
-                Ok(r) => r,
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/UserStats",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    return Err(err);
-                }
-            };
-            let res = wire_until_done(ctx, client.user_stats(request))
-                .await
-                .map(|r| r.into_inner());
-            if let Err(err) = &res {
-                self.observe_pre_transport_error(
-                    "/cortex.Ingester/UserStats",
-                    started,
-                    &rpc_ctx,
-                    err,
-                );
-            }
-            res
+            self.run_unary(ctx, user_id, "/cortex.Ingester/UserStats", req, |mut c, r| async move {
+                c.user_stats(r).await
+            })
+            .await
         })
     }
 
@@ -1290,39 +1062,12 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
             mimir_distributor::query::QueryError,
         >,
     > {
-        let started = std::time::Instant::now();
-        let rpc_ctx = WireRpcContext {
-            reached_transport: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            empty_eos_ok: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let request =
-            wire_request_with_user(*req, user_id, ctx, &self.cluster_label, rpc_ctx.clone());
+        let req = *req;
         Box::pin(async move {
-            let mut client = self.client.clone();
-            let request = match request {
-                Ok(r) => r,
-                Err(err) => {
-                    self.observe_pre_transport_error(
-                        "/cortex.Ingester/AllUserStats",
-                        started,
-                        &rpc_ctx,
-                        &err,
-                    );
-                    return Err(err);
-                }
-            };
-            let res = wire_until_done(ctx, client.all_user_stats(request))
-                .await
-                .map(|r| r.into_inner());
-            if let Err(err) = &res {
-                self.observe_pre_transport_error(
-                    "/cortex.Ingester/AllUserStats",
-                    started,
-                    &rpc_ctx,
-                    err,
-                );
-            }
-            res
+            self.run_unary(ctx, user_id, "/cortex.Ingester/AllUserStats", req, |mut c, r| async move {
+                c.all_user_stats(r).await
+            })
+            .await
         })
     }
 }
@@ -1330,7 +1075,10 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
 struct WireInstrumentedIngesterQueryPool {
     settings: mimir_common::grpc::GrpcClientSettings,
     cluster_label: String,
+    default_timeout: Option<Duration>,
     metrics: Arc<IngesterClientMetrics>,
+    #[cfg(test)]
+    tracing_override: Option<Arc<mimir_common::tracing::TracingRuntime>>,
     clients: parking_lot::Mutex<
         std::collections::HashMap<(String, String), Arc<dyn mimir_distributor::query::IngesterQueryClient>>,
     >,
@@ -1346,9 +1094,21 @@ impl WireInstrumentedIngesterQueryPool {
         Ok(Self {
             settings,
             cluster_label,
+            default_timeout: None,
             metrics,
+            #[cfg(test)]
+            tracing_override: None,
             clients: parking_lot::Mutex::new(std::collections::HashMap::new()),
         })
+    }
+
+    #[cfg(test)]
+    fn with_tracing_override(
+        mut self,
+        rt: Arc<mimir_common::tracing::TracingRuntime>,
+    ) -> Self {
+        self.tracing_override = Some(rt);
+        self
     }
 }
 
@@ -1381,8 +1141,12 @@ impl mimir_distributor::query::IngesterClientPool for WireInstrumentedIngesterQu
                     channel,
                     &self.settings,
                     self.cluster_label.clone(),
+                    key.0.clone(),
                     key.1.clone(),
+                    self.default_timeout,
                     Arc::clone(&self.metrics),
+                    #[cfg(test)]
+                    self.tracing_override.clone(),
                 ));
             self.clients.lock().insert(key, Arc::clone(&client));
             Ok(client)
@@ -2597,12 +2361,16 @@ where
         }
         Ok(_) => std::thread::scope(|scope| {
             use mimir_querier::error_translate_queryable as translate;
+            let trace_ctx = mimir_common::tracing::current_propagation_context();
             let task = scope.spawn(move || {
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map(|runtime| {
-                        let value = runtime.block_on(future);
+                        let value = mimir_common::tracing::with_sync_trace_context(
+                            trace_ctx.unwrap_or_default(),
+                            || runtime.block_on(future),
+                        );
                         (value, translate::take_last_error_classification())
                     })
             });
@@ -2742,7 +2510,14 @@ fn ring_context_cancelled_by(
     base: &mimir_ring::ring::replication_set_tracker::RingContext,
     cancellation: mimir_querier::block_streaming::StreamContext,
 ) -> mimir_ring::ring::replication_set_tracker::RingContext {
-    let (ring_ctx, ring_cancel) = base.with_cancel_cause();
+    let (ring_ctx, ring_cancel) = match cancellation.deadline_with_cause() {
+        Some((deadline, Some(cause))) => base.with_deadline_cause(
+            tokio::time::Instant::from_std(deadline),
+            Arc::new(std::io::Error::other(cause)),
+        ),
+        Some((deadline, None)) => base.with_deadline(tokio::time::Instant::from_std(deadline)),
+        None => base.with_cancel_cause(),
+    };
     let cancel_with_cause = move |cancellation: &mimir_querier::block_streaming::StreamContext| {
         let cause = cancellation
             .cause()
@@ -3441,6 +3216,7 @@ struct FanOutBatch<T, F> {
     outputs: Vec<parking_lot::Mutex<Option<FanOutOutputItem<T>>>>,
     call: F,
     snapshot: mimir_proto::client::streaming::QueryContextSnapshot,
+    trace_ctx: Option<mimir_common::tracing::TraceContext>,
     rt_handle: Option<tokio::runtime::Handle>,
     next_task: std::sync::atomic::AtomicUsize,
     in_flight: std::sync::atomic::AtomicUsize,
@@ -3495,22 +3271,28 @@ where
 
     fn run_worker(&self) {
         let _entered = self.rt_handle.as_ref().map(|h| h.enter());
-        self.snapshot.sync_scope(|| {
-            while let Some(idx) = self.try_claim() {
-                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.run_one(idx);
-                }));
-                if let Err(panic) = res {
-                    let mut guard = self.first_panic.lock();
-                    if guard.is_none() {
-                        *guard = Some(panic);
+        let run_tasks = || {
+            self.snapshot.sync_scope(|| {
+                while let Some(idx) = self.try_claim() {
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        self.run_one(idx);
+                    }));
+                    if let Err(panic) = res {
+                        let mut guard = self.first_panic.lock();
+                        if guard.is_none() {
+                            *guard = Some(panic);
+                        }
+                        self.finish_in_flight();
+                        break;
                     }
                     self.finish_in_flight();
-                    break;
                 }
-                self.finish_in_flight();
-            }
-        });
+            });
+        };
+        mimir_common::tracing::with_sync_trace_context(
+            self.trace_ctx.clone().unwrap_or_default(),
+            run_tasks,
+        )
     }
 
     fn wait_in_flight(&self) {
@@ -3566,6 +3348,7 @@ where
         outputs,
         call,
         snapshot: mimir_proto::client::streaming::QueryContextSnapshot::capture(),
+        trace_ctx: mimir_common::tracing::current_propagation_context(),
         rt_handle: tokio::runtime::Handle::try_current().ok(),
         next_task: std::sync::atomic::AtomicUsize::new(0),
         in_flight: std::sync::atomic::AtomicUsize::new(0),
@@ -4864,9 +4647,20 @@ impl RequestHandler for WorkerHttpHandler {
         request: &HttpRequest,
     ) -> std::result::Result<HttpResponse, Box<dyn std::error::Error + Send + Sync>> {
         let request = worker_http_request(request, self.no_auth_tenant.as_deref());
-        let response =
-            querier_api::serve_query_http_with_context(self.module.clone(), &request, Some(ctx.clone()))
-                .await;
+        let fut = querier_api::serve_query_http_with_context(
+            self.module.clone(),
+            &request,
+            Some(ctx.clone()),
+        );
+        let response = if mimir_common::tracing::current_propagation_context().is_none() {
+            if let Some(tc) = ctx.trace_context().cloned() {
+                mimir_common::tracing::with_trace_context(tc, fut).await
+            } else {
+                fut.await
+            }
+        } else {
+            fut.await
+        };
         Ok(response)
     }
 }
@@ -4890,8 +4684,13 @@ impl ProtobufRequestHandler for WorkerProtobufHandler {
         let ctx = ctx.clone();
         let payload = payload.cloned();
         let writer = Arc::new(WriterStream(stream, ctx.clone()));
+        let trace_ctx = mimir_common::tracing::current_propagation_context()
+            .or_else(|| ctx.trace_context().cloned());
         let evaluation = tokio::task::spawn_blocking(move || {
-            dispatcher.handle_protobuf(&ctx, payload.as_ref(), Some(&metadata), writer);
+            let run = || {
+                dispatcher.handle_protobuf(&ctx, payload.as_ref(), Some(&metadata), writer);
+            };
+            mimir_common::tracing::with_sync_trace_context(trace_ctx.unwrap_or_default(), run)
         });
         let _ = evaluation.await;
     }
@@ -6712,6 +6511,14 @@ mod querier_stream_leak_tests;
 mod querier_wedge_tests;
 
 #[cfg(test)]
+#[path = "querier_propagation_e2e_tests.rs"]
+mod querier_propagation_e2e_tests;
+
+#[cfg(test)]
+#[path = "querier_propagation_tests.rs"]
+mod querier_propagation_tests;
+
+#[cfg(test)]
 mod fan_out_tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -8428,4 +8235,5 @@ tenant", &empty_req)
             "UTF-8 10µs header must survive httpgrpc -> serve_query_http -> Queryable::select"
         );
     }
+
 }
