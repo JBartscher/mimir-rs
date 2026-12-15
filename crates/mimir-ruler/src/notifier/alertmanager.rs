@@ -6,10 +6,13 @@
 //! github.com/prometheus/prometheus/notifier (Manager, sendLoop, alertsToOpenAPIAlerts)
 //! plus rules.SendAlerts.
 
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+#[cfg(test)]
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(test)]
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -29,8 +32,35 @@ pub const ERR_SIMULTANEOUS_BASIC_AUTH_AND_OAUTH: &str =
 pub trait AlertNotifier: Send + Sync {
     async fn send(&self, user: &str, expr: &str, alerts: &[Alert]);
 
+    /// Ensures the tenant's notifier and service-discovery metrics are initialized
+    /// when rule groups are loaded for the tenant (Go: getOrCreateNotifier).
+    fn ensure_tenant(&self, _user: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Versioned variant of `ensure_tenant` returning the committed notifier generation
+    /// when tracked, so a superseded sync can roll back only its own entry without
+    /// cancelling a replacement tenant's live notifier.
+    fn ensure_tenant_versioned(&self, user: &str) -> Result<Option<u64>, String> {
+        self.ensure_tenant(user).map(|()| None)
+    }
+
     /// Drops per-tenant notifier state and cancels its background send loops.
     fn remove_tenant(&self, _user: &str) {}
+
+    /// Drops per-tenant notifier state only if the current entry still matches `expected_version`.
+    fn remove_tenant_if_version(&self, _user: &str, _expected_version: u64) {}
+
+    /// Monotonic-sequence-fenced variant of `ensure_tenant_versioned` used by the ruler manager
+    /// so an older sync or removal can never supersede or tear down a newer tenant installation.
+    fn ensure_tenant_for_seq(&self, user: &str, _seq: u64) -> Result<Option<u64>, String> {
+        self.ensure_tenant_versioned(user)
+    }
+
+    /// Drops per-tenant notifier state only if no newer manager sequence (> `seq`) owns it.
+    fn remove_tenant_for_seq(&self, user: &str, _seq: u64) {
+        self.remove_tenant(user);
+    }
 
     /// Drains queued alert notifications and joins background sender tasks
     /// bounded by `timeout`.
@@ -151,27 +181,38 @@ fn clean_path(p: &str) -> String {
 }
 
 /// sanitizedAlertmanagerURL for every entry of `alertmanager_url`.
+/// Diagnostics never interpolate raw URLs, unvalidated fragments, or prefixes so
+/// malformed URLs containing credentials or tokens can never leak into logs or errors.
 pub fn parse_alertmanager_urls(am_url: &str) -> Result<Vec<AlertmanagerTarget>, String> {
     if am_url.is_empty() {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
     for raw in am_url.split(',') {
-        let (qtype, rest) = match raw.split_once('+') {
-            Some((q, r)) => (q, r),
+        // Only split a DNS qtype prefix before a `://` scheme delimiter so `+` inside
+        // scheme-less URLs, credentials, or paths is never treated as a DNS prefix.
+        let (qtype, rest) = match raw.find("://") {
+            Some(scheme_pos) => match raw[..scheme_pos].split_once('+') {
+                Some((q, _)) => (q, &raw[q.len() + 1..]),
+                None => ("", raw),
+            },
             None => ("", raw),
         };
         if !matches!(qtype, "" | "dns" | "dnssrv" | "dnssrvnoa") {
-            return Err(format!("invalid DNS service discovery prefix {qtype:?}"));
+            return Err("invalid DNS service discovery prefix".to_string());
         }
-        let parsed = url::Url::parse(rest).map_err(|e| format!("parse {rest:?}: {e}"))?;
+        let parsed =
+            url::Url::parse(rest).map_err(|e| format!("invalid alertmanager_url: {e}"))?;
         let host = match (parsed.host_str(), parsed.port()) {
             (Some(h), Some(p)) => format!("{h}:{p}"),
             (Some(h), None) => h.to_string(),
             _ => String::new(),
         };
         if host.is_empty() {
-            return Err(format!("improperly formatted alertmanager URL {rest:?} (maybe the scheme is missing?); see DNS Service Discovery docs"));
+            return Err(
+                "improperly formatted alertmanager URL (maybe the scheme is missing?); see DNS Service Discovery docs"
+                    .to_string(),
+            );
         }
         let path = if parsed.path() == "/" && !rest.trim_end_matches(['?', '#']).ends_with('/') {
             String::new()
@@ -230,6 +271,12 @@ pub struct NotifierMetrics {
     pub queue_length: prometheus::GaugeVec,
     pub queue_capacity: prometheus::GaugeVec,
     pub alertmanagers_discovered: prometheus::GaugeVec,
+    pub sd_failed_configs: prometheus::GaugeVec,
+    pub sd_discovered_targets: prometheus::GaugeVec,
+    pub sd_received_updates: prometheus::CounterVec,
+    pub sd_updates_delayed: prometheus::CounterVec,
+    pub sd_updates: prometheus::CounterVec,
+    pub sd_last_update_timestamp: prometheus::GaugeVec,
 }
 
 impl NotifierMetrics {
@@ -265,6 +312,36 @@ impl NotifierMetrics {
                 &["user"],
             )
             .unwrap_or_else(|_| std::process::abort()),
+            sd_failed_configs: prometheus::GaugeVec::new(
+                prometheus::Opts::new("cortex_prometheus_sd_failed_configs", "Current number of service discovery configurations that failed to load."),
+                &["name", "user"],
+            )
+            .unwrap_or_else(|_| std::process::abort()),
+            sd_discovered_targets: prometheus::GaugeVec::new(
+                prometheus::Opts::new("cortex_prometheus_sd_discovered_targets", "Current number of discovered targets."),
+                &["config", "name", "user"],
+            )
+            .unwrap_or_else(|_| std::process::abort()),
+            sd_received_updates: prometheus::CounterVec::new(
+                prometheus::Opts::new("cortex_prometheus_sd_received_updates_total", "Total number of update events received from the SD providers."),
+                &["name", "user"],
+            )
+            .unwrap_or_else(|_| std::process::abort()),
+            sd_updates_delayed: prometheus::CounterVec::new(
+                prometheus::Opts::new("cortex_prometheus_sd_updates_delayed_total", "Total number of update events that couldn't be sent immediately."),
+                &["name", "user"],
+            )
+            .unwrap_or_else(|_| std::process::abort()),
+            sd_updates: prometheus::CounterVec::new(
+                prometheus::Opts::new("cortex_prometheus_sd_updates_total", "Total number of update events sent to the SD consumers."),
+                &["name", "user"],
+            )
+            .unwrap_or_else(|_| std::process::abort()),
+            sd_last_update_timestamp: prometheus::GaugeVec::new(
+                prometheus::Opts::new("cortex_prometheus_sd_last_update_timestamp_seconds", "Timestamp of the last update sent to the SD consumers."),
+                &["config", "name", "user"],
+            )
+            .unwrap_or_else(|_| std::process::abort()),
         };
         if let Some(r) = registry {
             let _ = r.register(Box::new(m.latency_histogram.clone()));
@@ -274,6 +351,12 @@ impl NotifierMetrics {
             let _ = r.register(Box::new(m.queue_length.clone()));
             let _ = r.register(Box::new(m.queue_capacity.clone()));
             let _ = r.register(Box::new(m.alertmanagers_discovered.clone()));
+            let _ = r.register(Box::new(m.sd_failed_configs.clone()));
+            let _ = r.register(Box::new(m.sd_discovered_targets.clone()));
+            let _ = r.register(Box::new(m.sd_received_updates.clone()));
+            let _ = r.register(Box::new(m.sd_updates_delayed.clone()));
+            let _ = r.register(Box::new(m.sd_updates.clone()));
+            let _ = r.register(Box::new(m.sd_last_update_timestamp.clone()));
         }
         m
     }
@@ -384,7 +467,7 @@ impl OAuth2TokenManager {
             .form(&form)
             .send()
             .await
-            .map_err(|e| (None, format!("oauth2 token request failed: {e}")))?;
+            .map_err(|e| (None, format!("oauth2 token request failed: {}", e.without_url())))?;
         let status = resp.status();
         if !status.is_success() {
             return Err((
@@ -395,7 +478,7 @@ impl OAuth2TokenManager {
         let body: serde_json::Value = resp
             .json()
             .await
-            .map_err(|e| (None, format!("failed to parse oauth2 token response: {e}")))?;
+            .map_err(|e| (None, format!("failed to parse oauth2 token response: {}", e.without_url())))?;
         let token = body
             .get("access_token")
             .and_then(|v| v.as_str())
@@ -463,18 +546,98 @@ impl OAuth2TokenManager {
     }
 }
 
-struct ActiveLoopGuard(Arc<AtomicUsize>);
+struct ActiveLoopGuard {
+    counter: Arc<AtomicUsize>,
+    exited: Arc<AtomicBool>,
+    user: String,
+    url: String,
+    tenants: Arc<Mutex<TenantsState>>,
+    metrics: NotifierMetrics,
+}
 
 impl ActiveLoopGuard {
-    fn new(counter: Arc<AtomicUsize>) -> Self {
+    fn new(
+        counter: Arc<AtomicUsize>,
+        exited: Arc<AtomicBool>,
+        user: String,
+        url: String,
+        tenants: Arc<Mutex<TenantsState>>,
+        metrics: NotifierMetrics,
+    ) -> Self {
         counter.fetch_add(1, Ordering::Relaxed);
-        Self(counter)
+        Self {
+            counter,
+            exited,
+            user,
+            url,
+            tenants,
+            metrics,
+        }
     }
 }
 
 impl Drop for ActiveLoopGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.exited.store(true, Ordering::Release);
+        self.counter.fetch_sub(1, Ordering::Relaxed);
+        let mut state = self.tenants.lock();
+        if state.shutdown {
+            return;
+        }
+        if let Some(list) = state.draining_loops.get_mut(&self.user) {
+            list.retain(loop_is_live);
+            if list.is_empty() {
+                state.draining_loops.remove(&self.user);
+            }
+        }
+        let owned_by_current = state.entries.get(&self.user).is_some_and(|t| {
+            AlertmanagerNotifier::current_discovered_urls(t)
+                .iter()
+                .any(|u| u == &self.url)
+                || t.known_urls.lock().contains(&self.url)
+        });
+        let other_live_loop = state
+            .draining_loops
+            .get(&self.user)
+            .is_some_and(|list| list.iter().any(|l| l.url == self.url && loop_is_live(l)))
+            || state
+                .entries
+                .get(&self.user)
+                .is_some_and(|t| {
+                    t.loops
+                        .lock()
+                        .loops
+                        .get(&self.url)
+                        .is_some_and(loop_is_live)
+                });
+        if !owned_by_current && !other_live_loop {
+            AlertmanagerNotifier::retire_url_metrics_inner(
+                &self.metrics,
+                &self.user,
+                std::iter::once(self.url.as_str()),
+            );
+        }
+    }
+}
+
+#[derive(Clone)]
+struct SendLoopMetrics {
+    latency_histogram: prometheus::Histogram,
+    errors: prometheus::Counter,
+    sent: prometheus::Counter,
+    dropped: prometheus::Counter,
+    queue_length: prometheus::Gauge,
+}
+
+impl SendLoopMetrics {
+    fn resolve(metrics: &NotifierMetrics, user: &str, url: &str) -> Self {
+        Self {
+            latency_histogram: metrics.latency_histogram.with_label_values(&[user, url]),
+            errors: metrics.errors.with_label_values(&[user, url]),
+            sent: metrics.sent.with_label_values(&[user, url]),
+            dropped: metrics.dropped.with_label_values(&[user, url]),
+            queue_length: metrics.queue_length.with_label_values(&[user, url]),
+        }
     }
 }
 
@@ -500,6 +663,8 @@ struct SendLoop {
     has_work: Notify,
     stop_tx: watch::Sender<LoopStop>,
     handle: Mutex<Option<JoinHandle<()>>>,
+    exited: Arc<AtomicBool>,
+    url_metrics: SendLoopMetrics,
 }
 
 impl SendLoop {
@@ -530,7 +695,14 @@ impl SendLoop {
 
     fn close(&self, stop: LoopStop) {
         self.queue.lock().closed = true;
-        let _ = self.stop_tx.send(stop);
+        self.stop_tx.send_if_modified(|current| {
+            if *current == LoopStop::Cancel || *current == stop {
+                false
+            } else {
+                *current = stop;
+                true
+            }
+        });
         self.has_work.notify_one();
     }
 
@@ -583,7 +755,7 @@ fn build_http_client(
     let mut builder = reqwest::Client::builder().timeout(timeout);
     if !cfg.proxy_url.is_empty() {
         let proxy = reqwest::Proxy::all(&cfg.proxy_url)
-            .map_err(|e| format!("invalid proxy_url {:?}: {e}", cfg.proxy_url))?;
+            .map_err(|e| format!("invalid proxy_url: {}", e.without_url()))?;
         builder = builder.proxy(proxy);
     }
     if cfg.tls_enabled {
@@ -653,7 +825,7 @@ struct SendLoopWorker {
     request_url: String,
     host_header: Option<String>,
     opts: NotifierOptions,
-    metrics: NotifierMetrics,
+    url_metrics: SendLoopMetrics,
     auth: Option<(String, String)>,
     oauth2: Option<Arc<OAuth2TokenManager>>,
     #[cfg(test)]
@@ -684,10 +856,7 @@ impl SendLoopWorker {
                 }
                 Err(err) => {
                     tracing::error!(user = %l.user, alertmanager = %l.url, count = alerts.len(), %err, "Error acquiring OAuth2 token for Alertmanager");
-                    self.metrics
-                        .errors
-                        .with_label_values(&[&l.user, &l.url])
-                        .inc_by(alerts.len() as f64);
+                    self.url_metrics.errors.inc_by(alerts.len() as f64);
                     return false;
                 }
             }
@@ -697,26 +866,19 @@ impl SendLoopWorker {
         let result = match req.send().await {
             Ok(resp) if resp.status().is_success() => Ok(()),
             Ok(resp) => Err(format!("bad response status {}", resp.status())),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(e.without_url().to_string()),
         };
         match result {
             Ok(()) => {
-                self.metrics
+                self.url_metrics
                     .latency_histogram
-                    .with_label_values(&[&l.user, &l.url])
                     .observe(begin.elapsed().as_secs_f64());
-                self.metrics
-                    .sent
-                    .with_label_values(&[&l.user, &l.url])
-                    .inc_by(alerts.len() as f64);
+                self.url_metrics.sent.inc_by(alerts.len() as f64);
                 true
             }
             Err(err) => {
                 tracing::error!(user = %l.user, alertmanager = %l.url, count = alerts.len(), %err, "Error sending alerts");
-                self.metrics
-                    .errors
-                    .with_label_values(&[&l.user, &l.url])
-                    .inc_by(alerts.len() as f64);
+                self.url_metrics.errors.inc_by(alerts.len() as f64);
                 false
             }
         }
@@ -749,11 +911,7 @@ async fn run_send_loop(
                 let mut q = l.queue.lock();
                 let n = q.alerts.len().min(worker.opts.max_batch_size.max(1));
                 let batch = q.alerts.drain(..n).collect();
-                worker
-                    .metrics
-                    .queue_length
-                    .with_label_values(&[&l.user, &l.url])
-                    .set(q.alerts.len() as f64);
+                worker.url_metrics.queue_length.set(q.alerts.len() as f64);
                 batch
             };
             if batch.is_empty() {
@@ -768,11 +926,7 @@ async fn run_send_loop(
                 _ = wait_for_cancel(&mut stop_rx) => return,
             };
             if !sent {
-                worker
-                    .metrics
-                    .dropped
-                    .with_label_values(&[&l.user, &l.url])
-                    .inc_by(batch.len() as f64);
+                worker.url_metrics.dropped.inc_by(batch.len() as f64);
             }
         }
         let stop = *stop_rx.borrow();
@@ -805,6 +959,68 @@ struct TenantLoops {
     loops: HashMap<String, Arc<SendLoop>>,
 }
 
+struct ResolvedDnsEntry {
+    updated_at: Instant,
+    gen: u64,
+    hosts: Vec<String>,
+}
+
+/// Unbuffered rendezvous channel matching Go `discovery.Manager.syncCh`
+/// (`make(chan map[string][]*targetgroup.Group)`): `try_send` succeeds only when
+/// the consumer task is actively waiting for the next batch; otherwise the sender
+/// observes real receiver backpressure, increments `sd_updates_delayed_total`, and
+/// retries on the next backoff cycle.
+type DiscoveryBatch = (u64, Vec<String>);
+
+struct DiscoveryChannel {
+    waiting_consumer: Mutex<Option<tokio::sync::oneshot::Sender<DiscoveryBatch>>>,
+}
+
+impl DiscoveryChannel {
+    fn new_with_first() -> (Arc<Self>, tokio::sync::oneshot::Receiver<DiscoveryBatch>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        (
+            Arc::new(Self {
+                waiting_consumer: Mutex::new(Some(tx)),
+            }),
+            rx,
+        )
+    }
+
+    fn try_send(&self, batch: (u64, Vec<String>)) -> bool {
+        let tx = self.waiting_consumer.lock().take();
+        match tx {
+            Some(tx) => tx.send(batch).is_ok(),
+            None => false,
+        }
+    }
+}
+
+/// Per-tenant coalescing discovery sender + consumer pipeline (Go `discovery.Manager`),
+/// kept alive across config replacements for the same tenant and stopped on removal/shutdown.
+struct TenantDiscovery {
+    trigger_send: AtomicBool,
+    stop_tx: watch::Sender<bool>,
+    sender_task: Mutex<Option<AbortHandle>>,
+    consumer_task: Mutex<Option<AbortHandle>>,
+}
+
+impl TenantDiscovery {
+    fn trigger(&self) {
+        self.trigger_send.store(true, Ordering::Release);
+    }
+
+    fn stop(&self) {
+        let _ = self.stop_tx.send(true);
+        if let Some(h) = self.sender_task.lock().take() {
+            h.abort();
+        }
+        if let Some(h) = self.consumer_task.lock().take() {
+            h.abort();
+        }
+    }
+}
+
 struct TenantNotifier {
     cfg: AlertmanagerClientConfig,
     client: Arc<reqwest::Client>,
@@ -812,12 +1028,25 @@ struct TenantNotifier {
     targets: Vec<AlertmanagerTarget>,
     basic_auth: Option<(String, String)>,
     oauth2: Option<Arc<OAuth2TokenManager>>,
-    resolved: Mutex<HashMap<usize, (Instant, Vec<String>)>>,
+    resolved: Mutex<HashMap<usize, ResolvedDnsEntry>>,
+    dns_refresh_locks: HashMap<usize, Arc<tokio::sync::Mutex<()>>>,
+    dns_refresh_gen: AtomicU64,
+    known_urls: Mutex<HashSet<String>>,
     loops: Mutex<TenantLoops>,
+    dns_stop_tx: watch::Sender<bool>,
+    dns_task: Mutex<Option<AbortHandle>>,
 }
 
 impl TenantNotifier {
+    fn stop_dns_task(&self) {
+        let _ = self.dns_stop_tx.send(true);
+        if let Some(handle) = self.dns_task.lock().take() {
+            handle.abort();
+        }
+    }
+
     fn cancel_all_loops(&self) {
+        self.stop_dns_task();
         for l in self.take_all_loops() {
             l.cancel();
         }
@@ -832,6 +1061,7 @@ impl TenantNotifier {
     /// Closes every loop with `LoopStop::Drain` so alerts already accepted into their queues are
     /// still delivered before the worker exits.
     fn drain_all_loops(&self) -> Vec<Arc<SendLoop>> {
+        self.stop_dns_task();
         let loops = self.take_all_loops();
         for l in &loops {
             l.close(LoopStop::Drain);
@@ -841,26 +1071,44 @@ impl TenantNotifier {
 }
 
 fn loop_is_live(l: &Arc<SendLoop>) -> bool {
-    l.handle.lock().as_ref().is_some_and(|h| !h.is_finished())
+    !l.exited.load(Ordering::Acquire)
 }
 
 pub type ClientConfigProvider = Arc<dyn Fn(&str) -> AlertmanagerClientConfig + Send + Sync>;
 
 pub type DnsResolveFn = Arc<dyn Fn(&str, &str) -> Result<Vec<String>, String> + Send + Sync>;
 
+#[cfg(test)]
+pub type DiscoveryConsumerHook =
+    Arc<dyn Fn(&str) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct TenantGen {
     version: u64,
     removals: u64,
+    seq_removals: u64,
+    owner_seq: u64,
+    membership_rev: u64,
+}
+
+#[derive(Clone, Copy)]
+enum RemoveFence {
+    Unconditional,
+    Version(u64),
+    Seq(u64),
 }
 
 #[derive(Default)]
 struct TenantsState {
     shutdown: bool,
     entries: HashMap<String, Arc<TenantNotifier>>,
+    discoveries: HashMap<String, Arc<TenantDiscovery>>,
     generations: HashMap<String, TenantGen>,
     draining_loops: HashMap<String, Vec<Arc<SendLoop>>>,
 }
+
+const DEFAULT_DISCOVERY_INITIAL_INTERVAL: Duration = Duration::from_millis(100);
+const DEFAULT_DISCOVERY_MAX_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The ruler's per-tenant notifier manager.
 pub struct AlertmanagerNotifier {
@@ -869,10 +1117,12 @@ pub struct AlertmanagerNotifier {
     external_url: String,
     metrics: NotifierMetrics,
     clients: Mutex<HashMap<HttpClientCacheKey, Weak<reqwest::Client>>>,
-    tenants: Mutex<TenantsState>,
+    tenants: Arc<Mutex<TenantsState>>,
     dns: Arc<mimir_ring::dns::Provider>,
     dns_override: Option<DnsResolveFn>,
     active_loops: Arc<AtomicUsize>,
+    discovery_initial_interval: Duration,
+    discovery_max_interval: Duration,
     #[cfg(test)]
     test_hooks: TestHooks,
 }
@@ -885,20 +1135,26 @@ type TestHook = Mutex<Option<Arc<dyn Fn() + Send + Sync>>>;
 #[derive(Default)]
 struct TestHooks {
     between_retries: TestHook,
+    after_urls_snapshot: TestHook,
     after_send_loop: TestHook,
     before_send_retry: TestHook,
+    on_discovery_consume: Mutex<Option<DiscoveryConsumerHook>>,
 }
 
 impl Drop for AlertmanagerNotifier {
     fn drop(&mut self) {
-        let (drained, draining): (Vec<Arc<TenantNotifier>>, Vec<Arc<SendLoop>>) = {
+        let (drained, discoveries, draining) = {
             let mut state = self.tenants.lock();
             state.shutdown = true;
             (
-                state.entries.drain().map(|(_, t)| t).collect(),
-                state.draining_loops.drain().flat_map(|(_, v)| v).collect(),
+                state.entries.drain().map(|(_, t)| t).collect::<Vec<_>>(),
+                state.discoveries.drain().map(|(_, d)| d).collect::<Vec<_>>(),
+                state.draining_loops.drain().flat_map(|(_, v)| v).collect::<Vec<_>>(),
             )
         };
+        for disc in discoveries {
+            disc.stop();
+        }
         for tenant in drained {
             tenant.cancel_all_loops();
         }
@@ -930,10 +1186,12 @@ impl AlertmanagerNotifier {
             external_url,
             metrics: NotifierMetrics::new(registry),
             clients: Mutex::new(HashMap::new()),
-            tenants: Mutex::new(TenantsState::default()),
+            tenants: Arc::new(Mutex::new(TenantsState::default())),
             dns: Arc::new(dns),
             dns_override: None,
             active_loops: Arc::new(AtomicUsize::new(0)),
+            discovery_initial_interval: DEFAULT_DISCOVERY_INITIAL_INTERVAL,
+            discovery_max_interval: DEFAULT_DISCOVERY_MAX_INTERVAL,
             #[cfg(test)]
             test_hooks: TestHooks::default(),
         })
@@ -945,6 +1203,23 @@ impl AlertmanagerNotifier {
         if let Some(hook) = hook {
             hook();
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_discovery_intervals(mut self, initial: Duration, max: Duration) -> Self {
+        self.discovery_initial_interval = initial;
+        self.discovery_max_interval = max.max(initial);
+        self
+    }
+
+    #[cfg(test)]
+    pub fn set_discovery_consumer_hook(&self, hook: Option<DiscoveryConsumerHook>) {
+        *self.test_hooks.on_discovery_consume.lock() = hook;
+    }
+
+    #[cfg(test)]
+    pub fn set_after_urls_snapshot_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        *self.test_hooks.after_urls_snapshot.lock() = hook;
     }
 
     pub fn with_dns_resolver(mut self, resolver: DnsResolveFn) -> Self {
@@ -992,31 +1267,38 @@ impl AlertmanagerNotifier {
         Ok(client)
     }
 
-    /// Removal generation of `user`, or `None` once shut down.
-    fn pin_removals(&self, user: &str) -> Option<u64> {
+    /// Removal generations of `user`, or `None` once shut down.
+    fn pin_removals(&self, user: &str) -> Option<(u64, u64)> {
         let state = self.tenants.lock();
         if state.shutdown {
             return None;
         }
-        Some(state.generations.get(user).copied().unwrap_or_default().removals)
+        let g = state.generations.get(user).copied().unwrap_or_default();
+        Some((g.removals, g.seq_removals))
     }
 
     #[cfg(test)]
     fn tenant(&self, user: &str) -> Result<Option<Arc<TenantNotifier>>, String> {
         match self.pin_removals(user) {
-            Some(pinned) => self.tenant_with_pinned_removals(user, pinned),
+            Some((pinned, pinned_seq)) => self
+                .tenant_with_pinned_removals(user, pinned, Some(pinned_seq), None)
+                .map(|opt| opt.map(|(t, _)| t)),
             None => Ok(None),
         }
     }
 
     /// `pinned_removals` must be sampled once by the caller before its first attempt: a
     /// `remove_tenant` landing between two attempts must still be seen as a removal rather than
-    /// becoming the next attempt's baseline.
+    /// becoming the next attempt's baseline. When `min_seq` is `Some(seq)`, any newer manager
+    /// sequence (`owner_seq > seq`) fences installation, while older sequence-fenced removals
+    /// (`<= seq`) do not abort a newer `ensure_tenant_for_seq`.
     fn tenant_with_pinned_removals(
         &self,
         user: &str,
         pinned_removals: u64,
-    ) -> Result<Option<Arc<TenantNotifier>>, String> {
+        pinned_seq_removals: Option<u64>,
+        min_seq: Option<u64>,
+    ) -> Result<Option<(Arc<TenantNotifier>, u64)>, String> {
         const MAX_CONFIG_UPDATE_RETRIES: usize = 16;
         for attempt in 0..MAX_CONFIG_UPDATE_RETRIES {
             #[cfg(test)]
@@ -1028,21 +1310,35 @@ impl AlertmanagerNotifier {
                 if state.shutdown {
                     return Ok(None);
                 }
-                state.generations.get(user).copied().unwrap_or_default()
+                let g = state.generations.get(user).copied().unwrap_or_default();
+                if g.removals != pinned_removals
+                    || pinned_seq_removals.is_some_and(|s| g.seq_removals != s)
+                    || min_seq.is_some_and(|s| g.owner_seq > s)
+                {
+                    return Ok(None);
+                }
+                g
             };
             let cfg = (self.configs)(user);
             let retry_early = {
-                let state = self.tenants.lock();
+                let mut state = self.tenants.lock();
                 if state.shutdown {
                     return Ok(None);
                 }
                 let current_gen = state.generations.get(user).copied().unwrap_or_default();
-                if current_gen.removals != pinned_removals {
+                if current_gen.removals != pinned_removals
+                    || pinned_seq_removals.is_some_and(|s| current_gen.seq_removals != s)
+                    || min_seq.is_some_and(|s| current_gen.owner_seq > s)
+                {
                     return Ok(None);
                 }
-                if let Some(existing) = state.entries.get(user) {
+                if let Some(existing) = state.entries.get(user).cloned() {
                     if existing.cfg == cfg {
-                        return Ok(Some(Arc::clone(existing)));
+                        if let Some(seq) = min_seq {
+                            let gen = state.generations.entry(user.to_string()).or_default();
+                            gen.owner_seq = gen.owner_seq.max(seq);
+                        }
+                        return Ok(Some((existing, current_gen.version)));
                     }
                 }
                 current_gen.version != start_gen.version
@@ -1087,6 +1383,14 @@ impl AlertmanagerNotifier {
             } else {
                 None
             };
+            let (dns_stop_tx, dns_stop_rx) = watch::channel(false);
+            let dns_refresh_locks: HashMap<usize, Arc<tokio::sync::Mutex<()>>> = targets
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| !t.qtype.is_empty())
+                .map(|(i, _)| (i, Arc::new(tokio::sync::Mutex::new(()))))
+                .collect();
+            let has_dns_targets = !dns_refresh_locks.is_empty();
             let tenant = Arc::new(TenantNotifier {
                 cfg: cfg.clone(),
                 client,
@@ -1095,26 +1399,47 @@ impl AlertmanagerNotifier {
                 basic_auth,
                 oauth2,
                 resolved: Mutex::new(HashMap::new()),
+                dns_refresh_locks,
+                dns_refresh_gen: AtomicU64::new(0),
+                known_urls: Mutex::new(HashSet::new()),
                 loops: Mutex::new(TenantLoops {
                     closed: false,
                     loops: HashMap::new(),
                 }),
+                dns_stop_tx,
+                dns_task: Mutex::new(None),
             });
             let commit_outcome = {
                 let mut state = self.tenants.lock();
                 let current_gen = state.generations.get(user).copied().unwrap_or_default();
-                if state.shutdown || current_gen.removals != pinned_removals {
+                if state.shutdown
+                    || current_gen.removals != pinned_removals
+                    || pinned_seq_removals.is_some_and(|s| current_gen.seq_removals != s)
+                    || min_seq.is_some_and(|s| current_gen.owner_seq > s)
+                {
                     Err(None)
                 } else if current_gen.version != start_gen.version {
                     let reusable = state
                         .entries
                         .get(user)
                         .filter(|existing| existing.cfg == cfg)
-                        .map(Arc::clone);
-                    Err(Some(reusable))
+                        .cloned();
+                    if let Some(existing) = reusable {
+                        if let Some(seq) = min_seq {
+                            let gen = state.generations.entry(user.to_string()).or_default();
+                            gen.owner_seq = gen.owner_seq.max(seq);
+                        }
+                        Err(Some(Some((existing, current_gen.version))))
+                    } else {
+                        Err(Some(None))
+                    }
                 } else {
                     let gen = state.generations.entry(user.to_string()).or_default();
                     gen.version = gen.version.wrapping_add(1);
+                    if let Some(seq) = min_seq {
+                        gen.owner_seq = gen.owner_seq.max(seq);
+                    }
+                    let committed_version = gen.version;
                     let previous = state.entries.insert(user.to_string(), Arc::clone(&tenant));
                     if let Some(previous) = &previous {
                         let drained = previous.drain_all_loops();
@@ -1124,10 +1449,17 @@ impl AlertmanagerNotifier {
                             list.extend(drained);
                         }
                     }
-                    Ok(previous)
+                    self.ensure_discovery_pipeline_locked(user, &mut state);
+                    // Publish and retire discovery/URL metrics atomically under `self.tenants`
+                    // lock so superseded generations can never restore retired config/URL series.
+                    self.on_tenant_config_applied_locked(user, &tenant, previous.as_deref(), &mut state);
+                    if has_dns_targets {
+                        self.spawn_dns_refresh_task(user, &tenant, dns_stop_rx);
+                    }
+                    Ok((previous, committed_version))
                 }
             };
-            let previous = match commit_outcome {
+            let (previous, committed_version) = match commit_outcome {
                 Ok(committed) => committed,
                 Err(None) => {
                     tenant.cancel_all_loops();
@@ -1150,89 +1482,826 @@ impl AlertmanagerNotifier {
                     continue;
                 }
             };
-            self.metrics
-                .queue_capacity
-                .with_label_values(&[user])
-                .set(self.opts.queue_capacity as f64);
             if let Some(previous) = previous {
                 drop(previous);
                 self.evict_unused_clients();
             }
-            return Ok(Some(tenant));
+            return Ok(Some((tenant, committed_version)));
         }
         Err(format!(
             "concurrent notifier config updates exceeded retry limit for tenant {user}"
         ))
     }
 
-    async fn urls(&self, tenant: &TenantNotifier) -> Vec<(usize, String)> {
-        let mut out = Vec::new();
+    fn ensure_discovery_pipeline_locked(&self, user: &str, state: &mut TenantsState) {
+        if state.discoveries.contains_key(user) {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (channel, first_rx) = DiscoveryChannel::new_with_first();
+        let (stop_tx, mut sender_stop_rx) = watch::channel(false);
+        let mut consumer_stop_rx = stop_tx.subscribe();
+        let discovery = Arc::new(TenantDiscovery {
+            trigger_send: AtomicBool::new(false),
+            stop_tx,
+            sender_task: Mutex::new(None),
+            consumer_task: Mutex::new(None),
+        });
+
+        let user_s = user.to_string();
+        let disc_s = Arc::clone(&discovery);
+        let chan_s = Arc::clone(&channel);
+        let tenants_s = Arc::clone(&self.tenants);
+        let metrics_s = self.metrics.clone();
+        let initial = self.discovery_initial_interval.max(Duration::from_millis(5));
+        let max_interval = self.discovery_max_interval.max(initial);
+        let sender_join = handle.spawn(async move {
+            let mut backoff = initial;
+            let mut last_sent = Instant::now().checked_sub(max_interval).unwrap_or_else(Instant::now);
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(backoff) => {}
+                    changed = sender_stop_rx.changed() => {
+                        if changed.is_err() || *sender_stop_rx.borrow() {
+                            return;
+                        }
+                        continue;
+                    }
+                }
+                if *sender_stop_rx.borrow() {
+                    return;
+                }
+                if !disc_s.trigger_send.swap(false, Ordering::AcqRel) {
+                    if last_sent.elapsed() > max_interval {
+                        backoff = initial;
+                    }
+                    continue;
+                }
+                let batch = {
+                    let state = tenants_s.lock();
+                    if state.shutdown
+                        || !state
+                            .discoveries
+                            .get(&user_s)
+                            .is_some_and(|cur| Arc::ptr_eq(cur, &disc_s))
+                    {
+                        return;
+                    }
+                    let Some(tenant) = state.entries.get(&user_s) else {
+                        return;
+                    };
+                    let rev = state
+                        .generations
+                        .get(&user_s)
+                        .map(|g| g.membership_rev)
+                        .unwrap_or(0);
+                    metrics_s
+                        .sd_updates
+                        .with_label_values(&["notify", &user_s])
+                        .inc();
+                    (rev, Self::current_discovered_urls(tenant))
+                };
+                if chan_s.try_send(batch) {
+                    last_sent = Instant::now();
+                } else {
+                    let state = tenants_s.lock();
+                    if state.shutdown
+                        || !state
+                            .discoveries
+                            .get(&user_s)
+                            .is_some_and(|cur| Arc::ptr_eq(cur, &disc_s))
+                    {
+                        return;
+                    }
+                    metrics_s
+                        .sd_updates_delayed
+                        .with_label_values(&["notify", &user_s])
+                        .inc();
+                    disc_s.trigger_send.store(true, Ordering::Release);
+                }
+                if last_sent.elapsed() > max_interval {
+                    backoff = initial;
+                } else {
+                    backoff = backoff.mul_f64(1.5).min(max_interval);
+                }
+            }
+        });
+
+        let user_c = user.to_string();
+        let disc_c = Arc::clone(&discovery);
+        let chan_c = Arc::clone(&channel);
+        let tenants_c = Arc::clone(&self.tenants);
+        let metrics_c = self.metrics.clone();
+        #[cfg(test)]
+        let consumer_hook = self.test_hooks.on_discovery_consume.lock().clone();
+        let consumer_join = handle.spawn(async move {
+            let mut next_rx = Some(first_rx);
+            loop {
+                let rx = match next_rx.take() {
+                    Some(rx) => rx,
+                    None => {
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        *chan_c.waiting_consumer.lock() = Some(tx);
+                        rx
+                    }
+                };
+                let (batch_rev, urls) = tokio::select! {
+                    res = rx => match res {
+                        Ok(batch) => batch,
+                        Err(_) => return,
+                    },
+                    changed = consumer_stop_rx.changed() => {
+                        if changed.is_err() || *consumer_stop_rx.borrow() {
+                            return;
+                        }
+                        continue;
+                    }
+                };
+                #[cfg(test)]
+                if let Some(ref hook) = consumer_hook {
+                    tokio::select! {
+                        _ = hook(&user_c) => {}
+                        changed = consumer_stop_rx.changed() => {
+                            if changed.is_err() || *consumer_stop_rx.borrow() {
+                                return;
+                            }
+                        }
+                    }
+                }
+                if *consumer_stop_rx.borrow() {
+                    return;
+                }
+                let mut state = tenants_c.lock();
+                if state.shutdown
+                    || !state
+                        .discoveries
+                        .get(&user_c)
+                        .is_some_and(|cur| Arc::ptr_eq(cur, &disc_c))
+                {
+                    return;
+                }
+                let current_rev = state
+                    .generations
+                    .get(&user_c)
+                    .map(|g| g.membership_rev)
+                    .unwrap_or(0);
+                if batch_rev != current_rev {
+                    disc_c.trigger();
+                    continue;
+                }
+                if let Some(tenant) = state.entries.get(&user_c).cloned() {
+                    Self::apply_discovered_urls_locked(
+                        &metrics_c,
+                        &user_c,
+                        &tenant,
+                        &urls,
+                        &mut state,
+                    );
+                }
+            }
+        });
+
+        *discovery.sender_task.lock() = Some(sender_join.abort_handle());
+        *discovery.consumer_task.lock() = Some(consumer_join.abort_handle());
+        state.discoveries.insert(user.to_string(), discovery);
+    }
+
+    fn now_unix_secs() -> f64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0)
+    }
+
+    fn retire_url_metrics_inner<'a>(
+        metrics: &NotifierMetrics,
+        user: &str,
+        urls: impl IntoIterator<Item = &'a str>,
+    ) {
+        for url in urls {
+            let _ = metrics.latency_histogram.remove_label_values(&[user, url]);
+            let _ = metrics.queue_length.remove_label_values(&[user, url]);
+            let _ = metrics.sent.remove_label_values(&[user, url]);
+            let _ = metrics.errors.remove_label_values(&[user, url]);
+            let _ = metrics.dropped.remove_label_values(&[user, url]);
+        }
+    }
+
+    fn retire_config_metrics(&self, user: &str, indices: impl IntoIterator<Item = usize>) {
+        for i in indices {
+            let cfg_label = format!("config-{i}");
+            let _ = self
+                .metrics
+                .sd_discovered_targets
+                .remove_label_values(&[&cfg_label, "notify", user]);
+            let _ = self
+                .metrics
+                .sd_last_update_timestamp
+                .remove_label_values(&[&cfg_label, "notify", user]);
+        }
+    }
+
+    fn retire_tenant_metrics_locked(
+        &self,
+        user: &str,
+        tenant: &TenantNotifier,
+        live_urls: &HashSet<String>,
+    ) {
+        self.retire_config_metrics(user, 0..tenant.targets.len());
+        let urls: Vec<String> = tenant.known_urls.lock().drain().collect();
+        let immediate: Vec<&str> = urls
+            .iter()
+            .map(String::as_str)
+            .filter(|url| !live_urls.contains(*url))
+            .collect();
+        Self::retire_url_metrics_inner(&self.metrics, user, immediate);
+        let _ = self.metrics.queue_capacity.remove_label_values(&[user]);
+        let _ = self
+            .metrics
+            .alertmanagers_discovered
+            .remove_label_values(&[user]);
+        let _ = self
+            .metrics
+            .sd_failed_configs
+            .remove_label_values(&["notify", user]);
+        let _ = self
+            .metrics
+            .sd_received_updates
+            .remove_label_values(&["notify", user]);
+        let _ = self
+            .metrics
+            .sd_updates_delayed
+            .remove_label_values(&["notify", user]);
+        let _ = self
+            .metrics
+            .sd_updates
+            .remove_label_values(&["notify", user]);
+    }
+
+    fn current_discovered_urls(tenant: &TenantNotifier) -> Vec<String> {
+        let resolved = tenant.resolved.lock();
+        let mut urls = Vec::new();
         for (i, target) in tenant.targets.iter().enumerate() {
             if target.qtype.is_empty() {
-                out.push((i, target.url_for(&target.host)));
+                urls.push(target.url_for(&target.host));
+            } else if let Some(entry) = resolved.get(&i) {
+                for host in &entry.hosts {
+                    urls.push(target.url_for(host));
+                }
+            }
+        }
+        urls
+    }
+
+    /// Cancels and removes any send loops whose target URL disappeared from active
+    /// discovery membership, keeping still-live cancelled loops in `draining_loops` so
+    /// `ActiveLoopGuard::drop` retires their URL metrics once the worker exits (F17).
+    fn prune_inactive_loops_locked(
+        metrics: &NotifierMetrics,
+        user: &str,
+        tenant: &TenantNotifier,
+        state: &mut TenantsState,
+    ) {
+        let active_set: HashSet<String> = Self::current_discovered_urls(tenant)
+            .into_iter()
+            .collect();
+        let mut cancelled_loops = Vec::new();
+        {
+            let mut loops = tenant.loops.lock();
+            if !loops.closed {
+                let stale_keys: Vec<String> = loops
+                    .loops
+                    .keys()
+                    .filter(|u| !active_set.contains(*u))
+                    .cloned()
+                    .collect();
+                for url in stale_keys {
+                    if let Some(l) = loops.loops.remove(&url) {
+                        l.cancel();
+                        cancelled_loops.push(l);
+                    }
+                }
+            }
+        }
+        if !cancelled_loops.is_empty() {
+            let list = state.draining_loops.entry(user.to_string()).or_default();
+            list.retain(loop_is_live);
+            list.extend(cancelled_loops);
+        }
+        let removed_urls: Vec<String> = {
+            let mut known = tenant.known_urls.lock();
+            let removed: Vec<String> = known
+                .iter()
+                .filter(|u| !active_set.contains(*u))
+                .cloned()
+                .collect();
+            for u in &removed {
+                known.remove(u);
+            }
+            removed
+        };
+        if !removed_urls.is_empty() {
+            let draining_for_user = state.draining_loops.get(user);
+            let immediate: Vec<&str> = removed_urls
+                .iter()
+                .map(String::as_str)
+                .filter(|url| {
+                    !draining_for_user.is_some_and(|list| {
+                        list.iter().any(|l| l.url == *url && loop_is_live(l))
+                    })
+                })
+                .collect();
+            Self::retire_url_metrics_inner(metrics, user, immediate);
+        }
+    }
+
+    /// Applies a discovered target set received by the discovery consumer (F13).
+    fn apply_discovered_urls_locked(
+        metrics: &NotifierMetrics,
+        user: &str,
+        tenant: &TenantNotifier,
+        urls: &[String],
+        state: &mut TenantsState,
+    ) {
+        let active_set: HashSet<String> = urls.iter().cloned().collect();
+        let mut cancelled_loops = Vec::new();
+        {
+            let mut loops = tenant.loops.lock();
+            if !loops.closed {
+                let stale_keys: Vec<String> = loops
+                    .loops
+                    .keys()
+                    .filter(|u| !active_set.contains(*u))
+                    .cloned()
+                    .collect();
+                for url in stale_keys {
+                    if let Some(l) = loops.loops.remove(&url) {
+                        l.cancel();
+                        cancelled_loops.push(l);
+                    }
+                }
+            }
+        }
+        if !cancelled_loops.is_empty() {
+            let list = state.draining_loops.entry(user.to_string()).or_default();
+            list.retain(loop_is_live);
+            list.extend(cancelled_loops);
+        }
+
+        let removed_urls: Vec<String> = {
+            let mut known = tenant.known_urls.lock();
+            let removed: Vec<String> = known
+                .iter()
+                .filter(|u| !active_set.contains(*u))
+                .cloned()
+                .collect();
+            for u in &removed {
+                known.remove(u);
+            }
+            for u in urls {
+                if known.insert(u.clone()) {
+                    metrics.queue_length.with_label_values(&[user, u]).set(0.0);
+                    let _ = metrics.sent.with_label_values(&[user, u]);
+                    let _ = metrics.errors.with_label_values(&[user, u]);
+                    let _ = metrics.dropped.with_label_values(&[user, u]);
+                }
+            }
+            removed
+        };
+
+        if !removed_urls.is_empty() {
+            let draining_for_user = state.draining_loops.get(user);
+            let immediate: Vec<&str> = removed_urls
+                .iter()
+                .map(String::as_str)
+                .filter(|url| {
+                    !draining_for_user.is_some_and(|list| {
+                        list.iter().any(|l| l.url == *url && loop_is_live(l))
+                    })
+                })
+                .collect();
+            Self::retire_url_metrics_inner(metrics, user, immediate);
+        }
+
+        metrics
+            .alertmanagers_discovered
+            .with_label_values(&[user])
+            .set(urls.len() as f64);
+    }
+
+    /// Drives notifier and service-discovery metrics from a real config application event
+    /// (first creation or config replacement) while holding `self.tenants.lock()`.
+    fn on_tenant_config_applied_locked(
+        &self,
+        user: &str,
+        tenant: &TenantNotifier,
+        previous: Option<&TenantNotifier>,
+        state: &mut TenantsState,
+    ) {
+        self.metrics
+            .queue_capacity
+            .with_label_values(&[user])
+            .set(self.opts.queue_capacity as f64);
+        self.metrics
+            .sd_failed_configs
+            .with_label_values(&["notify", user])
+            .set(0.0);
+        let _ = self
+            .metrics
+            .sd_received_updates
+            .with_label_values(&["notify", user]);
+        let _ = self
+            .metrics
+            .sd_updates_delayed
+            .with_label_values(&["notify", user]);
+        let _ = self
+            .metrics
+            .sd_updates
+            .with_label_values(&["notify", user]);
+
+        let gen = state.generations.entry(user.to_string()).or_default();
+        gen.membership_rev = gen.membership_rev.wrapping_add(1);
+        let now_secs = Self::now_unix_secs();
+        let mut trigger_send = false;
+        for (i, target) in tenant.targets.iter().enumerate() {
+            let cfg_label = format!("config-{i}");
+            if target.qtype.is_empty() {
+                // Match Go staticDiscoverer.Run (discovery/discovery.go:168-174) +
+                // discovery.Manager.updater (discovery/manager.go:430-448):
+                // 1 receive for the static target group + 1 receive on channel close.
+                self.metrics
+                    .sd_received_updates
+                    .with_label_values(&["notify", user])
+                    .inc();
+                self.metrics
+                    .sd_discovered_targets
+                    .with_label_values(&[&cfg_label, "notify", user])
+                    .set(1.0);
+                self.metrics
+                    .sd_last_update_timestamp
+                    .with_label_values(&[&cfg_label, "notify", user])
+                    .set(now_secs);
+                trigger_send = true;
+                self.metrics
+                    .sd_received_updates
+                    .with_label_values(&["notify", user])
+                    .inc();
+            } else {
+                self.metrics
+                    .sd_discovered_targets
+                    .with_label_values(&[&cfg_label, "notify", user])
+                    .set(0.0);
+            }
+        }
+
+        if trigger_send {
+            if let Some(disc) = state.discoveries.get(user) {
+                disc.trigger();
+            } else {
+                // Synchronous fallback when constructed outside a Tokio runtime.
+                let urls = Self::current_discovered_urls(tenant);
+                self.metrics
+                    .sd_updates
+                    .with_label_values(&["notify", user])
+                    .inc();
+                Self::apply_discovered_urls_locked(&self.metrics, user, tenant, &urls, state);
+            }
+        } else {
+            self.metrics
+                .alertmanagers_discovered
+                .with_label_values(&[user])
+                .set(0.0);
+        }
+
+        if let Some(prev) = previous {
+            if prev.targets.len() > tenant.targets.len() {
+                self.retire_config_metrics(user, tenant.targets.len()..prev.targets.len());
+            }
+            // If an existing config index switched from static to DNS, clear its stale static timestamp.
+            for (i, target) in tenant.targets.iter().enumerate() {
+                if !target.qtype.is_empty()
+                    && prev.targets.get(i).is_some_and(|p| p.qtype.is_empty())
+                {
+                    let cfg_label = format!("config-{i}");
+                    let _ = self
+                        .metrics
+                        .sd_last_update_timestamp
+                        .remove_label_values(&[&cfg_label, "notify", user]);
+                }
+            }
+            let current_active: HashSet<String> = Self::current_discovered_urls(tenant)
+                .into_iter()
+                .collect();
+            let draining_for_user = state.draining_loops.get(user);
+            let prev_known: Vec<String> = prev.known_urls.lock().iter().cloned().collect();
+            let immediate_obsolete: Vec<&str> = prev_known
+                .iter()
+                .map(String::as_str)
+                .filter(|url| {
+                    !current_active.contains(*url)
+                        && !draining_for_user.is_some_and(|list| {
+                            list.iter().any(|l| l.url == *url && loop_is_live(l))
+                        })
+                })
+                .collect();
+            Self::retire_url_metrics_inner(&self.metrics, user, immediate_obsolete);
+        }
+    }
+
+    async fn resolve_dns_target(
+        dns: &Arc<mimir_ring::dns::Provider>,
+        dns_override: &Option<DnsResolveFn>,
+        target: &AlertmanagerTarget,
+    ) -> Result<Vec<String>, String> {
+        if let Some(ref resolver) = dns_override {
+            let resolver = Arc::clone(resolver);
+            let qtype = target.qtype.clone();
+            let host = target.host.clone();
+            if tokio::runtime::Handle::try_current().is_ok() {
+                tokio::task::spawn_blocking(move || resolver(&qtype, &host))
+                    .await
+                    .map_err(|e| format!("dns resolver task failed: {e}"))?
+            } else {
+                resolver(&qtype, &host)
+            }
+        } else {
+            let name = format!("{}+{}", target.qtype, target.host);
+            let provider = mimir_ring::dns::Provider::clone_provider(dns);
+            provider
+                .resolve(&[name])
+                .await
+                .map(|()| provider.addresses())
+                .map_err(|e| e.to_string())
+        }
+    }
+
+    /// Refreshes one DNS target index under its per-target async mutex and monotonic
+    /// generation counter so overlapping timer/send refreshes can never publish a stale
+    /// address set over a newer resolution (F15).
+    #[allow(clippy::too_many_arguments)]
+    async fn refresh_single_dns_target(
+        tenants: &Arc<Mutex<TenantsState>>,
+        metrics: &NotifierMetrics,
+        dns: &Arc<mimir_ring::dns::Provider>,
+        dns_override: &Option<DnsResolveFn>,
+        refresh_interval: Duration,
+        user: &str,
+        tenant: &Arc<TenantNotifier>,
+        idx: usize,
+        target: &AlertmanagerTarget,
+        force_refresh: bool,
+        mut stop_rx: Option<&mut watch::Receiver<bool>>,
+    ) -> bool {
+        let Some(lock) = tenant.dns_refresh_locks.get(&idx).cloned() else {
+            return false;
+        };
+        let _guard = if let Some(ref mut rx) = stop_rx {
+            tokio::select! {
+                g = lock.lock() => g,
+                changed = rx.changed() => {
+                    if changed.is_err() || *rx.borrow() {
+                        return false;
+                    }
+                    return false;
+                }
+            }
+        } else {
+            lock.lock().await
+        };
+        if !force_refresh {
+            let fresh = tenant
+                .resolved
+                .lock()
+                .get(&idx)
+                .is_some_and(|e| e.updated_at.elapsed() < refresh_interval);
+            if fresh {
+                return false;
+            }
+        }
+        {
+            let state = tenants.lock();
+            if state.shutdown
+                || !state
+                    .entries
+                    .get(user)
+                    .is_some_and(|cur| Arc::ptr_eq(cur, tenant))
+            {
+                return false;
+            }
+        }
+        let my_gen = tenant.dns_refresh_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let res = if let Some(ref mut rx) = stop_rx {
+            tokio::select! {
+                r = Self::resolve_dns_target(dns, dns_override, target) => r,
+                changed = rx.changed() => {
+                    if changed.is_err() || *rx.borrow() {
+                        return false;
+                    }
+                    return false;
+                }
+            }
+        } else {
+            Self::resolve_dns_target(dns, dns_override, target).await
+        };
+        let mut state = tenants.lock();
+        if state.shutdown
+            || !state
+                .entries
+                .get(user)
+                .is_some_and(|cur| Arc::ptr_eq(cur, tenant))
+        {
+            return false;
+        }
+        match res {
+            Ok(hosts) => {
+                {
+                    let mut resolved = tenant.resolved.lock();
+                    if resolved.get(&idx).is_some_and(|cur| cur.gen > my_gen) {
+                        return false;
+                    }
+                    resolved.insert(
+                        idx,
+                        ResolvedDnsEntry {
+                            updated_at: Instant::now(),
+                            gen: my_gen,
+                            hosts: hosts.clone(),
+                        },
+                    );
+                }
+                let cfg_label = format!("config-{idx}");
+                metrics
+                    .sd_received_updates
+                    .with_label_values(&["notify", user])
+                    .inc();
+                metrics
+                    .sd_discovered_targets
+                    .with_label_values(&[&cfg_label, "notify", user])
+                    .set(hosts.len() as f64);
+                metrics
+                    .sd_last_update_timestamp
+                    .with_label_values(&[&cfg_label, "notify", user])
+                    .set(Self::now_unix_secs());
+                let gen = state.generations.entry(user.to_string()).or_default();
+                gen.membership_rev = gen.membership_rev.wrapping_add(1);
+                Self::prune_inactive_loops_locked(metrics, user, tenant, &mut state);
+                if let Some(disc) = state.discoveries.get(user) {
+                    disc.trigger();
+                } else {
+                    let urls = Self::current_discovered_urls(tenant);
+                    metrics
+                        .sd_updates
+                        .with_label_values(&["notify", user])
+                        .inc();
+                    Self::apply_discovered_urls_locked(metrics, user, tenant, &urls, &mut state);
+                }
+                true
+            }
+            Err(err) => {
+                tracing::error!(%err, host = %target.host, "Alertmanager DNS service discovery failed");
+                false
+            }
+        }
+    }
+
+    /// Starts a tenant-owned DNS refresh task matching Go's `refresh.Discovery.Run`
+    /// (immediate initial refresh + periodic ticker independent of alert sends).
+    fn spawn_dns_refresh_task(
+        &self,
+        user: &str,
+        tenant: &Arc<TenantNotifier>,
+        mut stop_rx: watch::Receiver<bool>,
+    ) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let user_owned = user.to_string();
+        let tenant_weak = Arc::downgrade(tenant);
+        let tenants = Arc::clone(&self.tenants);
+        let metrics = self.metrics.clone();
+        let dns = Arc::clone(&self.dns);
+        let dns_override = self.dns_override.clone();
+        let refresh_interval = self.opts.refresh_interval.max(Duration::from_millis(5));
+        let join = handle.spawn(async move {
+            let mut first = true;
+            let mut ticker = tokio::time::interval_at(
+                tokio::time::Instant::now() + refresh_interval,
+                refresh_interval,
+            );
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                if !first {
+                    tokio::select! {
+                        _ = ticker.tick() => {}
+                        changed = stop_rx.changed() => {
+                            if changed.is_err() || *stop_rx.borrow() {
+                                return;
+                            }
+                        }
+                    }
+                }
+                first = false;
+                if *stop_rx.borrow() {
+                    return;
+                }
+                let Some(tenant) = tenant_weak.upgrade() else {
+                    return;
+                };
+                let dns_targets: Vec<(usize, AlertmanagerTarget)> = tenant
+                    .targets
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| !t.qtype.is_empty())
+                    .map(|(i, t)| (i, t.clone()))
+                    .collect();
+                if dns_targets.is_empty() {
+                    return;
+                }
+                for (idx, target) in dns_targets {
+                    if *stop_rx.borrow() {
+                        return;
+                    }
+                    let _ = Self::refresh_single_dns_target(
+                        &tenants,
+                        &metrics,
+                        &dns,
+                        &dns_override,
+                        refresh_interval,
+                        &user_owned,
+                        &tenant,
+                        idx,
+                        &target,
+                        true,
+                        Some(&mut stop_rx),
+                    )
+                    .await;
+                }
+            }
+        });
+        *tenant.dns_task.lock() = Some(join.abort_handle());
+    }
+
+    async fn urls(&self, user: &str, tenant: &Arc<TenantNotifier>) -> Vec<(usize, String)> {
+        let mut stale_indices = Vec::new();
+        for (i, target) in tenant.targets.iter().enumerate() {
+            if target.qtype.is_empty() {
                 continue;
             }
             let fresh = tenant
                 .resolved
                 .lock()
                 .get(&i)
-                .filter(|(at, _)| at.elapsed() < self.opts.refresh_interval)
-                .map(|(_, hosts)| hosts.clone());
-            let hosts = match fresh {
-                Some(hosts) => hosts,
-                None => {
-                    let resolved = if let Some(ref resolver) = self.dns_override {
-                        resolver(&target.qtype, &target.host)
-                    } else {
-                        let name = format!("{}+{}", target.qtype, target.host);
-                        let dns = mimir_ring::dns::Provider::clone_provider(&self.dns);
-                        dns.resolve(&[name])
-                            .await
-                            .map(|()| dns.addresses())
-                            .map_err(|e| e.to_string())
-                    };
-                    match resolved {
-                        Ok(hosts) => {
-                            tenant
-                                .resolved
-                                .lock()
-                                .insert(i, (Instant::now(), hosts.clone()));
-                            hosts
-                        }
-                        Err(err) => {
-                            tracing::error!(%err, host = %target.host, "Alertmanager DNS service discovery failed");
-                            tenant
-                                .resolved
-                                .lock()
-                                .get(&i)
-                                .map(|(_, h)| h.clone())
-                                .unwrap_or_default()
-                        }
-                    }
+                .is_some_and(|e| e.updated_at.elapsed() < self.opts.refresh_interval);
+            if !fresh {
+                stale_indices.push((i, target.clone()));
+            }
+        }
+        for (i, target) in stale_indices {
+            let _ = Self::refresh_single_dns_target(
+                &self.tenants,
+                &self.metrics,
+                &self.dns,
+                &self.dns_override,
+                self.opts.refresh_interval,
+                user,
+                tenant,
+                i,
+                &target,
+                false,
+                None,
+            )
+            .await;
+        }
+        let resolved = tenant.resolved.lock();
+        let mut out = Vec::new();
+        for (i, target) in tenant.targets.iter().enumerate() {
+            if target.qtype.is_empty() {
+                out.push((i, target.url_for(&target.host)));
+            } else if let Some(entry) = resolved.get(&i) {
+                for host in &entry.hosts {
+                    out.push((i, target.url_for(host)));
                 }
-            };
-            for host in hosts {
-                out.push((i, target.url_for(&host)));
             }
         }
         out
     }
 
-    fn prune_stale_loops(&self, tenant: &TenantNotifier, active_urls: &HashSet<&str>) {
-        let mut state = tenant.loops.lock();
-        if state.closed {
-            return;
-        }
-        let stale: Vec<String> = state
-            .loops
-            .keys()
-            .filter(|url| !active_urls.contains(url.as_str()))
-            .cloned()
-            .collect();
-        for url in stale {
-            if let Some(l) = state.loops.remove(&url) {
-                l.cancel();
-            }
+    fn is_active_target_member(tenant: &TenantNotifier, idx: usize, url: &str) -> Option<AlertmanagerTarget> {
+        let target = tenant.targets.get(idx)?;
+        let is_member = if target.qtype.is_empty() {
+            target.url_for(&target.host) == url
+        } else {
+            tenant
+                .resolved
+                .lock()
+                .get(&idx)
+                .is_some_and(|entry| entry.hosts.iter().any(|h| target.url_for(h) == url))
+        };
+        if is_member {
+            Some(target.clone())
+        } else {
+            None
         }
     }
 
@@ -1243,80 +2312,152 @@ impl AlertmanagerNotifier {
         idx: usize,
         url: &str,
     ) -> Option<Arc<SendLoop>> {
+        // Fast path: check ownership, membership, and existing loop under locks.
+        // If an SNI-specific HTTP client needs TLS file I/O, drop locks first so file I/O
+        // never blocks other tenants or shutdown, then revalidate before inserting.
+        let sni_rewrite = sni_rewrite_for_url(&tenant.cfg.notifier, url);
+        let prebuilt_sni = {
+            let tenants_state = self.tenants.lock();
+            if tenants_state.shutdown
+                || !tenants_state
+                    .entries
+                    .get(user)
+                    .is_some_and(|cur| Arc::ptr_eq(cur, tenant))
+            {
+                return None;
+            }
+            let target = Self::is_active_target_member(tenant, idx, url)?;
+            let mut state = tenant.loops.lock();
+            if state.closed {
+                return None;
+            }
+            if let Some(existing) = state.loops.get(url) {
+                return Some(Arc::clone(existing));
+            }
+            if sni_rewrite.is_none() {
+                let base_client = (*tenant.client).clone();
+                return Some(self.insert_send_loop_locked(
+                    user,
+                    tenant,
+                    &target,
+                    url,
+                    &mut state,
+                    base_client,
+                    url.to_string(),
+                    None,
+                ));
+            }
+            drop(state);
+            drop(tenants_state);
+            let (sni_host, target_host, rewritten, host_hdr) = sni_rewrite.unwrap();
+            match build_http_client(
+                &tenant.cfg.notifier,
+                self.opts.timeout,
+                Some((sni_host, target_host)),
+            ) {
+                Ok(sni_client) => (sni_client, rewritten, Some(host_hdr)),
+                Err(_) => ((*tenant.client).clone(), url.to_string(), None),
+            }
+        };
+
+        let tenants_state = self.tenants.lock();
+        if tenants_state.shutdown
+            || !tenants_state
+                .entries
+                .get(user)
+                .is_some_and(|cur| Arc::ptr_eq(cur, tenant))
+        {
+            return None;
+        }
+        let target = Self::is_active_target_member(tenant, idx, url)?;
         let mut state = tenant.loops.lock();
         if state.closed {
             return None;
         }
-        match state.loops.entry(url.to_string()) {
-            Entry::Occupied(entry) => Some(Arc::clone(entry.get())),
-            Entry::Vacant(entry) => {
-                let (stop_tx, stop_rx) = watch::channel(LoopStop::Running);
-                let send_loop = Arc::new(SendLoop {
-                    user: user.to_string(),
-                    url: url.to_string(),
-                    queue: Mutex::new(SendLoopQueue::default()),
-                    has_work: Notify::new(),
-                    stop_tx,
-                    handle: Mutex::new(None),
-                });
-                self.metrics
-                    .queue_length
-                    .with_label_values(&[user, url])
-                    .set(0.0);
-                self.metrics.sent.with_label_values(&[user, url]);
-                self.metrics.errors.with_label_values(&[user, url]);
-                self.metrics.dropped.with_label_values(&[user, url]);
-                let target = tenant.targets[idx].clone();
-                let auth = tenant.basic_auth.clone().or_else(|| {
-                    target
-                        .username
-                        .clone()
-                        .map(|u| (u, target.password.clone().unwrap_or_default()))
-                });
-                let base_client = (*tenant.client).clone();
-                let oauth2_client = tenant
-                    .oauth2_client
-                    .as_deref()
-                    .cloned()
-                    .unwrap_or_else(|| base_client.clone());
-                let (client, request_url, host_header) =
-                    match sni_rewrite_for_url(&tenant.cfg.notifier, url) {
-                        Some((sni_host, target_host, rewritten, host_hdr)) => {
-                            match build_http_client(
-                                &tenant.cfg.notifier,
-                                self.opts.timeout,
-                                Some((sni_host, target_host)),
-                            ) {
-                                Ok(sni_client) => (sni_client, rewritten, Some(host_hdr)),
-                                Err(_) => (base_client.clone(), url.to_string(), None),
-                            }
-                        }
-                        None => (base_client.clone(), url.to_string(), None),
-                    };
-                let worker = SendLoopWorker {
-                    client,
-                    oauth2_client,
-                    request_url,
-                    host_header,
-                    opts: self.opts.clone(),
-                    metrics: self.metrics.clone(),
-                    auth,
-                    oauth2: tenant.oauth2.clone(),
-                    #[cfg(test)]
-                    after_empty_queue: None,
-                };
-                let guard = ActiveLoopGuard::new(Arc::clone(&self.active_loops));
-                let handle = tokio::spawn(run_send_loop(
-                    worker,
-                    Arc::clone(&send_loop),
-                    stop_rx,
-                    guard,
-                ));
-                *send_loop.handle.lock() = Some(handle);
-                entry.insert(Arc::clone(&send_loop));
-                Some(send_loop)
-            }
+        if let Some(existing) = state.loops.get(url) {
+            return Some(Arc::clone(existing));
         }
+        let (client, request_url, host_header) = prebuilt_sni;
+        Some(self.insert_send_loop_locked(
+            user,
+            tenant,
+            &target,
+            url,
+            &mut state,
+            client,
+            request_url,
+            host_header,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_send_loop_locked(
+        &self,
+        user: &str,
+        tenant: &Arc<TenantNotifier>,
+        target: &AlertmanagerTarget,
+        url: &str,
+        state: &mut TenantLoops,
+        client: reqwest::Client,
+        request_url: String,
+        host_header: Option<String>,
+    ) -> Arc<SendLoop> {
+        let (stop_tx, stop_rx) = watch::channel(LoopStop::Running);
+        let exited = Arc::new(AtomicBool::new(false));
+        tenant.known_urls.lock().insert(url.to_string());
+        let url_metrics = SendLoopMetrics::resolve(&self.metrics, user, url);
+        url_metrics.queue_length.set(0.0);
+        let send_loop = Arc::new(SendLoop {
+            user: user.to_string(),
+            url: url.to_string(),
+            queue: Mutex::new(SendLoopQueue::default()),
+            has_work: Notify::new(),
+            stop_tx,
+            handle: Mutex::new(None),
+            exited: Arc::clone(&exited),
+            url_metrics: url_metrics.clone(),
+        });
+        let auth = tenant.basic_auth.clone().or_else(|| {
+            target
+                .username
+                .clone()
+                .map(|u| (u, target.password.clone().unwrap_or_default()))
+        });
+        let base_client = (*tenant.client).clone();
+        let oauth2_client = tenant
+            .oauth2_client
+            .as_deref()
+            .cloned()
+            .unwrap_or(base_client);
+        let worker = SendLoopWorker {
+            client,
+            oauth2_client,
+            request_url,
+            host_header,
+            opts: self.opts.clone(),
+            url_metrics,
+            auth,
+            oauth2: tenant.oauth2.clone(),
+            #[cfg(test)]
+            after_empty_queue: None,
+        };
+        let guard = ActiveLoopGuard::new(
+            Arc::clone(&self.active_loops),
+            exited,
+            user.to_string(),
+            url.to_string(),
+            Arc::clone(&self.tenants),
+            self.metrics.clone(),
+        );
+        let handle = tokio::spawn(run_send_loop(
+            worker,
+            Arc::clone(&send_loop),
+            stop_rx,
+            guard,
+        ));
+        *send_loop.handle.lock() = Some(handle);
+        state.loops.insert(url.to_string(), Arc::clone(&send_loop));
+        send_loop
     }
 
     /// notifier.Manager.Send for one tenant.
@@ -1325,7 +2466,7 @@ impl AlertmanagerNotifier {
             return;
         }
         const MAX_SEND_RETRIES: usize = 16;
-        let Some(pinned_removals) = self.pin_removals(user) else {
+        let Some((pinned_removals, pinned_seq_removals)) = self.pin_removals(user) else {
             return;
         };
         let mut delivered_urls: HashSet<String> = HashSet::new();
@@ -1336,7 +2477,12 @@ impl AlertmanagerNotifier {
             }
             #[cfg(not(test))]
             let _ = attempt;
-            let Some(tenant) = (match self.tenant_with_pinned_removals(user, pinned_removals) {
+            let Some((tenant, _)) = (match self.tenant_with_pinned_removals(
+                user,
+                pinned_removals,
+                Some(pinned_seq_removals),
+                None,
+            ) {
                 Ok(t) => t,
                 Err(err) => {
                     tracing::error!(user, %err, "unable to create notifier");
@@ -1345,13 +2491,9 @@ impl AlertmanagerNotifier {
             }) else {
                 return;
             };
-            let urls = self.urls(&tenant).await;
-            let active_urls: HashSet<&str> = urls.iter().map(|(_, u)| u.as_str()).collect();
-            self.prune_stale_loops(&tenant, &active_urls);
-            self.metrics
-                .alertmanagers_discovered
-                .with_label_values(&[user])
-                .set(urls.len() as f64);
+            let urls = self.urls(user, &tenant).await;
+            #[cfg(test)]
+            self.run_test_hook(&self.test_hooks.after_urls_snapshot);
             let mut superseded = false;
             for (idx, url) in urls {
                 if delivered_urls.contains(&url) {
@@ -1366,20 +2508,14 @@ impl AlertmanagerNotifier {
                 match l.enqueue(alerts.clone(), self.opts.queue_capacity) {
                     Ok(stats) => {
                         delivered_urls.insert(url.clone());
-                        self.metrics
-                            .queue_length
-                            .with_label_values(&[user, &url])
-                            .set(stats.queue_len as f64);
+                        l.url_metrics.queue_length.set(stats.queue_len as f64);
                         if stats.dropped > 0 {
                             tracing::warn!(
                                 user,
                                 count = stats.dropped,
                                 "Alert notification queue full, dropping alerts"
                             );
-                            self.metrics
-                                .dropped
-                                .with_label_values(&[user, &url])
-                                .inc_by(stats.dropped as f64);
+                            l.url_metrics.dropped.inc_by(stats.dropped as f64);
                         }
                     }
                     Err(_) => {
@@ -1395,14 +2531,10 @@ impl AlertmanagerNotifier {
             }
             let should_retry = {
                 let state = self.tenants.lock();
+                let g = state.generations.get(user).copied().unwrap_or_default();
                 !state.shutdown
-                    && state
-                        .generations
-                        .get(user)
-                        .copied()
-                        .unwrap_or_default()
-                        .removals
-                        == pinned_removals
+                    && g.removals == pinned_removals
+                    && g.seq_removals == pinned_seq_removals
             };
             if !should_retry {
                 return;
@@ -1410,23 +2542,112 @@ impl AlertmanagerNotifier {
         }
     }
 
+    /// Initializes or refreshes the tenant's notifier config matching Go's
+    /// `getOrCreateNotifier` -> `newRulerNotifier`. Propagates config/TLS setup errors
+    /// and never overwrites discovery timestamps/counts when the notifier config is unchanged.
+    /// Returns the committed entry's generation version when active.
+    pub fn ensure_tenant_versioned(&self, user: &str) -> Result<Option<u64>, String> {
+        let (pinned_removals, pinned_seq_removals) = {
+            let state = self.tenants.lock();
+            if state.shutdown {
+                return Err("ruler notifier stopped".to_string());
+            }
+            let g = state.generations.get(user).copied().unwrap_or_default();
+            (g.removals, g.seq_removals)
+        };
+        let committed =
+            self.tenant_with_pinned_removals(user, pinned_removals, Some(pinned_seq_removals), None)?;
+        Ok(committed.map(|(_, version)| version))
+    }
+
+    /// Monotonic-sequence-fenced variant of `ensure_tenant_versioned` (F11).
+    pub fn ensure_tenant_for_seq(&self, user: &str, seq: u64) -> Result<Option<u64>, String> {
+        let pinned_removals = {
+            let state = self.tenants.lock();
+            if state.shutdown {
+                return Err("ruler notifier stopped".to_string());
+            }
+            state.generations.get(user).map(|g| g.removals).unwrap_or(0)
+        };
+        let committed = self.tenant_with_pinned_removals(user, pinned_removals, None, Some(seq))?;
+        Ok(committed.map(|(_, version)| version))
+    }
+
+    pub fn ensure_tenant(&self, user: &str) -> Result<(), String> {
+        let _ = self.ensure_tenant_versioned(user)?;
+        Ok(())
+    }
+
     /// Drops the tenant's notifier and cancels its background send loops.
     pub fn remove_tenant(&self, user: &str) {
-        let (removed, draining) = {
+        self.remove_tenant_inner(user, RemoveFence::Unconditional);
+    }
+
+    /// Drops the tenant's notifier only if the current generation matches `expected_version`.
+    pub fn remove_tenant_if_version(&self, user: &str, expected_version: u64) {
+        self.remove_tenant_inner(user, RemoveFence::Version(expected_version));
+    }
+
+    /// Drops the tenant's notifier only if no newer manager sequence (> `seq`) owns it (F11).
+    pub fn remove_tenant_for_seq(&self, user: &str, seq: u64) {
+        self.remove_tenant_inner(user, RemoveFence::Seq(seq));
+    }
+
+    fn remove_tenant_inner(&self, user: &str, fence: RemoveFence) {
+        let (removed, discovery) = {
             let mut state = self.tenants.lock();
-            let gen = state.generations.entry(user.to_string()).or_default();
-            gen.version = gen.version.wrapping_add(1);
-            gen.removals = gen.removals.wrapping_add(1);
-            (
-                state.entries.remove(user),
-                state.draining_loops.remove(user).unwrap_or_default(),
-            )
+            match fence {
+                RemoveFence::Version(expected) => {
+                    if state.generations.get(user).map(|g| g.version) != Some(expected) {
+                        return;
+                    }
+                    let gen = state.generations.entry(user.to_string()).or_default();
+                    gen.version = gen.version.wrapping_add(1);
+                    gen.removals = gen.removals.wrapping_add(1);
+                }
+                RemoveFence::Seq(seq) => {
+                    if state.generations.get(user).map(|g| g.owner_seq).unwrap_or(0) > seq {
+                        return;
+                    }
+                    let gen = state.generations.entry(user.to_string()).or_default();
+                    gen.owner_seq = seq;
+                    gen.version = gen.version.wrapping_add(1);
+                    gen.seq_removals = gen.seq_removals.wrapping_add(1);
+                }
+                RemoveFence::Unconditional => {
+                    let gen = state.generations.entry(user.to_string()).or_default();
+                    gen.version = gen.version.wrapping_add(1);
+                    gen.removals = gen.removals.wrapping_add(1);
+                    gen.owner_seq = 0;
+                }
+            }
+            let removed = state.entries.remove(user);
+            let discovery = state.discoveries.remove(user);
+            if let Some(disc) = &discovery {
+                disc.stop();
+            }
+            // Close and cancel every loop BEFORE retiring URL metrics so no live worker
+            // can resurrect retired series after removal (F17).
+            let mut all_cancelled = state.draining_loops.remove(user).unwrap_or_default();
+            if let Some(tenant) = &removed {
+                tenant.stop_dns_task();
+                all_cancelled.extend(tenant.take_all_loops());
+            }
+            for l in &all_cancelled {
+                l.cancel();
+            }
+            all_cancelled.retain(loop_is_live);
+            let live_urls: HashSet<String> = all_cancelled.iter().map(|l| l.url.clone()).collect();
+            if !all_cancelled.is_empty() {
+                state.draining_loops.insert(user.to_string(), all_cancelled);
+            }
+            if let Some(tenant) = &removed {
+                self.retire_tenant_metrics_locked(user, tenant, &live_urls);
+            }
+            (removed, discovery)
         };
-        for l in draining {
-            l.cancel();
-        }
+        drop(discovery);
         if let Some(tenant) = removed {
-            tenant.cancel_all_loops();
             drop(tenant);
             self.evict_unused_clients();
         }
@@ -1435,14 +2656,21 @@ impl AlertmanagerNotifier {
     /// Gracefully drains all queued alert notifications and joins every
     /// background `send_loop` task, bounded by `timeout`.
     pub async fn shutdown(&self, timeout: Duration) {
-        let (tenants, draining): (Vec<Arc<TenantNotifier>>, Vec<Arc<SendLoop>>) = {
+        let (tenants, discoveries, draining) = {
             let mut state = self.tenants.lock();
             state.shutdown = true;
             (
-                state.entries.drain().map(|(_, t)| t).collect(),
-                state.draining_loops.drain().flat_map(|(_, v)| v).collect(),
+                state.entries.drain().map(|(_, t)| t).collect::<Vec<_>>(),
+                state.discoveries.drain().map(|(_, d)| d).collect::<Vec<_>>(),
+                state.draining_loops.drain().flat_map(|(_, v)| v).collect::<Vec<_>>(),
             )
         };
+        for disc in discoveries {
+            disc.stop();
+        }
+        for tenant in &tenants {
+            tenant.stop_dns_task();
+        }
         let mut handles = Vec::new();
         let mut stop_txs = Vec::new();
         let mut abort_handles: Vec<AbortHandle> = Vec::new();
@@ -1489,8 +2717,28 @@ impl AlertNotifier for SharedNotifier {
         self.0.send_notifier_alerts(user, converted).await;
     }
 
+    fn ensure_tenant(&self, user: &str) -> Result<(), String> {
+        self.0.ensure_tenant(user)
+    }
+
+    fn ensure_tenant_versioned(&self, user: &str) -> Result<Option<u64>, String> {
+        self.0.ensure_tenant_versioned(user)
+    }
+
+    fn ensure_tenant_for_seq(&self, user: &str, seq: u64) -> Result<Option<u64>, String> {
+        self.0.ensure_tenant_for_seq(user, seq)
+    }
+
     fn remove_tenant(&self, user: &str) {
         self.0.remove_tenant(user);
+    }
+
+    fn remove_tenant_if_version(&self, user: &str, expected_version: u64) {
+        self.0.remove_tenant_if_version(user, expected_version);
+    }
+
+    fn remove_tenant_for_seq(&self, user: &str, seq: u64) {
+        self.0.remove_tenant_for_seq(user, seq);
     }
 
     async fn shutdown(&self, timeout: Duration) {
@@ -1818,6 +3066,9 @@ mod tests {
     async fn alert_accepted_between_empty_queue_check_and_drain_is_still_delivered() {
         let (url, received, srv) = spawn_alert_sink().await;
         let (stop_tx, stop_rx) = watch::channel(LoopStop::Running);
+        let metrics = NotifierMetrics::new(None);
+        let url_metrics = SendLoopMetrics::resolve(&metrics, "tenant-a", &url);
+        let exited = Arc::new(AtomicBool::new(false));
         let l = Arc::new(SendLoop {
             user: "tenant-a".to_string(),
             url: url.clone(),
@@ -1825,6 +3076,8 @@ mod tests {
             has_work: Notify::new(),
             stop_tx,
             handle: Mutex::new(None),
+            exited: Arc::clone(&exited),
+            url_metrics: url_metrics.clone(),
         });
         let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (l_h, fired_h) = (Arc::clone(&l), Arc::clone(&fired));
@@ -1834,7 +3087,7 @@ mod tests {
             request_url: format!("{url}/api/v2/alerts"),
             host_header: None,
             opts: NotifierOptions::default(),
-            metrics: NotifierMetrics::new(None),
+            url_metrics,
             auth: None,
             oauth2: None,
             after_empty_queue: Some(Arc::new(move || {
@@ -1844,7 +3097,14 @@ mod tests {
                 }
             })),
         };
-        let guard = ActiveLoopGuard::new(Arc::new(AtomicUsize::new(0)));
+        let guard = ActiveLoopGuard::new(
+            Arc::new(AtomicUsize::new(0)),
+            exited,
+            "tenant-a".to_string(),
+            url.clone(),
+            Arc::new(Mutex::new(TenantsState::default())),
+            metrics,
+        );
         tokio::time::timeout(
             Duration::from_secs(5),
             run_send_loop(worker, Arc::clone(&l), stop_rx, guard),
@@ -1863,6 +3123,7 @@ mod tests {
     #[test]
     fn closed_send_loop_hands_alerts_back_instead_of_queueing_them() {
         let (stop_tx, _stop_rx) = watch::channel(LoopStop::Running);
+        let metrics = NotifierMetrics::new(None);
         let l = SendLoop {
             user: "tenant-a".to_string(),
             url: "http://am".to_string(),
@@ -1870,6 +3131,8 @@ mod tests {
             has_work: Notify::new(),
             stop_tx,
             handle: Mutex::new(None),
+            exited: Arc::new(AtomicBool::new(false)),
+            url_metrics: SendLoopMetrics::resolve(&metrics, "tenant-a", "http://am"),
         };
         assert!(l.enqueue(vec![test_alert("a")], 10).is_ok());
         l.cancel();

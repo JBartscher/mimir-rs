@@ -19,6 +19,236 @@ pub trait QueryDecoder: Send + Sync {
     fn decode(&self, body: &[u8]) -> Result<Vec<RuleSample>, String>;
 }
 
+fn decode_go_string<'de, A: serde::de::MapAccess<'de>>(
+    map: &mut A,
+    target: &mut String,
+) -> Result<(), A::Error> {
+    if let Some(s) = map.next_value::<Option<String>>()? {
+        *target = s;
+    }
+    Ok(())
+}
+
+struct RawQueryApiResponse<'a> {
+    status: String,
+    error: String,
+    data: Option<&'a serde_json::value::RawValue>,
+}
+
+impl<'de: 'a, 'a> serde::Deserialize<'de> for RawQueryApiResponse<'a> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ResponseVisitor<'a>(std::marker::PhantomData<&'a ()>);
+
+        impl<'de: 'a, 'a> serde::de::Visitor<'de> for ResponseVisitor<'a> {
+            type Value = RawQueryApiResponse<'a>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut status = String::new();
+                let mut error = String::new();
+                let mut error_type = String::new();
+                let mut data = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key.eq_ignore_ascii_case("status") {
+                        decode_go_string(&mut map, &mut status)?;
+                    } else if key.eq_ignore_ascii_case("error") {
+                        decode_go_string(&mut map, &mut error)?;
+                    } else if key.eq_ignore_ascii_case("errorType") {
+                        decode_go_string(&mut map, &mut error_type)?;
+                    } else if key.eq_ignore_ascii_case("data") {
+                        data = Some(map.next_value::<&'de serde_json::value::RawValue>()?);
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                let _ = error_type;
+                Ok(RawQueryApiResponse {
+                    status,
+                    error,
+                    data,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ResponseVisitor(std::marker::PhantomData))
+    }
+}
+
+struct RawQueryApiData<'a> {
+    result_type: String,
+    result: Option<&'a serde_json::value::RawValue>,
+}
+
+impl<'de: 'a, 'a> serde::Deserialize<'de> for RawQueryApiData<'a> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct DataVisitor<'a>(std::marker::PhantomData<&'a ()>);
+
+        impl<'de: 'a, 'a> serde::de::Visitor<'de> for DataVisitor<'a> {
+            type Value = RawQueryApiData<'a>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut result_type = String::new();
+                let mut result = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key.eq_ignore_ascii_case("resultType") {
+                        decode_go_string(&mut map, &mut result_type)?;
+                    } else if key.eq_ignore_ascii_case("result") {
+                        result = Some(map.next_value::<&'de serde_json::value::RawValue>()?);
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(RawQueryApiData {
+                    result_type,
+                    result,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(DataVisitor(std::marker::PhantomData))
+    }
+}
+
+struct DecodedVectorSample {
+    labels: Labels,
+    decoded_value: Option<(i64, f64)>,
+    decoded_histogram_ts: Option<i64>,
+}
+
+impl<'de> serde::Deserialize<'de> for DecodedVectorSample {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SampleVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for SampleVisitor {
+            type Value = DecodedVectorSample;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut metric_labels: std::collections::BTreeMap<String, String> =
+                    std::collections::BTreeMap::new();
+                let mut decoded_value: Option<(i64, f64)> = None;
+                let mut decoded_histogram_ts: Option<i64> = None;
+
+                // Match Go encoding/json + model.Sample.UnmarshalJSON:
+                // case-insensitive struct member matching, duplicate keys processed in wire
+                // order, and exact-case preservation for metric label names.
+                while let Some(key) = map.next_key::<String>()? {
+                    if key.eq_ignore_ascii_case("metric") {
+                        let raw = map.next_value::<&'de serde_json::value::RawValue>()?.get();
+                        if raw == "null" {
+                            metric_labels.clear();
+                        } else {
+                            let metric_val: serde_json::Value =
+                                serde_json::from_str(raw).map_err(serde::de::Error::custom)?;
+                            let Some(obj) = metric_val.as_object() else {
+                                return Err(serde::de::Error::custom(
+                                    "metric field must be a JSON object",
+                                ));
+                            };
+                            for (name, v) in obj {
+                                let s = v.as_str().ok_or_else(|| {
+                                    serde::de::Error::custom(format!(
+                                        "metric label {name:?} must be a string"
+                                    ))
+                                })?;
+                                metric_labels.insert(name.clone(), s.to_string());
+                            }
+                        }
+                    } else if key.eq_ignore_ascii_case("value") {
+                        let raw = map.next_value::<&'de serde_json::value::RawValue>()?.get();
+                        if raw != "null" {
+                            decoded_value =
+                                Some(parse_json_sample_pair(raw).map_err(serde::de::Error::custom)?);
+                        }
+                    } else if key.eq_ignore_ascii_case("histogram") {
+                        let raw = map.next_value::<&'de serde_json::value::RawValue>()?.get();
+                        decoded_histogram_ts = Some(
+                            parse_json_histogram_pair(raw).map_err(serde::de::Error::custom)?,
+                        );
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+
+                let labels = if metric_labels.is_empty() {
+                    Labels::empty()
+                } else {
+                    let pairs: Vec<(&str, &str)> = metric_labels
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str()))
+                        .collect();
+                    Labels::from_sorted_slice(&pairs)
+                };
+
+                Ok(DecodedVectorSample {
+                    labels,
+                    decoded_value,
+                    decoded_histogram_ts,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(SampleVisitor)
+    }
+}
+
+struct ValidatedSampleHistogram;
+
+impl<'de> serde::Deserialize<'de> for ValidatedSampleHistogram {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct HistogramVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for HistogramVisitor {
+            type Value = ValidatedSampleHistogram;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                while let Some(key) = map.next_key::<String>()? {
+                    if key.eq_ignore_ascii_case("count") || key.eq_ignore_ascii_case("sum") {
+                        let val: serde_json::Value = map.next_value()?;
+                        let _ = parse_json_float_string(&val).map_err(serde::de::Error::custom)?;
+                    } else if key.eq_ignore_ascii_case("buckets") {
+                        let val: serde_json::Value = map.next_value()?;
+                        if !val.is_null() {
+                            validate_histogram_buckets(&val).map_err(serde::de::Error::custom)?;
+                        }
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(ValidatedSampleHistogram)
+            }
+        }
+
+        deserializer.deserialize_map(HistogramVisitor)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct JsonDecoder;
 
@@ -28,67 +258,54 @@ impl QueryDecoder for JsonDecoder {
     }
 
     fn decode(&self, body: &[u8]) -> Result<Vec<RuleSample>, String> {
-        let response: serde_json::Value =
+        let response: RawQueryApiResponse<'_> =
             serde_json::from_slice(body).map_err(|err| err.to_string())?;
-        if response.get("status").and_then(|v| v.as_str()) == Some("error") {
-            let message = response
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            return Err(format!("query execution failed with error: {message}"));
+        if response.status == "error" {
+            return Err(format!(
+                "query execution failed with error: {}",
+                response.error
+            ));
         }
 
-        let data = response
-            .get("data")
-            .ok_or_else(|| "missing data field".to_string())?;
-        let result_type = data
-            .get("resultType")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-        let result = data
-            .get("result")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null);
-        decode_json_result(result_type, &result)
+        let data_raw = response
+            .data
+            .ok_or_else(|| "missing data field".to_string())?
+            .get();
+        if data_raw == "null" {
+            return decode_json_result("", "null");
+        }
+        let data: RawQueryApiData<'_> =
+            serde_json::from_str(data_raw).map_err(|err| err.to_string())?;
+        let result_raw = data.result.map(|t| t.get()).unwrap_or("null");
+        decode_json_result(&data.result_type, result_raw)
     }
 }
 
-fn decode_json_result(
-    result_type: &str,
-    result: &serde_json::Value,
-) -> Result<Vec<RuleSample>, String> {
+fn decode_json_result(result_type: &str, result_raw: &str) -> Result<Vec<RuleSample>, String> {
     match result_type {
         "scalar" => {
-            let (timestamp, value) = parse_json_sample_pair(result)?;
+            let (timestamp, value) = parse_json_scalar(result_raw)?;
             Ok(vec![RuleSample::float(Labels::empty(), value, timestamp)])
         }
         "vector" => {
-            let values = result
-                .as_array()
-                .ok_or_else(|| "vector result is not an array".to_string())?;
+            let values: Vec<&serde_json::value::RawValue> = serde_json::from_str(result_raw)
+                .map_err(|_| "vector result is not an array".to_string())?;
             let mut samples = Vec::with_capacity(values.len());
-            for value in values {
-                let metric = value
-                    .get("metric")
-                    .and_then(|v| v.as_object())
-                    .map(|map| {
-                        let mut pairs: Vec<(&str, &str)> = map
-                            .iter()
-                            .map(|(name, value)| {
-                                (name.as_str(), value.as_str().unwrap_or_default())
-                            })
-                            .collect();
-                        pairs.sort_by(|a, b| a.0.cmp(b.0));
-                        Labels::from_sorted_slice(&pairs)
-                    })
-                    .unwrap_or_else(Labels::empty);
-                let pair = value
-                    .get("value")
-                    .ok_or_else(|| "vector element is missing value".to_string())?;
-                let (timestamp, value) = parse_json_sample_pair(pair)?;
+            for elem in values {
+                let sample: DecodedVectorSample =
+                    serde_json::from_str(elem.get()).map_err(|err| err.to_string())?;
+                // Match Go jsonDecoder.vectorToPromQLVector: for a validly decoded histogram
+                // sample, Go uses the histogram timestamp and leaves Sample.Value as 0.
+                let (timestamp, sample_value) = if let Some(hist_ts) = sample.decoded_histogram_ts {
+                    (hist_ts, 0.0)
+                } else if let Some((ts, val)) = sample.decoded_value {
+                    (ts, val)
+                } else {
+                    (0, 0.0)
+                };
                 samples.push(RuleSample {
-                    labels: metric,
-                    value,
+                    labels: sample.labels,
+                    value: sample_value,
                     histogram: None,
                     int_histogram: None,
                     timestamp_ms: timestamp,
@@ -102,69 +319,165 @@ fn decode_json_result(
     }
 }
 
-fn parse_json_sample_pair(value: &serde_json::Value) -> Result<(i64, f64), String> {
-    let values = value
-        .as_array()
-        .ok_or_else(|| "sample pair is not an array".to_string())?;
-    if values.len() != 2 {
-        return Err("sample pair must contain timestamp and value".to_string());
+fn parse_json_float_string(value: &serde_json::Value) -> Result<f64, String> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| "float value must be a quoted string".to_string())?;
+    match text {
+        "NaN" => Ok(f64::NAN),
+        "+Inf" | "Inf" => Ok(f64::INFINITY),
+        "-Inf" => Ok(f64::NEG_INFINITY),
+        _ => text
+            .parse::<f64>()
+            .map_err(|_| format!("invalid float string: {text}")),
     }
-    let timestamp = parse_json_timestamp(&values[0])?;
-    let sample_value = parse_json_value(&values[1])?;
+}
+
+fn validate_histogram_buckets(val: &serde_json::Value) -> Result<(), String> {
+    let buckets = val
+        .as_array()
+        .ok_or_else(|| "histogram buckets must be an array".to_string())?;
+    for bucket in buckets {
+        if bucket.is_null() {
+            continue;
+        }
+        let fields = bucket
+            .as_array()
+            .ok_or_else(|| "histogram bucket must be an array".to_string())?;
+        if fields.len() != 4 {
+            return Err(format!("wrong number of fields: {} != 4", fields.len()));
+        }
+        if !fields[0].is_null() {
+            let boundary = fields[0]
+                .as_i64()
+                .ok_or_else(|| "histogram bucket boundary must be an integer".to_string())?;
+            if i32::try_from(boundary).is_err() {
+                return Err("histogram bucket boundary out of i32 range".to_string());
+            }
+        }
+        let _ = parse_json_float_string(&fields[1])?;
+        let _ = parse_json_float_string(&fields[2])?;
+        let _ = parse_json_float_string(&fields[3])?;
+    }
+    Ok(())
+}
+
+/// Ported from github.com/prometheus/common/model/value_histogram.go (SampleHistogramPair.UnmarshalJSON).
+fn parse_json_histogram_pair(raw: &str) -> Result<i64, String> {
+    if raw == "null" {
+        return Err("wrong number of fields: 0 != 2".to_string());
+    }
+    let arr: Vec<&serde_json::value::RawValue> = serde_json::from_str(raw)
+        .map_err(|_| "histogram sample pair is not an array".to_string())?;
+    if arr.len() != 2 {
+        return Err(format!("wrong number of fields: {} != 2", arr.len()));
+    }
+    let timestamp = parse_json_timestamp_raw(arr[0].get())?;
+    if arr[1].get() == "null" {
+        return Err("histogram is null".to_string());
+    }
+    let _: ValidatedSampleHistogram =
+        serde_json::from_str(arr[1].get()).map_err(|err| err.to_string())?;
+    Ok(timestamp)
+}
+
+/// Ported from github.com/prometheus/common/model/value.go (Scalar.UnmarshalJSON).
+/// Decodes into fixed-size [2]any{&Timestamp, &f} (excess items discarded), then
+/// requires f to parse as float64 (so short arrays and null fail).
+fn parse_json_scalar(raw: &str) -> Result<(i64, f64), String> {
+    let values: Vec<&serde_json::value::RawValue> =
+        serde_json::from_str(raw).map_err(|_| "scalar value is not an array".to_string())?;
+    if values.len() < 2 {
+        return Err("error parsing sample value: empty string".to_string());
+    }
+    let timestamp = parse_json_timestamp_raw(values[0].get())?;
+    let val_json: serde_json::Value =
+        serde_json::from_str(values[1].get()).map_err(|e| e.to_string())?;
+    let sample_value = parse_json_sample_value(&val_json)?;
     Ok((timestamp, sample_value))
 }
 
-fn parse_json_timestamp(value: &serde_json::Value) -> Result<i64, String> {
-    let text = match value {
-        serde_json::Value::Number(number) => number.to_string(),
-        serde_json::Value::String(text) => text.clone(),
-        _ => return Err("invalid sample timestamp".to_string()),
+/// Ported from github.com/prometheus/common/model/value_float.go (SamplePair.UnmarshalJSON).
+/// Decodes into fixed-size [2]json.Unmarshaler{&Timestamp, &Value}: short arrays leave
+/// remaining fields at zero and excess elements beyond index 1 are ignored.
+fn parse_json_sample_pair(raw: &str) -> Result<(i64, f64), String> {
+    let values: Vec<&serde_json::value::RawValue> =
+        serde_json::from_str(raw).map_err(|_| "sample pair is not an array".to_string())?;
+    let timestamp = match values.first() {
+        Some(ts) => parse_json_timestamp_raw(ts.get())?,
+        None => 0,
     };
-    parse_timestamp_seconds(&text)
+    let sample_value = match values.get(1) {
+        Some(val) => {
+            let val_json: serde_json::Value =
+                serde_json::from_str(val.get()).map_err(|e| e.to_string())?;
+            parse_json_sample_value(&val_json)?
+        }
+        None => 0.0,
+    };
+    Ok((timestamp, sample_value))
+}
+
+/// Ported from github.com/prometheus/common/model/time.go (Time.UnmarshalJSON).
+/// Parses raw numeric JSON tokens directly without f64 reformatting: rejects quoted strings,
+/// null, and exponent forms like 1e3 / 1.5e2, and truncates original fractional digits to ms.
+fn parse_json_timestamp_raw(raw: &str) -> Result<i64, String> {
+    let trimmed = raw.trim();
+    if !(trimmed.starts_with('-')
+        || trimmed.as_bytes().first().is_some_and(u8::is_ascii_digit))
+    {
+        return Err("invalid sample timestamp".to_string());
+    }
+    parse_timestamp_seconds(trimmed)
 }
 
 pub fn parse_timestamp_seconds(value: &str) -> Result<i64, String> {
-    let (negative, unsigned) = match value.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, value),
-    };
-    let (seconds, fraction) = unsigned
-        .split_once('.')
-        .map_or((unsigned, ""), |(seconds, fraction)| (seconds, fraction));
-    let seconds: i64 = seconds
-        .parse()
-        .map_err(|err: std::num::ParseIntError| err.to_string())?;
-    let mut millis = 0i64;
-    for idx in 0..3 {
-        millis *= 10;
-        if let Some(digit) = fraction.as_bytes().get(idx) {
-            if !digit.is_ascii_digit() {
+    if value.starts_with('+') {
+        return Err(format!("invalid timestamp: {value}"));
+    }
+    match value.split_once('.') {
+        None => {
+            let seconds: i64 = value
+                .parse()
+                .map_err(|err: std::num::ParseIntError| err.to_string())?;
+            seconds
+                .checked_mul(1000)
+                .ok_or_else(|| format!("timestamp out of range: {value}"))
+        }
+        Some((_, "")) => Err(format!("invalid timestamp: {value}")),
+        Some((base, frac)) => {
+            let seconds: i64 = base
+                .parse()
+                .map_err(|err: std::num::ParseIntError| err.to_string())?;
+            let prec = 3isize - (frac.len() as isize);
+            let frac_slice = if prec < 0 { &frac[..3] } else { frac };
+            if !frac_slice.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(format!("invalid timestamp: {value}"));
             }
-            millis += i64::from(digit - b'0');
+            let mut millis: i64 = frac_slice
+                .parse()
+                .map_err(|err: std::num::ParseIntError| err.to_string())?;
+            match prec {
+                1 => millis *= 10,
+                2 => millis *= 100,
+                _ => {}
+            }
+            if base.starts_with('-') {
+                millis = -millis;
+            }
+            seconds
+                .checked_mul(1000)
+                .and_then(|s| s.checked_add(millis))
+                .ok_or_else(|| format!("timestamp out of range: {value}"))
         }
     }
-    let seconds = if negative { -seconds } else { seconds };
-    let mut result = seconds
-        .checked_mul(1000)
-        .and_then(|base| base.checked_add(if negative { -millis } else { millis }))
-        .ok_or_else(|| format!("timestamp out of range: {value}"))?;
-    if negative && seconds == 0 {
-        result = -millis;
-    }
-    Ok(result)
 }
 
-fn parse_json_value(value: &serde_json::Value) -> Result<f64, String> {
-    let text = match value {
-        serde_json::Value::String(text) => text.as_str(),
-        serde_json::Value::Number(number) => {
-            return number
-                .as_f64()
-                .ok_or_else(|| "invalid sample value".to_string())
-        }
-        _ => return Err("invalid sample value".to_string()),
-    };
+/// Ported from github.com/prometheus/common/model/value_float.go (SampleValue.UnmarshalJSON).
+fn parse_json_sample_value(value: &serde_json::Value) -> Result<f64, String> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| "sample value must be a quoted string".to_string())?;
     match text {
         "NaN" => Ok(f64::NAN),
         "+Inf" | "Inf" => Ok(f64::INFINITY),

@@ -1,8 +1,86 @@
-//! Ported from github.com/grafana/dskit/server/metrics.go and dskit/middleware/instrument.go
+//! Ported from github.com/grafana/dskit/server/metrics.go, dskit/middleware/instrument.go,
+//! and dskit/middleware/grpc_stats.go
 
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use prometheus::core::{Collector, Desc};
+use prometheus::proto::{Gauge as ProtoGauge, Metric, MetricFamily, MetricType};
 use prometheus::{CounterVec, GaugeVec, HistogramOpts, HistogramVec, Opts, Registry};
 
 use crate::config::QUERYTEE_METRICS_NAMESPACE;
+
+/// Ported from github.com/grafana/dskit/middleware/grpc_stats.go (StreamTracker).
+/// Tracks active gRPC streams per transport connection and exports the maximum
+/// concurrent stream count across all active connections at scrape time.
+pub struct StreamTracker {
+    desc: Desc,
+    conns: Mutex<HashMap<u64, i64>>,
+}
+
+impl StreamTracker {
+    pub fn new() -> Self {
+        let desc = must(Desc::new(
+            "grpc_concurrent_streams_by_conn_max".to_string(),
+            "The current number of concurrent streams in the connection with the most concurrent streams."
+                .to_string(),
+            Vec::new(),
+            HashMap::new(),
+        ));
+        Self {
+            desc,
+            conns: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn open_stream(&self, conn_id: u64) {
+        let mut map = self.conns.lock().unwrap_or_else(|e| e.into_inner());
+        *map.entry(conn_id).or_insert(0) += 1;
+    }
+
+    pub fn close_stream(&self, conn_id: u64) {
+        let mut map = self.conns.lock().unwrap_or_else(|e| e.into_inner());
+        if let Entry::Occupied(mut entry) = map.entry(conn_id) {
+            *entry.get_mut() -= 1;
+            if *entry.get() <= 0 {
+                entry.remove();
+            }
+        }
+    }
+
+    pub fn max_streams(&self) -> i64 {
+        let map = self.conns.lock().unwrap_or_else(|e| e.into_inner());
+        map.values().copied().max().unwrap_or(0).max(0)
+    }
+}
+
+impl Default for StreamTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+struct StreamTrackerCollector(Arc<StreamTracker>);
+
+impl Collector for StreamTrackerCollector {
+    fn desc(&self) -> Vec<&Desc> {
+        vec![&self.0.desc]
+    }
+
+    fn collect(&self) -> Vec<MetricFamily> {
+        let mut gauge = ProtoGauge::default();
+        gauge.set_value(self.0.max_streams() as f64);
+        let mut metric = Metric::default();
+        metric.set_gauge(gauge);
+        let mut mf = MetricFamily::default();
+        mf.set_name(self.0.desc.fq_name.clone());
+        mf.set_help(self.0.desc.help.clone());
+        mf.set_field_type(MetricType::GAUGE);
+        mf.set_metric(vec![metric].into());
+        vec![mf]
+    }
+}
 
 const DEF_BUCKETS: [f64; 14] = [
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0,
@@ -12,6 +90,7 @@ pub struct ServerMetrics {
     pub tcp_connections: GaugeVec,
     pub tcp_connections_limit: GaugeVec,
     pub grpc_concurrent_streams_limit: GaugeVec,
+    pub grpc_stream_tracker: Option<Arc<StreamTracker>>,
     pub request_duration: HistogramVec,
     pub received_message_size: HistogramVec,
     pub sent_message_size: HistogramVec,
@@ -27,6 +106,16 @@ fn must<T>(value: Result<T, prometheus::Error>) -> T {
 
 impl ServerMetrics {
     pub fn new(registry: Option<&Registry>, throughput_unit: &str, cutoff_ms: i64) -> Self {
+        Self::new_with_grpc_stats(registry, throughput_unit, cutoff_ms, true, true)
+    }
+
+    pub fn new_with_grpc_stats(
+        registry: Option<&Registry>,
+        throughput_unit: &str,
+        cutoff_ms: i64,
+        grpc_stats_tracking_enabled: bool,
+        grpc_collect_max_streams_by_conn: bool,
+    ) -> Self {
         let ns = QUERYTEE_METRICS_NAMESPACE;
         let body_buckets = must(prometheus::exponential_buckets(4.0, 4.0, 15));
         let tcp_connections = must(GaugeVec::new(
@@ -53,6 +142,12 @@ impl ServerMetrics {
             .namespace(ns),
             &[],
         ));
+        let grpc_stream_tracker = if grpc_stats_tracking_enabled && grpc_collect_max_streams_by_conn
+        {
+            Some(Arc::new(StreamTracker::new()))
+        } else {
+            None
+        };
         let request_duration = must(HistogramVec::new(
             HistogramOpts::new(
                 "request_duration_seconds",
@@ -128,6 +223,9 @@ impl ServerMetrics {
             let _ = registry.register(Box::new(tcp_connections.clone()));
             let _ = registry.register(Box::new(tcp_connections_limit.clone()));
             let _ = registry.register(Box::new(grpc_concurrent_streams_limit.clone()));
+            if let Some(tracker) = &grpc_stream_tracker {
+                let _ = registry.register(Box::new(StreamTrackerCollector(Arc::clone(tracker))));
+            }
             let _ = registry.register(Box::new(request_duration.clone()));
             let _ = registry.register(Box::new(per_tenant_request_duration));
             let _ = registry.register(Box::new(per_tenant_request_total));
@@ -141,6 +239,7 @@ impl ServerMetrics {
             tcp_connections,
             tcp_connections_limit,
             grpc_concurrent_streams_limit,
+            grpc_stream_tracker,
             request_duration,
             received_message_size,
             sent_message_size,
