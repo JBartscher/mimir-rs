@@ -22,24 +22,44 @@ pub trait IterCodec: Send + Sync {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct JSONIterCodec;
 
+pub const MAX_UNCOMPRESSED_ITER_BYTES: usize = 64 * 1024 * 1024;
+
 impl IterCodec for JSONIterCodec {
     fn encode(&self, files: &[String]) -> Result<Vec<u8>, String> {
+        if files.is_empty() {
+            // Go CachingBucket.Iter initializes `var list []string` (nil slice), which
+            // encoding/json marshals as `null`.
+            return Ok(b"null".to_vec());
+        }
         serde_json::to_vec(files).map_err(|e| e.to_string())
     }
 
     fn decode(&self, data: &[u8]) -> Result<Vec<String>, String> {
-        serde_json::from_slice(data).map_err(|e| e.to_string())
+        let decoded: Option<Vec<String>> = serde_json::from_slice(data).map_err(|e| e.to_string())?;
+        Ok(decoded.unwrap_or_default())
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct SnappyIterCodec<C = JSONIterCodec> {
     pub inner: C,
+    max_uncompressed_bytes: usize,
 }
 
 impl<C> SnappyIterCodec<C> {
     pub fn new(inner: C) -> Self {
-        Self { inner }
+        Self::with_max_uncompressed_bytes(inner, MAX_UNCOMPRESSED_ITER_BYTES)
+    }
+
+    pub fn with_max_uncompressed_bytes(inner: C, max_uncompressed_bytes: usize) -> Self {
+        Self {
+            inner,
+            max_uncompressed_bytes,
+        }
+    }
+
+    pub fn max_uncompressed_bytes(&self) -> usize {
+        self.max_uncompressed_bytes
     }
 }
 
@@ -52,12 +72,27 @@ impl Default for SnappyIterCodec<JSONIterCodec> {
 impl<C: IterCodec> IterCodec for SnappyIterCodec<C> {
     fn encode(&self, files: &[String]) -> Result<Vec<u8>, String> {
         let raw = self.inner.encode(files)?;
+        if raw.len() > self.max_uncompressed_bytes {
+            return Err(format!(
+                "SnappyIterCodec: uncompressed length {} exceeds max {}",
+                raw.len(),
+                self.max_uncompressed_bytes
+            ));
+        }
         snap::raw::Encoder::new()
             .compress_vec(&raw)
             .map_err(|e| e.to_string())
     }
 
     fn decode(&self, data: &[u8]) -> Result<Vec<String>, String> {
+        let decompressed_len = snap::raw::decompress_len(data)
+            .map_err(|e| format!("SnappyIterCodec: {e}"))?;
+        if decompressed_len > self.max_uncompressed_bytes {
+            return Err(format!(
+                "SnappyIterCodec: uncompressed length {decompressed_len} exceeds max {}",
+                self.max_uncompressed_bytes
+            ));
+        }
         let raw = snap::raw::Decoder::new()
             .decompress_vec(data)
             .map_err(|e| format!("SnappyIterCodec: {e}"))?;
@@ -360,4 +395,88 @@ pub fn cache_handle(cache: impl RemoteCache + 'static) -> CacheHandle {
 #[allow(dead_code)]
 fn _assert_backend_name() {
     let _ = BACKEND_MEMCACHED;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_iter_codec_decodes_go_nil_slice_null_and_lists() {
+        let codec = JSONIterCodec;
+        assert_eq!(codec.decode(b"null").unwrap(), Vec::<String>::new());
+        assert_eq!(codec.decode(b"[]").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            codec.decode(br#"["tenant-a/","tenant-b/"]"#).unwrap(),
+            vec!["tenant-a/".to_string(), "tenant-b/".to_string()]
+        );
+    }
+
+    #[test]
+    fn snappy_iter_codec_decodes_go_snappy_null_and_roundtrips() {
+        let codec = SnappyIterCodec::default();
+        // Go snappy.Encode(nil, []byte("null")) produces these exact 6 bytes.
+        let go_snappy_null = [0x04, 0x0c, b'n', b'u', b'l', b'l'];
+        assert_eq!(codec.decode(&go_snappy_null).unwrap(), Vec::<String>::new());
+
+        let encoded_empty = codec.encode(&[]).unwrap();
+        assert_eq!(encoded_empty, go_snappy_null);
+        assert_eq!(codec.decode(&encoded_empty).unwrap(), Vec::<String>::new());
+
+        let items = vec!["block-1/".to_string(), "block-2/".to_string()];
+        let encoded = codec.encode(&items).unwrap();
+        assert_eq!(codec.decode(&encoded).unwrap(), items);
+
+        // Varint claiming 256 MiB decompressed payload must be rejected by the size budget guard
+        // BEFORE snap::raw::Decoder::decompress_vec allocates or fails with HeaderMismatch.
+        let oversized = [0x80, 0x80, 0x80, 0x80, 0x01];
+        let err = codec.decode(&oversized).unwrap_err();
+        assert!(
+            err.contains("uncompressed length 268435456 exceeds max 67108864"),
+            "expected size-budget error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn snappy_iter_codec_enforces_symmetric_budget_on_encode_and_decode() {
+        let at_limit = vec!["block-1/".to_string(), "block-2/".to_string()];
+        let at_limit_json = JSONIterCodec.encode(&at_limit).unwrap();
+        let budget = at_limit_json.len();
+
+        let bounded = SnappyIterCodec::with_max_uncompressed_bytes(JSONIterCodec, budget);
+        let compressed_at_limit = bounded
+            .encode(&at_limit)
+            .expect("listing exactly at budget must encode");
+        assert_eq!(
+            bounded
+                .decode(&compressed_at_limit)
+                .expect("listing exactly at budget must decode"),
+            at_limit
+        );
+
+        // One byte over the budget: real valid JSON + valid Snappy payload.
+        let over_limit = vec!["block-1/".to_string(), "block-2/x".to_string()];
+        let over_limit_json = JSONIterCodec.encode(&over_limit).unwrap();
+        assert_eq!(over_limit_json.len(), budget + 1);
+
+        let enc_err = bounded
+            .encode(&over_limit)
+            .expect_err("encode must reject listing 1 byte over budget");
+        let expected_err = format!(
+            "SnappyIterCodec: uncompressed length {} exceeds max {budget}",
+            budget + 1
+        );
+        assert_eq!(enc_err, expected_err);
+
+        // Compress with an unbounded codec so decode sees a 100% valid Snappy payload
+        // that would succeed if the pre-allocation guard were removed.
+        let valid_over_limit_snappy =
+            SnappyIterCodec::with_max_uncompressed_bytes(JSONIterCodec, budget + 1024)
+                .encode(&over_limit)
+                .unwrap();
+        let dec_err = bounded
+            .decode(&valid_over_limit_snappy)
+            .expect_err("decode must reject valid compressed listing 1 byte over budget");
+        assert_eq!(dec_err, expected_err);
+    }
 }

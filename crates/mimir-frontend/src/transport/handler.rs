@@ -207,6 +207,11 @@ impl fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+/// Marker extension attached to an `http::Response` whose Go counterpart
+/// streams the body with `ContentLength == -1` (e.g. `querymiddleware.Codec`).
+#[derive(Clone, Copy, Debug)]
+pub struct StreamingResponse;
+
 /// HTTP response returned by a round tripper.
 #[derive(Clone, Debug)]
 pub struct HandlerResponse {
@@ -226,6 +231,19 @@ impl HandlerResponse {
             body,
         }
     }
+}
+
+/// Converts an HTTP response produced by query middleware into a `HandlerResponse`,
+/// preserving Go's `ContentLength = -1` streaming semantics when `StreamingResponse` is set.
+pub fn handler_response_from_http(response: http::Response<Vec<u8>>) -> HandlerResponse {
+    let (parts, body) = response.into_parts();
+    let is_streaming = parts.extensions.get::<StreamingResponse>().is_some();
+    let mut out = HandlerResponse::new(parts.status, body);
+    if is_streaming {
+        out.content_length = -1;
+    }
+    out.headers = parts.headers;
+    out
 }
 
 /// Go http.RoundTripper.
@@ -679,6 +697,7 @@ impl Handler {
             });
         }
 
+        let start_wall_time = SystemTime::now();
         let start_time = Instant::now();
         // Move the body into the round-trip request without cloning it. The
         // handler only needs request metadata (headers, URI, extensions) for
@@ -697,7 +716,7 @@ impl Handler {
                 self.report_query_stats(
                     &request,
                     &params,
-                    start_time,
+                    start_wall_time,
                     query_response_time,
                     0,
                     details.as_ref(),
@@ -728,6 +747,7 @@ impl Handler {
         }
 
         let body = std::mem::take(&mut response.body);
+        let query_response_size = body.len() as i64;
         let mut response_out = Response::new(body);
         *response_out.status_mut() = response.status;
         *response_out.headers_mut() = headers;
@@ -741,9 +761,9 @@ impl Handler {
             self.report_query_stats(
                 &request,
                 &params,
-                start_time,
+                start_wall_time,
                 query_response_time,
-                response.content_length,
+                query_response_size,
                 details.as_ref(),
                 response.status.as_u16(),
                 None,
@@ -1454,7 +1474,7 @@ impl Handler {
         &self,
         request: &Request<Vec<u8>>,
         query_string: &BTreeMap<String, Vec<String>>,
-        query_start_time: Instant,
+        query_start_time: SystemTime,
         query_response_time: Duration,
         query_response_size_bytes: i64,
         details: Option<&SharedQueryDetails>,
@@ -1693,27 +1713,19 @@ impl Handler {
             if let (Some(min_t), Some(max_t)) = (details.min_t, details.max_t) {
                 log_fields.push((
                     "length".to_string(),
-                    format_go_duration(duration_between(min_t, max_t)),
+                    format_signed_time_diff(max_t, min_t),
                 ));
             }
             if let Some(min_t) = details.min_t {
                 log_fields.push((
                     "time_since_min_time".to_string(),
-                    format_duration_go(
-                        query_start_time
-                            .elapsed()
-                            .saturating_sub(instant_since(min_t, query_start_time)),
-                    ),
+                    format_signed_time_diff(query_start_time, min_t),
                 ));
             }
             if let Some(max_t) = details.max_t {
                 log_fields.push((
                     "time_since_max_time".to_string(),
-                    format_duration_go(
-                        query_start_time
-                            .elapsed()
-                            .saturating_sub(instant_since(max_t, query_start_time)),
-                    ),
+                    format_signed_time_diff(query_start_time, max_t),
                 ));
             }
             if fields.results_cache_bytes {
@@ -2134,11 +2146,10 @@ fn duration_nanos(duration: Duration) -> i64 {
 }
 
 fn format_go_duration(duration: Duration) -> String {
-    format_go_duration_impl(duration)
+    format_go_duration_nanos(duration_nanos(duration))
 }
 
-fn format_go_duration_impl(duration: Duration) -> String {
-    let nanos = duration_nanos(duration);
+fn format_go_duration_nanos(nanos: i64) -> String {
     if nanos == 0 {
         return "0s".to_string();
     }
@@ -2157,11 +2168,11 @@ fn format_go_duration_impl(duration: Duration) -> String {
         return out;
     }
     if remaining < 1_000_000 {
-        push_duration_fraction(&mut out, remaining, 1_000, "µs");
+        push_duration_fraction(&mut out, remaining, 1_000, 3, "µs");
         return out;
     }
     if remaining < 1_000_000_000 {
-        push_duration_fraction(&mut out, remaining, 1_000_000, "ms");
+        push_duration_fraction(&mut out, remaining, 1_000_000, 6, "ms");
         return out;
     }
     let hours = remaining / 3_600_000_000_000;
@@ -2188,12 +2199,18 @@ fn format_go_duration_impl(duration: Duration) -> String {
     out
 }
 
-fn push_duration_fraction(out: &mut String, value: u64, divisor: u64, unit: &str) {
+fn push_duration_fraction(
+    out: &mut String,
+    value: u64,
+    divisor: u64,
+    frac_digits: usize,
+    unit: &str,
+) {
     let whole = value / divisor;
     let fraction = value % divisor;
     out.push_str(&whole.to_string());
     if fraction != 0 {
-        let mut fraction_text = format!("{fraction:03}");
+        let mut fraction_text = format!("{fraction:0frac_digits$}");
         while fraction_text.ends_with('0') {
             fraction_text.pop();
         }
@@ -2207,15 +2224,19 @@ fn format_duration_go(duration: Duration) -> String {
     format_go_duration(duration)
 }
 
-fn duration_between(start: SystemTime, end: SystemTime) -> Duration {
-    end.duration_since(start).unwrap_or(Duration::ZERO)
-}
-
-fn instant_since(time: SystemTime, now: Instant) -> Duration {
-    let elapsed = time
-        .duration_since(SystemTime::now())
-        .unwrap_or(Duration::ZERO);
-    now.elapsed().saturating_add(elapsed)
+fn format_signed_time_diff(lhs: SystemTime, rhs: SystemTime) -> String {
+    match lhs.duration_since(rhs) {
+        Ok(d) => format_go_duration_nanos(duration_nanos(d)),
+        Err(err) => {
+            let neg_mag = err.duration().as_nanos();
+            let nanos = if neg_mag > i64::MAX as u128 {
+                i64::MIN
+            } else {
+                -(neg_mag as i64)
+            };
+            format_go_duration_nanos(nanos)
+        }
+    }
 }
 
 /// 1:1 Go-like formatting helpers used by tests.
@@ -2375,5 +2396,134 @@ mod stop_timeout_tests {
         assert!(start.elapsed() < Duration::from_secs(2));
         assert!(!cancellation.is_cancelled());
         assert_eq!(worker.join().unwrap().status(), StatusCode::OK);
+    }
+}
+
+#[cfg(test)]
+mod time_since_logging_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct CaptureLogger {
+        records: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
+    }
+
+    impl Logger for CaptureLogger {
+        fn log(&self, _level: LogLevel, fields: &[(&str, &str)]) {
+            let mut map = BTreeMap::new();
+            for (k, v) in fields {
+                map.insert((*k).to_string(), (*v).to_string());
+            }
+            self.records.lock().unwrap().push(map);
+        }
+    }
+
+    #[test]
+    fn report_query_stats_logs_signed_time_since_min_and_max_time() {
+        let records = Arc::new(Mutex::new(Vec::new()));
+        let logger = Arc::new(CaptureLogger {
+            records: Arc::clone(&records),
+        });
+        let handler = Handler::new(
+            HandlerConfig {
+                query_stats_enabled: true,
+                ..HandlerConfig::default()
+            },
+            Arc::new(|_req: Request<Vec<u8>>| Ok(HandlerResponse::new(StatusCode::OK, b"{}".to_vec()))),
+            Arc::clone(&logger) as Arc<dyn Logger>,
+            None,
+        );
+
+        let fixed_start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let cases = [
+            (
+                fixed_start - Duration::from_secs(24 * 3600),
+                fixed_start - Duration::from_secs(12 * 3600),
+                "24h0m0s",
+                "12h0m0s",
+                "12h0m0s",
+            ),
+            (
+                fixed_start + Duration::from_secs(5 * 60),
+                fixed_start + Duration::from_secs(10 * 60),
+                "-5m0s",
+                "-10m0s",
+                "5m0s",
+            ),
+            (
+                fixed_start - Duration::from_nanos(1_000_500),
+                fixed_start + Duration::from_nanos(1_001_000),
+                "1.0005ms",
+                "-1.001ms",
+                "2.0015ms",
+            ),
+        ];
+
+        let mut params = BTreeMap::new();
+        params.insert("query".to_string(), vec!["up".to_string()]);
+        let mut req = Request::builder()
+            .uri("/prometheus/api/v1/query_range?query=up")
+            .body(Vec::new())
+            .unwrap();
+        req.extensions_mut()
+            .insert(TenantIds(vec!["tenant-1".to_string()]));
+
+        for (min_t, max_t, exp_since_min, exp_since_max, exp_len) in cases {
+            records.lock().unwrap().clear();
+            let details = crate::querymiddleware::querydetails::QueryDetailsContext::new_empty().details;
+            {
+                let mut guard = details.write().unwrap();
+                guard.min_t = Some(min_t);
+                guard.max_t = Some(max_t);
+            }
+            handler.report_query_stats(
+                &req,
+                &params,
+                fixed_start,
+                Duration::from_millis(10),
+                2,
+                Some(&details),
+                200,
+                None,
+            );
+
+            let logged = records.lock().unwrap();
+            let stats_log = logged
+                .iter()
+                .find(|m| m.get("msg").map(String::as_str) == Some("query stats"))
+                .expect("expected query stats log line");
+            assert_eq!(
+                stats_log.get("time_since_min_time").map(String::as_str),
+                Some(exp_since_min)
+            );
+            assert_eq!(
+                stats_log.get("time_since_max_time").map(String::as_str),
+                Some(exp_since_max)
+            );
+            assert_eq!(
+                stats_log.get("length").map(String::as_str),
+                Some(exp_len)
+            );
+        }
+    }
+
+    #[test]
+    fn format_signed_time_diff_handles_exact_positive_and_negative_durations() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        assert_eq!(
+            format_signed_time_diff(now, now - Duration::from_secs(24 * 3600)),
+            "24h0m0s"
+        );
+        assert_eq!(
+            format_signed_time_diff(now, now + Duration::from_secs(5 * 60)),
+            "-5m0s"
+        );
+        assert_eq!(format_signed_time_diff(now, now), "0s");
+        assert_eq!(format_go_duration_nanos(1_000_500), "1.0005ms");
+        assert_eq!(format_go_duration_nanos(-1_000_500), "-1.0005ms");
+        assert_eq!(format_go_duration_nanos(1_001_000), "1.001ms");
+        assert_eq!(format_go_duration_nanos(-1_001_000), "-1.001ms");
+        assert_eq!(format_go_duration_nanos(1_005), "1.005µs");
+        assert_eq!(format_go_duration_nanos(-1_005), "-1.005µs");
     }
 }

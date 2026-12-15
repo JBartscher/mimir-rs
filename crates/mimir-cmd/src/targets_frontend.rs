@@ -809,6 +809,34 @@ fn request_context(request: &http::Request<Vec<u8>>) -> Result<RequestContext, M
     {
         ctx = ctx.with_deadline(deadline.deadline);
     }
+    let explicit_propagators = request
+        .extensions()
+        .get::<mimir_common::tracing::PropagatorSet>()
+        .cloned();
+    let trace_ctx = request
+        .extensions()
+        .get::<mimir_common::tracing::TraceContext>()
+        .filter(|trace| trace.has_propagation_data())
+        .cloned()
+        .or_else(|| {
+            let extracted = match &explicit_propagators {
+                Some(props) => mimir_common::tracing::extract_from_http_headers_with_propagators(
+                    request.headers(),
+                    props,
+                ),
+                None => mimir_common::tracing::extract_from_http_headers(request.headers()),
+            };
+            extracted.has_propagation_data().then_some(extracted)
+        });
+    if let Some(trace) = trace_ctx {
+        let prop_ctx = match explicit_propagators {
+            Some(props) => {
+                mimir_frontend::v2::propagation_context_with_propagators(trace, props)
+            }
+            None => mimir_frontend::v2::propagation_context_from_trace_context(trace),
+        };
+        ctx = ctx.with_propagation_context(prop_ctx);
+    }
     Ok(ctx)
 }
 
@@ -1680,28 +1708,19 @@ fn build_tripperware(
 }
 
 fn to_grpc_request(request: &http::Request<Vec<u8>>) -> HttpRequest {
-    let mut headers = Vec::new();
-    let mut current: Option<(String, Vec<String>)> = None;
+    let mut headers: Vec<Header> = Vec::new();
     for (name, value) in request.headers() {
         let Ok(value) = value.to_str() else {
             continue;
         };
-        if current
-            .as_ref()
-            .is_some_and(|(key, _)| key == name.as_str())
-        {
-            if let Some((_, values)) = &mut current {
-                values.push(value.to_string());
-            }
-            continue;
+        let key = mimir_proto::httpgrpcpb::canonical_header_key(name.as_str());
+        match headers.iter_mut().find(|h| h.key == key) {
+            Some(existing) => existing.values.push(value.to_string()),
+            None => headers.push(Header {
+                key,
+                values: vec![value.to_string()],
+            }),
         }
-        if let Some((key, values)) = current.take() {
-            headers.push(Header { key, values });
-        }
-        current = Some((name.as_str().to_string(), vec![value.to_string()]));
-    }
-    if let Some((key, values)) = current {
-        headers.push(Header { key, values });
     }
     HttpRequest {
         method: request.method().as_str().to_string(),
@@ -1779,7 +1798,7 @@ impl ClusterValidation {
             .headers
             .retain(|h| !h.key.eq_ignore_ascii_case(CLUSTER_VALIDATION_LABEL_HEADER));
         request.headers.push(Header {
-            key: CLUSTER_VALIDATION_LABEL_HEADER.to_string(),
+            key: mimir_proto::httpgrpcpb::canonical_header_key(CLUSTER_VALIDATION_LABEL_HEADER),
             values: vec![self.label.clone()],
         });
     }
@@ -1949,12 +1968,7 @@ impl TransportRoundTripper for TransportAdapter {
             .inner
             .round_trip(&request)
             .map_err(|err| Box::new(err) as BoxError)?;
-        let (parts, body) = response.into_parts();
-        let status = parts.status;
-        let headers = parts.headers;
-        let mut out = HandlerResponse::new(status, body);
-        out.headers = headers;
-        Ok(out)
+        Ok(mimir_frontend::transport::handler_response_from_http(response))
     }
 }
 
@@ -2279,9 +2293,22 @@ pub(crate) fn frontend_router(
     let mut router = Router::new();
     for (path, methods) in query_paths(&prefix) {
         let state = state.clone();
-        let handler = any(move |request: Request| {
+        let route_name = crate::server::metrics::normalize_route_template(&path);
+        let handler = any(move |mut request: Request| {
             let state = state.clone();
-            async move { serve_http(state, request).await }
+            let route_name = route_name.clone();
+            async move {
+                if request
+                    .extensions()
+                    .get::<mimir_frontend::transport::RouteName>()
+                    .is_none()
+                {
+                    request
+                        .extensions_mut()
+                        .insert(mimir_frontend::transport::RouteName(route_name));
+                }
+                serve_http(state, request).await
+            }
         });
         let method_router: MethodRouter = match methods {
             QueryMethods::Get => on(MethodFilter::GET, handler),
@@ -3541,5 +3568,601 @@ mod tests {
         assert!(result.is_err());
         assert!(started.elapsed() < Duration::from_secs(5));
         release.notify_waiters();
+    }
+
+    #[test]
+    fn to_grpc_request_canonicalizes_all_http_headers_uniformly_like_go() {
+        let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let req = http::Request::builder()
+            .method("GET")
+            .uri("/prometheus/api/v1/metadata")
+            .header("content-type", "application/json")
+            .header("accept-encoding", "gzip")
+            .header("accept-encoding", "snappy")
+            .header("cache-control", "no-store")
+            .header("x-scope-orgid", "tenant-1")
+            .header("x-read-consistency-offsets", "0:42")
+            .header("traceparent", traceparent)
+            .header("tracestate", "congo=t61rcWkgMzE")
+            .header("baggage", "region=west")
+            .header("uber-trace-id", "4bf92f3577b34da6a3ce929d0e0e4736:00f067aa0ba902b7:0:1")
+            .body(Vec::new())
+            .unwrap();
+        let grpc = to_grpc_request(&req);
+        let keys: Vec<&str> = grpc.headers.iter().map(|h| h.key.as_str()).collect();
+        for expected in [
+            "Content-Type",
+            "Accept-Encoding",
+            "Cache-Control",
+            "X-Scope-Orgid",
+            "X-Read-Consistency-Offsets",
+            "Traceparent",
+            "Tracestate",
+            "Baggage",
+            "Uber-Trace-Id",
+        ] {
+            assert!(
+                keys.contains(&expected),
+                "expected canonical HTTP header key {expected}, got {keys:?}"
+            );
+        }
+        assert!(!keys.contains(&"traceparent"));
+        assert!(!keys.contains(&"tracestate"));
+        assert!(!keys.contains(&"baggage"));
+        assert!(!keys.contains(&"uber-trace-id"));
+
+        // Repeated values group under a single canonical key in order.
+        let accept_entries: Vec<&Header> = grpc
+            .headers
+            .iter()
+            .filter(|h| h.key == "Accept-Encoding")
+            .collect();
+        assert_eq!(accept_entries.len(), 1);
+        assert_eq!(accept_entries[0].values, vec!["gzip", "snappy"]);
+    }
+
+    #[test]
+    fn request_context_extracts_trace_and_baggage_from_headers_without_extension() {
+        let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let mut req = http::Request::builder()
+            .method("GET")
+            .uri("/prometheus/api/v1/metadata")
+            .header("X-Scope-OrgID", "tenant-1")
+            .header("traceparent", traceparent)
+            .header("tracestate", "congo=t61rcWkgMzE")
+            .header("baggage", "region=west")
+            .body(Vec::new())
+            .unwrap();
+        // Isolated enabled propagator set, NO TraceContext extension attached.
+        req.extensions_mut()
+            .insert(mimir_common::tracing::PropagatorSet::default());
+
+        let ctx = request_context(&req).expect("request_context");
+        let prop = ctx
+            .propagation_context()
+            .expect("header-only fallback must populate propagation context");
+        let extracted = mimir_frontend::v2::trace_context_from_propagation(&prop)
+            .expect("extracted TraceContext must be present");
+        assert_eq!(extracted.to_traceparent(), traceparent);
+        assert_eq!(extracted.tracestate.as_deref(), Some("congo=t61rcWkgMzE"));
+        assert_eq!(extracted.baggage.as_deref(), Some("region=west"));
+    }
+
+    #[test]
+    fn request_context_propagates_trace_and_baggage_across_propagator_modes() {
+        let active_trace = mimir_common::tracing::TraceContext {
+            trace_id: [0xaa; 16],
+            span_id: [0xbb; 8],
+            sampled: true,
+            tracestate: Some("k=v".to_string()),
+            baggage: Some("region=west".to_string()),
+            jaeger_debug_id: None,
+            ..Default::default()
+        };
+        let go_carrier_get = |headers: &[Header], key: &str| -> Option<String> {
+            headers
+                .iter()
+                .find(|h| h.key == key)
+                .and_then(|h| h.values.first())
+                .cloned()
+        };
+
+        // 1. Default propagators: canonical incoming headers kept + lowercase traceparent/tracestate/baggage/uber-trace-id appended.
+        {
+            let mut req = http::Request::builder()
+                .method("GET")
+                .uri("/prometheus/api/v1/metadata")
+                .header("X-Scope-OrgID", "tenant-1")
+                .header(
+                    "traceparent",
+                    "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01",
+                )
+                .header(
+                    "uber-trace-id",
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1111111111111111:0:1",
+                )
+                .header("baggage", "region=west")
+                .body(Vec::new())
+                .unwrap();
+            req.extensions_mut().insert(active_trace.clone());
+            req.extensions_mut()
+                .insert(mimir_common::tracing::PropagatorSet::default());
+
+            let ctx = request_context(&req).expect("request_context");
+            let grpc_req = to_grpc_request(&req);
+            let mut fe_req = mimir_frontend::v2::FrontendRequest::new(
+                1,
+                String::new(),
+                "tenant-1".to_string(),
+                false,
+                ctx,
+            );
+            fe_req.payload = mimir_frontend::v2::FrontendRequestPayload::Http(Arc::new(grpc_req));
+            let msg = mimir_frontend::v2::FrontendToSchedulerAdapter
+                .frontend_to_scheduler_enqueue_request(&fe_req, "127.0.0.1:9095")
+                .unwrap();
+            let Some(mimir_proto::schedulerpb::frontend_to_scheduler::Payload::HttpRequest(out)) =
+                msg.payload
+            else {
+                panic!("expected HttpRequest payload");
+            };
+            assert_eq!(
+                go_carrier_get(&out.headers, "Traceparent").as_deref(),
+                Some("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01")
+            );
+            assert_eq!(
+                go_carrier_get(&out.headers, "traceparent").as_deref(),
+                Some(active_trace.to_traceparent().as_str())
+            );
+            assert_eq!(go_carrier_get(&out.headers, "tracestate").as_deref(), Some("k=v"));
+            assert_eq!(go_carrier_get(&out.headers, "baggage").as_deref(), Some("region=west"));
+            assert_eq!(
+                go_carrier_get(&out.headers, "uber-trace-id").as_deref(),
+                Some(active_trace.to_uber_trace_id().as_str())
+            );
+        }
+
+        // 2. Jaeger-only mode with ordinary non-debug span and incoming caller Jaeger header.
+        {
+            let mut req = http::Request::builder()
+                .method("GET")
+                .uri("/prometheus/api/v1/metadata")
+                .header("X-Scope-OrgID", "tenant-1")
+                .header(
+                    "uber-trace-id",
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1111111111111111:0:1",
+                )
+                .body(Vec::new())
+                .unwrap();
+            req.extensions_mut().insert(active_trace.clone());
+            req.extensions_mut()
+                .insert(mimir_common::tracing::PropagatorSet::from_spec("jaeger"));
+
+            let ctx = request_context(&req).expect("request_context");
+            let grpc_req = to_grpc_request(&req);
+            let mut fe_req = mimir_frontend::v2::FrontendRequest::new(
+                2,
+                String::new(),
+                "tenant-1".to_string(),
+                false,
+                ctx,
+            );
+            fe_req.payload = mimir_frontend::v2::FrontendRequestPayload::Http(Arc::new(grpc_req));
+            let msg = mimir_frontend::v2::FrontendToSchedulerAdapter
+                .frontend_to_scheduler_enqueue_request(&fe_req, "127.0.0.1:9095")
+                .unwrap();
+            let Some(mimir_proto::schedulerpb::frontend_to_scheduler::Payload::HttpRequest(out)) =
+                msg.payload
+            else {
+                panic!("expected HttpRequest payload");
+            };
+            assert_eq!(
+                go_carrier_get(&out.headers, "uber-trace-id").as_deref(),
+                Some(active_trace.to_uber_trace_id().as_str())
+            );
+            assert_eq!(go_carrier_get(&out.headers, "traceparent"), None);
+            assert_eq!(go_carrier_get(&out.headers, "baggage"), None);
+        }
+
+        // 3. None mode: emits NO lowercase carrier headers even with active span.
+        {
+            let mut req = http::Request::builder()
+                .method("GET")
+                .uri("/prometheus/api/v1/metadata")
+                .header("X-Scope-OrgID", "tenant-1")
+                .header(
+                    "traceparent",
+                    "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01",
+                )
+                .body(Vec::new())
+                .unwrap();
+            req.extensions_mut().insert(active_trace);
+            req.extensions_mut()
+                .insert(mimir_common::tracing::PropagatorSet::none());
+
+            let ctx = request_context(&req).expect("request_context");
+            let grpc_req = to_grpc_request(&req);
+            let mut fe_req = mimir_frontend::v2::FrontendRequest::new(
+                3,
+                String::new(),
+                "tenant-1".to_string(),
+                false,
+                ctx,
+            );
+            fe_req.payload = mimir_frontend::v2::FrontendRequestPayload::Http(Arc::new(grpc_req));
+            let msg = mimir_frontend::v2::FrontendToSchedulerAdapter
+                .frontend_to_scheduler_enqueue_request(&fe_req, "127.0.0.1:9095")
+                .unwrap();
+            let Some(mimir_proto::schedulerpb::frontend_to_scheduler::Payload::HttpRequest(out)) =
+                msg.payload
+            else {
+                panic!("expected HttpRequest payload");
+            };
+            assert_eq!(go_carrier_get(&out.headers, "traceparent"), None);
+            assert_eq!(go_carrier_get(&out.headers, "tracestate"), None);
+            assert_eq!(go_carrier_get(&out.headers, "baggage"), None);
+            assert_eq!(go_carrier_get(&out.headers, "uber-trace-id"), None);
+            assert_eq!(
+                go_carrier_get(&out.headers, "Traceparent").as_deref(),
+                Some("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01")
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_http_tripperware_preserves_active_span_and_baggage_through_scheduler_enqueue() {
+        use mimir_frontend::querymiddleware::limits::MockLimits;
+        use mimir_frontend::querymiddleware::tripperware::TripperwareBuilder;
+        use mimir_frontend::querymiddleware::{Codec, Config as QmConfig, RoundTripper};
+
+        let captured: Arc<std::sync::Mutex<Vec<mimir_proto::httpgrpcpb::HttpRequest>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        struct EnqueueCaptureRoundTripper(
+            Arc<std::sync::Mutex<Vec<mimir_proto::httpgrpcpb::HttpRequest>>>,
+        );
+        impl RoundTripper for EnqueueCaptureRoundTripper {
+            fn round_trip(
+                &self,
+                request: &http::Request<Vec<u8>>,
+            ) -> Result<http::Response<Vec<u8>>, MiddlewareError> {
+                let ctx = request_context(request)?;
+                let grpc_req = to_grpc_request(request);
+                let mut fe_req = mimir_frontend::v2::FrontendRequest::new(
+                    42,
+                    String::new(),
+                    "tenant-1".to_string(),
+                    false,
+                    ctx,
+                );
+                fe_req.payload =
+                    mimir_frontend::v2::FrontendRequestPayload::Http(Arc::new(grpc_req));
+                let msg = mimir_frontend::v2::FrontendToSchedulerAdapter
+                    .frontend_to_scheduler_enqueue_request(&fe_req, "127.0.0.1:9095")
+                    .map_err(|e| MiddlewareError::internal(e.to_string()))?;
+                if let Some(
+                    mimir_proto::schedulerpb::frontend_to_scheduler::Payload::HttpRequest(out),
+                ) = msg.payload
+                {
+                    self.0.lock().unwrap().push(out);
+                }
+                let is_instant = request.uri().path().ends_with("/query");
+                let body: &[u8] = if is_instant {
+                    br#"{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up"},"value":[100,"1"]}]}}"#
+                } else {
+                    br#"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"up"},"values":[[100,"1"],[160,"2"]]}]}}"#
+                };
+                Ok(http::Response::builder()
+                    .status(http::StatusCode::OK)
+                    .header(http::header::CONTENT_TYPE, "application/json")
+                    .body(body.to_vec())
+                    .unwrap())
+            }
+        }
+
+        let tripperware = TripperwareBuilder::new(
+            QmConfig::default(),
+            Arc::new(MockLimits::default()),
+            Codec::default(),
+        )
+        .build();
+        let rt = tripperware(Arc::new(EnqueueCaptureRoundTripper(Arc::clone(&captured))));
+
+        let active_span = mimir_common::tracing::TraceContext {
+            trace_id: [0x55; 16],
+            span_id: [0x66; 8],
+            sampled: true,
+            trace_flags: 0x01,
+            tracestate: Some("fe=1".to_string()),
+            baggage: Some("region=west".to_string()),
+            ..Default::default()
+        };
+
+        for uri in [
+            "/prometheus/api/v1/query?query=up&time=100",
+            "/prometheus/api/v1/query_range?query=up&start=100&end=160&step=60",
+        ] {
+            captured.lock().unwrap().clear();
+            let mut req = http::Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("X-Scope-OrgID", "tenant-1")
+                .header(
+                    "traceparent",
+                    "00-55555555555555555555555555555555-1111111111111111-01",
+                )
+                .header("baggage", "region=west")
+                .body(Vec::new())
+                .unwrap();
+            req.extensions_mut().insert(active_span.clone());
+            req.extensions_mut()
+                .insert(mimir_common::tracing::PropagatorSet::default());
+
+            let resp = rt.round_trip(&req).expect("round_trip must succeed");
+            assert_eq!(resp.status(), http::StatusCode::OK);
+
+            let enqueued = captured.lock().unwrap();
+            assert_eq!(enqueued.len(), 1, "expected 1 ENQUEUE for {uri}");
+            let hdrs = &enqueued[0].headers;
+            assert_eq!(
+                hdrs.iter()
+                    .find(|h| h.key == "traceparent")
+                    .and_then(|h| h.values.first())
+                    .map(String::as_str),
+                Some(active_span.to_traceparent().as_str()),
+                "legacy HTTP ENQUEUE must carry active frontend span ID for {uri}"
+            );
+            assert_eq!(
+                hdrs.iter()
+                    .find(|h| h.key == "tracestate")
+                    .and_then(|h| h.values.first())
+                    .map(String::as_str),
+                Some("fe=1")
+            );
+            assert_eq!(
+                hdrs.iter()
+                    .find(|h| h.key == "baggage")
+                    .and_then(|h| h.values.first())
+                    .map(String::as_str),
+                Some("region=west")
+            );
+            assert_eq!(
+                hdrs.iter()
+                    .find(|h| h.key == "uber-trace-id")
+                    .and_then(|h| h.values.first())
+                    .map(String::as_str),
+                Some(active_span.to_uber_trace_id().as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn production_transport_adapter_omits_encode_time_from_server_timing_for_streamed_metrics() {
+        use std::collections::BTreeMap;
+        use mimir_common::logging::{LogLevel, Logger};
+        use mimir_frontend::querymiddleware::limits::MockLimits;
+        use mimir_frontend::querymiddleware::tripperware::TripperwareBuilder;
+        use mimir_frontend::querymiddleware::{Codec, Config as QmConfig, RoundTripper};
+        use mimir_frontend::transport::{
+            Handler as TransportHandler, HandlerConfig, TenantIds,
+            RESPONSE_QUERY_STATS_HEADER_NAME, SERVICE_TIMING_HEADER_NAME,
+        };
+
+        struct StaticJsonRoundTripper;
+        impl RoundTripper for StaticJsonRoundTripper {
+            fn round_trip(
+                &self,
+                _request: &http::Request<Vec<u8>>,
+            ) -> Result<http::Response<Vec<u8>>, MiddlewareError> {
+                let body = br#"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"up"},"values":[[100,"1"],[160,"2"]]}]}}"#;
+                Ok(http::Response::builder()
+                    .status(http::StatusCode::OK)
+                    .header(http::header::CONTENT_TYPE, "application/json")
+                    .body(body.to_vec())
+                    .unwrap())
+            }
+        }
+
+        struct CaptureLogger(Arc<std::sync::Mutex<Vec<BTreeMap<String, String>>>>);
+        impl Logger for CaptureLogger {
+            fn log(&self, _level: LogLevel, fields: &[(&str, &str)]) {
+                let mut map = BTreeMap::new();
+                for (k, v) in fields {
+                    map.insert((*k).to_string(), (*v).to_string());
+                }
+                self.0.lock().unwrap().push(map);
+            }
+        }
+
+        let tripperware = TripperwareBuilder::new(
+            QmConfig::default(),
+            Arc::new(MockLimits::default()),
+            Codec::default(),
+        )
+        .with_encode_timer(Arc::new(|_| Duration::from_millis(15)))
+        .build();
+        let rt = tripperware(Arc::new(StaticJsonRoundTripper));
+        let logs = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let handler = TransportHandler::new(
+            HandlerConfig {
+                query_stats_enabled: true,
+                ..HandlerConfig::default()
+            },
+            Arc::new(TransportAdapter { inner: rt }),
+            Arc::new(CaptureLogger(Arc::clone(&logs))),
+            None,
+        );
+
+        let mut req = http::Request::builder()
+            .method("GET")
+            .uri("/prometheus/api/v1/query_range?query=up&start=100&end=160&step=60")
+            .header("X-Scope-OrgID", "tenant-1")
+            .header(RESPONSE_QUERY_STATS_HEADER_NAME, "true")
+            .body(Vec::new())
+            .unwrap();
+        req.extensions_mut()
+            .insert(TenantIds(vec!["tenant-1".to_string()]));
+
+        let resp = handler.serve_http(req);
+        assert_eq!(resp.status(), http::StatusCode::OK);
+        let server_timing = resp
+            .headers()
+            .get(SERVICE_TIMING_HEADER_NAME)
+            .and_then(|v| v.to_str().ok())
+            .expect("Server-Timing header must be present");
+        assert!(
+            server_timing.contains("response_size_bytes;val=-1"),
+            "production TransportAdapter must emit response_size_bytes;val=-1, got: {server_timing}"
+        );
+        assert!(
+            !server_timing.contains("encode_time_seconds"),
+            "production TransportAdapter must omit encode_time_seconds, got: {server_timing}"
+        );
+
+        let logged = logs.lock().unwrap();
+        let stats_log = logged
+            .iter()
+            .find(|m| m.get("msg").map(String::as_str) == Some("query stats"))
+            .expect("expected query stats log line");
+        let logged_encode: f64 = stats_log
+            .get("encode_time_seconds")
+            .expect("query stats log must record encode_time_seconds")
+            .parse()
+            .expect("float");
+        assert!(
+            (logged_encode - 0.015).abs() < 1e-9,
+            "expected exact 15ms encode_time_seconds, got {logged_encode}"
+        );
+        let logged_size: usize = stats_log
+            .get("response_size_bytes")
+            .expect("query stats log must record response_size_bytes")
+            .parse()
+            .expect("usize");
+        assert_eq!(logged_size, resp.body().len());
+    }
+
+    #[tokio::test]
+    async fn frontend_router_injects_go_compatible_route_names() {
+        use tower::ServiceExt;
+
+        let seen_routes: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen_routes);
+        let round_tripper: Arc<dyn TransportRoundTripper> =
+            Arc::new(move |req: http::Request<Vec<u8>>| {
+                let route = req
+                    .extensions()
+                    .get::<mimir_frontend::transport::RouteName>()
+                    .map(|r| r.0.clone())
+                    .unwrap_or_default();
+                seen_clone.lock().unwrap().push(route);
+                Ok(HandlerResponse::new(
+                    StatusCode::OK,
+                    br#"{"status":"success"}"#.to_vec(),
+                ))
+            });
+        let handler = Arc::new(Handler::new(
+            mimir_frontend::transport::HandlerConfig::default(),
+            round_tripper,
+            Arc::new(TestLogger),
+            None,
+        ));
+        let router = frontend_router(
+            handler,
+            false,
+            "anonymous".to_string(),
+            false,
+            1024 * 1024,
+            "/prometheus",
+            Arc::new(MimirConfig::default()),
+        );
+
+        for (uri, expected) in [
+            ("/prometheus/api/v1/query?query=up", "prometheus_api_v1_query"),
+            (
+                "/prometheus/api/v1/query_range?query=up&start=0&end=60&step=60",
+                "prometheus_api_v1_query_range",
+            ),
+            (
+                "/prometheus/api/v1/label/__name__/values",
+                "prometheus_api_v1_label_name_values",
+            ),
+            ("/prometheus/api/v1/series", "prometheus_api_v1_series"),
+            ("/prometheus/api/v1/labels", "prometheus_api_v1_labels"),
+        ] {
+            let resp = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .body(AxumBody::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+            assert_eq!(seen_routes.lock().unwrap().last().unwrap(), expected);
+        }
+
+        // Pre-seeded RouteName from dskit HTTP middleware must be preserved, not overwritten.
+        let mut seeded_req = Request::builder()
+            .uri("/prometheus/api/v1/query?query=up")
+            .body(AxumBody::empty())
+            .unwrap();
+        seeded_req
+            .extensions_mut()
+            .insert(mimir_frontend::transport::RouteName(
+                "preseeded_middleware_route".to_string(),
+            ));
+        let resp = router.clone().oneshot(seeded_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            seen_routes.lock().unwrap().last().unwrap(),
+            "preseeded_middleware_route"
+        );
+
+        // Custom prefix containing a literal colon must turn ':' into '_' (matching dskit MakeLabelValue).
+        let custom_router = frontend_router(
+            Arc::new(Handler::new(
+                mimir_frontend::transport::HandlerConfig::default(),
+                {
+                    let seen_clone = Arc::clone(&seen_routes);
+                    Arc::new(move |req: http::Request<Vec<u8>>| {
+                        let route = req
+                            .extensions()
+                            .get::<mimir_frontend::transport::RouteName>()
+                            .map(|r| r.0.clone())
+                            .unwrap_or_default();
+                        seen_clone.lock().unwrap().push(route);
+                        Ok(HandlerResponse::new(
+                            StatusCode::OK,
+                            br#"{"status":"success"}"#.to_vec(),
+                        ))
+                    })
+                },
+                Arc::new(TestLogger),
+                None,
+            )),
+            false,
+            "anonymous".to_string(),
+            false,
+            1024 * 1024,
+            "/api:v2",
+            Arc::new(MimirConfig::default()),
+        );
+        for (uri, expected) in [
+            ("/api:v2/api/v1/query?query=up", "api_v2_api_v1_query"),
+            (
+                "/api:v2/api/v1/label/__name__/values",
+                "api_v2_api_v1_label_name_values",
+            ),
+        ] {
+            let resp = custom_router
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(AxumBody::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+            assert_eq!(seen_routes.lock().unwrap().last().unwrap(), expected);
+        }
     }
 }

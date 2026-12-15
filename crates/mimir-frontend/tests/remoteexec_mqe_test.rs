@@ -588,6 +588,122 @@ async fn test_mqe_queue_reservation_one_reservation_per_evaluation() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_sharded_avg_shares_one_remote_exec_group_per_shard() {
+    let reply: Arc<ReplyFn> = Arc::new(|frontend, message| {
+        if message.r#type == FrontendToSchedulerType::ENQUEUE as i32 {
+            let req = request_from_enqueue(message);
+            let mut responses = Vec::new();
+            for node in &req.nodes {
+                responses.push(remoteexec::new_series_metadata(node.node_index, false, &[]));
+            }
+            responses.push(remoteexec::new_evaluation_completed(0, Vec::new(), Vec::new()));
+            spawn_response(frontend, message, responses, Duration::ZERO, None);
+        }
+        ok_reply()
+    });
+    let fixture = setup(false, false, reply).await;
+    let limits = Arc::new(MockLimits::default());
+    let handler = handler(
+        &fixture,
+        engine(
+            Planner {
+                sharding: true,
+                spin_off: None,
+                total_shards: 4,
+            },
+            limits,
+        ),
+        false,
+    );
+    let request = range_request(
+        "avg without (instance) (wt_gauge)",
+        Duration::from_secs(300),
+        60_000,
+    );
+    run(handler, middleware_context(16, Some(ROOT_QUERY_ID)), request)
+        .await
+        .expect("sharded avg evaluation must succeed");
+
+    let enqueues = scheduler_messages(&fixture.scheduler, FrontendToSchedulerType::ENQUEUE);
+    assert_eq!(
+        enqueues.len(),
+        4,
+        "4-shard avg must issue exactly 4 remote execution requests (one per shard), not 8"
+    );
+    use mimir_proto::streamingpromqlpb::core::{AggregationOperation, VectorSelectorDetails};
+    use mimir_proto::streamingpromqlpb::multiaggregation::MultiAggregationInstanceDetails;
+    use mimir_proto::streamingpromqlpb::planning::NodeType;
+    use prost::Message as _;
+
+    fn find_shard_value(
+        nodes: &[mimir_proto::streamingpromqlpb::planning::EncodedNode],
+        idx: usize,
+    ) -> Option<String> {
+        let node = nodes.get(idx)?;
+        if node.node_type == NodeType::NODE_TYPE_VECTOR_SELECTOR as i32 {
+            let selector = VectorSelectorDetails::decode(node.details.as_slice()).ok()?;
+            for m in selector.matchers {
+                if m.name == "__query_shard__" {
+                    return Some(m.value);
+                }
+            }
+        }
+        for &child in &node.children {
+            if let Some(shard) = find_shard_value(nodes, child as usize) {
+                return Some(shard);
+            }
+        }
+        None
+    }
+
+    let mut seen_shards = HashSet::new();
+    for (idx, enqueue) in enqueues.iter().enumerate() {
+        let eval_req = request_from_enqueue(enqueue);
+        assert_eq!(
+            eval_req.nodes.len(),
+            2,
+            "shard request {idx} must bundle both sum and count MultiAggregationInstance nodes"
+        );
+        let mut ops = HashSet::new();
+        let mut shard_ids = HashSet::new();
+        for eval_node in &eval_req.nodes {
+            let plan_node = &eval_req.plan.nodes[eval_node.node_index as usize];
+            let details = MultiAggregationInstanceDetails::decode(plan_node.details.as_slice())
+                .expect("decode MultiAggregationInstanceDetails");
+            let agg = details.aggregation.expect("aggregation details");
+            ops.insert(agg.op);
+            let shard = find_shard_value(&eval_req.plan.nodes, eval_node.node_index as usize)
+                .expect("each evaluation node must trace down to a __query_shard__ selector");
+            shard_ids.insert(shard);
+        }
+        assert_eq!(
+            ops,
+            HashSet::from([
+                AggregationOperation::AGGREGATION_SUM as i32,
+                AggregationOperation::AGGREGATION_COUNT as i32,
+            ]),
+            "shard request {idx} must pair one sum and one count aggregation"
+        );
+        assert_eq!(
+            shard_ids.len(),
+            1,
+            "shard request {idx} sum and count must target the same shard, got {shard_ids:?}"
+        );
+        seen_shards.extend(shard_ids);
+    }
+    assert_eq!(
+        seen_shards,
+        HashSet::from([
+            "1_of_4".to_string(),
+            "2_of_4".to_string(),
+            "3_of_4".to_string(),
+            "4_of_4".to_string(),
+        ]),
+        "expected all 4 distinct shards to be evaluated"
+    );
+}
+
 fn abort_ids(scheduler: &Scheduler) -> Vec<String> {
     scheduler_messages(scheduler, FrontendToSchedulerType::CANCEL)
         .into_iter()
@@ -717,6 +833,143 @@ async fn test_remote_execution_many_querier_failures_fail_root_query_once() {
         let first: HashSet<u64> = ids.0.iter().copied().collect();
         for id in &ids.1 {
             assert!(!first.contains(id), "{name}: each sub-request of the second run gets a new query ID");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_mqe_tripperware_propagates_active_frontend_span_and_baggage_into_enqueue() {
+    use std::collections::HashMap;
+    use mimir_common::tracing::{PropagatorSet, TraceContext};
+    use mimir_frontend::querymiddleware::tripperware::TripperwareBuilder;
+    use mimir_frontend::querymiddleware::{Config as QmConfig, RoundTripper};
+
+    type CapturedMetadata = Arc<Mutex<Vec<HashMap<String, Vec<String>>>>>;
+    let seen_metadata: CapturedMetadata = Arc::new(Mutex::new(Vec::new()));
+    let reply: Arc<ReplyFn> = {
+        let seen_metadata = Arc::clone(&seen_metadata);
+        Arc::new(move |frontend, message| {
+            if message.r#type == FrontendToSchedulerType::ENQUEUE as i32 {
+                if let Some(
+                    mimir_proto::schedulerpb::frontend_to_scheduler::Payload::ProtobufRequest(
+                        proto_req,
+                    ),
+                ) = &message.payload
+                {
+                    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+                    for entry in &proto_req.metadata {
+                        map.insert(entry.key.clone(), entry.value.clone());
+                    }
+                    seen_metadata.lock().push(map);
+                }
+                spawn_response(
+                    frontend,
+                    message,
+                    success_messages(request_node_index(message)),
+                    Duration::ZERO,
+                    None,
+                );
+            }
+            ok_reply()
+        })
+    };
+
+    let fixture = setup(false, false, reply).await;
+    let limits = Arc::new(MockLimits::default());
+    let eng = engine(
+        Planner {
+            sharding: false,
+            spin_off: None,
+            total_shards: 1,
+        },
+        limits,
+    );
+    let mqe_handler = handler(&fixture, eng, false);
+
+    let qm_cfg = QmConfig {
+        enable_remote_execution: true,
+        ..QmConfig::default()
+    };
+    let tripperware = TripperwareBuilder::new(
+        qm_cfg,
+        Arc::new(MockLimits::default()),
+        Codec::default(),
+    )
+    .with_engine_handler(mqe_handler)
+    .build();
+    struct UnreachableDownstream;
+    impl RoundTripper for UnreachableDownstream {
+        fn round_trip(
+            &self,
+            _request: &http::Request<Vec<u8>>,
+        ) -> Result<http::Response<Vec<u8>>, mimir_frontend::querymiddleware::MiddlewareError> {
+            panic!("MQE remote execution must not call legacy HTTP downstream");
+        }
+    }
+    let rt = tripperware(Arc::new(UnreachableDownstream));
+
+    let active_span = TraceContext {
+        trace_id: [0x12; 16],
+        span_id: [0x34; 8],
+        sampled: true,
+        trace_flags: 0x01,
+        remote: false,
+        jaeger_debug_id: None,
+        tracestate: Some("vendor=mqe".to_string()),
+        baggage: Some("region=west".to_string()),
+    };
+
+    let end_s = now_ms() / 1000;
+    let start_s = end_s - 60;
+    for uri in [
+        format!("/prometheus/api/v1/query?query=up&time={end_s}"),
+        format!("/prometheus/api/v1/query_range?query=up&start={start_s}&end={end_s}&step=30"),
+    ] {
+        seen_metadata.lock().clear();
+        let mut req = http::Request::builder()
+            .method("GET")
+            .uri(&uri)
+            .header("X-Scope-OrgID", USER)
+            .header(
+                "traceparent",
+                "00-12121212121212121212121212121212-9999999999999999-01",
+            )
+            .header("baggage", "region=west")
+            .body(Vec::new())
+            .unwrap();
+        req.extensions_mut().insert(active_span.clone());
+        req.extensions_mut().insert(PropagatorSet::default());
+
+        let rt_clone = Arc::clone(&rt);
+        let resp = tokio::task::spawn_blocking(move || rt_clone.round_trip(&req))
+            .await
+            .unwrap()
+            .expect("MQE tripperware round_trip must succeed");
+        assert_eq!(resp.status(), http::StatusCode::OK);
+
+        let captured = seen_metadata.lock();
+        assert!(
+            !captured.is_empty(),
+            "expected at least one MQE ENQUEUE for {uri}"
+        );
+        for md in captured.iter() {
+            assert_eq!(
+                md.get("traceparent").and_then(|v| v.first()).map(String::as_str),
+                Some(active_span.to_traceparent().as_str()),
+                "MQE ENQUEUE must carry active frontend span ID, not caller span ID ({uri})"
+            );
+            assert_eq!(
+                md.get("tracestate").and_then(|v| v.first()).map(String::as_str),
+                Some("vendor=mqe")
+            );
+            assert_eq!(
+                md.get("baggage").and_then(|v| v.first()).map(String::as_str),
+                Some("region=west")
+            );
+            assert_eq!(
+                md.get("uber-trace-id").and_then(|v| v.first()).map(String::as_str),
+                Some(active_span.to_uber_trace_id().as_str())
+            );
         }
     }
 }

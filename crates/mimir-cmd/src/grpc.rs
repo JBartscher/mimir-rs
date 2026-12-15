@@ -388,18 +388,8 @@ impl HttpGrpcBridge {
                     req.extensions().get::<CapturedMatchedRoute>(),
                     req.extensions().get::<axum::extract::MatchedPath>(),
                 ) {
-                    let mut p = mp.as_str();
-                    if let Some(i) = p.rfind("/*") {
-                        p = &p[..i];
-                    }
-                    const PPROF: &str = "/debug/pprof";
-                    if let Some(i) = p.find(PPROF) {
-                        if &p[i + PPROF.len()..] != "/cmdline" {
-                            p = &p[..i + PPROF.len()];
-                        }
-                    }
-                    *cell.0.lock() = Some(crate::server::metrics::make_label_value(
-                        &p.replace(':', ""),
+                    *cell.0.lock() = Some(crate::server::metrics::normalize_route_template(
+                        mp.as_str(),
                     ));
                 }
                 next.run(req).await
@@ -964,18 +954,7 @@ pub use mimir_common::grpc_compression::{
 /// Canonicalizes an HTTP header key matching Go's `http.CanonicalHeaderKey`
 /// (e.g. `content-type` -> `Content-Type`, `x-scope-orgid` -> `X-Scope-Orgid`).
 pub fn http_canonical_header_key(key: &str) -> String {
-    let mut out = String::with_capacity(key.len());
-    let mut upper = true;
-    for b in key.bytes() {
-        let ch = if upper {
-            b.to_ascii_uppercase()
-        } else {
-            b.to_ascii_lowercase()
-        };
-        out.push(ch as char);
-        upper = b == b'-';
-    }
-    out
+    mimir_proto::httpgrpcpb::canonical_header_key(key)
 }
 
 fn header_map_to_httpgrpc(headers: &HeaderMap) -> Vec<httpgrpcpb::Header> {
@@ -2024,5 +2003,33 @@ mod tests {
         let extracted = extract_http_response(&status_override).unwrap();
         assert_eq!(extracted.code, 400);
         assert_eq!(extracted.body.as_ref(), raw_non_utf8);
+    }
+
+    #[tokio::test]
+    async fn httpgrpc_bridge_normalizes_literal_colon_matched_route_template() {
+        let router = Router::new().route(
+            "/api:v2/items",
+            axum::routing::get(|req: axum::extract::Request| async move {
+                let captured = req
+                    .extensions()
+                    .get::<CapturedMatchedRoute>()
+                    .and_then(|c| c.0.lock().clone())
+                    .unwrap_or_default();
+                captured
+            }),
+        );
+        let bridge = HttpGrpcBridge::new(router);
+        let resp = bridge
+            .handle(tonic::Request::new(httpgrpcpb::HttpRequest {
+                method: "GET".to_string(),
+                url: "/api:v2/items".to_string(),
+                headers: vec![],
+                body: Bytes::new(),
+            }))
+            .await
+            .expect("httpgrpc request to /api:v2/items must succeed")
+            .into_inner();
+        assert_eq!(resp.code, 200);
+        assert_eq!(resp.body.as_ref(), b"api_v2_items");
     }
 }
