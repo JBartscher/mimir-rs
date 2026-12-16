@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
+pub use mimir_config::duration::{format_go_duration, GoDuration};
+
 pub const SECRET_TOKEN: &str = "<secret>";
 
 /// Go yaml.v2 `omitempty`: a field is left out when it holds the zero value
@@ -49,6 +51,11 @@ impl GoZero for f64 {
 impl GoZero for Duration {
     fn is_go_zero(&self) -> bool {
         self.is_zero()
+    }
+}
+impl GoZero for GoDuration {
+    fn is_go_zero(&self) -> bool {
+        self.0 == 0
     }
 }
 impl<T> GoZero for Option<T> {
@@ -122,54 +129,158 @@ impl GoZero for JiraFieldConfig {
 /// Deserialize Go/Prometheus-style duration strings into std::time::Duration.
 pub mod duration {
     use super::*;
-    pub fn parse(s: &str) -> Result<Duration, String> {
-        let s = s.trim();
+    const LIMIT: u64 = 1 << 63;
+
+    fn leading_int(s: &str) -> Option<(u64, &str)> {
+        let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+        let mut x: u64 = 0;
+        for c in s.bytes().take(digits) {
+            if x > LIMIT / 10 {
+                return None;
+            }
+            x = x * 10 + u64::from(c - b'0');
+            if x > LIMIT {
+                return None;
+            }
+        }
+        Some((x, &s[digits..]))
+    }
+
+    fn leading_fraction(s: &str) -> (u64, f64, &str) {
+        let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+        let mut x: u64 = 0;
+        let mut scale = 1f64;
+        let mut overflow = false;
+        for c in s.bytes().take(digits) {
+            if overflow {
+                continue;
+            }
+            if x > (LIMIT - 1) / 10 {
+                overflow = true;
+                continue;
+            }
+            let y = x * 10 + u64::from(c - b'0');
+            if y > LIMIT {
+                overflow = true;
+                continue;
+            }
+            x = y;
+            scale *= 10.0;
+        }
+        (x, scale, &s[digits..])
+    }
+
+    /// Go `time.ParseDuration` in signed nanoseconds: every component is parsed
+    /// with checked integer arithmetic and its fraction truncated on its own.
+    pub fn parse_nanos(s: &str) -> Result<i64, String> {
+        let orig = s;
+        let invalid = || format!("time: invalid duration {orig:?}");
+        let mut s = s;
+        let mut neg = false;
+        if let Some(rest) = s.strip_prefix('-') {
+            neg = true;
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix('+') {
+            s = rest;
+        }
+        if s == "0" {
+            return Ok(0);
+        }
         if s.is_empty() {
-            return Ok(Duration::ZERO);
+            return Err(invalid());
         }
-        if let Ok(v) = s.parse::<f64>() {
-            return Duration::try_from_secs_f64(v).map_err(|e| e.to_string());
-        }
-        let mut total = Duration::ZERO;
-        let mut num = String::new();
-        let mut chars = s.chars().peekable();
-        while chars.peek().is_some() {
-            num.clear();
-            while chars
-                .peek()
-                .is_some_and(|c| c.is_ascii_digit() || *c == '.')
-            {
-                if let Some(c) = chars.next() {
-                    num.push(c);
-                }
+        let mut total: u64 = 0;
+        while !s.is_empty() {
+            if !(s.starts_with('.') || s.as_bytes()[0].is_ascii_digit()) {
+                return Err(invalid());
             }
-            if num.is_empty() {
-                return Err(format!("invalid duration {s:?}"));
+            let before = s.len();
+            let (mut v, rest) = leading_int(s).ok_or_else(invalid)?;
+            s = rest;
+            let pre = before != s.len();
+            let mut f = 0u64;
+            let mut scale = 1f64;
+            let mut post = false;
+            if let Some(rest) = s.strip_prefix('.') {
+                s = rest;
+                let before = s.len();
+                let (frac, sc, rest) = leading_fraction(s);
+                f = frac;
+                scale = sc;
+                s = rest;
+                post = before != s.len();
             }
-            let value: f64 = num.parse().map_err(|_| format!("invalid duration {s:?}"))?;
-            let mut unit = String::new();
-            while chars.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
-                if let Some(c) = chars.next() {
-                    unit.push(c);
-                }
+            if !pre && !post {
+                return Err(invalid());
             }
-            let secs = match unit.as_str() {
-                "ns" => value / 1e9,
-                "us" | "µs" => value / 1e6,
-                "ms" => value / 1e3,
-                "s" => value,
-                "m" => value * 60.0,
-                "h" => value * 3600.0,
-                "d" => value * 86400.0,
-                "w" => value * 604800.0,
-                "y" => value * 31536000.0,
-                _ => return Err(format!("unknown unit {unit:?} in duration {s:?}")),
+            let unit_len = s
+                .find(|c: char| c == '.' || c.is_ascii_digit())
+                .unwrap_or(s.len());
+            if unit_len == 0 {
+                return Err(format!("time: missing unit in duration {orig:?}"));
+            }
+            let unit = &s[..unit_len];
+            s = &s[unit_len..];
+            let unit_ns: u64 = match unit {
+                "ns" => 1,
+                "us" | "µs" | "μs" => 1_000,
+                "ms" => 1_000_000,
+                "s" => 1_000_000_000,
+                "m" => 60_000_000_000,
+                "h" => 3_600_000_000_000,
+                _ => return Err(format!("time: unknown unit {unit:?} in duration {orig:?}")),
             };
-            total = total
-                .checked_add(Duration::try_from_secs_f64(secs).map_err(|e| e.to_string())?)
-                .ok_or_else(|| format!("duration out of range {s:?}"))?;
+            if v > LIMIT / unit_ns {
+                return Err(invalid());
+            }
+            v *= unit_ns;
+            if f > 0 {
+                v += (f as f64 * (unit_ns as f64 / scale)) as u64;
+                if v > LIMIT {
+                    return Err(invalid());
+                }
+            }
+            // Go adds in uint64 arithmetic, where 2^63 + 2^63 wraps to zero.
+            total = total.wrapping_add(v);
+            if total > LIMIT {
+                return Err(invalid());
+            }
         }
-        Ok(total)
+        if neg {
+            return Ok((total as i64).wrapping_neg());
+        }
+        if total > LIMIT - 1 {
+            return Err(invalid());
+        }
+        Ok(total as i64)
+    }
+
+    pub fn parse(s: &str) -> Result<GoDuration, String> {
+        parse_nanos(s).map(GoDuration)
+    }
+
+    /// yaml.v2 decoding into a `time.Duration`: a string goes through
+    /// `ParseDuration`, a number is taken verbatim as nanoseconds (floats are
+    /// truncated).
+    pub fn from_yaml(v: serde_yaml::Value) -> Result<GoDuration, String> {
+        match v {
+            serde_yaml::Value::String(s) => parse(&s),
+            serde_yaml::Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    Ok(GoDuration(i))
+                } else if let Some(u) = n.as_u64() {
+                    i64::try_from(u)
+                        .map(GoDuration)
+                        .map_err(|_| "invalid duration".to_string())
+                } else {
+                    match n.as_f64() {
+                        Some(f) if f <= i64::MAX as f64 => Ok(GoDuration(f as i64)),
+                        _ => Err("invalid duration".into()),
+                    }
+                }
+            }
+            _ => Err("invalid duration".into()),
+        }
     }
     pub fn format(d: Duration) -> String {
         if d.as_nanos() == 0 {
@@ -187,22 +298,124 @@ pub mod duration {
             format!("{}ms", d.as_millis())
         }
     }
-    pub fn serialize<S: Serializer>(d: &Duration, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&format(*d))
+    /// `time.Duration.String()` over the full signed nanosecond count.
+    pub fn serialize<S: Serializer>(d: &GoDuration, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&format_go_duration(d.0))
     }
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
-        let v = serde_yaml::Value::deserialize(d)?;
-        match v {
-            serde_yaml::Value::String(s) => parse(&s).map_err(serde::de::Error::custom),
-            serde_yaml::Value::Number(n) => n
-                .as_f64()
-                .ok_or_else(|| serde::de::Error::custom("invalid duration"))
-                .and_then(|v| parse(&v.to_string()).map_err(serde::de::Error::custom)),
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<GoDuration, D::Error> {
+        from_yaml(serde_yaml::Value::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+
+    /// Go `int64(d.Seconds())`: `Seconds` goes through float64, which can round a
+    /// sub-second remainder up at very large magnitudes.
+    pub fn go_seconds(d: GoDuration) -> i64 {
+        let sec = d.0 / 1_000_000_000;
+        let nsec = d.0 % 1_000_000_000;
+        (sec as f64 + nsec as f64 / 1e9) as i64
+    }
+
+    /// A configured timeout as a deadline: only a strictly positive value is one.
+    pub fn deadline(d: GoDuration) -> Option<Duration> {
+        (d.0 > 0).then(|| Duration::from_nanos(d.0 as u64))
+    }
+}
+/// Pushover's `duration` implements `UnmarshalText`: a number is handed to
+/// `ParseDuration` as text, so only a unit-carrying string or "0" loads.
+pub mod text_duration {
+    use super::*;
+    pub use super::duration::serialize;
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<GoDuration, D::Error> {
+        match serde_yaml::Value::deserialize(d)? {
+            serde_yaml::Value::String(s) => duration::parse(&s).map_err(serde::de::Error::custom),
+            serde_yaml::Value::Number(n) => {
+                duration::parse(&n.to_string()).map_err(serde::de::Error::custom)
+            }
             _ => Err(serde::de::Error::custom("invalid duration")),
         }
     }
 }
 pub mod duration_opt {
+    use super::*;
+    pub fn serialize<S: Serializer>(d: &Option<GoDuration>, s: S) -> Result<S::Ok, S::Error> {
+        match d {
+            Some(d) => s.serialize_str(&format_go_duration(d.0)),
+            None => s.serialize_none(),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<GoDuration>, D::Error> {
+        match Option::<serde_yaml::Value>::deserialize(d)? {
+            None | Some(serde_yaml::Value::Null) => Ok(None),
+            Some(v) => duration::from_yaml(v)
+                .map(Some)
+                .map_err(serde::de::Error::custom),
+        }
+    }
+}
+
+/// Go `model.Duration` (route intervals, `resolve_timeout`, `reopen_duration`): whole
+/// numbers with `y`, `w`, `d`, `h`, `m`, `s`, `ms` units in descending order; a bare
+/// number is invalid except "0".
+pub mod model_duration {
+    use super::*;
+    pub fn parse(s: &str) -> Result<Duration, String> {
+        match s {
+            "0" => return Ok(Duration::ZERO),
+            "" => return Err("empty duration string".into()),
+            _ => {}
+        }
+        let orig = s;
+        let invalid = || format!("not a valid duration string: {orig:?}");
+        let mut rest = s;
+        let mut total_ms: u128 = 0;
+        let mut last_pos = 0usize;
+        while !rest.is_empty() {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0 {
+                return Err(invalid());
+            }
+            let value: u128 = rest[..digits].parse().map_err(|_| invalid())?;
+            rest = &rest[digits..];
+            let unit_len = rest.bytes().take_while(|b| !b.is_ascii_digit()).count();
+            if unit_len == 0 {
+                return Err(invalid());
+            }
+            let unit = &rest[..unit_len];
+            rest = &rest[unit_len..];
+            let (pos, mult_ms): (usize, u128) = match unit {
+                "y" => (1, 1000 * 60 * 60 * 24 * 365),
+                "w" => (2, 1000 * 60 * 60 * 24 * 7),
+                "d" => (3, 1000 * 60 * 60 * 24),
+                "h" => (4, 1000 * 60 * 60),
+                "m" => (5, 1000 * 60),
+                "s" => (6, 1000),
+                "ms" => (7, 1),
+                _ => return Err(format!("unknown unit {unit:?} in duration {orig:?}")),
+            };
+            if pos <= last_pos {
+                return Err(invalid());
+            }
+            last_pos = pos;
+            total_ms = total_ms
+                .checked_add(value.checked_mul(mult_ms).ok_or("duration out of range")?)
+                .ok_or("duration out of range")?;
+            if total_ms > (i64::MAX as u128) / 1_000_000 {
+                return Err("duration out of range".into());
+            }
+        }
+        Ok(Duration::from_millis(total_ms as u64))
+    }
+    pub fn serialize<S: Serializer>(d: &Duration, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&duration::format(*d))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+        match serde_yaml::Value::deserialize(d)? {
+            serde_yaml::Value::String(s) => parse(&s).map_err(serde::de::Error::custom),
+            serde_yaml::Value::Number(n) => parse(&n.to_string()).map_err(serde::de::Error::custom),
+            _ => Err(serde::de::Error::custom("invalid duration")),
+        }
+    }
+}
+pub mod model_duration_opt {
     use super::*;
     pub fn serialize<S: Serializer>(d: &Option<Duration>, s: S) -> Result<S::Ok, S::Error> {
         match d {
@@ -211,20 +424,14 @@ pub mod duration_opt {
         }
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
-        let v = Option::<serde_yaml::Value>::deserialize(d)?;
-        match v {
+        match Option::<serde_yaml::Value>::deserialize(d)? {
             None | Some(serde_yaml::Value::Null) => Ok(None),
-            Some(serde_yaml::Value::String(s)) => duration::parse(&s)
+            Some(serde_yaml::Value::String(s)) => model_duration::parse(&s)
                 .map(Some)
                 .map_err(serde::de::Error::custom),
-            Some(serde_yaml::Value::Number(n)) => n
-                .as_f64()
-                .ok_or_else(|| serde::de::Error::custom("invalid duration"))
-                .and_then(|v| {
-                    duration::parse(&v.to_string())
-                        .map(Some)
-                        .map_err(serde::de::Error::custom)
-                }),
+            Some(serde_yaml::Value::Number(n)) => model_duration::parse(&n.to_string())
+                .map(Some)
+                .map_err(serde::de::Error::custom),
             _ => Err(serde::de::Error::custom("invalid duration")),
         }
     }
@@ -1488,7 +1695,7 @@ impl HttpConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GlobalConfig {
-    #[serde(default = "default_resolve_timeout", with = "duration")]
+    #[serde(default = "default_resolve_timeout", with = "model_duration")]
     pub resolve_timeout: Duration,
     #[serde(default)]
     pub http_config: HttpConfig,
@@ -1698,19 +1905,19 @@ pub struct Route {
     pub routes: Vec<Route>,
     #[serde(
         default,
-        with = "duration_opt",
+        with = "model_duration_opt",
         skip_serializing_if = "Option::is_none"
     )]
     pub group_wait: Option<Duration>,
     #[serde(
         default,
-        with = "duration_opt",
+        with = "model_duration_opt",
         skip_serializing_if = "Option::is_none"
     )]
     pub group_interval: Option<Duration>,
     #[serde(
         default,
-        with = "duration_opt",
+        with = "model_duration_opt",
         skip_serializing_if = "Option::is_none"
     )]
     pub repeat_interval: Option<Duration>,
@@ -1740,11 +1947,11 @@ impl<'de> Deserialize<'de> for Route {
             r#continue: bool,
             #[serde(default)]
             routes: Vec<Route>,
-            #[serde(default, with = "duration_opt")]
+            #[serde(default, with = "model_duration_opt")]
             group_wait: Option<Duration>,
-            #[serde(default, with = "duration_opt")]
+            #[serde(default, with = "model_duration_opt")]
             group_interval: Option<Duration>,
-            #[serde(default, with = "duration_opt")]
+            #[serde(default, with = "model_duration_opt")]
             repeat_interval: Option<Duration>,
             #[serde(default)]
             labels: BTreeMap<String, String>,
@@ -1879,7 +2086,7 @@ receiver_config!(WebhookConfig {
     url_file: String = String::new(),
     max_alerts: u64 = 0,
     #[serde(with = "duration")]
-    timeout: Duration = Duration::ZERO,
+    timeout: GoDuration = GoDuration::ZERO,
     #[serde(skip_serializing_if = "omit")]
     payload: Option<serde_json::Value> = None,
 });
@@ -2065,7 +2272,7 @@ pub struct SlackConfig {
     pub actions: Vec<SlackAction>,
     pub update_message: bool,
     #[serde(default, with = "duration")]
-    pub timeout: Duration,
+    pub timeout: GoDuration,
 }
 impl Default for SlackConfig {
     fn default() -> Self {
@@ -2099,7 +2306,7 @@ impl Default for SlackConfig {
             mrkdwn_in: vec![],
             actions: vec![],
             update_message: false,
-            timeout: Duration::ZERO,
+            timeout: GoDuration::ZERO,
         }
     }
 }
@@ -2157,7 +2364,7 @@ pub struct PagerdutyConfig {
     #[serde(skip_serializing_if = "omit")]
     pub group: String,
     #[serde(default, with = "duration")]
-    pub timeout: Duration,
+    pub timeout: GoDuration,
 }
 impl Default for PagerdutyConfig {
     fn default() -> Self {
@@ -2180,7 +2387,7 @@ impl Default for PagerdutyConfig {
             class: String::new(),
             component: String::new(),
             group: String::new(),
-            timeout: Duration::ZERO,
+            timeout: GoDuration::ZERO,
         }
     }
 }
@@ -2294,12 +2501,12 @@ receiver_config!(PushoverConfig {
     sound: String = String::new(),
     #[serde(skip_serializing_if = "omit")]
     priority: String = "{{ if eq .Status \"firing\" }}2{{ else }}0{{ end }}".into(),
-    #[serde(with = "duration", skip_serializing_if = "omit")]
-    retry: Duration = Duration::from_secs(60),
-    #[serde(with = "duration", skip_serializing_if = "omit")]
-    expire: Duration = Duration::from_secs(3600),
-    #[serde(with = "duration", skip_serializing_if = "omit")]
-    ttl: Duration = Duration::ZERO,
+    #[serde(with = "text_duration", skip_serializing_if = "omit")]
+    retry: GoDuration = GoDuration::from_secs(60),
+    #[serde(with = "text_duration", skip_serializing_if = "omit")]
+    expire: GoDuration = GoDuration::from_secs(3600),
+    #[serde(with = "text_duration", skip_serializing_if = "omit")]
+    ttl: GoDuration = GoDuration::ZERO,
     #[serde(skip_serializing_if = "omit")]
     html: bool = false,
     #[serde(skip_serializing_if = "omit")]
@@ -2499,7 +2706,7 @@ pub struct JiraConfig {
     pub resolve_transition: String,
     #[serde(skip_serializing_if = "omit")]
     pub wont_fix_resolution: String,
-    #[serde(with = "duration", skip_serializing_if = "omit")]
+    #[serde(with = "model_duration", skip_serializing_if = "omit")]
     pub reopen_duration: Duration,
     #[serde(skip_serializing_if = "omit")]
     pub fields: BTreeMap<String, serde_json::Value>,
@@ -2621,7 +2828,7 @@ receiver_config!(IncidentioConfig {
     alert_source_token_file: String = String::new(),
     max_alerts: u64 = 0,
     #[serde(with = "duration")]
-    timeout: Duration = Duration::ZERO,
+    timeout: GoDuration = GoDuration::ZERO,
 });
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3274,6 +3481,32 @@ fn normalize_receiver(r: &mut Receiver, g: &GlobalConfig) -> Result<(), String> 
         }
     }
     for s in &mut r.slack_configs {
+        for a in &mut s.actions {
+            if a.r#type.is_empty() {
+                return Err("missing type in Slack action configuration".into());
+            }
+            if a.text.is_empty() {
+                return Err("missing text in Slack action configuration".into());
+            }
+            if a.confirm.as_ref().is_some_and(|c| c.text.is_empty()) {
+                return Err("missing text in Slack confirmation configuration".into());
+            }
+            if !a.url.is_empty() {
+                a.name.clear();
+                a.value.clear();
+                a.confirm = None;
+            } else if a.name.is_empty() {
+                return Err("missing name or url in Slack action configuration".into());
+            }
+        }
+        for field in &s.fields {
+            if field.title.is_empty() {
+                return Err("missing title in Slack field configuration".into());
+            }
+            if field.value.is_empty() {
+                return Err("missing value in Slack field configuration".into());
+            }
+        }
         if s.api_url.is_some() && !s.api_url_file.is_empty() {
             return Err("at most one of api_url & api_url_file must be configured".into());
         }
@@ -3339,6 +3572,37 @@ fn normalize_receiver(r: &mut Receiver, g: &GlobalConfig) -> Result<(), String> 
         }
     }
     for o in &mut r.opsgenie_configs {
+        if !o.api_key.is_empty() && !o.api_key_file.is_empty() {
+            return Err("at most one of api_key & api_key_file must be configured".into());
+        }
+        for resp in &o.responders {
+            let templated = resp.r#type.contains("{{");
+            let ty = if templated {
+                resp.r#type.clone()
+            } else {
+                resp.r#type.to_lowercase()
+            };
+            let shown = format!("{{{} {} {} {}}}", resp.id, resp.name, resp.username, ty);
+            if resp.id.is_empty() && resp.username.is_empty() && resp.name.is_empty() {
+                return Err(format!(
+                    "opsGenieConfig responder {shown} has to have at least one of id, username or name specified"
+                ));
+            }
+            if templated {
+                crate::template::validate_builtin_template_source("", &resp.r#type).map_err(|e| {
+                    format!(
+                        "opsGenieConfig responder {shown} type contains invalid template syntax: {e}"
+                    )
+                })?;
+            }
+            if !templated
+                && !matches!(ty.as_str(), "team" | "teams" | "user" | "escalation" | "schedule")
+            {
+                return Err(format!(
+                    "opsGenieConfig responder {shown} type does not match valid options ^(team|teams|user|escalation|schedule)$"
+                ));
+            }
+        }
         if o.api_url.is_none() {
             o.api_url = g.opsgenie_api_url.clone();
         }
@@ -3489,6 +3753,13 @@ fn normalize_receiver(r: &mut Receiver, g: &GlobalConfig) -> Result<(), String> 
         if w.room_id.is_empty() {
             return Err("missing room_id on webex_config".into());
         }
+        if w.http_config.as_ref().is_none_or(|h| {
+            h.authorization.is_none()
+                && h.bearer_token.is_empty()
+                && h.bearer_token_file.is_empty()
+        }) {
+            return Err("missing webex_configs.http_config.authorization".into());
+        }
         if w.api_url.is_none() {
             w.api_url = g.webex_api_url.clone();
         }
@@ -3625,6 +3896,17 @@ fn normalize_email_headers(e: &mut EmailConfig) -> Result<(), String> {
         let key = canonical_mime_header_key(&h);
         if normalized.insert(key.clone(), v).is_some() {
             return Err(format!("duplicate header {key:?} in email config"));
+        }
+    }
+    if e.threading.enabled {
+        if normalized.contains_key("References") {
+            return Err("conflicting configuration: threading.enabled conflicts with custom References header".into());
+        }
+        if normalized.contains_key("In-Reply-To") {
+            return Err("conflicting configuration: threading.enabled conflicts with custom In-Reply-To header".into());
+        }
+        if !matches!(e.threading.thread_by_date.as_str(), "none" | "daily") {
+            return Err("threading.thread_by_date must be either 'none' or 'daily'".into());
         }
     }
     normalized
@@ -4044,6 +4326,9 @@ receivers:
     chat_id: 1
   webex_configs:
   - room_id: room
+    http_config:
+      authorization:
+        credentials: token
   discord_configs:
   - webhook_url: http://localhost/discord
   msteams_configs:
@@ -4145,7 +4430,7 @@ receivers:
         )
         .unwrap();
         let w = &c.receivers[0].webhook_configs[0];
-        assert_eq!(w.timeout, Duration::from_secs(120));
+        assert_eq!(w.timeout, GoDuration::from_secs(120));
         assert!(w.payload.is_some());
     }
 
@@ -4391,4 +4676,278 @@ receivers:
         .unwrap_err();
         assert_eq!(err, "at most one of bearer_token & bearer_token_file must be configured");
     }
+
+    fn receiver_cfg(receiver_yaml: &str) -> String {
+        format!(
+            "global:\n  smtp_smarthost: mail:25\n  smtp_from: a@example.com\nroute:\n  receiver: r\nreceivers:\n- name: r\n{receiver_yaml}"
+        )
+    }
+
+    #[test]
+    fn slack_url_actions_still_validate_their_confirmation() {
+        let load = |body: &str| {
+            Config::load(&receiver_cfg(&format!(
+                "  slack_configs:\n  - api_url: http://x/\n    actions:\n    - type: button\n      text: t\n      url: http://u\n{body}"
+            )))
+        };
+        assert_eq!(
+            load("      confirm: {title: Confirm}\n").unwrap_err(),
+            "missing text in Slack confirmation configuration"
+        );
+        assert_eq!(
+            load("      confirm: {}\n").unwrap_err(),
+            "missing text in Slack confirmation configuration"
+        );
+        assert!(load("      confirm: {text: sure}\n").is_ok());
+    }
+
+    #[test]
+    fn webex_accepts_legacy_bearer_credentials_as_authorization() {
+        let load = |http: &str| {
+            Config::load(&receiver_cfg(&format!(
+                "  webex_configs:\n  - room_id: room\n{http}"
+            )))
+        };
+        assert_eq!(
+            load("").unwrap_err(),
+            "missing webex_configs.http_config.authorization"
+        );
+        assert!(load("    http_config:\n      bearer_token: tok\n").is_ok());
+        assert!(load("    http_config:\n      bearer_token_file: /tok\n").is_ok());
+        assert!(load("    http_config:\n      authorization:\n        credentials: tok\n").is_ok());
+    }
+
+    #[test]
+    fn opsgenie_templated_responder_types_must_parse() {
+        let load = |ty: &str| {
+            Config::load(&receiver_cfg(&format!(
+                "  opsgenie_configs:\n  - api_key: k\n    responders:\n    - name: n\n      type: '{ty}'\n"
+            )))
+        };
+        assert!(load("{{ if .CommonLabels.x }}team{{ else }}user{{ end }}").is_ok());
+        assert!(load("TEAMS").is_ok());
+        let err = load("{{").unwrap_err();
+        assert!(err.contains("type contains invalid template syntax"), "{err}");
+        assert!(load("{{ if .X }}").is_err());
+        assert!(load("bogus").is_err());
+    }
+
+    #[test]
+    fn slack_actions_and_fields_are_validated_like_go() {
+        let load = |body: &str| {
+            Config::load(&receiver_cfg(&format!(
+                "  slack_configs:\n  - api_url: http://x/\n{body}"
+            )))
+        };
+        assert_eq!(
+            load("    actions:\n    - text: t\n      url: http://u\n").unwrap_err(),
+            "missing type in Slack action configuration"
+        );
+        assert_eq!(
+            load("    actions:\n    - type: button\n      url: http://u\n").unwrap_err(),
+            "missing text in Slack action configuration"
+        );
+        assert_eq!(
+            load("    actions:\n    - type: button\n      text: t\n").unwrap_err(),
+            "missing name or url in Slack action configuration"
+        );
+        assert_eq!(
+            load("    fields:\n    - value: v\n").unwrap_err(),
+            "missing title in Slack field configuration"
+        );
+        assert_eq!(
+            load("    fields:\n    - title: t\n").unwrap_err(),
+            "missing value in Slack field configuration"
+        );
+        let ok = load("    actions:\n    - type: button\n      text: t\n      url: http://u\n      name: dropped\n    fields:\n    - title: t\n      value: v\n").unwrap();
+        assert!(ok.receivers[0].slack_configs[0].actions[0].name.is_empty());
+    }
+
+    #[test]
+    fn email_threading_needs_a_valid_thread_by_date_and_no_conflicting_headers() {
+        let load = |body: &str| {
+            Config::load(&receiver_cfg(&format!(
+                "  email_configs:\n  - to: b@example.com\n{body}"
+            )))
+        };
+        assert_eq!(
+            load("    threading:\n      enabled: true\n").unwrap_err(),
+            "threading.thread_by_date must be either 'none' or 'daily'"
+        );
+        assert_eq!(
+            load("    threading:\n      enabled: true\n      thread_by_date: weekly\n").unwrap_err(),
+            "threading.thread_by_date must be either 'none' or 'daily'"
+        );
+        assert!(load("    threading:\n      enabled: true\n      thread_by_date: daily\n").is_ok());
+        assert!(load("    threading:\n      thread_by_date: weekly\n").is_ok());
+        assert!(load("    threading:\n      enabled: true\n      thread_by_date: none\n    headers:\n      references: x\n")
+            .unwrap_err()
+            .contains("conflicts with custom References header"));
+    }
+
+    #[test]
+    fn opsgenie_responders_are_validated_like_go() {
+        let load = |responders: &str| {
+            Config::load(&receiver_cfg(&format!(
+                "  opsgenie_configs:\n  - api_key: k\n    api_url: http://x/\n    responders:\n{responders}"
+            )))
+        };
+        assert!(load("    - type: team\n")
+            .unwrap_err()
+            .contains("has to have at least one of id, username or name specified"));
+        assert!(load("    - name: n\n      type: bogus\n")
+            .unwrap_err()
+            .contains("type does not match valid options ^(team|teams|user|escalation|schedule)$"));
+        assert!(load("    - name: n\n      type: Team\n").is_ok());
+        assert!(load("    - name: n\n      type: '{{ .CommonLabels.t }}'\n").is_ok());
+        assert_eq!(
+            Config::load(&receiver_cfg(
+                "  opsgenie_configs:\n  - api_key: k\n    api_key_file: /f\n    api_url: http://x/\n"
+            ))
+            .unwrap_err(),
+            "at most one of api_key & api_key_file must be configured"
+        );
+    }
+
+    #[test]
+    fn webex_requires_http_config_authorization() {
+        assert_eq!(
+            Config::load(&receiver_cfg("  webex_configs:\n  - room_id: r\n")).unwrap_err(),
+            "missing webex_configs.http_config.authorization"
+        );
+        assert!(Config::load(&receiver_cfg(
+            "  webex_configs:\n  - room_id: r\n    http_config:\n      authorization:\n        credentials: t\n"
+        ))
+        .is_ok());
+    }
+
+    #[test]
+    fn durations_follow_go_model_and_time_parsers() {
+        let route = |wait: &str| Config::load(&cfg(&format!("  receiver: default\n  group_wait: {wait}\n")));
+        assert!(route("1.5s").is_err());
+        assert!(route("30").is_err());
+        assert!(route("1d12h").is_ok());
+        assert!(route("1h1d").is_err());
+        assert!(route("1ns").is_err());
+        assert_eq!(
+            route("1s500ms").unwrap().route.unwrap().group_wait,
+            Some(Duration::from_millis(1500))
+        );
+        assert!(route("0").is_ok());
+        let timeout = |t: &str| {
+            Config::load(&receiver_cfg(&format!(
+                "  webhook_configs:\n  - url: http://x\n    timeout: {t}\n"
+            )))
+        };
+        assert_eq!(
+            timeout("1.5s").unwrap().receivers[0].webhook_configs[0].timeout,
+            GoDuration::from_millis(1500)
+        );
+        assert_eq!(
+            timeout("30").unwrap().receivers[0].webhook_configs[0].timeout,
+            GoDuration::from_nanos(30)
+        );
+        assert_eq!(
+            timeout("1.9").unwrap().receivers[0].webhook_configs[0].timeout,
+            GoDuration::from_nanos(1)
+        );
+        assert_eq!(
+            timeout("-1s").unwrap().receivers[0].webhook_configs[0].timeout,
+            GoDuration::from_secs(-1)
+        );
+        assert!(timeout("'30'").is_err());
+        assert!(timeout("1d").is_err());
+        assert!(timeout("9223372036854775808").is_err());
+        assert_eq!(
+            timeout("0.6ns0.6ns").unwrap().receivers[0].webhook_configs[0].timeout,
+            GoDuration::ZERO
+        );
+        assert!(timeout("9223372036854775808ns").is_err());
+        assert_eq!(
+            timeout("9223372036854775807ns").unwrap().receivers[0].webhook_configs[0].timeout,
+            GoDuration::from_nanos(i64::MAX)
+        );
+        assert!(timeout("4611686018427387904ns4611686018427387904ns").is_err());
+        // Go sums in uint64: 2^63 + 2^63 wraps to zero instead of overflowing.
+        assert_eq!(
+            duration::parse_nanos("9223372036854775808ns9223372036854775808ns"),
+            Ok(0)
+        );
+        let pushover = |retry: &str| {
+            Config::load(&receiver_cfg(&format!(
+                "  pushover_configs:\n  - user_key: u\n    token: t\n    retry: {retry}\n"
+            )))
+        };
+        assert!(pushover("30").is_err());
+        assert!(pushover("30s").is_ok());
+        assert_eq!(
+            timeout("100ms").unwrap().receivers[0].webhook_configs[0].timeout,
+            GoDuration::from_millis(100)
+        );
+    }
+
+    #[test]
+    fn signed_and_sub_millisecond_durations_survive_the_status_round_trip() {
+        let load = |body: &str| Config::load(&receiver_cfg(body)).unwrap();
+        let webhook = |t: &str| {
+            load(&format!(
+                "  webhook_configs:\n  - url_file: /x\n    timeout: {t}\n"
+            ))
+        };
+        for (input, nanos, shown) in [
+            ("30", 30i64, "30ns"),
+            ("1500us", 1_500_000, "1.5ms"),
+            ("-1s", -1_000_000_000, "-1s"),
+            ("2m", 120_000_000_000, "2m0s"),
+            ("1h30m", 5_400_000_000_000, "1h30m0s"),
+            ("1.000000001s", 1_000_000_001, "1.000000001s"),
+        ] {
+            let cfg = webhook(input);
+            assert_eq!(cfg.receivers[0].webhook_configs[0].timeout, GoDuration(nanos), "{input}");
+            let yaml = cfg.go_yaml();
+            assert!(yaml.contains(&format!("timeout: {shown}")), "{input}: {yaml}");
+            let again = Config::load(&yaml).unwrap();
+            assert_eq!(again.receivers[0].webhook_configs[0].timeout, GoDuration(nanos), "{input}");
+        }
+        let cfg = load(
+            "  pushover_configs:\n  - user_key: u\n    token: t\n    retry: -1s\n    expire: -90s\n    ttl: -2s\n",
+        );
+        let p = &cfg.receivers[0].pushover_configs[0];
+        assert_eq!(duration::go_seconds(p.retry), -1);
+        assert_eq!(duration::go_seconds(p.expire), -90);
+        assert_eq!(duration::go_seconds(p.ttl), -2);
+        assert_eq!(duration::deadline(p.ttl), None);
+        assert_eq!(duration::go_seconds(GoDuration(1_999_999_999)), 1);
+        assert_eq!(duration::deadline(GoDuration(30)), Some(Duration::from_nanos(30)));
+        let yaml = cfg.go_yaml();
+        assert!(yaml.contains("retry: -1s") && yaml.contains("expire: -1m30s"), "{yaml}");
+    }
+
+    #[test]
+    fn opsgenie_responder_types_are_parsed_without_alertmanager_functions() {
+        let responder = |ty: &str| {
+            Config::load(&receiver_cfg(&format!(
+                "  opsgenie_configs:\n  - api_key: k\n    api_url: http://x\n    responders:\n    - name: n\n      type: '{ty}'\n"
+            )))
+        };
+        assert!(responder("team").is_ok());
+        assert!(responder("{{ .CommonLabels.type }}").is_ok());
+        assert!(responder("{{ if eq .Status \"firing\" }}user{{ else }}team{{ end }}").is_ok());
+        let err = responder("{{ toUpper .Status }}").unwrap_err().to_string();
+        assert!(err.contains("function \"toUpper\" not defined"), "{err}");
+        assert!(responder("{{ .Status | toLower }}").is_err());
+        assert!(responder("{{ .Status ").is_err());
+        assert!(responder("teamm").is_err());
+    }
+
+    #[test]
+    fn classic_unquoted_matchers_load_in_routes_and_inhibit_rules() {
+        let c = Config::load(
+            "route:\n  receiver: r\n  routes:\n  - receiver: r\n    matchers: [severity=critical, 'team=~a.*', env!=dev]\ninhibit_rules:\n- source_matchers: [a=b]\n  target_matchers: ['c!~d']\n  equal: [x]\nreceivers:\n- name: r\n",
+        )
+        .unwrap();
+        assert_eq!(c.route.unwrap().routes[0].matchers.len(), 3);
+        assert_eq!(c.inhibit_rules.len(), 1);
+    }
+
 }

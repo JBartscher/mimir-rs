@@ -15,6 +15,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
+
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeZone, Timelike, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -271,7 +273,7 @@ impl TemplateTime {
 
 #[derive(Debug, Clone)]
 struct GoSlice<T> {
-    backing: Arc<[T]>,
+    backing: Arc<RwLock<Vec<T>>>,
     start: usize,
     len: usize,
     cap: usize,
@@ -281,15 +283,15 @@ impl<T> GoSlice<T> {
     fn from_vec(v: Vec<T>) -> Self {
         let len = v.len();
         Self {
-            backing: Arc::from(v),
+            backing: Arc::new(RwLock::new(v)),
             start: 0,
             len,
             cap: len,
         }
     }
 
-    fn as_slice(&self) -> &[T] {
-        &self.backing[self.start..self.start + self.len]
+    fn as_slice(&self) -> MappedRwLockReadGuard<'_, [T]> {
+        RwLockReadGuard::map(self.backing.read(), |v| &v[self.start..self.start + self.len])
     }
 
     fn len(&self) -> usize {
@@ -323,6 +325,108 @@ impl<T> GoSlice<T> {
     }
 }
 
+/// Go's malloc size classes up to 32 KiB, used to reproduce `append` capacity growth.
+const GO_SIZE_CLASSES: &[usize] = &[
+    8, 16, 24, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 288, 320,
+    352, 384, 416, 448, 480, 512, 576, 640, 704, 768, 896, 1024, 1152, 1280, 1408, 1536, 1792,
+    2048, 2304, 2688, 3072, 3200, 3456, 4096, 4864, 5376, 6144, 6528, 6784, 6912, 8192, 9472,
+    9728, 10240, 10880, 12288, 13568, 14336, 16384, 18432, 19072, 20480, 21760, 24576, 27264,
+    28672, 32768,
+];
+
+/// Whether `value` (transitively, through every backing element and not only the visible
+/// ones) holds the backing array `target`.
+fn value_reaches_backing(
+    value: &Value,
+    target: &Arc<RwLock<Vec<Value>>>,
+    seen: &mut HashSet<usize>,
+) -> bool {
+    match value {
+        Value::List(list) => {
+            if Arc::ptr_eq(&list.backing, target) {
+                return true;
+            }
+            if !seen.insert(Arc::as_ptr(&list.backing) as usize) {
+                return false;
+            }
+            list.backing
+                .read()
+                .iter()
+                .any(|v| value_reaches_backing(v, target, seen))
+        }
+        Value::Map(map) => map.values().any(|v| value_reaches_backing(v, target, seen)),
+        _ => false,
+    }
+}
+
+/// Go `append(s, extra...)` for a `[]any` (16-byte elements): within capacity the extras
+/// are written into the shared backing array (visible through every alias, the tail past
+/// the new length untouched); otherwise the runtime's growth rule and size-class rounding
+/// apply and a fresh array is allocated.
+fn go_append(base: &GoSlice<Value>, extra: &[Value]) -> Result<GoSlice<Value>, String> {
+    const ELEM: usize = 16;
+    let new_len = base.len() + extra.len();
+    if new_len <= base.cap() {
+        let mut seen = HashSet::new();
+        if extra
+            .iter()
+            .any(|v| value_reaches_backing(v, &base.backing, &mut seen))
+        {
+            return Err("append: refusing to create a self-referential list".into());
+        }
+        {
+            let mut backing = base.backing.write();
+            for (i, v) in extra.iter().enumerate() {
+                backing[base.start + base.len() + i] = v.clone();
+            }
+        }
+        return Ok(GoSlice {
+            backing: Arc::clone(&base.backing),
+            start: base.start,
+            len: new_len,
+            cap: base.cap(),
+        });
+    }
+    let mut items = base.as_slice().to_vec();
+    items.extend_from_slice(extra);
+    let old_cap = base.cap();
+    let cap = if new_len <= old_cap {
+        old_cap
+    } else {
+        let double = old_cap.saturating_mul(2);
+        let mut new_cap = old_cap;
+        if new_len > double {
+            new_cap = new_len;
+        } else if old_cap < 256 {
+            new_cap = double;
+        } else {
+            while new_cap > 0 && new_cap < new_len {
+                new_cap += (new_cap + 3 * 256) / 4;
+            }
+        }
+        let bytes = new_cap.saturating_mul(ELEM);
+        // Go's `roundupsize`: pointerful objects above 512 bytes carry an 8-byte malloc header.
+        let header = if bytes > 512 { 8 } else { 0 };
+        let rounded = if bytes <= 32768 - 8 {
+            match GO_SIZE_CLASSES.iter().find(|&&c| c >= bytes + header) {
+                Some(&c) => c - header,
+                None => bytes,
+            }
+        } else {
+            bytes.div_ceil(8192) * 8192
+        };
+        rounded / ELEM
+    };
+    let cap = cap.max(new_len);
+    items.resize(cap, Value::Nil);
+    Ok(GoSlice {
+        backing: Arc::new(RwLock::new(items)),
+        start: 0,
+        len: new_len,
+        cap,
+    })
+}
+
 #[derive(Debug, Clone)]
 enum Value {
     Nil,
@@ -340,6 +444,10 @@ enum Value {
     Alert(Alert),
     Alerts(GoSlice<Alert>),
     Data(Box<Data>),
+    /// Go `[]any` as returned by `list` and `append`.
+    List(GoSlice<Value>),
+    /// Go `map[string]any` as returned by `dict`.
+    Map(BTreeMap<String, Value>),
 }
 
 impl Value {
@@ -365,6 +473,8 @@ impl Value {
             Value::Pairs(v) => !v.is_empty(),
             Value::Strings(v) => !v.is_empty(),
             Value::Alerts(v) => !v.is_empty(),
+            Value::List(v) => !v.is_empty(),
+            Value::Map(v) => !v.is_empty(),
         }
     }
 
@@ -383,6 +493,28 @@ impl Value {
             Value::Alert(_) => "Alert",
             Value::Alerts(_) => "Alerts",
             Value::Data(_) => "Data",
+            Value::List(_) => "[]interface {}",
+            Value::Map(_) => "map[string]interface {}",
+        }
+    }
+
+    /// Go method set of the value's type.
+    fn has_method(&self, name: &str) -> bool {
+        match self {
+            Value::KV(_) => matches!(name, "SortedPairs" | "Names" | "Values" | "Remove"),
+            Value::Pairs(_) => matches!(name, "Names" | "Values"),
+            Value::Strings(_) => name == "Join",
+            Value::Alerts(_) => matches!(name, "Firing" | "Resolved"),
+            Value::Time(_) => time_has_method(name),
+            _ => false,
+        }
+    }
+
+    /// Go `fmt` prints a nil element of a list or map as `<nil>`.
+    fn render_nested(&self) -> String {
+        match self {
+            Value::Nil => "<nil>".to_string(),
+            other => other.render(false),
         }
     }
 
@@ -391,7 +523,7 @@ impl Value {
             Value::Nil => String::new(),
             Value::Bool(v) => v.to_string(),
             Value::Int(v) => v.to_string(),
-            Value::Float(v) => v.to_string(),
+            Value::Float(v) => go_format_g(*v, None, false),
             Value::String(v) => v.clone(),
             Value::SafeHtml(v) => return v.clone(),
             Value::RawString { bytes, safe_html } => {
@@ -405,13 +537,29 @@ impl Value {
             Value::KV(v) => v.to_string(),
             Value::Pair(v) => format!("{}={}", v.name, v.value),
             Value::Pairs(v) => Pairs(v.as_slice().to_vec()).to_string(),
-            Value::Strings(v) => Strings(
+            Value::Strings(v) => format!(
+                "[{}]",
                 v.as_slice()
                     .iter()
                     .map(|b| String::from_utf8_lossy(b).into_owned())
-                    .collect(),
-            )
-            .to_string(),
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            Value::List(v) => format!(
+                "[{}]",
+                v.as_slice()
+                    .iter()
+                    .map(Value::render_nested)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            Value::Map(v) => format!(
+                "map[{}]",
+                v.iter()
+                    .map(|(k, i)| format!("{k}:{}", i.render_nested()))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
             Value::Alert(v) => format!(
                 "Labels:{}\nAnnotations:{}\nSource:{}",
                 v.labels, v.annotations, v.generator_url
@@ -425,7 +573,7 @@ impl Value {
             Value::Data(v) => format!("{}{}", v.status, v.receiver),
         };
         if html {
-            escape_html(&raw)
+            String::from_utf8_lossy(&escape_html_attr_bytes(raw.as_bytes())).into_owned()
         } else {
             raw
         }
@@ -435,7 +583,7 @@ impl Value {
         match self {
             Value::String(v) => {
                 if html {
-                    escape_html(v).into_bytes()
+                    escape_html_attr_bytes(v.as_bytes())
                 } else {
                     v.as_bytes().to_vec()
                 }
@@ -443,7 +591,7 @@ impl Value {
             Value::SafeHtml(v) => v.as_bytes().to_vec(),
             Value::RawString { bytes, safe_html } => {
                 if html && !*safe_html {
-                    escape_html_bytes(bytes)
+                    escape_html_attr_bytes(bytes)
                 } else {
                     bytes.clone()
                 }
@@ -502,6 +650,7 @@ impl Value {
                     _ => None,
                 }
             }
+            Value::Map(m) => Some(m.get(name).cloned().unwrap_or(Value::Nil)),
             _ => None,
         }
     }
@@ -542,7 +691,7 @@ impl Value {
                     .first()
                     .map(|v| v.render_bytes(false))
                     .unwrap_or_default();
-                Ok(value_from_bytes(join_byte_slices(values.as_slice(), &sep), false))
+                Ok(value_from_bytes(join_byte_slices(&values.as_slice(), &sep), false))
             }
             (Value::Alerts(alerts), "Firing") => Ok(Value::Alerts(GoSlice::from_vec(
                 Alerts(alerts.as_slice().to_vec()).firing().0,
@@ -550,6 +699,7 @@ impl Value {
             (Value::Alerts(alerts), "Resolved") => Ok(Value::Alerts(GoSlice::from_vec(
                 Alerts(alerts.as_slice().to_vec()).resolved().0,
             ))),
+            (Value::Time(t), method) if time_has_method(method) => time_method(t, method, args),
             _ => Err(format!(
                 "can't evaluate method {method} on {}",
                 self.type_name()
@@ -647,21 +797,6 @@ fn trim_space_bytes(bytes: &[u8]) -> Vec<u8> {
     bytes[start..end].to_vec()
 }
 
-fn escape_html_bytes(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    for &b in bytes {
-        match b {
-            b'&' => out.extend_from_slice(b"&amp;"),
-            b'<' => out.extend_from_slice(b"&lt;"),
-            b'>' => out.extend_from_slice(b"&gt;"),
-            b'"' => out.extend_from_slice(b"&#34;"),
-            b'\'' => out.extend_from_slice(b"&#39;"),
-            _ => out.push(b),
-        }
-    }
-    out
-}
-
 fn value_to_byte_strings(value: &Value) -> Vec<Vec<u8>> {
     match value {
         Value::Strings(v) => v.as_slice().to_vec(),
@@ -674,6 +809,7 @@ fn value_to_byte_strings(value: &Value) -> Vec<Vec<u8>> {
             .map(String::into_bytes)
             .collect(),
         Value::KV(v) => v.0.keys().cloned().map(String::into_bytes).collect(),
+        Value::List(v) => v.as_slice().iter().map(|i| i.render_bytes(false)).collect(),
         _ => Vec::new(),
     }
 }
@@ -689,6 +825,7 @@ fn value_to_strings(value: &Value) -> Vec<String> {
         Value::RawString { bytes, .. } => vec![String::from_utf8_lossy(bytes).into_owned()],
         Value::Pairs(v) => Pairs(v.as_slice().to_vec()).names().0,
         Value::KV(v) => v.0.keys().cloned().collect(),
+        Value::List(v) => v.as_slice().iter().map(|i| i.render(false)).collect(),
         _ => Vec::new(),
     }
 }
@@ -708,12 +845,490 @@ fn escape_html(s: &str) -> String {
     out
 }
 
+/// html/template's `htmlReplacementTable`: the five markup characters plus `+` and NUL.
+fn escape_html_attr_bytes(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for &b in bytes {
+        match b {
+            0 => out.extend_from_slice("\u{FFFD}".as_bytes()),
+            b'"' => out.extend_from_slice(b"&#34;"),
+            b'&' => out.extend_from_slice(b"&amp;"),
+            b'\'' => out.extend_from_slice(b"&#39;"),
+            b'+' => out.extend_from_slice(b"&#43;"),
+            b'<' => out.extend_from_slice(b"&lt;"),
+            b'>' => out.extend_from_slice(b"&gt;"),
+            b => out.push(b),
+        }
+    }
+    out
+}
+
+/// html/template's `htmlNospaceReplacementTable`, for unquoted attribute values.
+fn escape_html_nospace_bytes(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for &b in bytes {
+        match b {
+            0 => out.extend_from_slice(b"&#xfffd;"),
+            b'\t' => out.extend_from_slice(b"&#9;"),
+            b'\n' => out.extend_from_slice(b"&#10;"),
+            0x0b => out.extend_from_slice(b"&#11;"),
+            0x0c => out.extend_from_slice(b"&#12;"),
+            b'\r' => out.extend_from_slice(b"&#13;"),
+            b' ' => out.extend_from_slice(b"&#32;"),
+            b'"' => out.extend_from_slice(b"&#34;"),
+            b'&' => out.extend_from_slice(b"&amp;"),
+            b'\'' => out.extend_from_slice(b"&#39;"),
+            b'+' => out.extend_from_slice(b"&#43;"),
+            b'<' => out.extend_from_slice(b"&lt;"),
+            b'=' => out.extend_from_slice(b"&#61;"),
+            b'>' => out.extend_from_slice(b"&gt;"),
+            b'`' => out.extend_from_slice(b"&#96;"),
+            b => out.push(b),
+        }
+    }
+    out
+}
+
+/// html/template `processURLOnto`: percent-encode everything but unreserved
+/// characters (and, when normalising, reserved characters and `%`).
+fn escape_url_bytes(bytes: &[u8], normalize: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for &b in bytes {
+        let keep = match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => true,
+            b'!' | b'#' | b'$' | b'&' | b'*' | b'+' | b',' | b'/' | b':' | b';' | b'='
+            | b'?' | b'@' | b'[' | b']' => normalize,
+            b'%' => normalize,
+            _ => false,
+        };
+        if keep {
+            out.push(b);
+        } else {
+            out.extend_from_slice(format!("%{b:02x}").as_bytes());
+        }
+    }
+    out
+}
+
+/// html/template `isSafeURL`: a scheme other than http, https and mailto is refused.
+fn is_safe_url(s: &[u8]) -> bool {
+    match s.iter().position(|&b| b == b':') {
+        Some(colon) if !s[..colon].contains(&b'/') => {
+            let scheme = &s[..colon];
+            scheme.eq_ignore_ascii_case(b"http")
+                || scheme.eq_ignore_ascii_case(b"https")
+                || scheme.eq_ignore_ascii_case(b"mailto")
+        }
+        _ => true,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HtmlState {
+    Text,
+    Lt,
+    Bang,
+    BangDash,
+    Comment,
+    BogusComment,
+    TagName,
+    EndTag,
+    InTag,
+    AttrName,
+    AfterAttrName,
+    BeforeValue,
+    DoubleQuoted,
+    SingleQuoted,
+    Unquoted,
+    RawText(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttrKind {
+    Plain,
+    Url,
+    /// The `content` attribute of a `<meta>` element, whose `url=` part is a URL.
+    MetaContent,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UrlPart {
+    None,
+    Start,
+    PreQuery,
+    QueryOrFragment,
+}
+
+/// The slice of Go `html/template`'s escaper context this renderer tracks: text,
+/// comments, plain and URL attribute values. Interpolation anywhere else (tags, attribute
+/// names, scripts, styles, event handlers, `srcset`) is refused instead of guessed.
+#[derive(Debug, Clone)]
+struct HtmlContext {
+    state: HtmlState,
+    tag: String,
+    attr: String,
+    kind: AttrKind,
+    url: UrlPart,
+    /// ASCII-only scanner window (non-ASCII input is folded to a placeholder byte), so
+    /// byte offsets into it are always character boundaries.
+    tail: String,
+    /// Inside a `<meta content>` value: how much of `url\s*=` has been seen, and whether
+    /// the URL part has begun.
+    meta_scan: u8,
+    meta_url: bool,
+}
+
+impl Default for HtmlContext {
+    fn default() -> Self {
+        Self {
+            state: HtmlState::Text,
+            tag: String::new(),
+            attr: String::new(),
+            kind: AttrKind::Plain,
+            url: UrlPart::None,
+            tail: String::new(),
+            meta_scan: 0,
+            meta_url: false,
+        }
+    }
+}
+
+/// Go `html/template` `attrType` plus the `<meta content>` special case from `tTag`.
+fn classify_attr(tag: &str, name: &str) -> AttrKind {
+    let name = name.to_ascii_lowercase();
+    if tag == "meta" && name == "content" {
+        return AttrKind::MetaContent;
+    }
+    let name: &str = if let Some(rest) = name.strip_prefix("data-") {
+        rest
+    } else if let Some((prefix, short)) = name.split_once(':') {
+        if prefix == "xmlns" {
+            return AttrKind::Url;
+        }
+        short
+    } else {
+        &name
+    };
+    if name.starts_with("on") || name == "style" || name == "srcset" {
+        return AttrKind::Unsupported;
+    }
+    match name {
+        "action" | "archive" | "background" | "cite" | "classid" | "codebase" | "data"
+        | "formaction" | "href" | "icon" | "longdesc" | "manifest" | "poster" | "profile"
+        | "src" | "usemap" | "xmlns" => AttrKind::Url,
+        _ if name.contains("src") || name.contains("uri") || name.contains("url") => {
+            AttrKind::Url
+        }
+        _ => AttrKind::Plain,
+    }
+}
+
+impl HtmlContext {
+    fn finish_tag(&mut self) {
+        self.state = match self.tag.as_str() {
+            "script" => HtmlState::RawText("script"),
+            "style" => HtmlState::RawText("style"),
+            _ => HtmlState::Text,
+        };
+        self.tail.clear();
+        self.kind = AttrKind::Plain;
+        self.url = UrlPart::None;
+    }
+
+    fn begin_value(&mut self) {
+        self.kind = classify_attr(&self.tag, &self.attr);
+        self.url = if self.kind == AttrKind::Url {
+            UrlPart::Start
+        } else {
+            UrlPart::None
+        };
+        self.meta_scan = 0;
+        self.meta_url = false;
+    }
+
+    fn end_value(&mut self) {
+        self.state = HtmlState::InTag;
+        self.kind = AttrKind::Plain;
+        self.url = UrlPart::None;
+        self.meta_scan = 0;
+        self.meta_url = false;
+    }
+
+    fn value_char(&mut self, c: char) {
+        match self.kind {
+            AttrKind::Url => {
+                if matches!(c, '?' | '#') {
+                    self.url = UrlPart::QueryOrFragment;
+                } else if self.url == UrlPart::Start
+                    && !matches!(c, ' ' | '\t' | '\n' | '\x0c' | '\r')
+                {
+                    self.url = UrlPart::PreQuery;
+                }
+            }
+            AttrKind::MetaContent => {
+                if self.meta_url {
+                    if c == ';' {
+                        self.meta_url = false;
+                        self.meta_scan = 0;
+                    }
+                    return;
+                }
+                self.meta_scan = match (self.meta_scan, c.to_ascii_lowercase()) {
+                    (_, 'u') => 1,
+                    (1, 'r') => 2,
+                    (2, 'l') => 3,
+                    (3, ' ' | '\t' | '\n' | '\x0c' | '\r') => 3,
+                    (3, '=') => {
+                        self.meta_url = true;
+                        0
+                    }
+                    _ => 0,
+                };
+            }
+            _ => {}
+        }
+    }
+
+    /// Advance over literal template text, appending what Go's escaper keeps of it:
+    /// everything except HTML comments, which it elides.
+    fn feed_into(&mut self, text: &str, out: &mut Vec<u8>) {
+        let mut buf = [0u8; 4];
+        for c in text.chars() {
+            let before = self.state;
+            self.step(c);
+            match (before, self.state) {
+                (HtmlState::Comment, _) => {}
+                (HtmlState::BangDash, HtmlState::Comment) => {
+                    // The `<!-` already emitted belongs to the comment.
+                    out.truncate(out.len().saturating_sub(3));
+                }
+                _ => out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes()),
+            }
+        }
+    }
+
+    fn step(&mut self, c: char) {
+        use HtmlState::*;
+        match self.state {
+            Text => {
+                if c == '<' {
+                    self.state = Lt;
+                }
+            }
+            Lt => {
+                if c == '!' {
+                    self.state = Bang;
+                } else if c == '/' {
+                    self.state = EndTag;
+                } else if c.is_ascii_alphabetic() {
+                    self.tag.clear();
+                    self.tag.push(c.to_ascii_lowercase());
+                    self.state = TagName;
+                } else if c != '<' {
+                    self.state = Text;
+                }
+            }
+            Bang => {
+                self.state = if c == '-' { BangDash } else if c == '>' { Text } else { BogusComment };
+            }
+            BangDash => {
+                self.tail.clear();
+                self.state = if c == '-' { Comment } else if c == '>' { Text } else { BogusComment };
+            }
+            Comment => {
+                self.tail.push(if matches!(c, '-' | '>') { c } else { 'x' });
+                if self.tail.len() > 3 {
+                    let cut = self.tail.len() - 3;
+                    self.tail.drain(..cut);
+                }
+                if self.tail == "-->" {
+                    self.tail.clear();
+                    self.state = Text;
+                }
+            }
+            BogusComment | EndTag => {
+                if c == '>' {
+                    self.state = Text;
+                }
+            }
+            TagName => {
+                if c.is_whitespace() || c == '/' {
+                    self.state = InTag;
+                } else if c == '>' {
+                    self.finish_tag();
+                } else {
+                    self.tag.push(c.to_ascii_lowercase());
+                }
+            }
+            InTag => {
+                if c == '>' {
+                    self.finish_tag();
+                } else if !(c.is_whitespace() || c == '/') {
+                    self.attr.clear();
+                    self.attr.push(c.to_ascii_lowercase());
+                    self.state = AttrName;
+                }
+            }
+            AttrName => {
+                if c == '=' {
+                    self.state = BeforeValue;
+                } else if c.is_whitespace() {
+                    self.state = AfterAttrName;
+                } else if c == '>' {
+                    self.finish_tag();
+                } else if c == '/' {
+                    self.state = InTag;
+                } else {
+                    self.attr.push(c.to_ascii_lowercase());
+                }
+            }
+            AfterAttrName => {
+                if c == '=' {
+                    self.state = BeforeValue;
+                } else if c == '>' {
+                    self.finish_tag();
+                } else if !c.is_whitespace() {
+                    self.attr.clear();
+                    self.attr.push(c.to_ascii_lowercase());
+                    self.state = AttrName;
+                }
+            }
+            BeforeValue => {
+                if c.is_whitespace() {
+                    return;
+                }
+                self.begin_value();
+                match c {
+                    '"' => self.state = DoubleQuoted,
+                    '\'' => self.state = SingleQuoted,
+                    '>' => self.finish_tag(),
+                    _ => {
+                        self.state = Unquoted;
+                        self.value_char(c);
+                    }
+                }
+            }
+            DoubleQuoted => {
+                if c == '"' {
+                    self.end_value();
+                } else {
+                    self.value_char(c);
+                }
+            }
+            SingleQuoted => {
+                if c == '\'' {
+                    self.end_value();
+                } else {
+                    self.value_char(c);
+                }
+            }
+            Unquoted => {
+                if c.is_whitespace() {
+                    self.end_value();
+                } else if c == '>' {
+                    self.finish_tag();
+                } else {
+                    self.value_char(c);
+                }
+            }
+            RawText(end) => {
+                self.tail
+                    .push(if c.is_ascii() { c.to_ascii_lowercase() } else { '\u{1}' });
+                let marker = format!("</{end}");
+                let window = marker.len() + 1;
+                if self.tail.len() >= window {
+                    let cut = self.tail.len() - window;
+                    self.tail.drain(..cut);
+                    if self.tail.starts_with(&marker)
+                        && matches!(c, '>' | ' ' | '\t' | '\n' | '\x0c' | '/')
+                    {
+                        self.tail.clear();
+                        self.state = if c == '>' { Text } else { EndTag };
+                    }
+                }
+            }
+        }
+    }
+
+    /// Escape an interpolated value for the current context, advancing the context
+    /// as Go's escaper does after an action.
+    fn escape(&mut self, value: &Value) -> Result<Vec<u8>, String> {
+        use HtmlState::*;
+        if self.state == BeforeValue {
+            self.begin_value();
+            self.state = Unquoted;
+        }
+        match self.state {
+            Text => Ok(value.render_bytes(true)),
+            Comment | BogusComment => Ok(Vec::new()),
+            DoubleQuoted | SingleQuoted | Unquoted => {
+                let raw = value.render_bytes(false);
+                let quoted = self.state != Unquoted;
+                let finish = |bytes: Vec<u8>| {
+                    if quoted {
+                        escape_html_attr_bytes(&bytes)
+                    } else {
+                        escape_html_nospace_bytes(&bytes)
+                    }
+                };
+                match self.kind {
+                    AttrKind::Unsupported => Err(format!(
+                        "html/template: interpolation in the {:?} attribute is not supported",
+                        self.attr
+                    )),
+                    AttrKind::Plain => Ok(finish(raw)),
+                    AttrKind::MetaContent => {
+                        self.meta_scan = 0;
+                        if self.meta_url && !is_safe_url(&raw) {
+                            return Ok(finish(b"#ZgotmplZ".to_vec()));
+                        }
+                        Ok(finish(raw))
+                    }
+                    AttrKind::Url => {
+                        let out = match self.url {
+                            UrlPart::Start => {
+                                let filtered = if is_safe_url(&raw) {
+                                    raw
+                                } else {
+                                    b"#ZgotmplZ".to_vec()
+                                };
+                                escape_url_bytes(&filtered, true)
+                            }
+                            UrlPart::PreQuery | UrlPart::None => escape_url_bytes(&raw, true),
+                            UrlPart::QueryOrFragment => escape_url_bytes(&raw, false),
+                        };
+                        Ok(finish(out))
+                    }
+                }
+            }
+            other => Err(format!(
+                "html/template: interpolation in the {other:?} context is not supported"
+            )),
+        }
+    }
+}
+
+/// Go text/template JSEscapeString.
 fn escape_js(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '"' => out.push_str("\\\""),
+            '<' => out.push_str("\\u003C"),
+            '>' => out.push_str("\\u003E"),
+            '&' => out.push_str("\\u0026"),
+            '=' => out.push_str("\\u003D"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u00{:02X}", c as u32)),
+            c if !c.is_ascii() && (c.is_control() || c.is_whitespace() && c != ' ') => {
+                out.push_str(&format!("\\u{:04X}", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -2371,6 +2986,7 @@ struct RenderContext<'a> {
     root: Value,
     dot: Value,
     html: bool,
+    html_ctx: HtmlContext,
     depth: usize,
     max_depth: usize,
     route_resolver: &'a mut RouteLabelResolver,
@@ -2393,6 +3009,7 @@ impl<'a> RenderContext<'a> {
             root: root.clone(),
             dot: root,
             html,
+            html_ctx: HtmlContext::default(),
             depth,
             max_depth,
             route_resolver,
@@ -2581,12 +3198,14 @@ impl<'a> RenderContext<'a> {
     fn eval_path(&self, root: &Value, segments: &[String]) -> Result<Value, String> {
         let mut value = root.clone();
         for segment in segments {
-            if is_method_name(segment) {
+            if value.has_method(segment) {
                 value = value.call(segment, &[])?;
                 continue;
             }
             value = match value.field(segment) {
                 Some(next) => next,
+                // Go map[string]string lookups of a missing key yield "".
+                None if matches!(value, Value::KV(_)) => Value::String(String::new()),
                 None => {
                     return Err(format!(
                         "can't evaluate field {segment} in type {}",
@@ -2671,6 +3290,8 @@ impl<'a> RenderContext<'a> {
                 Value::Pairs(v) => v.len() as i64,
                 Value::Strings(v) => v.len() as i64,
                 Value::Alerts(v) => v.len() as i64,
+                Value::List(v) => v.len() as i64,
+                Value::Map(v) => v.len() as i64,
                 _ => 0,
             })),
             "slice" => {
@@ -2691,6 +3312,7 @@ impl<'a> RenderContext<'a> {
                     Value::Strings(v) => (v.len(), v.cap()),
                     Value::Alerts(v) => (v.len(), v.cap()),
                     Value::Pairs(v) => (v.len(), v.cap()),
+                    Value::List(v) => (v.len(), v.cap()),
                     _ => return Err(format!("can't slice item of type {}", target.type_name())),
                 };
                 let idx_args = &args[1..];
@@ -2762,7 +3384,11 @@ impl<'a> RenderContext<'a> {
                         Some(max) => v.slice3(low, high, max),
                         None => v.slice2(low, high),
                     })),
-                    _ => unreachable!(),
+                    Value::List(v) => Ok(Value::List(match third_max {
+                        Some(max) => v.slice3(low, high, max),
+                        None => v.slice2(low, high),
+                    })),
+                    _ => Err(format!("can't slice item of type {}", target.type_name())),
                 }
             }
             "call" => Err("can't call non-function".into()),
@@ -2775,35 +3401,41 @@ impl<'a> RenderContext<'a> {
                             .cloned()
                             .map(Value::String)
                             .unwrap_or(Value::Nil),
-                        (Value::Alerts(alerts), Value::Int(i)) if *i >= 0 => alerts
-                            .as_slice()
-                            .get(*i as usize)
-                            .cloned()
-                            .map(Value::Alert)
-                            .unwrap_or(Value::Nil),
+                        (Value::Alerts(alerts), Value::Int(i)) if *i >= 0 && (*i as usize) < alerts.len() => {
+                            Value::Alert(alerts.as_slice()[*i as usize].clone())
+                        }
+                        (Value::List(items), Value::Int(i)) if *i >= 0 && (*i as usize) < items.len() => {
+                            items.as_slice()[*i as usize].clone()
+                        }
+                        (Value::Map(m), Value::String(key)) => {
+                            m.get(key).cloned().unwrap_or(Value::Nil)
+                        }
                         (Value::Alert(alert), Value::String(key)) => alert
                             .labels
                             .get(key)
                             .cloned()
                             .map(Value::String)
                             .unwrap_or(Value::Nil),
-                        (Value::Pairs(pairs), Value::Int(i)) if *i >= 0 => pairs
-                            .as_slice()
-                            .get(*i as usize)
-                            .cloned()
-                            .map(Value::Pair)
-                            .unwrap_or(Value::Nil),
+                        (Value::Pairs(pairs), Value::Int(i)) if *i >= 0 && (*i as usize) < pairs.len() => {
+                            Value::Pair(pairs.as_slice()[*i as usize].clone())
+                        }
                         (Value::Pair(pair), Value::String(field)) => match field.as_str() {
                             "Name" => Value::String(pair.name.clone()),
                             "Value" => Value::String(pair.value.clone()),
                             _ => Value::Nil,
                         },
-                        (Value::Strings(values), Value::Int(i)) if *i >= 0 => values
-                            .as_slice()
-                            .get(*i as usize)
-                            .cloned()
-                            .map(|b| value_from_bytes(b, false))
-                            .unwrap_or(Value::Nil),
+                        (Value::Strings(values), Value::Int(i)) if *i >= 0 && (*i as usize) < values.len() => {
+                            value_from_bytes(values.as_slice()[*i as usize].clone(), false)
+                        }
+                        (
+                            Value::Alerts(_)
+                            | Value::Pairs(_)
+                            | Value::Strings(_)
+                            | Value::List(_),
+                            Value::Int(i),
+                        ) => {
+                            return Err(format!("error calling index: index out of range: {i}"));
+                        }
                         (
                             Value::String(_) | Value::SafeHtml(_) | Value::RawString { .. },
                             Value::Int(i),
@@ -2817,10 +3449,29 @@ impl<'a> RenderContext<'a> {
                 }
                 Ok(value)
             }
-            "printf" => Ok(value_from_bytes(printf_bytes(&s(0), &args[1..]), false)),
+            "printf" => {
+                let Some(format) = args.first() else {
+                    return Err("wrong number of args for printf: want at least 1 got 0".into());
+                };
+                let Some(raw) = format.string_bytes() else {
+                    return Err(format!(
+                        "wrong type for value; expected string; got {}",
+                        format.type_name()
+                    ));
+                };
+                let format = String::from_utf8_lossy(raw);
+                Ok(value_from_bytes(printf_bytes(&format, &args[1..])?, false))
+            }
             "print" => {
-                let parts: Vec<Vec<u8>> = args.iter().map(|v| v.render_bytes(false)).collect();
-                Ok(value_from_bytes(join_byte_slices(&parts, b" "), false))
+                // Go fmt.Sprint: a space only between operands when neither is a string.
+                let mut out: Vec<u8> = Vec::new();
+                for (i, v) in args.iter().enumerate() {
+                    if i > 0 && v.string_bytes().is_none() && args[i - 1].string_bytes().is_none() {
+                        out.push(b' ');
+                    }
+                    out.extend(v.render_bytes(false));
+                }
+                Ok(value_from_bytes(out, false))
             }
             "println" => {
                 let parts: Vec<Vec<u8>> = args.iter().map(|v| v.render_bytes(false)).collect();
@@ -2838,11 +3489,10 @@ impl<'a> RenderContext<'a> {
             ))),
             "queryFromGeneratorURL" => query_from_generator_url(&s(0)).map(Value::String),
             "date" => {
-                let formatted = match arg(1) {
-                    Value::Time(t) => format_go_layout(&t, &s(0)),
-                    other => format_go_time(&other.render(false), &s(0)),
-                };
-                Ok(Value::String(formatted))
+                match arg(1) {
+                    Value::Time(t) => Ok(Value::String(format_go_layout(&t, &s(0)))),
+                    other => Err(wrong_time_arg(&other)),
+                }
             }
             "toDate" => Ok(Value::Time(
                 parse_go_layout(&s(0), &s(1)).unwrap_or_else(|_| TemplateTime::from_utc(go_zero_time())),
@@ -2851,9 +3501,7 @@ impl<'a> RenderContext<'a> {
             "tz" => {
                 let time = match arg(1) {
                     Value::Time(t) => t.utc(),
-                    other => parse_time_value(&other.render(false))
-                        .ok_or_else(|| "invalid time".to_string())?
-                        .utc(),
+                    other => return Err(wrong_time_arg(&other)),
                 };
                 let tz_name = s(0);
                 let location = crate::timeinterval::Location::load(&tz_name)?;
@@ -2873,12 +3521,17 @@ impl<'a> RenderContext<'a> {
                     time.map(|t| (Utc::now() - t).num_seconds()).unwrap_or(0),
                 ))
             }
-            "humanizeDuration" => Ok(Value::String(humanize_duration(match arg(0) {
-                Value::Int(v) => v as f64,
-                Value::Float(v) => v,
-                Value::String(v) => v.parse().unwrap_or(0.0),
-                _ => 0.0,
-            }))),
+            "humanizeDuration" => {
+                let seconds = match arg(0) {
+                    Value::Int(v) => v as f64,
+                    Value::Float(v) => v,
+                    Value::String(v) => v
+                        .parse::<f64>()
+                        .map_err(|e| format!("strconv.ParseFloat: parsing {v:?}: {e}"))?,
+                    other => return Err(format!("can't convert {} to float", other.type_name())),
+                };
+                Ok(Value::String(humanize_duration(seconds)))
+            }
             "toJson" => Ok(Value::String(
                 serde_json::to_string(
                     &args
@@ -2911,18 +3564,25 @@ impl<'a> RenderContext<'a> {
                     }),
                 }
             }
-            "list" => Ok(Value::Strings(GoSlice::from_vec(
-                args.iter().map(|v| v.render_bytes(false)).collect(),
-            ))),
+            "list" => Ok(Value::List(GoSlice::from_vec(args.to_vec()))),
             "append" => {
-                let mut values = match arg(0) {
-                    Value::Strings(v) => v.as_slice().to_vec(),
-                    Value::String(v) | Value::SafeHtml(v) => vec![v.into_bytes()],
-                    Value::RawString { bytes, .. } => vec![bytes],
-                    _ => Vec::new(),
+                let base = match arg(0) {
+                    Value::List(v) => v,
+                    Value::Strings(v) => GoSlice::from_vec(
+                        v.as_slice()
+                            .iter()
+                            .map(|b| value_from_bytes(b.clone(), false))
+                            .collect(),
+                    ),
+                    Value::String(v) | Value::SafeHtml(v) => {
+                        GoSlice::from_vec(vec![Value::String(v)])
+                    }
+                    Value::RawString { bytes, safe_html } => {
+                        GoSlice::from_vec(vec![value_from_bytes(bytes, safe_html)])
+                    }
+                    _ => GoSlice::from_vec(Vec::new()),
                 };
-                values.extend(args.iter().skip(1).map(|v| v.render_bytes(false)));
-                Ok(Value::Strings(GoSlice::from_vec(values)))
+                Ok(Value::List(go_append(&base, &args[args.len().min(1)..])?))
             }
             "dict" => {
                 if !args.len().is_multiple_of(2) {
@@ -2930,9 +3590,12 @@ impl<'a> RenderContext<'a> {
                 }
                 let mut map = BTreeMap::new();
                 for pair in args.chunks(2) {
-                    map.insert(pair[0].render(false), pair[1].render(false));
+                    if pair[0].string_bytes().is_none() {
+                        return Err("dict keys must be strings".into());
+                    }
+                    map.insert(pair[0].render(false), pair[1].clone());
                 }
-                Ok(Value::KV(KV(map)))
+                Ok(Value::Map(map))
             }
             "routeLabels" => self.resolve_route_label(&s(0), depth).map(Value::String),
             other => Err(format!("function {other:?} not defined")),
@@ -2995,9 +3658,20 @@ impl<'a> RenderContext<'a> {
         }
         for spanned in nodes {
             match &spanned.node {
-                Node::Text(text) => out.extend_from_slice(text.as_bytes()),
+                Node::Text(text) => {
+                    if self.html {
+                        self.html_ctx.feed_into(text, out);
+                    } else {
+                        out.extend_from_slice(text.as_bytes());
+                    }
+                }
                 Node::Output(expr) => {
-                    let rendered = self.eval(expr)?.render_bytes(self.html);
+                    let value = self.eval(expr)?;
+                    let rendered = if self.html {
+                        self.html_ctx.escape(&value)?
+                    } else {
+                        value.render_bytes(false)
+                    };
                     out.extend_from_slice(&rendered);
                 }
                 Node::If(branches, else_body) => {
@@ -3185,7 +3859,10 @@ impl<'a> RenderContext<'a> {
                         self.max_depth,
                         self.route_resolver,
                     );
-                    let _ = child.render_nodes_flow(body, out)?;
+                    child.html_ctx = self.html_ctx.clone();
+                    let flow = child.render_nodes_flow(body, out);
+                    self.html_ctx = child.html_ctx;
+                    let _ = flow?;
                 }
                 Node::Break => return Ok(Flow::Break),
                 Node::Continue => return Ok(Flow::Continue),
@@ -3226,24 +3903,35 @@ fn value_to_iterable(value: Value) -> Vec<(Value, Value)> {
             .into_iter()
             .map(|(k, v)| (Value::String(k), Value::String(v)))
             .collect(),
+        Value::List(items) => items
+            .as_slice()
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, v)| (Value::Int(i as i64), v))
+            .collect(),
+        Value::Map(m) => m.into_iter().map(|(k, v)| (Value::String(k), v)).collect(),
         _ => Vec::new(),
     }
-}
-
-fn is_method_name(name: &str) -> bool {
-    matches!(
-        name,
-        "SortedPairs" | "Names" | "Values" | "Remove" | "Join" | "Firing" | "Resolved"
-    )
 }
 
 /// Exact Alertmanager template function registry:
 /// Go text/template builtins + Alertmanager DefaultFuncs (template/template.go:283-387)
 /// + Mimir WithCustomFunctions (pkg/alertmanager/alertmanager_template.go:80-84).
 fn is_known_function(name: &str) -> bool {
+    is_builtin_function(name)
+        || (!BUILTIN_FUNCS_ONLY.with(std::cell::Cell::get) && is_alertmanager_function(name))
+}
+
+thread_local! {
+    /// Set while validating a field that Go parses on a bare `html/template.New("")`
+    /// (no `FuncMap`), where only the text/template builtins are defined.
+    static BUILTIN_FUNCS_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn is_builtin_function(name: &str) -> bool {
     matches!(
         name,
-        // Go text/template builtins
         "and"
             | "call"
             | "html"
@@ -3263,8 +3951,14 @@ fn is_known_function(name: &str) -> bool {
             | "le"
             | "gt"
             | "ge"
-            // Alertmanager DefaultFuncs
-            | "toUpper"
+    )
+}
+
+fn is_alertmanager_function(name: &str) -> bool {
+    matches!(
+        name,
+        // Alertmanager DefaultFuncs
+        "toUpper"
             | "toLower"
             | "title"
             | "trimSpace"
@@ -3455,6 +4149,19 @@ fn validate_nodes_with_limit(
     Ok(())
 }
 
+/// `validate_template_source` against the builtin-only function set of a template parsed
+/// with `template.New("").Parse` and no `FuncMap` (e.g. `ContainsTemplating`).
+pub fn validate_builtin_template_source(filename: &str, source: &str) -> Result<(), String> {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BUILTIN_FUNCS_ONLY.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(BUILTIN_FUNCS_ONLY.with(|c| c.replace(true)));
+    validate_template_source(filename, source)
+}
+
 /// Strictly parse and validate a Go text/template source file in token order,
 /// returning Go-compatible template: <filename>:<line>: <err> diagnostics.
 pub fn validate_template_source(filename: &str, source: &str) -> Result<(), String> {
@@ -3500,60 +4207,587 @@ fn compare_values(a: &Value, b: &Value) -> std::cmp::Ordering {
     }
 }
 
-fn printf_bytes(format: &str, args: &[Value]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut args = args.iter();
-    let mut chars = format.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            let mut buf = [0u8; 4];
-            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-            continue;
+fn wrong_time_arg(value: &Value) -> String {
+    format!(
+        "wrong type for value; expected time.Time; got {}",
+        go_type_name(value)
+    )
+}
+
+fn go_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Nil => "<nil>",
+        Value::Bool(_) => "bool",
+        Value::Int(_) => "int",
+        Value::Float(_) => "float64",
+        Value::String(_) | Value::SafeHtml(_) | Value::RawString { .. } => "string",
+        other => other.type_name(),
+    }
+}
+
+const TIME_METHODS: &[&str] = &[
+    "Format",
+    "Year",
+    "Month",
+    "Day",
+    "Hour",
+    "Minute",
+    "Second",
+    "Nanosecond",
+    "YearDay",
+    "Weekday",
+    "Unix",
+    "UnixNano",
+    "UnixMilli",
+    "UnixMicro",
+    "String",
+    "UTC",
+    "IsZero",
+    "Before",
+    "After",
+    "Equal",
+];
+
+fn time_has_method(name: &str) -> bool {
+    TIME_METHODS.contains(&name)
+}
+
+/// The subset of Go time.Time methods usable from templates.
+fn time_method(t: &TemplateTime, method: &str, args: &[Value]) -> Result<Value, String> {
+    let want = |n: usize| -> Result<(), String> {
+        if args.len() == n {
+            Ok(())
+        } else {
+            Err(format!(
+                "wrong number of args for {method}: want {n} got {}",
+                args.len()
+            ))
         }
-        let mut spec = String::new();
-        while let Some(&next) = chars.peek() {
-            if next.is_ascii_alphabetic() || next == '%' {
-                break;
-            }
-            spec.push(next);
-            chars.next();
+    };
+    let other_time = |args: &[Value]| -> Result<DateTime<Utc>, String> {
+        match args.first() {
+            Some(Value::Time(o)) => Ok(o.utc()),
+            Some(other) => Err(wrong_time_arg(other)),
+            None => Err(format!("wrong number of args for {method}: want 1 got 0")),
         }
-        let verb = chars.next().unwrap_or('%');
-        if verb == '%' {
-            out.push(b'%');
-            continue;
+    };
+    let dt = &t.dt;
+    Ok(match method {
+        "Format" => {
+            want(1)?;
+            Value::String(format_go_layout(t, &args[0].render(false)))
         }
-        let value = args.next().cloned().unwrap_or(Value::Nil);
-        match verb {
-            's' | 'v' => out.extend_from_slice(&value.render_bytes(false)),
-            'q' => out.extend_from_slice(format!("{:?}", value.render(false)).as_bytes()),
-            'd' | 'i' => out.extend_from_slice(
-                match value {
-                    Value::Int(v) => v.to_string(),
-                    Value::Float(v) => (v as i64).to_string(),
-                    other => other.render(false),
-                }
-                .as_bytes(),
-            ),
-            'f' => {
-                let precision = spec.trim_start_matches('.').parse::<usize>().unwrap_or(6);
-                let number = match value {
-                    Value::Int(v) => v as f64,
-                    Value::Float(v) => v,
-                    _ => 0.0,
-                };
-                out.extend_from_slice(format!("{number:.precision$}").as_bytes());
-            }
-            't' => out.extend_from_slice(value.truthy().to_string().as_bytes()),
-            other => {
-                out.push(b'%');
-                out.extend_from_slice(spec.as_bytes());
-                let mut buf = [0u8; 4];
-                out.extend_from_slice(other.encode_utf8(&mut buf).as_bytes());
-            }
+        "Year" => {
+            want(0)?;
+            Value::Int(i64::from(dt.year()))
+        }
+        "Month" => {
+            want(0)?;
+            Value::String(dt.format("%B").to_string())
+        }
+        "Day" => {
+            want(0)?;
+            Value::Int(i64::from(dt.day()))
+        }
+        "Hour" => {
+            want(0)?;
+            Value::Int(i64::from(dt.hour()))
+        }
+        "Minute" => {
+            want(0)?;
+            Value::Int(i64::from(dt.minute()))
+        }
+        "Second" => {
+            want(0)?;
+            Value::Int(i64::from(dt.second()))
+        }
+        "Nanosecond" => {
+            want(0)?;
+            Value::Int(i64::from(dt.timestamp_subsec_nanos()))
+        }
+        "YearDay" => {
+            want(0)?;
+            Value::Int(i64::from(dt.ordinal()))
+        }
+        "Weekday" => {
+            want(0)?;
+            Value::String(dt.format("%A").to_string())
+        }
+        "Unix" => {
+            want(0)?;
+            Value::Int(dt.timestamp())
+        }
+        "UnixNano" => {
+            want(0)?;
+            Value::Int(dt.timestamp_nanos_opt().unwrap_or_default())
+        }
+        "UnixMilli" => {
+            want(0)?;
+            Value::Int(dt.timestamp_millis())
+        }
+        "UnixMicro" => {
+            want(0)?;
+            Value::Int(dt.timestamp_micros())
+        }
+        "String" => {
+            want(0)?;
+            Value::String(t.go_string())
+        }
+        "UTC" => {
+            want(0)?;
+            Value::Time(TemplateTime::from_utc(t.utc()))
+        }
+        "IsZero" => {
+            want(0)?;
+            Value::Bool(t.utc() == go_zero_time())
+        }
+        "Before" => {
+            want(1)?;
+            Value::Bool(t.utc() < other_time(args)?)
+        }
+        "After" => {
+            want(1)?;
+            Value::Bool(t.utc() > other_time(args)?)
+        }
+        "Equal" => {
+            want(1)?;
+            Value::Bool(t.utc() == other_time(args)?)
+        }
+        _ => return Err(format!("can't evaluate method {method} on time")),
+    })
+}
+
+/// Decimal digits (shortest round-trip, or rounded to prec significant digits)
+/// of a finite positive number and the position of the decimal point.
+fn float_digits(v: f64, prec: Option<usize>) -> (Vec<u8>, i32) {
+    let s = match prec {
+        None => format!("{v:e}"),
+        Some(p) => format!("{v:.*e}", p.saturating_sub(1).min(FLOAT_EXACT_DIGITS)),
+    };
+    let (mantissa, exp) = s.split_once('e').unwrap_or((s.as_str(), "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let mut digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
+    while digits.len() > 1 && digits.last() == Some(&b'0') {
+        digits.pop();
+    }
+    (digits, exp + 1)
+}
+
+fn fmt_exp_digits(digits: &[u8], dp: i32, prec: usize, upper: bool) -> String {
+    let mut out = String::new();
+    out.push(digits.first().copied().unwrap_or(b'0') as char);
+    if prec > 0 {
+        out.push('.');
+        for i in 1..=prec {
+            out.push(digits.get(i).copied().unwrap_or(b'0') as char);
+        }
+    }
+    out.push(if upper { 'E' } else { 'e' });
+    let exp = dp - 1;
+    out.push(if exp < 0 { '-' } else { '+' });
+    out.push_str(&format!("{:02}", exp.abs()));
+    out
+}
+
+fn fmt_fixed_digits(digits: &[u8], dp: i32, prec: usize) -> String {
+    let mut out = String::new();
+    if dp > 0 {
+        for i in 0..dp as usize {
+            out.push(digits.get(i).copied().unwrap_or(b'0') as char);
+        }
+    } else {
+        out.push('0');
+    }
+    if prec > 0 {
+        out.push('.');
+        for i in 0..prec as i32 {
+            let j = dp + i;
+            out.push(if j >= 0 {
+                digits.get(j as usize).copied().unwrap_or(b'0') as char
+            } else {
+                '0'
+            });
         }
     }
     out
+}
+
+/// Go strconv.FormatFloat(v, 'g', prec, 64); prec None is the shortest form.
+fn go_format_g(v: f64, prec: Option<usize>, upper: bool) -> String {
+    if v.is_nan() {
+        return "NaN".into();
+    }
+    if v.is_infinite() {
+        return if v > 0.0 { "+Inf".into() } else { "-Inf".into() };
+    }
+    let mut out = String::new();
+    if v.is_sign_negative() {
+        out.push('-');
+    }
+    let a = v.abs();
+    if a == 0.0 {
+        out.push('0');
+        return out;
+    }
+    let shortest = prec.is_none();
+    let prec = prec.map(|p| p.max(1));
+    let (digits, dp) = float_digits(a, prec);
+    let nd = digits.len() as i32;
+    let mut p = prec.map_or(nd, |p| p as i32);
+    let mut eprec = p;
+    if eprec > nd && nd >= dp {
+        eprec = nd;
+    }
+    if shortest {
+        eprec = 6;
+    }
+    let exp = dp - 1;
+    if exp < -4 || exp >= eprec {
+        if p > nd {
+            p = nd;
+        }
+        out.push_str(&fmt_exp_digits(&digits, dp, (p - 1).max(0) as usize, upper));
+    } else {
+        if p > dp {
+            p = nd;
+        }
+        out.push_str(&fmt_fixed_digits(&digits, dp, (p - dp).max(0) as usize));
+    }
+    out
+}
+
+/// A finite f64 has an exact decimal expansion of at most 1074 fractional digits and 767
+/// significant ones, so any requested precision beyond this is zero padding. Rust's
+/// formatter panics on dynamic precisions above `u16::MAX`; this keeps it far below.
+const FLOAT_EXACT_DIGITS: usize = 1100;
+
+/// Go strconv.FormatFloat(|v|, 'f', prec, 64) for a finite positive number.
+fn go_format_f(a: f64, prec: usize) -> String {
+    let capped = prec.min(FLOAT_EXACT_DIGITS);
+    let mut s = format!("{a:.capped$}");
+    if prec > capped {
+        s.push_str(&"0".repeat(prec - capped));
+    }
+    s
+}
+
+/// Go strconv.FormatFloat(|v|, 'e', prec, 64) for a finite positive number.
+fn go_format_e(a: f64, prec: usize, upper: bool) -> String {
+    let capped = prec.min(FLOAT_EXACT_DIGITS);
+    let s = format!("{a:.capped$e}");
+    let (mantissa, exp) = s.split_once('e').unwrap_or((s.as_str(), "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let mantissa = if prec > capped {
+        format!("{mantissa}{}", "0".repeat(prec - capped))
+    } else {
+        mantissa.to_string()
+    };
+    format!(
+        "{mantissa}{}{}{:02}",
+        if upper { 'E' } else { 'e' },
+        if exp < 0 { '-' } else { '+' },
+        exp.abs()
+    )
+}
+
+#[derive(Default, Clone)]
+struct FmtFlags {
+    minus: bool,
+    plus: bool,
+    sharp: bool,
+    space: bool,
+    zero: bool,
+    width: Option<usize>,
+    prec: Option<usize>,
+}
+
+fn fmt_pad(s: String, f: &FmtFlags) -> String {
+    let width = f.width.unwrap_or(0);
+    let len = s.chars().count();
+    if len >= width {
+        return s;
+    }
+    let fill = " ".repeat(width - len);
+    if f.minus {
+        s + &fill
+    } else {
+        fill + &s
+    }
+}
+
+fn fmt_number(sign: &str, body: &str, f: &FmtFlags, zero_pad: bool) -> String {
+    let width = f.width.unwrap_or(0);
+    let len = sign.chars().count() + body.chars().count();
+    if f.zero && zero_pad && !f.minus && len < width {
+        format!("{sign}{}{body}", "0".repeat(width - len))
+    } else {
+        fmt_pad(format!("{sign}{body}"), f)
+    }
+}
+
+fn fmt_sign(neg: bool, f: &FmtFlags) -> &'static str {
+    if neg {
+        "-"
+    } else if f.plus {
+        "+"
+    } else if f.space {
+        " "
+    } else {
+        ""
+    }
+}
+
+fn fmt_int(v: i64, verb: char, f: &FmtFlags) -> Option<String> {
+    let mag = v.unsigned_abs();
+    let (mut digits, prefix) = match verb {
+        'd' | 'v' => (mag.to_string(), ""),
+        'b' => (format!("{mag:b}"), "0b"),
+        'o' => (format!("{mag:o}"), "0"),
+        'O' => (format!("{mag:o}"), "0o"),
+        'x' => (format!("{mag:x}"), "0x"),
+        'X' => (format!("{mag:X}"), "0X"),
+        'c' => {
+            let c = char::from_u32(u32::try_from(v).unwrap_or(0xFFFD)).unwrap_or('\u{FFFD}');
+            return Some(fmt_pad(c.to_string(), f));
+        }
+        'q' => {
+            let c = char::from_u32(u32::try_from(v).unwrap_or(0xFFFD)).unwrap_or('\u{FFFD}');
+            return Some(fmt_pad(format!("{:?}", c), f));
+        }
+        'U' => return Some(fmt_pad(format!("U+{mag:04X}"), f)),
+        _ => return None,
+    };
+    if let Some(p) = f.prec {
+        if p == 0 && mag == 0 {
+            digits.clear();
+        }
+        if digits.len() < p {
+            digits.insert_str(0, &"0".repeat(p - digits.len()));
+        }
+    }
+    let use_prefix = (f.sharp && !matches!(verb, 'd' | 'v')) || verb == 'O';
+    let body = if use_prefix {
+        format!("{prefix}{digits}")
+    } else {
+        digits
+    };
+    Some(fmt_number(fmt_sign(v < 0, f), &body, f, f.prec.is_none()))
+}
+
+fn fmt_float(v: f64, verb: char, f: &FmtFlags) -> Option<String> {
+    if !matches!(verb, 'e' | 'E' | 'f' | 'F' | 'g' | 'G' | 'v') {
+        return None;
+    }
+    if v.is_nan() || v.is_infinite() {
+        let sign = if v.is_nan() {
+            if f.plus { "+" } else if f.space { " " } else { "" }
+        } else if v > 0.0 {
+            "+"
+        } else {
+            "-"
+        };
+        let body = if v.is_nan() { "NaN" } else { "Inf" };
+        return Some(fmt_number(sign, body, f, false));
+    }
+    let neg = v.is_sign_negative();
+    let a = v.abs();
+    let body = match verb {
+        'e' | 'E' => go_format_e(a, f.prec.unwrap_or(6), verb == 'E'),
+        'f' | 'F' => go_format_f(a, f.prec.unwrap_or(6)),
+        _ => go_format_g(a, f.prec, verb == 'G'),
+    };
+    Some(fmt_number(fmt_sign(neg, f), &body, f, true))
+}
+
+fn fmt_string(bytes: &[u8], verb: char, f: &FmtFlags) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    match verb {
+        's' | 'v' => {
+            let text = match f.prec {
+                Some(p) => text.chars().take(p).collect(),
+                None => text,
+            };
+            Some(fmt_pad(text, f))
+        }
+        'q' => {
+            let text: String = match f.prec {
+                Some(p) => text.chars().take(p).collect(),
+                None => text,
+            };
+            Some(fmt_pad(go_quote(&text), f))
+        }
+        'x' | 'X' => {
+            let hex: String = bytes
+                .iter()
+                .map(|b| {
+                    if verb == 'x' {
+                        format!("{b:02x}")
+                    } else {
+                        format!("{b:02X}")
+                    }
+                })
+                .collect();
+            Some(fmt_pad(hex, f))
+        }
+        _ => None,
+    }
+}
+
+fn go_quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn fmt_value(verb: char, arg: &Value, f: &FmtFlags) -> Option<String> {
+    match arg {
+        Value::Int(v) => fmt_int(*v, verb, f),
+        Value::Float(v) => fmt_float(*v, verb, f),
+        Value::Bool(b) => matches!(verb, 't' | 'v').then(|| fmt_pad(b.to_string(), f)),
+        Value::Nil => (verb == 'v').then(|| fmt_pad("<nil>".into(), f)),
+        other => match other.string_bytes() {
+            Some(bytes) => fmt_string(bytes, verb, f),
+            None => matches!(verb, 'v' | 's').then(|| fmt_pad(other.render(false), f)),
+        },
+    }
+}
+
+/// Upper bound on what one `printf` call may render, so a tenant template cannot
+/// pad its way into exhausting the shared process.
+const PRINTF_MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Go `fmt` `tooLarge`: digits are only consumed while the number stays <= 1e6.
+fn parse_fmt_num(bytes: &[u8], i: &mut usize) -> Option<usize> {
+    let mut num = 0usize;
+    let mut present = false;
+    while let Some(&b) = bytes.get(*i).filter(|b| b.is_ascii_digit()) {
+        if num > 1_000_000 {
+            *i = bytes.len();
+            return None;
+        }
+        num = num * 10 + usize::from(b - b'0');
+        present = true;
+        *i += 1;
+    }
+    present.then_some(num)
+}
+
+/// Appends `bytes` to `out` unless that would cross `limit`.
+fn printf_push(out: &mut Vec<u8>, bytes: &[u8], limit: usize) -> Result<(), String> {
+    if out.len().saturating_add(bytes.len()) > limit {
+        return Err(format!("printf: output exceeds {limit} bytes"));
+    }
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+/// Go fmt.Sprintf over template values.
+fn printf_bytes(format: &str, args: &[Value]) -> Result<Vec<u8>, String> {
+    printf_bytes_limited(format, args, PRINTF_MAX_OUTPUT_BYTES)
+}
+
+/// `printf_bytes` with an explicit output budget; every byte written, including literals,
+/// diagnostics and EXTRA output, is checked against it before it is appended.
+fn printf_bytes_limited(format: &str, args: &[Value], limit: usize) -> Result<Vec<u8>, String> {
+    let bytes = format.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut next_arg = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            printf_push(&mut out, &bytes[i..=i], limit)?;
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let mut f = FmtFlags::default();
+        while let Some(&b) = bytes.get(i) {
+            match b {
+                b'-' => {
+                    f.minus = true;
+                    f.zero = false;
+                }
+                b'+' => f.plus = true,
+                b'#' => f.sharp = true,
+                b' ' => f.space = true,
+                b'0' => f.zero = !f.minus,
+                _ => break,
+            }
+            i += 1;
+        }
+        f.width = parse_fmt_num(bytes, &mut i);
+        if bytes.get(i) == Some(&b'.') {
+            i += 1;
+            f.prec = Some(parse_fmt_num(bytes, &mut i).unwrap_or(0));
+        }
+        let Some(rest) = format.get(i..).filter(|r| !r.is_empty()) else {
+            printf_push(&mut out, b"%!(NOVERB)", limit)?;
+            break;
+        };
+        let verb = rest.chars().next().unwrap_or('%');
+        i += verb.len_utf8();
+        if verb == '%' {
+            printf_push(&mut out, b"%", limit)?;
+            continue;
+        }
+        let Some(arg) = args.get(next_arg) else {
+            printf_push(&mut out, format!("%!{verb}(MISSING)").as_bytes(), limit)?;
+            continue;
+        };
+        next_arg += 1;
+        let remaining = limit.saturating_sub(out.len());
+        let hex_len = match (verb, arg.string_bytes()) {
+            ('x' | 'X', Some(raw)) => raw.len().saturating_mul(2),
+            _ => 0,
+        };
+        if f.width.unwrap_or(0).max(f.prec.unwrap_or(0)).max(hex_len) > remaining {
+            return Err(format!("printf: output exceeds {limit} bytes"));
+        }
+        match fmt_value(verb, arg, &f) {
+            Some(text) => {
+                if let (Some(raw), 's' | 'v', None, None) =
+                    (arg.string_bytes(), verb, f.width, f.prec)
+                {
+                    printf_push(&mut out, raw, limit)?;
+                } else {
+                    printf_push(&mut out, text.as_bytes(), limit)?;
+                }
+            }
+            None => printf_push(
+                &mut out,
+                format!("%!{verb}({}={})", go_type_name(arg), arg.render(false)).as_bytes(),
+                limit,
+            )?,
+        }
+    }
+    if next_arg < args.len() {
+        printf_push(&mut out, b"%!(EXTRA ", limit)?;
+        for (n, a) in args[next_arg..].iter().enumerate() {
+            if n > 0 {
+                printf_push(&mut out, b", ", limit)?;
+            }
+            printf_push(
+                &mut out,
+                format!("{}={}", go_type_name(a), a.render(false)).as_bytes(),
+                limit,
+            )?;
+        }
+        printf_push(&mut out, b")", limit)?;
+    }
+    Ok(out)
 }
 
 fn value_to_json(value: &Value) -> serde_json::Value {
@@ -3600,6 +4834,10 @@ fn value_to_json(value: &Value) -> serde_json::Value {
                 .map(|a| value_to_json(&Value::Alert(a.clone())))
                 .collect(),
         ),
+        Value::List(v) => serde_json::Value::Array(v.as_slice().iter().map(value_to_json).collect()),
+        Value::Map(v) => serde_json::Value::Object(
+            v.iter().map(|(k, i)| (k.clone(), value_to_json(i))).collect(),
+        ),
         Value::Data(v) => serde_json::json!({
             "receiver": v.receiver,
             "status": v.status,
@@ -3627,43 +4865,47 @@ fn title_case(s: &str) -> String {
     out
 }
 
-fn humanize_duration(seconds: f64) -> String {
-    if seconds < 0.0 {
-        return format!("-{}", humanize_duration(-seconds));
+/// Go prometheus/common helpers/templates HumanizeDuration.
+fn humanize_duration(v: f64) -> String {
+    if v.is_nan() || v.is_infinite() {
+        return go_format_g(v, Some(4), false);
     }
-    let units = [
-        ("y", 365.0 * 24.0 * 3600.0),
-        ("w", 7.0 * 24.0 * 3600.0),
-        ("d", 24.0 * 3600.0),
-        ("h", 3600.0),
-        ("m", 60.0),
-        ("s", 1.0),
-        ("ms", 0.001),
-    ];
-    let mut remaining = seconds;
-    let mut parts = Vec::new();
-    for (name, size) in units {
-        if remaining >= size || (name == "s" && parts.is_empty()) {
-            let count = (remaining / size).floor();
-            remaining -= count * size;
-            if count > 0.0 || name == "s" {
-                let value = if count.fract() == 0.0 {
-                    format!("{count:.0}")
-                } else {
-                    format!("{count:.2}")
-                };
-                parts.push(format!("{value}{name}"));
-            }
+    if v == 0.0 {
+        return format!("{}s", go_format_g(v, Some(4), false));
+    }
+    let mut v = v;
+    if v.abs() >= 1.0 {
+        let sign = if v < 0.0 {
+            v = -v;
+            "-"
+        } else {
+            ""
+        };
+        let duration = v as i64;
+        let seconds = duration % 60;
+        let minutes = (duration / 60) % 60;
+        let hours = (duration / 60 / 60) % 24;
+        let days = duration / 60 / 60 / 24;
+        if days != 0 {
+            return format!("{sign}{days}d {hours}h {minutes}m {seconds}s");
         }
-        if parts.len() == 2 {
+        if hours != 0 {
+            return format!("{sign}{hours}h {minutes}m {seconds}s");
+        }
+        if minutes != 0 {
+            return format!("{sign}{minutes}m {seconds}s");
+        }
+        return format!("{sign}{}s", go_format_g(v, Some(4), false));
+    }
+    let mut prefix = "";
+    for p in ["m", "u", "n", "p", "f", "a", "z", "y"] {
+        if v.abs() >= 1.0 {
             break;
         }
+        prefix = p;
+        v *= 1000.0;
     }
-    if parts.is_empty() {
-        "0s".into()
-    } else {
-        parts.join(" ")
-    }
+    format!("{}{prefix}s", go_format_g(v, Some(4), false))
 }
 
 fn go_zero_time() -> DateTime<Utc> {
@@ -4430,12 +5672,6 @@ fn parse_time_value(s: &str) -> Option<TemplateTime> {
         };
         TemplateTime { dt, tz_name }
     })
-}
-
-fn format_go_time(value: &str, layout: &str) -> String {
-    parse_time_value(value)
-        .map(|t| format_go_layout(&t, layout))
-        .unwrap_or_default()
 }
 
 pub fn grafana_explore_url(
@@ -5616,6 +6852,215 @@ mod tests {
             .is_empty());
     }
 
+
+    #[test]
+    fn printf_widths_precisions_and_output_are_bounded() {
+        let template = Template::new("test").unwrap();
+        let data = test_data(&template);
+        let run = |src: &str| template.execute_text_string(src, &data);
+        assert_eq!(
+            run(r#"{{ printf "%9999999999s|" "x" }}"#).unwrap(),
+            "%!(NOVERB)%!(EXTRA string=x)"
+        );
+        assert_eq!(
+            run(r#"{{ printf "ab%.9999999999dcd" 1 }}"#).unwrap(),
+            "ab%!(NOVERB)%!(EXTRA int=1)"
+        );
+        assert_eq!(run(r#"{{ printf "%5s|%-5s|%05d|%.3d" "x" "y" 42 7 }}"#).unwrap(), "    x|y    |00042|007");
+        assert!(run(r#"{{ printf "%5000000s" "x" }}"#).is_err());
+        assert!(run(r#"{{ printf "%.5000000f" 1.5 }}"#).is_err());
+        let many = "%1000000s".repeat(5);
+        let err = run(&format!(r#"{{{{ printf "{many}" "a" "b" "c" "d" "e" }}}}"#)).unwrap_err();
+        assert!(err.to_string().contains("exceeds"), "{err}");
+        assert_eq!(run(r#"{{ len (printf "%1000000s" "x") }}"#).unwrap(), "1000000");
+    }
+
+    #[test]
+    fn printf_float_precision_never_reaches_rusts_formatter_limit() {
+        let template = Template::new("test").unwrap();
+        let data = test_data(&template);
+        let run = |src: &str| template.execute_text_string(src, &data).unwrap();
+        for prec in [65_535usize, 65_536, 70_000, 1_000_000] {
+            assert_eq!(
+                run(&format!(r#"{{{{ len (printf "%.{prec}f" 1.5) }}}}"#)),
+                (prec + 2).to_string()
+            );
+            assert_eq!(
+                run(&format!(r#"{{{{ len (printf "%.{prec}e" 1.5) }}}}"#)),
+                (prec + 6).to_string()
+            );
+            assert_eq!(
+                run(&format!(r#"{{{{ printf "%.{prec}g" 1.5 }}}}"#)),
+                "1.5"
+            );
+        }
+        assert!(run(r#"{{ printf "%.1000000f" 0.1 }}"#).starts_with(
+            "0.1000000000000000055511151231257827021181583404541015625000"
+        ));
+    }
+
+    #[test]
+    fn printf_budget_covers_literals_diagnostics_and_extra_output() {
+        let limit = 8;
+        let exact = |fmt: &str, args: &[Value]| printf_bytes_limited(fmt, args, limit);
+        assert_eq!(exact("12345678", &[]).unwrap(), b"12345678");
+        assert!(exact("123456789", &[]).is_err());
+        assert_eq!(exact("1234567%%", &[]).unwrap(), b"1234567%");
+        assert!(exact("12345678%%", &[]).is_err());
+        assert!(exact("1234%d%%", &[Value::Int(1)]).is_ok());
+        assert!(exact("12345678%!", &[]).is_err());
+        assert!(exact("123%d", &[]).is_err());
+        assert!(exact("12345%", &[]).is_err());
+        assert!(exact("1234567%", &[]).is_err());
+        assert!(exact("abc", &[Value::Int(1)]).is_err());
+        assert_eq!(
+            printf_bytes_limited("", &[Value::Int(1)], 20).unwrap(),
+            b"%!(EXTRA int=1)"
+        );
+        assert!(printf_bytes_limited("", &[Value::Int(1)], 14).is_err());
+        let big = [Value::String("x".repeat(100))];
+        assert!(printf_bytes_limited("", &big, 50).is_err());
+        assert!(printf_bytes_limited("%x", &big, 200).is_ok());
+        assert!(printf_bytes_limited("%x", &big, 199).is_err());
+    }
+
+    #[test]
+    fn printf_without_a_format_is_an_error_not_a_panic() {
+        let template = Template::new("test").unwrap();
+        let data = test_data(&template);
+        let err = template.execute_text_string("{{ printf }}", &data).unwrap_err();
+        assert!(err.to_string().contains("wrong number of args for printf"), "{err}");
+        let err = template.execute_text_string("{{ printf 5 }}", &data).unwrap_err();
+        assert!(err.to_string().contains("expected string"), "{err}");
+    }
+
+    #[test]
+    fn lists_can_be_sliced_and_appended_with_go_capacity() {
+        let template = Template::new("test").unwrap();
+        let data = test_data(&template);
+        let run = |src: &str| template.execute_text_string(src, &data).unwrap();
+        assert_eq!(run("{{ slice (list 1 2) 1 }}"), "[2]");
+        assert_eq!(run("{{ index (slice (list 1 2 3) 1 3) 1 }}"), "3");
+        assert_eq!(run("{{ len (slice (append (list 1 2) 3) 0 2) }}"), "2");
+        assert_eq!(run("{{ len (slice (append (list 1 2) 3) 0 4) }}"), "4");
+        assert_eq!(run("{{ len (slice (list 1 2 3) 0 2 3) }}"), "2");
+        assert_eq!(
+            run("{{ $l := list 1 2 3 }}{{ $s := slice $l 0 1 }}{{ $a := append $s 9 }}{{ $l }} {{ $a }} {{ slice $a 0 3 }}"),
+            "[1 9 3] [1 9] [1 9 3]"
+        );
+        assert_eq!(
+            run("{{ $l := list 1 2 3 }}{{ $s := slice $l 0 1 1 }}{{ $a := append $s 9 }}{{ $l }} {{ $a }}"),
+            "[1 2 3] [1 9]"
+        );
+        assert!(template
+            .execute_text_string(
+                "{{ $l := list 1 2 3 }}{{ $s := slice $l 0 1 }}{{ append $s $l }}",
+                &data
+            )
+            .is_err());
+        assert!(template.execute_text_string("{{ slice (list 1 2) 3 }}", &data).is_err());
+        assert!(template.execute_text_string("{{ slice (list 1 2) 0 1 5 }}", &data).is_err());
+    }
+
+    #[test]
+    fn html_interpolation_is_escaped_for_its_context() {
+        let template = Template::new("test").unwrap();
+        let data = test_data(&template);
+        let html = |src: &str| template.execute_html_string(src, &data);
+        assert_eq!(
+            html(r#"<a href="{{ "javascript:alert(1)" }}">x</a>"#).unwrap(),
+            r##"<a href="#ZgotmplZ">x</a>"##
+        );
+        assert_eq!(
+            html(r#"<a href="{{ "https://x/a b?q=1&r=2" }}">x</a>"#).unwrap(),
+            r#"<a href="https://x/a%20b?q=1&amp;r=2">x</a>"#
+        );
+        assert_eq!(
+            html(r#"<a href="/p?next={{ "a b&c" }}">x</a>"#).unwrap(),
+            r#"<a href="/p?next=a%20b%26c">x</a>"#
+        );
+        assert_eq!(
+            html(r#"<a href={{ "mailto:a@b" }} class={{ "x y" }}>x</a>"#).unwrap(),
+            "<a href=mailto:a@b class=x&#32;y>x</a>"
+        );
+        assert_eq!(
+            html(r#"<p title="{{ "\"q\" 'a'" }}">{{ "<b>+" }}</p>"#).unwrap(),
+            r#"<p title="&#34;q&#34; &#39;a&#39;">&lt;b&gt;&#43;</p>"#
+        );
+        assert_eq!(
+            html(r#"<a href="{{ template "u" . }}">x</a>{{ define "u" }}{{ "javascript:x" }}{{ end }}"#)
+                .unwrap(),
+            r##"<a href="#ZgotmplZ">x</a>"##
+        );
+        for unsupported in [
+            r#"<script>var x = {{ "1" }};</script>"#,
+            r#"<style>p { color: {{ "red" }} }</style>"#,
+            r#"<div onclick="{{ "x" }}">"#,
+            r#"<div style="{{ "x" }}">"#,
+            r#"<{{ "div" }}>"#,
+            r#"<div {{ "x" }}>"#,
+        ] {
+            assert!(html(unsupported).is_err(), "{unsupported}");
+        }
+        assert_eq!(
+            html(r#"<p>a < b</p><script>x</script>{{ "<i>" }}"#).unwrap(),
+            "<p>a < b</p><script>x</script>&lt;i&gt;"
+        );
+    }
+
+    #[test]
+    fn html_scanner_survives_unicode_and_matches_go_transitions() {
+        let template = Template::new("test").unwrap();
+        let data = test_data(&template);
+        let html = |src: &str| template.execute_html_string(src, &data);
+        assert_eq!(html("a<!-- 😀é世 -->b{{ \"<\" }}").unwrap(), "ab&lt;");
+        assert_eq!(
+            html("<script>😀é</script>{{ \"<\" }}").unwrap(),
+            "<script>😀é</script>&lt;"
+        );
+        assert_eq!(html("<style>😀</style >{{ \"<\" }}").unwrap(), "<style>😀</style >&lt;");
+        assert_eq!(html("<script>x</script/>{{ \"<\" }}").unwrap(), "<script>x</script/>&lt;");
+        assert!(html("<script>x</scripty>{{ \"<\" }}").is_err());
+        assert!(html("<style>x</styles >{{ \"<\" }}").is_err());
+        assert!(html("<script>x</script{{ \"<\" }}").is_err());
+        assert_eq!(
+            html(r#"<a href=" {{ "javascript:x" }}">"#).unwrap(),
+            r##"<a href=" #ZgotmplZ">"##
+        );
+        assert_eq!(
+            html(r#"<a href="{{ "" }}{{ "javascript:x" }}">"#).unwrap(),
+            r##"<a href="#ZgotmplZ">"##
+        );
+        assert_eq!(
+            html(r#"<a href="{{ "https://a" }}{{ "javascript:x" }}">"#).unwrap(),
+            r##"<a href="https://a#ZgotmplZ">"##
+        );
+        assert_eq!(
+            html(r#"<a href="h{{ "javascript:x" }}">"#).unwrap(),
+            r#"<a href="hjavascript:x">"#
+        );
+        assert_eq!(
+            html(r#"<a xmlns:foo="{{ "javascript:x" }}">"#).unwrap(),
+            r##"<a xmlns:foo="#ZgotmplZ">"##
+        );
+        assert_eq!(
+            html(r#"<meta http-equiv="refresh" content="0; url={{ "javascript:x" }}">"#).unwrap(),
+            r##"<meta http-equiv="refresh" content="0; url=#ZgotmplZ">"##
+        );
+        assert_eq!(
+            html(r#"<meta content="0; URL = {{ "https://ok/a b" }}; x">"#).unwrap(),
+            r#"<meta content="0; URL = https://ok/a b; x">"#
+        );
+        assert_eq!(
+            html(r#"<meta content="{{ "javascript:x" }}; url=/p">"#).unwrap(),
+            r#"<meta content="javascript:x; url=/p">"#
+        );
+        assert_eq!(
+            html(r#"<div content="url={{ "javascript:x" }}">"#).unwrap(),
+            r#"<div content="url=javascript:x">"#
+        );
+    }
+
     #[test]
     fn html_mode_escapes_unless_safe() {
         let template = Template::new("test").unwrap();
@@ -5728,4 +7173,120 @@ mod tests {
             "2030-05-01T09:20:30.125"
         );
     }
+
+    fn go_exec(template: &str) -> Result<String, TemplateError> {
+        let t = Template::new("test").unwrap();
+        let mut data = t.data(
+            "receiver",
+            &BTreeMap::from([("alertname".to_string(), "WtAlert".to_string()), ("job".to_string(), "t014".to_string())]),
+            &BTreeMap::new(),
+            "",
+            &[Alert {
+                status: "firing".into(),
+                labels: KV::default(),
+                annotations: KV::default(),
+                starts_at: DateTime::<Utc>::UNIX_EPOCH,
+                ends_at: crate::util::go_zero_time(),
+                generator_url: String::new(),
+                fingerprint: "abc".into(),
+            }],
+        );
+        data.external_url = "http://am".into();
+        t.execute_text_string(template, &data)
+    }
+
+    #[test]
+    fn time_methods_work_on_alert_timestamps_and_date_helpers() {
+        assert_eq!(
+            go_exec(r#"{{ range .Alerts }}{{ .StartsAt.Format "2006-01-02T15:04:05Z07:00" }}{{ end }}"#).unwrap(),
+            "1970-01-01T00:00:00Z"
+        );
+        assert_eq!(go_exec(r#"{{ range .Alerts }}{{ .EndsAt.Format "2006" }}{{ end }}"#).unwrap(), "0001");
+        assert_eq!(go_exec(r#"{{ (index .Alerts 0).StartsAt.Year }}"#).unwrap(), "1970");
+        assert_eq!(go_exec(r#"{{ (tz "UTC" (index .Alerts 0).StartsAt).Format "15:04 MST" }}"#).unwrap(), "00:00 UTC");
+        assert_eq!(go_exec(r#"{{ (toDate "2006-01-02" "2024-05-06").Year }}"#).unwrap(), "2024");
+        assert_eq!(go_exec(r#"{{ (mustToDate "2006-01-02" "2024-05-06").Format "Jan 2" }}"#).unwrap(), "May 6");
+        assert_eq!(go_exec(r#"{{ (toDate "2006-01-02" "garbage").IsZero }}"#).unwrap(), "true");
+        assert_eq!(go_exec(r#"{{ (index .Alerts 0).StartsAt.Unix }}"#).unwrap(), "0");
+    }
+
+    #[test]
+    fn missing_map_keys_are_empty_and_real_errors_propagate() {
+        assert_eq!(go_exec("[{{ .CommonLabels.nonexist }}]").unwrap(), "[]");
+        assert_eq!(
+            go_exec("{{ with .CommonAnnotations.summary }}{{ . }}{{ else }}none{{ end }}").unwrap(),
+            "none"
+        );
+        for broken in [
+            "{{ .Alerts.Nope }}",
+            "{{ index .Alerts 5 }}",
+            "{{ nosuchfunc }}",
+            r#"{{ template "default.title" . }}"#,
+            r#"{{ date "2006-01-02" .GroupLabels.x }}"#,
+            "{{ .GroupLabels.alertname | len }} {{ .Data }}",
+            "{{ \"unterminated\n\" }}",
+        ] {
+            assert!(go_exec(broken).is_err(), "{broken}");
+        }
+    }
+
+    #[test]
+    fn printf_follows_go_fmt() {
+        for (template, expected) in [
+            (r#"{{ printf "%03d" 2 }}"#, "002"),
+            (r#"{{ printf "%10s|" "WtAlert" }}"#, "   WtAlert|"),
+            (r#"{{ printf "%-5d|" 42 }}"#, "42   |"),
+            (r#"{{ printf "%+d" 5 }}"#, "+5"),
+            (r#"{{ printf "%5.2f" 3.14159 }}"#, " 3.14"),
+            (r#"{{ printf "%x %X %o %c %U" 255 255 8 65 65 }}"#, "ff FF 10 A U+0041"),
+            (r#"{{ printf "%e" 1234.5678 }}"#, "1.234568e+03"),
+            (r#"{{ printf "%g %v" 100000.0 1000000.0 }}"#, "100000 1e+06"),
+            (r#"{{ printf "%q %v %t" "a\"b" "s" true }}"#, r#""a\"b" s true"#),
+            (r#"{{ printf "%d%%" 5 }}"#, "5%"),
+            (r#"{{ printf "%d" "x" }}"#, "%!d(string=x)"),
+            (r#"{{ printf "%d %d" 1 }}"#, "1 %!d(MISSING)"),
+            (r#"{{ printf "x" 1 }}"#, "x%!(EXTRA int=1)"),
+        ] {
+            assert_eq!(go_exec(template).unwrap(), expected, "{template}");
+        }
+    }
+
+    #[test]
+    fn print_js_and_humanize_duration_follow_go() {
+        assert_eq!(go_exec(r#"{{ print 1 2 "a" "b" 3 }}"#).unwrap(), "1 2ab3");
+        assert_eq!(go_exec(r#"{{ js "a'b" }}"#).unwrap(), r"a\'b");
+        assert_eq!(go_exec(r#"{{ js "<x>&=" }}"#).unwrap(), r"\u003Cx\u003E\u0026\u003D");
+        for (input, expected) in [
+            ("3725.5", "1h 2m 5s"),
+            ("90061", "1d 1h 1m 1s"),
+            ("90", "1m 30s"),
+            ("5", "5s"),
+            ("1.5", "1.5s"),
+            ("0.0123", "12.3ms"),
+            ("0", "0s"),
+            ("-90", "-1m 30s"),
+        ] {
+            assert_eq!(
+                go_exec(&format!("{{{{ humanizeDuration {input} }}}}")).unwrap(),
+                expected,
+                "{input}"
+            );
+        }
+        assert!(go_exec(r#"{{ humanizeDuration "abc" }}"#).is_err());
+    }
+
+    #[test]
+    fn lists_dicts_and_strings_render_and_encode_like_go() {
+        assert_eq!(go_exec("{{ list 1 2 3 }}").unwrap(), "[1 2 3]");
+        assert_eq!(go_exec(r#"{{ toJson (list 1 "a" true) }}"#).unwrap(), r#"[1,"a",true]"#);
+        assert_eq!(go_exec(r#"{{ toJson (dict "a" 1 "b" "x") }}"#).unwrap(), r#"{"a":1,"b":"x"}"#);
+        assert_eq!(go_exec(r#"{{ (dict "a" 1).a }}"#).unwrap(), "1");
+        assert!(go_exec("{{ dict 1 2 }}").is_err());
+        assert_eq!(go_exec("{{ .GroupLabels.Values }}").unwrap(), "[WtAlert t014]");
+        assert_eq!(go_exec("{{ .GroupLabels.Names }}").unwrap(), "[alertname job]");
+        assert_eq!(go_exec(r#"{{ .GroupLabels.Values.Join "," }}"#).unwrap(), "WtAlert,t014");
+        assert_eq!(go_exec("{{ .GroupLabels }}").unwrap(), "alertname=WtAlert, job=t014");
+        assert_eq!(go_exec(r#"{{ range $i, $e := list "x" "y" }}{{ $i }}{{ $e }}{{ end }}"#).unwrap(), "0x1y");
+    }
+
 }
