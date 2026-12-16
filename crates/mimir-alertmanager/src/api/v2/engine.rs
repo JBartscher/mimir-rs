@@ -134,15 +134,15 @@ struct ParsedAlertQuery {
 
 /// Go `getAlertsHandler` / `getAlertGroupsHandler` parameter validation,
 /// in upstream order, with upstream 400 payloads.
-fn parse_alert_query(q: &AlertQuery) -> Result<ParsedAlertQuery> {
-    let matchers = parse_matchers(&q.filters).map_err(ApiError::BadRequest)?;
+fn parse_alert_query(q: &AlertQuery, utf8_strict: bool) -> Result<ParsedAlertQuery> {
+    let matchers = parse_matchers(&q.filters, utf8_strict).map_err(ApiError::BadRequest)?;
     let receiver = match &q.receiver {
         Some(re) => Some(regex::Regex::new(&format!("^(?:{re})$")).map_err(|e| {
             ApiError::BadRequest(format!("failed to parse receiver param: {e}"))
         })?),
         None => None,
     };
-    let receiver_matchers = parse_matchers(&q.receiver_matchers).map_err(|e| {
+    let receiver_matchers = parse_matchers(&q.receiver_matchers, utf8_strict).map_err(|e| {
         ApiError::BadRequest(format!("failed to parse receiver_matchers param: {e}"))
     })?;
     Ok(ParsedAlertQuery {
@@ -154,17 +154,25 @@ fn parse_alert_query(q: &AlertQuery) -> Result<ParsedAlertQuery> {
 
 fn parse_matchers(
     lines: &[String],
+    utf8_strict: bool,
 ) -> std::result::Result<Vec<crate::config::LabelMatcher>, String> {
     lines
         .iter()
-        .map(|line| crate::config::parse_matcher_fallback(line))
+        .map(|line| crate::config::parse_matcher_with_mode(line, utf8_strict))
         .collect()
+}
+
+impl AlertmanagerEngine {
+    fn is_utf8_strict_mode(&self) -> bool {
+        self.utf8_strict_mode
+            .unwrap_or_else(crate::config::utf8_strict_mode)
+    }
 }
 
 #[async_trait::async_trait]
 impl Engine for AlertmanagerEngine {
     async fn alerts(&self, filter: AlertQuery) -> Result<Vec<GettableAlert>> {
-        let parsed = parse_alert_query(&filter)?;
+        let parsed = parse_alert_query(&filter, self.is_utf8_strict_mode())?;
         let alerts = self
             .alerts
             .list()
@@ -242,7 +250,7 @@ impl Engine for AlertmanagerEngine {
         Ok(())
     }
     async fn alert_groups(&self, filter: AlertQuery) -> Result<Vec<AlertGroup>> {
-        let parsed = parse_alert_query(&filter)?;
+        let parsed = parse_alert_query(&filter, self.is_utf8_strict_mode())?;
         let groups = self.dispatcher.groups_filtered(|_, _| true);
         // Go Dispatcher.Groups (dispatch/dispatch.go:378-386,418-420): append
         // each matched route's receiver per fingerprint, then sort the Vec
@@ -318,7 +326,8 @@ impl Engine for AlertmanagerEngine {
         if filter.pending {
             states.push(SilenceState::Pending);
         }
-        let ms = parse_matchers(&filter.filters).map_err(ApiError::BadRequest)?;
+        let ms = parse_matchers(&filter.filters, self.is_utf8_strict_mode())
+            .map_err(ApiError::BadRequest)?;
         let (sils, _) = self
             .silences
             .query(&crate::silence::Query::default().states(&states));
@@ -363,7 +372,7 @@ impl Engine for AlertmanagerEngine {
         })
     }
     async fn receivers(&self, receiver_matchers: Vec<String>) -> Result<Vec<Receiver>> {
-        let matchers = parse_matchers(&receiver_matchers).map_err(|e| {
+        let matchers = parse_matchers(&receiver_matchers, self.is_utf8_strict_mode()).map_err(|e| {
             ApiError::BadRequest(format!("failed to parse receiver_matchers param: {e}"))
         })?;
         let cfg = self.config.read();
@@ -878,5 +887,169 @@ receivers:
             .map(|r| r.name.as_str())
             .collect();
         assert_eq!(z_recvs, vec!["z-wh"]);
+    }
+
+    #[tokio::test]
+    async fn utf8_dotted_quoted_and_unquoted_matchers_route_and_filter_identically_to_go() {
+        let yaml = r#"
+route:
+  receiver: default-wh
+  group_by: [alertname]
+  routes:
+  - receiver: utf8-wh
+    matchers:
+    - '"service.name"="payments-🚀"'
+  - receiver: unquoted-wh
+    matchers:
+    - 'service.name="unquoted-🚀"'
+receivers:
+- name: default-wh
+- name: utf8-wh
+- name: unquoted-wh
+"#;
+        // Classic mode (!utf8_strict_mode) MUST reject dotted/quoted UTF-8 matchers in YAML & parse_matchers!
+        assert!(
+            crate::config::with_utf8_strict_mode(false, || Config::load(yaml)).is_err(),
+            "classic mode YAML load must reject dotted/quoted UTF-8 label matchers"
+        );
+        assert!(
+            crate::config::parse_matchers_with_mode("service.name=prod", false).is_err(),
+            "classic mode must reject unquoted dotted service.name=prod"
+        );
+        assert!(
+            crate::config::parse_matchers_with_mode(r#""service.name"="prod""#, false).is_err(),
+            "classic mode must reject quoted dotted label names"
+        );
+        // Classic mode treats spurious escapes like \q as literal (Go pkg/labels/parse.go),
+        // while UTF-8 mode rejects invalid Go string escapes (Go strconv.Unquote).
+        let classic_esc = crate::config::parse_matchers_with_mode(r#"foo="a\qb""#, false)
+            .expect("classic mode treats spurious escape as literal");
+        assert_eq!(classic_esc[0].value, r#"a\qb"#);
+        assert!(
+            crate::config::parse_matchers_with_mode(r#"foo="a\qb""#, true).is_err(),
+            "UTF-8 mode must reject invalid Go escape sequence \\q"
+        );
+        let utf8_dotted = crate::config::parse_matchers_with_mode("service.name=prod", true)
+            .expect("UTF-8 mode must accept unquoted dotted service.name=prod");
+        assert_eq!(utf8_dotted[0].name, "service.name");
+        assert_eq!(utf8_dotted[0].value, "prod");
+
+        // UTF-8 strict mode accepts dotted/quoted UTF-8 matchers in YAML.
+        let cfg = crate::config::with_utf8_strict_mode(true, || Config::load(yaml))
+            .expect("UTF-8 strict mode config with quoted and unquoted dotted matchers must parse");
+
+        // Verify stored matcher names are UNQUOTED ("service.name", NOT ""service.name"").
+        let routes = &cfg.route.as_ref().unwrap().routes;
+        assert_eq!(routes[0].matchers.0[0].name, "service.name");
+        assert_eq!(routes[0].matchers.0[0].value, "payments-🚀");
+        assert_eq!(routes[1].matchers.0[0].name, "service.name");
+        assert_eq!(routes[1].matchers.0[0].value, "unquoted-🚀");
+
+        let p = Arc::new(MemAlerts::new());
+        let mut quoted_alert = Alert::default();
+        quoted_alert.labels.insert("alertname".into(), "Utf8Quoted".into());
+        quoted_alert.labels.insert("service.name".into(), "payments-🚀".into());
+        quoted_alert.starts_at = Utc::now() - chrono::Duration::minutes(1);
+        quoted_alert.ends_at = Utc::now() + chrono::Duration::hours(1);
+
+        let mut unquoted_alert = Alert::default();
+        unquoted_alert.labels.insert("alertname".into(), "Utf8Unquoted".into());
+        unquoted_alert.labels.insert("service.name".into(), "unquoted-🚀".into());
+        unquoted_alert.starts_at = Utc::now() - chrono::Duration::minutes(1);
+        unquoted_alert.ends_at = Utc::now() + chrono::Duration::hours(1);
+
+        p.put(vec![quoted_alert.clone(), unquoted_alert.clone()])
+            .await
+            .unwrap();
+        let d = Arc::new(Dispatcher::new(
+            crate::dispatch::Route::new(cfg.route.as_ref().unwrap()),
+            cfg.intervener(),
+        ));
+        d.process(vec![quoted_alert, unquoted_alert]);
+        let mut e = AlertmanagerEngine::new(
+            p,
+            Arc::new(Silences::new(std::time::Duration::from_secs(3600))),
+            d,
+            Arc::new(parking_lot::RwLock::new(cfg)),
+        );
+        e.utf8_strict_mode = Some(true);
+
+        // Routing: Utf8Quoted -> utf8-wh, Utf8Unquoted -> unquoted-wh (NOT default-wh!).
+        let all = e.alerts(AlertQuery::from_query(None)).await.unwrap();
+        let recv_for = |name: &str| -> Vec<String> {
+            all.iter()
+                .find(|a| a.labels.get("alertname").map(String::as_str) == Some(name))
+                .unwrap()
+                .receivers
+                .iter()
+                .map(|r| r.name.clone())
+                .collect()
+        };
+        assert_eq!(recv_for("Utf8Quoted"), vec!["utf8-wh"]);
+        assert_eq!(recv_for("Utf8Unquoted"), vec!["unquoted-wh"]);
+
+        // ?filter="service.name"="payments-🚀"
+        let filtered_quoted = e
+            .alerts(AlertQuery::from_query(Some(
+                r#"filter=%22service.name%22%3D%22payments-%F0%9F%9A%80%22"#,
+            )))
+            .await
+            .unwrap();
+        assert_eq!(filtered_quoted.len(), 1);
+        assert_eq!(
+            filtered_quoted[0].labels.get("alertname").map(String::as_str),
+            Some("Utf8Quoted")
+        );
+
+        // ?filter=service.name="unquoted-🚀"
+        let filtered_unquoted = e
+            .alerts(AlertQuery::from_query(Some(
+                r#"filter=service.name%3D%22unquoted-%F0%9F%9A%80%22"#,
+            )))
+            .await
+            .unwrap();
+        assert_eq!(filtered_unquoted.len(), 1);
+        assert_eq!(
+            filtered_unquoted[0].labels.get("alertname").map(String::as_str),
+            Some("Utf8Unquoted")
+        );
+
+        // Same ?filter= inputs in classic mode MUST be rejected with 400 BadRequest!
+        e.utf8_strict_mode = Some(false);
+        assert!(
+            matches!(
+                e.alerts(AlertQuery::from_query(Some("filter=service.name%3Dprod"))).await,
+                Err(ApiError::BadRequest(_))
+            ),
+            "classic mode API ?filter= must reject unquoted dotted service.name=prod"
+        );
+        assert!(
+            matches!(
+                e.alerts(AlertQuery::from_query(Some(
+                    r#"filter=%22service.name%22%3D%22payments-%F0%9F%9A%80%22"#
+                )))
+                .await,
+                Err(ApiError::BadRequest(_))
+            ),
+            "classic mode API ?filter= must reject quoted dotted label names"
+        );
+        // Classic mode accepts classic spurious escape in ?filter=, UTF-8 rejects it.
+        e.alerts(AlertQuery::from_query(Some(r#"filter=foo%3D%22a%5Cqb%22"#)))
+            .await
+            .expect("classic mode API ?filter= treats spurious \\q escape as literal");
+        e.utf8_strict_mode = Some(true);
+        assert!(
+            matches!(
+                e.alerts(AlertQuery::from_query(Some(r#"filter=foo%3D%22a%5Cqb%22"#))).await,
+                Err(ApiError::BadRequest(_))
+            ),
+            "UTF-8 mode API ?filter= must reject invalid Go escape \\q"
+        );
+
+        // Quoted Go string escapes in label names unquote cleanly in UTF-8 mode.
+        let esc = crate::config::parse_matchers_with_mode(r#""a\"b"="c\nd""#, true).unwrap();
+        assert_eq!(esc.len(), 1);
+        assert_eq!(esc[0].name, "a\"b");
+        assert_eq!(esc[0].value, "c\nd");
     }
 }

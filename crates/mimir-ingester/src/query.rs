@@ -1070,7 +1070,7 @@ impl Ingester {
         if level == READ_CONSISTENCY_EVENTUAL {
             if let Some(delay_str) = md
                 .get(CONSISTENCY_MAX_DELAY_MD_KEY)
-                .and_then(|v| v.to_str().ok())
+                .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
             {
                 if let Ok(d_ns) = parse_go_duration(delay_str) {
                     if d_ns > 0 {
@@ -7370,5 +7370,94 @@ mod tests {
             .expect("close_and_wait returns once the select is dropped")
             .unwrap();
         db.close().unwrap();
+    }
+
+    #[tokio::test]
+    async fn non_ascii_10us_consistency_max_delay_header_reaches_enforce_read_max_delay() {
+        struct NoOpConsumer;
+        impl mimir_storage::ingest::RecordBatchConsumer for NoOpConsumer {
+            fn consume(
+                &self,
+                _records: Vec<mimir_storage::ingest::FetchedRecord>,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>>
+            {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut blocks_cfg = mimir_config::BlocksStorageConfig::default();
+        blocks_cfg.tsdb.dir = dir.path().to_string_lossy().into_owned();
+        let ing = Ingester::new(
+            mimir_config::IngesterConfig::default(),
+            blocks_cfg,
+            mimir_config::IngestStorageConfig::default(),
+            mimir_config::Overrides::new(mimir_config::LimitsConfig::default()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let reader = Arc::new(
+            mimir_storage::ingest::SingleClusterPartitionReader::new(
+                mimir_config::KafkaConfig {
+                    address: mimir_config::types::StringSliceCSV(vec!["127.0.0.1:9092".to_string()]),
+                    topic: "ingest".to_string(),
+                    ..Default::default()
+                },
+                0,
+                "inst-10us",
+                None,
+                Arc::new(NoOpConsumer),
+                None,
+            )
+            .unwrap(),
+        );
+        let lagged_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+            - 60_000;
+        reader.set_highest_consumed_timestamp_before_partition_end_ms_for_test(lagged_ms);
+        *ing.ingest_reader.write() = Some(Arc::new(
+            crate::ingest_storage::IngestReaderHandle::Single(Arc::clone(&reader)),
+        ));
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::HeaderName::from_static(CONSISTENCY_LEVEL_MD_KEY),
+            axum::http::HeaderValue::from_static(READ_CONSISTENCY_EVENTUAL),
+        );
+        headers.insert(
+            axum::http::header::HeaderName::from_static(CONSISTENCY_MAX_DELAY_MD_KEY),
+            axum::http::HeaderValue::from_bytes("10µs".as_bytes()).unwrap(),
+        );
+        let md = tonic::metadata::MetadataMap::from_headers(headers);
+        assert!(
+            md.get(CONSISTENCY_MAX_DELAY_MD_KEY).unwrap().to_str().is_err(),
+            "tonic to_str rejects non-ASCII µ; production path must decode UTF-8 bytes"
+        );
+
+        let err = ing
+            .enforce_read_consistency(&md, "tenant-10us")
+            .await
+            .expect_err("10µs max delay against 60s-lagged reader must fail via enforce_read_max_delay");
+        assert!(
+            err.to_string().contains("enforce read consistency max delay"),
+            "unexpected error: {err}"
+        );
+
+        let fresh_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+            + 60_000;
+        reader.set_highest_consumed_timestamp_before_partition_end_ms_for_test(fresh_ms);
+        ing.enforce_read_consistency(&md, "tenant-10us")
+            .await
+            .expect("fresh reader timestamp must satisfy 10µs max delay");
     }
 }

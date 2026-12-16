@@ -5,7 +5,7 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use mimir_common::grpc_compression::GrpcCompressionChannel;
@@ -385,11 +385,73 @@ fn frontend_client(
         .max_encoding_message_size(usize::MAX)
 }
 
+/// Go `dskit/middleware/grpc_instrumentation.go` (`UnaryClientInstrumentInterceptor` /
+/// `StreamClientInstrumentInterceptor`, `maskHTTPStatus = true`, `reportGRPCStatus = false`).
+fn grpc_client_status_label<T>(res: &Result<T, tonic::Status>) -> String {
+    match res {
+        Ok(_) => "2xx".to_string(),
+        Err(status) => {
+            if let Some(http_resp) = mimir_proto::grpcutilpb::extract_http_response(status) {
+                if (100..600).contains(&http_resp.code) {
+                    return format!("{}xx", http_resp.code / 100);
+                }
+            }
+            if status.code() == tonic::Code::Cancelled
+                && !status.message().contains("Timeout expired")
+            {
+                "cancel".to_string()
+            } else {
+                "error".to_string()
+            }
+        }
+    }
+}
+
+struct StreamDurationGuard {
+    histogram: Option<prometheus::HistogramVec>,
+    operation: &'static str,
+    start: Instant,
+    observed: bool,
+}
+
+impl StreamDurationGuard {
+    fn new(histogram: Option<prometheus::HistogramVec>, operation: &'static str) -> Self {
+        Self {
+            histogram,
+            operation,
+            start: Instant::now(),
+            observed: false,
+        }
+    }
+
+    fn finish<T>(mut self, res: &Result<T, tonic::Status>) {
+        if let Some(hist) = &self.histogram {
+            let status_code = grpc_client_status_label(res);
+            hist.with_label_values(&[self.operation, &status_code])
+                .observe(self.start.elapsed().as_secs_f64());
+        }
+        self.observed = true;
+    }
+}
+
+impl Drop for StreamDurationGuard {
+    fn drop(&mut self) {
+        if !self.observed {
+            if let Some(hist) = &self.histogram {
+                hist.with_label_values(&[self.operation, "cancel"])
+                    .observe(self.start.elapsed().as_secs_f64());
+            }
+            self.observed = true;
+        }
+    }
+}
+
 pub struct TonicFrontendClient {
     channel: GrpcCompressionChannel,
     cluster_validation_label: String,
     server_addr: String,
     stall_timeout: Duration,
+    request_duration: Option<prometheus::HistogramVec>,
     #[cfg(test)]
     tracing_override: Option<Arc<mimir_common::tracing::TracingRuntime>>,
 }
@@ -401,6 +463,7 @@ impl TonicFrontendClient {
             cluster_validation_label: String::new(),
             server_addr: String::new(),
             stall_timeout: FRONTEND_STREAM_STALL_TIMEOUT,
+            request_duration: None,
             #[cfg(test)]
             tracing_override: None,
         }
@@ -420,6 +483,11 @@ impl TonicFrontendClient {
     /// disables the bound.
     pub fn with_stall_timeout(mut self, stall_timeout: Duration) -> Self {
         self.stall_timeout = stall_timeout;
+        self
+    }
+
+    pub fn with_request_duration(mut self, histogram: Option<prometheus::HistogramVec>) -> Self {
+        self.request_duration = histogram;
         self
     }
 
@@ -504,7 +572,13 @@ impl FrontendClient for TonicFrontendClient {
             #[cfg(test)]
             self.tracing_override.clone(),
         );
+        let start = Instant::now();
         let res = client.query_result(request).await;
+        if let Some(hist) = &self.request_duration {
+            let status_code = grpc_client_status_label(&res);
+            hist.with_label_values(&["/frontendv2pb.FrontendForQuerier/QueryResult", &status_code])
+                .observe(start.elapsed().as_secs_f64());
+        }
         if let Some(span) = span {
             let code = match &res {
                 Ok(_) => 0,
@@ -527,7 +601,22 @@ impl FrontendClient for TonicFrontendClient {
             request,
             "/frontendv2pb.FrontendForQuerier/QueryResult",
         );
-        let res = client.query_result(request).await;
+        let start = Instant::now();
+        let res = tokio::select! {
+            result = client.query_result(request) => result,
+            _ = ctx.canceled() => {
+                if ctx.is_deadline_exceeded() {
+                    Err(tonic::Status::deadline_exceeded("context deadline exceeded"))
+                } else {
+                    Err(tonic::Status::cancelled("context canceled"))
+                }
+            }
+        };
+        if let Some(hist) = &self.request_duration {
+            let status_code = grpc_client_status_label(&res);
+            hist.with_label_values(&["/frontendv2pb.FrontendForQuerier/QueryResult", &status_code])
+                .observe(start.elapsed().as_secs_f64());
+        }
         if let Some(span) = span {
             let code = match &res {
                 Ok(_) => 0,
@@ -548,6 +637,7 @@ impl FrontendClient for TonicFrontendClient {
         let request_ctx = ctx.clone();
         let label = self.cluster_validation_label.clone();
         let server_addr = self.server_addr.clone();
+        let request_duration = self.request_duration.clone();
         #[cfg(test)]
         let tracing_override = self.tracing_override.clone();
         // Capture task-local trace before tokio::spawn (task-locals do not cross spawn).
@@ -578,6 +668,10 @@ impl FrontendClient for TonicFrontendClient {
                 #[cfg(test)]
                 tracing_override,
             );
+            let duration_guard = StreamDurationGuard::new(
+                request_duration,
+                "/frontendv2pb.FrontendForQuerier/QueryResultStream",
+            );
             let outcome = tokio::select! {
                 result = client.query_result_stream(request) => result,
                 _ = request_ctx.canceled() => {
@@ -588,6 +682,7 @@ impl FrontendClient for TonicFrontendClient {
                     }
                 }
             };
+            duration_guard.finish(&outcome);
             if let Some(span) = span {
                 let code = match &outcome {
                     Ok(_) => 0,
@@ -1151,6 +1246,190 @@ mod abort_on_drop_tests {
             !unary_md.lock().contains_key("uber-trace-id"),
             "jaeger propagator not selected, must not emit uber-trace-id"
         );
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn tonic_frontend_client_observes_request_duration_metric_for_unary_and_stream() {
+        use mimir_proto::frontendv2pb::frontend_for_querier_server::{
+            FrontendForQuerier, FrontendForQuerierServer,
+        };
+        use mimir_proto::frontendv2pb::{QueryResultRequest, QueryResultResponse};
+        use tokio::net::TcpListener;
+        use tokio_stream::wrappers::TcpListenerStream;
+
+        struct ModeFrontend {
+            mode: Arc<std::sync::atomic::AtomicU8>, // 0=ok, 1=error, 2=hang
+        }
+
+        #[tonic::async_trait]
+        impl FrontendForQuerier for ModeFrontend {
+            async fn query_result(
+                &self,
+                _req: tonic::Request<QueryResultRequest>,
+            ) -> Result<tonic::Response<QueryResultResponse>, tonic::Status> {
+                match self.mode.load(std::sync::atomic::Ordering::SeqCst) {
+                    1 => Err(tonic::Status::internal("frontend boom")),
+                    2 => {
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                        Ok(tonic::Response::new(QueryResultResponse {}))
+                    }
+                    _ => Ok(tonic::Response::new(QueryResultResponse {})),
+                }
+            }
+
+            async fn query_result_stream(
+                &self,
+                req: tonic::Request<tonic::Streaming<QueryResultStreamRequest>>,
+            ) -> Result<tonic::Response<QueryResultResponse>, tonic::Status> {
+                match self.mode.load(std::sync::atomic::Ordering::SeqCst) {
+                    1 => Err(tonic::Status::internal("stream boom")),
+                    2 => {
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                        Ok(tonic::Response::new(QueryResultResponse {}))
+                    }
+                    _ => {
+                        let mut stream = req.into_inner();
+                        while let Some(_msg) = stream.message().await? {}
+                        Ok(tonic::Response::new(QueryResultResponse {}))
+                    }
+                }
+            }
+        }
+
+        let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let srv_mode = Arc::clone(&mode);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            tonic::transport::Server::builder()
+                .add_service(FrontendForQuerierServer::new(ModeFrontend { mode: srv_mode }))
+                .serve_with_incoming(TcpListenerStream::new(listener))
+                .await
+                .unwrap();
+        });
+
+        let reg = prometheus::Registry::new();
+        let buckets = prometheus::exponential_buckets(0.001, 4.0, 6).unwrap();
+        let hist = prometheus::HistogramVec::new(
+            prometheus::HistogramOpts {
+                common_opts: prometheus::Opts::new(
+                    "cortex_querier_query_frontend_request_duration_seconds",
+                    "Time spend doing requests to frontend.",
+                ),
+                buckets,
+            },
+            &["operation", "status_code"],
+        )
+        .unwrap();
+        reg.register(Box::new(hist.clone())).unwrap();
+
+        let pool = super::super::scheduler_processor::RealFrontendPool::new(
+            mimir_proto::grpcclient::Config::default(),
+        )
+        .with_request_duration(Some(hist));
+        let client = pool.get_client_for(&addr.to_string()).await.unwrap();
+
+        let ctx = WorkerContext::background().with_org_id("tenant-a");
+        client
+            .query_result_for_context(
+                &ctx,
+                QueryResultRequest {
+                    query_id: 1,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let stream = client.query_result_stream(&ctx).await.unwrap();
+        stream
+            .send(QueryResultStreamRequest {
+                query_id: 2,
+                data: None,
+            })
+            .await
+            .unwrap();
+        stream.close_and_recv().await.unwrap();
+
+        let mut buf = Vec::new();
+        prometheus::Encoder::encode(&prometheus::TextEncoder::new(), &reg.gather(), &mut buf)
+            .unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(
+            text.contains(
+                r#"cortex_querier_query_frontend_request_duration_seconds_count{operation="/frontendv2pb.FrontendForQuerier/QueryResult",status_code="2xx"} 1"#
+            ),
+            "missing QueryResult observation:
+{text}"
+        );
+        assert!(
+            text.contains(
+                r#"cortex_querier_query_frontend_request_duration_seconds_count{operation="/frontendv2pb.FrontendForQuerier/QueryResultStream",status_code="2xx"} 1"#
+            ),
+            "missing QueryResultStream 2xx observation:\n{text}"
+        );
+
+        // Error path: server returns Internal -> status_code="error" on both RPCs.
+        mode.store(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            client
+                .query_result_for_context(
+                    &ctx,
+                    QueryResultRequest {
+                        query_id: 3,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .is_err()
+        );
+        let err_stream = client.query_result_stream(&ctx).await.unwrap();
+        assert!(err_stream.close_and_recv().await.is_err());
+
+        // Cancel path: cancel WorkerContext while RPCs are stalled -> status_code="cancel" on both RPCs.
+        mode.store(2, std::sync::atomic::Ordering::SeqCst);
+        let cancel_ctx_u = WorkerContext::background().with_org_id("tenant-a");
+        let cancel_trigger_u = cancel_ctx_u.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            cancel_trigger_u.cancel("context canceled");
+        });
+        assert!(
+            client
+                .query_result_for_context(
+                    &cancel_ctx_u,
+                    QueryResultRequest {
+                        query_id: 4,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .is_err()
+        );
+
+        let cancel_ctx_s = WorkerContext::background().with_org_id("tenant-a");
+        let cancel_trigger_s = cancel_ctx_s.clone();
+        let cancel_stream = client.query_result_stream(&cancel_ctx_s).await.unwrap();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            cancel_trigger_s.cancel("context canceled");
+        });
+        assert!(cancel_stream.close_and_recv().await.is_err());
+
+        let mut buf2 = Vec::new();
+        prometheus::Encoder::encode(&prometheus::TextEncoder::new(), &reg.gather(), &mut buf2)
+            .unwrap();
+        let text2 = String::from_utf8(buf2).unwrap();
+        for expected in [
+            r#"cortex_querier_query_frontend_request_duration_seconds_count{operation="/frontendv2pb.FrontendForQuerier/QueryResult",status_code="error"} 1"#,
+            r#"cortex_querier_query_frontend_request_duration_seconds_count{operation="/frontendv2pb.FrontendForQuerier/QueryResultStream",status_code="error"} 1"#,
+            r#"cortex_querier_query_frontend_request_duration_seconds_count{operation="/frontendv2pb.FrontendForQuerier/QueryResult",status_code="cancel"} 1"#,
+            r#"cortex_querier_query_frontend_request_duration_seconds_count{operation="/frontendv2pb.FrontendForQuerier/QueryResultStream",status_code="cancel"} 1"#,
+        ] {
+            assert!(text2.contains(expected), "missing {expected} in:\n{text2}");
+        }
 
         srv.abort();
     }
