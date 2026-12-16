@@ -210,7 +210,8 @@ impl SeriesHashCache {
         let gen0 = Arc::clone(&generations[0]);
         let gen0_weak = Arc::downgrade(&gen0);
         let existing = gen0.blocks.read().get(&key).cloned();
-        let older = std::array::from_fn(|idx| generations[idx + 1].blocks.read().get(&key).cloned());
+        let older =
+            std::array::from_fn(|idx| generations[idx + 1].blocks.read().get(&key).cloned());
         drop(generations);
         BlockSeriesHashCache {
             older,
@@ -320,9 +321,11 @@ impl CurrentBlock {
         if gen0.frozen.load(Ordering::Acquire) {
             return None;
         }
-        let block = Arc::clone(blocks.entry(self.key.clone()).or_insert_with(|| {
-            Arc::new(BlockCacheGeneration::new(Arc::clone(&gen0.length)))
-        }));
+        let block = Arc::clone(
+            blocks
+                .entry(self.key.clone())
+                .or_insert_with(|| Arc::new(BlockCacheGeneration::new(Arc::clone(&gen0.length)))),
+        );
         drop(blocks);
         let _ = self.block.set(block);
         self.block.get()
@@ -492,7 +495,8 @@ impl BlockSeriesHashCache {
         let Some(gen0) = current.gen0.upgrade() else {
             return;
         };
-        if current.block.get().is_none() && gen0.length.load(Ordering::Relaxed) >= current.max_entries
+        if current.block.get().is_none()
+            && gen0.length.load(Ordering::Relaxed) >= current.max_entries
         {
             return;
         }
@@ -577,7 +581,8 @@ impl BlockSeriesHashCache {
         let Some(gen0) = current.gen0.upgrade() else {
             return;
         };
-        if current.block.get().is_none() && gen0.length.load(Ordering::Relaxed) >= current.max_entries
+        if current.block.get().is_none()
+            && gen0.length.load(Ordering::Relaxed) >= current.max_entries
         {
             return;
         }
@@ -753,7 +758,10 @@ mod perf_w2_hashcache_tests {
                         _ => true,
                     })
                     .collect();
-                assert_eq!(got, expected, "mismatch for shard {shard_index}/{shard_count}");
+                assert_eq!(
+                    got, expected,
+                    "mismatch for shard {shard_index}/{shard_count}"
+                );
             }
         }
     }
@@ -780,8 +788,11 @@ mod perf_w2_hashcache_tests {
             for &shard_count in &[1u64, 3, 4, 7, 16, 17] {
                 for shard_index in 0..shard_count {
                     let mut got = postings.clone();
-                    let (reqs, hits) =
-                        handle.filter_postings_by_shard_in_place(&mut got, shard_index, shard_count);
+                    let (reqs, hits) = handle.filter_postings_by_shard_in_place(
+                        &mut got,
+                        shard_index,
+                        shard_count,
+                    );
                     assert_eq!(reqs, postings.len(), "{label} {shard_index}/{shard_count}");
                     assert_eq!(hits, expected_hits, "{label} {shard_index}/{shard_count}");
                     let expected: Vec<u64> = postings
@@ -798,7 +809,6 @@ mod perf_w2_hashcache_tests {
         }
     }
 }
-
 
 #[cfg(test)]
 mod perf_w3_hashcache_tests {
@@ -851,7 +861,10 @@ mod perf_w3_hashcache_tests {
         block.store_many(&(0..20u64).map(|id| (id, id)).collect::<Vec<_>>());
         assert_eq!(5, cache.entry_count());
         let mut got = Vec::new();
-        assert_eq!(5, block.fetch_many(&(0..20u64).collect::<Vec<_>>(), &mut got));
+        assert_eq!(
+            5,
+            block.fetch_many(&(0..20u64).collect::<Vec<_>>(), &mut got)
+        );
     }
 
     #[test]

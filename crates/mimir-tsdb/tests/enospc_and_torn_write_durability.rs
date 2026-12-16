@@ -6,7 +6,9 @@ use std::io::ErrorKind;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use mimir_tsdb::block::{write_meta_file, BlockMeta, BlockMetaCompaction, BlockStats, META_FILENAME};
+use mimir_tsdb::block::{
+    write_meta_file, BlockMeta, BlockMetaCompaction, BlockStats, META_FILENAME,
+};
 use mimir_tsdb::chunkenc::{EncodedChunk, XorChunk};
 use mimir_tsdb::head_chunks::{
     head_chunk_file_path, HeadChunksError, HeadChunksReader, HeadChunksWriter, WriteFaultAction,
@@ -183,7 +185,9 @@ fn head_chunks_writer_enospc_direct_and_buffered_rollback_preserves_offsets() {
 
         for i in 0..10i64 {
             let c = make_xor_chunk(i + 1);
-            let r = w.write_chunk(i as u64 + 1, i * 1000, i * 1000 + 500, &c, false).unwrap();
+            let r = w
+                .write_chunk(i as u64 + 1, i * 1000, i * 1000 + 500, &c, false)
+                .unwrap();
             refs.push(r);
             chunks.push(c);
         }
@@ -197,8 +201,12 @@ fn head_chunks_writer_enospc_direct_and_buffered_rollback_preserves_offsets() {
         })));
 
         let bad_chunk = make_xor_chunk(9999);
-        let err = w.write_chunk(9999, 100, 200, &bad_chunk, false).unwrap_err();
-        assert!(matches!(err, HeadChunksError::Io(ref io_e) if io_e.kind() == ErrorKind::StorageFull));
+        let err = w
+            .write_chunk(9999, 100, 200, &bad_chunk, false)
+            .unwrap_err();
+        assert!(
+            matches!(err, HeadChunksError::Io(ref io_e) if io_e.kind() == ErrorKind::StorageFull)
+        );
 
         // Physical file length must be rolled back to exact pre-fault length.
         assert_eq!(fs::metadata(&seq1_path).unwrap().len(), len_before_fault);
@@ -234,7 +242,9 @@ fn head_chunks_writer_enospc_direct_and_buffered_rollback_preserves_offsets() {
         // Write 5 chunks (~200 bytes total < 512B buffer), buffered in write_buf.
         for i in 0..5i64 {
             let c = make_xor_chunk(i + 1);
-            let _ = w.write_chunk(i as u64 + 1, i * 1000, i * 1000 + 500, &c, false).unwrap();
+            let _ = w
+                .write_chunk(i as u64 + 1, i * 1000, i * 1000 + 500, &c, false)
+                .unwrap();
         }
 
         // Fail flush with torn partial write + ENOSPC.
@@ -346,7 +356,9 @@ fn meta_and_tombstones_clean_up_orphan_tmp_on_rename_error() {
         ts.add_interval(1, Interval::new(100, 200));
         assert!(write_tombstones_file(dir.path(), &ts).is_err());
         assert!(
-            !dir.path().join(format!("{TOMBSTONES_FILENAME}.tmp")).exists(),
+            !dir.path()
+                .join(format!("{TOMBSTONES_FILENAME}.tmp"))
+                .exists(),
             "orphan tombstones.tmp must be removed on error"
         );
     }

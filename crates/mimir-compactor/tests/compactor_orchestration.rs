@@ -687,13 +687,12 @@ async fn start_with_failure_kv(
     cfg.sharding_ring.common.instance_id = "compactor-test-1".into();
     cfg.sharding_ring.common.instance_addr = "127.0.0.1".into();
     cfg.sharding_ring.common.heartbeat_period = mimir_config::GoDuration::from_millis(20);
-    let mut deps = MultitenantCompactorDeps::new(
-        bucket,
-        Arc::new(StaticMultitenantConfigProvider::default()),
-    );
+    let mut deps =
+        MultitenantCompactorDeps::new(bucket, Arc::new(StaticMultitenantConfigProvider::default()));
     deps.sharding_kv = Some(kv);
     deps.compactors = ops;
-    let c = MultitenantCompactor::new(prepare_config(cfg), Arc::new(Registry::new()), deps).unwrap();
+    let c =
+        MultitenantCompactor::new(prepare_config(cfg), Arc::new(Registry::new()), deps).unwrap();
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
         start_and_await_running(ServiceContext::background(), c.service().as_ref()),
@@ -714,14 +713,18 @@ async fn assert_compactor_fails_with_subservice_failure(c: &Arc<MultitenantCompa
     assert_eq!(svc.state(), State::Failed);
     let cause = svc.failure_case().expect("failure case").to_string();
     assert!(cause.contains("compactor subservice failed"), "{cause}");
-    assert!(cause.contains("service task panicked or aborted"), "{cause}");
+    assert!(
+        cause.contains("service task panicked or aborted"),
+        "{cause}"
+    );
     let _ = stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await;
 }
 
 #[tokio::test]
 async fn compactor_fails_when_the_ring_client_service_fails() {
     let kv = ring_failure::FailureInjectingKv::new();
-    let (c, _dir) = start_with_failure_kv(kv.clone(), None, BucketClient::new_in_memory("test")).await;
+    let (c, _dir) =
+        start_with_failure_kv(kv.clone(), None, BucketClient::new_in_memory("test")).await;
     assert_eq!(c.ring_subservices.read().len(), 2);
     kv.fail_ring_watch
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -731,7 +734,8 @@ async fn compactor_fails_when_the_ring_client_service_fails() {
 #[tokio::test]
 async fn compactor_fails_when_the_lifecycler_service_fails() {
     let kv = ring_failure::FailureInjectingKv::new();
-    let (c, _dir) = start_with_failure_kv(kv.clone(), None, BucketClient::new_in_memory("test")).await;
+    let (c, _dir) =
+        start_with_failure_kv(kv.clone(), None, BucketClient::new_in_memory("test")).await;
     kv.fail_lifecycler_cas
         .store(true, std::sync::atomic::Ordering::SeqCst);
     assert_compactor_fails_with_subservice_failure(&c).await;

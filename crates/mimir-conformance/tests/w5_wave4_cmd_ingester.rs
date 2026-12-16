@@ -39,7 +39,14 @@ fn http_client() -> reqwest::Client {
         .unwrap()
 }
 
-fn base_yaml(http: u16, grpc: u16, dir: &Path, extra_server: &str, extra_ring: &str, extra_top: &str) -> String {
+fn base_yaml(
+    http: u16,
+    grpc: u16,
+    dir: &Path,
+    extra_server: &str,
+    extra_ring: &str,
+    extra_top: &str,
+) -> String {
     format!(
         r#"target: ingester
 multitenancy_enabled: true
@@ -111,9 +118,10 @@ async fn push_sample(grpc_port: u16, tenant: &str, metric: &str, ts_ms: i64, val
         ..Default::default()
     };
     let mut grpc_req = tonic::Request::new(req);
-    grpc_req
-        .metadata_mut()
-        .insert(LOWER_ORG_ID_HEADER_NAME, MetadataValue::try_from(tenant).unwrap());
+    grpc_req.metadata_mut().insert(
+        LOWER_ORG_ID_HEADER_NAME,
+        MetadataValue::try_from(tenant).unwrap(),
+    );
     client.push(grpc_req).await.unwrap();
 }
 
@@ -225,11 +233,17 @@ fn w4_03_shipping_loop_jitter_allows_idle_tsdb_close_without_phase_lock() {
                 }
             }
         }
-        assert!(idle_closed >= 1.0, "expected idle_closed >= 1, got {idle_closed}");
+        assert!(
+            idle_closed >= 1.0,
+            "expected idle_closed >= 1, got {idle_closed}"
+        );
         // A single transient overlap at t=1s/2s can still occur when the random ±1% draw
         // lands near exact 200.0ms on the same 1ms timer tick, but 1% jitter prevents
         // persistent phase-locking and allows idle closing to succeed promptly.
-        assert!(not_active <= 2.0, "expected no persistent phase-locked not_active, got {not_active}");
+        assert!(
+            not_active <= 2.0,
+            "expected no persistent phase-locked not_active, got {not_active}"
+        );
 
         let _ = ing.stop().await;
     });
@@ -359,7 +373,12 @@ fn w4_05_and_w4_08_http_prefix_static_pprof_services_and_tsdb_metrics_parity() {
 
         type HttpCase<'a> = (&'a str, reqwest::Method, &'a str, &'a [(&'a str, &'a str)]);
         let cases: &[HttpCase<'_>] = &[
-            ("GET /mimir (no trailing slash)", reqwest::Method::GET, "/mimir", &[]),
+            (
+                "GET /mimir (no trailing slash)",
+                reqwest::Method::GET,
+                "/mimir",
+                &[],
+            ),
             (
                 "GET /mimir/ (gzip)",
                 reqwest::Method::GET,
@@ -373,8 +392,18 @@ fn w4_05_and_w4_08_http_prefix_static_pprof_services_and_tsdb_metrics_parity() {
                 "/mimir/static/mimir-styles.css",
                 &[],
             ),
-            ("GET /mimir/debug/pprof", reqwest::Method::GET, "/mimir/debug/pprof", &[]),
-            ("GET /mimir/debug/pprof/", reqwest::Method::GET, "/mimir/debug/pprof/", &[]),
+            (
+                "GET /mimir/debug/pprof",
+                reqwest::Method::GET,
+                "/mimir/debug/pprof",
+                &[],
+            ),
+            (
+                "GET /mimir/debug/pprof/",
+                reqwest::Method::GET,
+                "/mimir/debug/pprof/",
+                &[],
+            ),
             (
                 "GET /mimir/debug/pprof/cmdline",
                 reqwest::Method::GET,
@@ -390,10 +419,8 @@ fn w4_05_and_w4_08_http_prefix_static_pprof_services_and_tsdb_metrics_parity() {
         ];
 
         for &(label, ref method, path, hdrs) in cases {
-            let (g_snap, g_bytes) =
-                fetch(&client, insts[0].http, method.clone(), path, hdrs).await;
-            let (r_snap, r_bytes) =
-                fetch(&client, insts[1].http, method.clone(), path, hdrs).await;
+            let (g_snap, g_bytes) = fetch(&client, insts[0].http, method.clone(), path, hdrs).await;
+            let (r_snap, r_bytes) = fetch(&client, insts[1].http, method.clone(), path, hdrs).await;
             assert_eq!(g_snap, r_snap, "{label}: HTTP snapshot mismatch");
             if path == "/mimir/static/mimir-styles.css" {
                 assert_eq!(g_bytes, r_bytes, "static asset bytes differ");
@@ -456,7 +483,12 @@ fn w4_05_and_w4_08_http_prefix_static_pprof_services_and_tsdb_metrics_parity() {
                 .unwrap();
             assert_eq!(resp.status().as_u16(), 200, "{}", inst.which.name());
             assert_eq!(resp.headers().get("vary").unwrap(), "Accept");
-            let ct = resp.headers().get("content-type").unwrap().to_str().unwrap();
+            let ct = resp
+                .headers()
+                .get("content-type")
+                .unwrap()
+                .to_str()
+                .unwrap();
             assert!(
                 ct.starts_with("application/vnd.google.protobuf"),
                 "{}: unexpected content-type {ct}",
@@ -495,10 +527,20 @@ fn w4_05_and_w4_08_http_prefix_static_pprof_services_and_tsdb_metrics_parity() {
             );
             svc_maps.push(map);
 
-            let (_, html_bytes) =
-                fetch(&client, inst.http, reqwest::Method::GET, "/mimir/services", &[]).await;
+            let (_, html_bytes) = fetch(
+                &client,
+                inst.http,
+                reqwest::Method::GET,
+                "/mimir/services",
+                &[],
+            )
+            .await;
             let html = String::from_utf8(html_bytes).unwrap();
-            assert!(html.contains("<td>activity-tracker</td>"), "{}", inst.which.name());
+            assert!(
+                html.contains("<td>activity-tracker</td>"),
+                "{}",
+                inst.which.name()
+            );
             assert!(
                 html.contains("Current time: ") && !html.contains("Z</p>"),
                 "{}: expected Go time.Time.String(), got {html}",
@@ -520,10 +562,22 @@ fn w4_05_and_w4_08_http_prefix_static_pprof_services_and_tsdb_metrics_parity() {
                 .map(str::to_string)
                 .collect()
         };
-        let (_, g_metrics) =
-            fetch(&client, insts[0].http, reqwest::Method::GET, "/mimir/metrics", &[]).await;
-        let (_, r_metrics) =
-            fetch(&client, insts[1].http, reqwest::Method::GET, "/mimir/metrics", &[]).await;
+        let (_, g_metrics) = fetch(
+            &client,
+            insts[0].http,
+            reqwest::Method::GET,
+            "/mimir/metrics",
+            &[],
+        )
+        .await;
+        let (_, r_metrics) = fetch(
+            &client,
+            insts[1].http,
+            reqwest::Method::GET,
+            "/mimir/metrics",
+            &[],
+        )
+        .await;
         assert_eq!(
             route_labels(&String::from_utf8_lossy(&g_metrics)),
             route_labels(&String::from_utf8_lossy(&r_metrics)),
@@ -547,7 +601,9 @@ fn w4_05_and_w4_08_http_prefix_static_pprof_services_and_tsdb_metrics_parity() {
             let yaml = base_yaml(http, grpc, &dir, "  http_path_prefix: mimir\n", "", "");
             let mut proc = start_mimir(which, "slashless", &dir, &yaml, &[]);
             wait_ready_at(&client, &mut proc, http, "/ready").await;
-            let (code, _, _) = http_get(&client, http, "/mimir/ready", false).await.unwrap();
+            let (code, _, _) = http_get(&client, http, "/mimir/ready", false)
+                .await
+                .unwrap();
             assert_eq!(code, 404, "{}: /mimir/ready must be 404", which.name());
             proc.sigterm();
             let _ = proc.wait_exit(Duration::from_secs(10));
@@ -580,15 +636,13 @@ fn w4_06_zero_heartbeat_period_and_timeout_fail_startup_like_go() {
             let dir = tmp.path().join(format!("{case_name}-{}", which.name()));
             let yaml = base_yaml(http, grpc, &dir, "", ring_extra, "");
             let mut proc = start_mimir(which, case_name, &dir, &yaml, &[]);
-            let status = proc
-                .wait_exit(Duration::from_secs(15))
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{} did not exit on {case_name}:\n{}",
-                        which.name(),
-                        proc.log()
-                    )
-                });
+            let status = proc.wait_exit(Duration::from_secs(15)).unwrap_or_else(|| {
+                panic!(
+                    "{} did not exit on {case_name}:\n{}",
+                    which.name(),
+                    proc.log()
+                )
+            });
             assert_eq!(
                 status.code(),
                 Some(1),

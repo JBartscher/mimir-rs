@@ -277,9 +277,12 @@ async fn test_state_replication() {
         let fake_store = store();
         for (user, part) in &case.store_results {
             fake_store
-                .set_full_state(user, &FullStateDesc {
-                    state: Some(full_state(vec![part.clone()])),
-                })
+                .set_full_state(
+                    user,
+                    &FullStateDesc {
+                        state: Some(full_state(vec![part.clone()])),
+                    },
+                )
                 .await
                 .unwrap();
         }
@@ -546,13 +549,7 @@ fn test_state_replication_get_full_state() {
 async fn test_state_replication_keeps_running_after_broadcast_with_rf1() {
     let registry = prometheus::Registry::new();
     let fake_replicator = replicator();
-    let state = new_state(
-        TEST_USER,
-        1,
-        fake_replicator,
-        store(),
-        &registry,
-    );
+    let state = new_state(TEST_USER, 1, fake_replicator, store(), &registry);
     start(&state).await.unwrap();
     state.send_part(part("nflog", b"OK"));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
@@ -569,13 +566,7 @@ async fn test_state_replication_broadcast_does_not_block_after_shutdown() {
     let registry = prometheus::Registry::new();
     let fake_replicator = replicator();
     *fake_replicator.block_replication.lock() = true;
-    let state = new_state(
-        TEST_USER,
-        3,
-        fake_replicator,
-        store(),
-        &registry,
-    );
+    let state = new_state(TEST_USER, 3, fake_replicator, store(), &registry);
     start(&state).await.unwrap();
     let channel = state.add_state("nflog".into(), Arc::new(FakeState::default()));
 
@@ -606,7 +597,10 @@ async fn test_state_replication_broadcast_does_not_block_after_shutdown() {
 async fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while !cond() {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
 }
@@ -635,7 +629,10 @@ async fn test_state_replication_stalled_peer_falls_back_to_storage() {
     assert_eq!(key1.merges.lock().as_slice(), &[b"from-storage".to_vec()]);
     assert_eq!(outcome(&registry, SYNC_FROM_STORAGE), 1.0);
     assert_eq!(
-        metric_value(&registry, "alertmanager_state_fetch_replica_state_failed_total"),
+        metric_value(
+            &registry,
+            "alertmanager_state_fetch_replica_state_failed_total"
+        ),
         1.0
     );
     stop(&state).await.unwrap();
@@ -696,7 +693,10 @@ async fn test_state_replication_initial_merge_is_not_rebroadcast() {
     start(&state).await.unwrap();
     channel.broadcast(b"local".to_vec());
     wait_for("local write", || {
-        fake_replicator.sent.lock().contains(&part("echo", b"local"))
+        fake_replicator
+            .sent
+            .lock()
+            .contains(&part("echo", b"local"))
     })
     .await;
     assert!(!fake_replicator
@@ -737,14 +737,22 @@ async fn test_state_replication_outbound_queue_is_bounded_and_overflow_resends_f
     assert!(state.outbound.tx.capacity() <= OUTBOUND_QUEUE_CAPACITY);
     *fake_replicator.block_replication.lock() = false;
     wait_for("full-state resend of the overflowed key", || {
-        fake_replicator.sent.lock().contains(&part("nfl:user-1", b"FULL"))
+        fake_replicator
+            .sent
+            .lock()
+            .contains(&part("nfl:user-1", b"FULL"))
     })
     .await;
     let failed: f64 = registry
         .gather()
         .iter()
         .filter(|family| family.get_name() == "alertmanager_state_replication_failed_total")
-        .flat_map(|family| family.get_metric().iter().map(|m| m.get_counter().get_value()))
+        .flat_map(|family| {
+            family
+                .get_metric()
+                .iter()
+                .map(|m| m.get_counter().get_value())
+        })
         .sum();
     assert!(failed >= 1.0, "stalled send must time out");
     stop(&state).await.unwrap();
@@ -780,7 +788,7 @@ fn silences_in(data: &[u8]) -> crate::silence::Silences {
 
 #[tokio::test]
 async fn test_state_replication_dirty_key_is_kept_until_peers_accept_full_state() {
-    use crate::silence::{Silences, SilenceState};
+    use crate::silence::{SilenceState, Silences};
     let registry = prometheus::Registry::new();
     let fake_replicator = replicator();
     *fake_replicator.block_replication.lock() = true;
@@ -800,7 +808,10 @@ async fn test_state_replication_dirty_key_is_kept_until_peers_accept_full_state(
         state.broadcast("sil:user-1".into(), b"filler".to_vec());
     }
     silences.expire(&id).unwrap();
-    assert!(state.outbound.is_dirty("sil:user-1"), "the deletion must overflow the queue");
+    assert!(
+        state.outbound.is_dirty("sil:user-1"),
+        "the deletion must overflow the queue"
+    );
     let full = part("sil:user-1", &silences.marshal_binary().unwrap());
     assert_eq!(
         silences_in(&full.data).count_state(SilenceState::Expired),
@@ -826,14 +837,21 @@ async fn test_state_replication_dirty_key_is_kept_until_peers_accept_full_state(
         fake_replicator.delivered.lock().contains(&full)
     })
     .await;
-    wait_for("the key to be clean", || !state.outbound.is_dirty("sil:user-1")).await;
+    wait_for("the key to be clean", || {
+        !state.outbound.is_dirty("sil:user-1")
+    })
+    .await;
     let peer = Silences::new(Duration::from_secs(3600));
     for delivered in fake_replicator.delivered.lock().iter() {
         if delivered.data != b"filler" {
             peer.merge(&delivered.data).unwrap();
         }
     }
-    assert_eq!(peer.count_state(SilenceState::Active), 0, "peer must be unmuted");
+    assert_eq!(
+        peer.count_state(SilenceState::Active),
+        0,
+        "peer must be unmuted"
+    );
     assert_eq!(peer.count_state(SilenceState::Expired), 1);
     stop(&state).await.unwrap();
 }
@@ -889,7 +907,10 @@ async fn test_persist_after_failed_initial_restore_merges_stored_snapshot_first(
     };
     assert!(persister.persist().await.is_err(), "bucket still down");
     let view = stored(&fake_store);
-    assert!(view.get(&stored_id).is_some() && view.get(&local_id).is_none(), "backup was overwritten");
+    assert!(
+        view.get(&stored_id).is_some() && view.get(&local_id).is_none(),
+        "backup was overwritten"
+    );
     assert!(!state.is_restored());
 
     fake_store
@@ -897,10 +918,19 @@ async fn test_persist_after_failed_initial_restore_merges_stored_snapshot_first(
         .store(false, std::sync::atomic::Ordering::SeqCst);
     persister.persist().await.unwrap();
     assert!(state.is_restored());
-    assert!(silences.get(&stored_id).is_some(), "stored snapshot merged locally");
+    assert!(
+        silences.get(&stored_id).is_some(),
+        "stored snapshot merged locally"
+    );
     let view = stored(&fake_store);
-    assert!(view.get(&stored_id).is_some(), "stored silence must be preserved");
-    assert!(view.get(&local_id).is_some(), "local silence must be persisted");
+    assert!(
+        view.get(&stored_id).is_some(),
+        "stored silence must be preserved"
+    );
+    assert!(
+        view.get(&local_id).is_some(),
+        "local silence must be persisted"
+    );
     stop(&state).await.unwrap();
 }
 
@@ -923,7 +953,10 @@ async fn test_restart_synced_from_peer_does_not_resurrect_silence_deleted_on_pee
     );
     older.expire(&id).unwrap();
     older.gc().unwrap();
-    assert!(older.get(&id).is_none(), "retention 0 drops the deleted silence");
+    assert!(
+        older.get(&id).is_none(),
+        "retention 0 drops the deleted silence"
+    );
     let fake_replicator = replicator();
     fake_replicator.read.lock().res = vec![full_state(vec![part(
         "sil:user-1",
@@ -935,7 +968,10 @@ async fn test_restart_synced_from_peer_does_not_resurrect_silence_deleted_on_pee
     state.add_state("sil:user-1".into(), silences.clone());
     start(&state).await.unwrap();
     assert_eq!(outcome(&registry, SYNC_FROM_REPLICA), 1.0);
-    assert!(state.is_restored(), "a peer restore is a successful recovery");
+    assert!(
+        state.is_restored(),
+        "a peer restore is a successful recovery"
+    );
 
     let persister = StatePersister::new(
         PersisterConfig {
@@ -947,10 +983,17 @@ async fn test_restart_synced_from_peer_does_not_resurrect_silence_deleted_on_pee
         None,
     );
     persister.persist().await.unwrap();
-    assert!(silences.get(&id).is_none(), "stale bucket snapshot was re-merged");
+    assert!(
+        silences.get(&id).is_none(),
+        "stale bucket snapshot was re-merged"
+    );
     let desc = fake_store.states.lock().get(TEST_USER).cloned().unwrap();
     let stored = silences_in(&desc.state.unwrap().parts[0].data);
-    assert_eq!(stored.count_state(SilenceState::Active), 0, "deleted silence was persisted live");
+    assert_eq!(
+        stored.count_state(SilenceState::Active),
+        0,
+        "deleted silence was persisted live"
+    );
     stop(&state).await.unwrap();
 }
 
@@ -977,10 +1020,16 @@ async fn test_queued_create_is_not_delivered_after_dirty_deletion_snapshot() {
     for _ in 0..OUTBOUND_QUEUE_CAPACITY {
         state.broadcast("sil:user-1".into(), b"filler".to_vec());
     }
-    assert!(state.outbound.is_dirty("sil:user-1"), "the queue must overflow");
+    assert!(
+        state.outbound.is_dirty("sil:user-1"),
+        "the queue must overflow"
+    );
     silences.expire(&id).unwrap();
     silences.gc().unwrap();
-    assert!(silences.get(&id).is_none(), "retention 0 drops the deleted silence");
+    assert!(
+        silences.get(&id).is_none(),
+        "retention 0 drops the deleted silence"
+    );
     *fake_replicator.block_replication.lock() = false;
 
     let snapshot = part("sil:user-1", &silences.marshal_binary().unwrap());
@@ -988,7 +1037,10 @@ async fn test_queued_create_is_not_delivered_after_dirty_deletion_snapshot() {
         fake_replicator.delivered.lock().contains(&snapshot)
     })
     .await;
-    wait_for("the key to be clean", || !state.outbound.is_dirty("sil:user-1")).await;
+    wait_for("the key to be clean", || {
+        !state.outbound.is_dirty("sil:user-1")
+    })
+    .await;
     state.broadcast("nfl:user-1".into(), b"marker".to_vec());
     wait_for("the queue to drain", || {
         fake_replicator
@@ -997,14 +1049,21 @@ async fn test_queued_create_is_not_delivered_after_dirty_deletion_snapshot() {
             .contains(&part("nfl:user-1", b"marker"))
     })
     .await;
-    assert_eq!(create, 1, "only the stalled part was sent before the create was queued");
+    assert_eq!(
+        create, 1,
+        "only the stalled part was sent before the create was queued"
+    );
     let peer = Silences::new(Duration::ZERO);
     for delivered in fake_replicator.delivered.lock().iter() {
         if delivered.key == "sil:user-1" && delivered.data != b"filler" {
             peer.merge(&delivered.data).unwrap();
         }
     }
-    assert_eq!(peer.count_state(SilenceState::Active), 0, "peer must end unmuted");
+    assert_eq!(
+        peer.count_state(SilenceState::Active),
+        0,
+        "peer must end unmuted"
+    );
     assert!(
         !fake_replicator
             .delivered
@@ -1056,7 +1115,10 @@ async fn test_rejected_snapshot_does_not_discard_deliverable_queued_parts() {
             .any(|p| p.data.len() == 4096),
         "the oversized snapshot was attempted first"
     );
-    assert!(state.outbound.is_dirty("nfl:user-1"), "a rejected snapshot keeps the key dirty");
+    assert!(
+        state.outbound.is_dirty("nfl:user-1"),
+        "a rejected snapshot keeps the key dirty"
+    );
     stop(&state).await.unwrap();
 }
 
@@ -1074,22 +1136,36 @@ async fn test_queued_zero_retention_deletion_survives_snapshot_without_gced_sile
 
     let id = silences.set(test_silence("Muted")).unwrap();
     wait_for("the create to reach the peer", || {
-        fake_replicator.delivered.lock().iter().any(|p| p.key == "sil:user-1")
+        fake_replicator
+            .delivered
+            .lock()
+            .iter()
+            .any(|p| p.key == "sil:user-1")
     })
     .await;
     *fake_replicator.block_replication.lock() = true;
     state.broadcast("nfl:user-1".into(), b"stalled".to_vec());
     wait_for("the loop to be stuck on a stalled peer", || {
-        fake_replicator.sent.lock().iter().any(|p| p.data == b"stalled")
+        fake_replicator
+            .sent
+            .lock()
+            .iter()
+            .any(|p| p.data == b"stalled")
     })
     .await;
     silences.expire(&id).unwrap();
     for _ in 0..OUTBOUND_QUEUE_CAPACITY {
         state.broadcast("sil:user-1".into(), b"filler".to_vec());
     }
-    assert!(state.outbound.is_dirty("sil:user-1"), "the queue must overflow");
+    assert!(
+        state.outbound.is_dirty("sil:user-1"),
+        "the queue must overflow"
+    );
     silences.gc().unwrap();
-    assert!(silences.get(&id).is_none(), "retention 0 drops the deleted silence");
+    assert!(
+        silences.get(&id).is_none(),
+        "retention 0 drops the deleted silence"
+    );
     *fake_replicator.block_replication.lock() = false;
 
     let snapshot = part("sil:user-1", &silences.marshal_binary().unwrap());
@@ -1097,7 +1173,10 @@ async fn test_queued_zero_retention_deletion_survives_snapshot_without_gced_sile
         fake_replicator.delivered.lock().contains(&snapshot)
     })
     .await;
-    wait_for("the key to be clean", || !state.outbound.is_dirty("sil:user-1")).await;
+    wait_for("the key to be clean", || {
+        !state.outbound.is_dirty("sil:user-1")
+    })
+    .await;
     state.broadcast("nfl:user-1".into(), b"marker".to_vec());
     wait_for("the queue to drain", || {
         fake_replicator
@@ -1112,7 +1191,11 @@ async fn test_queued_zero_retention_deletion_survives_snapshot_without_gced_sile
             peer.merge(&delivered.data).unwrap();
         }
     }
-    assert_eq!(peer.count_state(SilenceState::Active), 0, "peer must end unmuted");
+    assert_eq!(
+        peer.count_state(SilenceState::Active),
+        0,
+        "peer must end unmuted"
+    );
     assert!(
         !fake_replicator
             .delivered
@@ -1154,18 +1237,32 @@ async fn test_overflowed_expiry_is_delivered_when_peer_rejects_oversized_snapsho
     *fake_replicator.block_replication.lock() = true;
     state.broadcast("nfl:user-1".into(), b"stalled".to_vec());
     wait_for("the loop to be stuck on a stalled peer", || {
-        fake_replicator.sent.lock().iter().any(|p| p.data == b"stalled")
+        fake_replicator
+            .sent
+            .lock()
+            .iter()
+            .any(|p| p.data == b"stalled")
     })
     .await;
     for _ in 0..OUTBOUND_QUEUE_CAPACITY {
         state.broadcast("nfl:user-1".into(), b"filler".to_vec());
     }
-    assert_eq!(state.outbound.tx.capacity(), 0, "the queue must be full before the delete");
+    assert_eq!(
+        state.outbound.tx.capacity(),
+        0,
+        "the queue must be full before the delete"
+    );
     assert!(!state.outbound.is_dirty("sil:user-1"));
     silences.expire(&id).unwrap();
-    assert!(state.outbound.is_dirty("sil:user-1"), "the deletion must overflow the queue");
+    assert!(
+        state.outbound.is_dirty("sil:user-1"),
+        "the deletion must overflow the queue"
+    );
     let snapshot = part("sil:user-1", &silences.marshal_binary().unwrap());
-    assert!(snapshot.data.len() > 1024, "the snapshot must exceed the peer's limit");
+    assert!(
+        snapshot.data.len() > 1024,
+        "the snapshot must exceed the peer's limit"
+    );
     *fake_replicator.max_part_size.lock() = Some(1024);
     *fake_replicator.block_replication.lock() = false;
 
@@ -1189,7 +1286,11 @@ async fn test_overflowed_expiry_is_delivered_when_peer_rejects_oversized_snapsho
         state.outbound.is_dirty("sil:user-1"),
         "the rejected snapshot keeps the key dirty"
     );
-    assert_eq!(peer.count_state(SilenceState::Active), 1, "only the bulky silence stays active");
+    assert_eq!(
+        peer.count_state(SilenceState::Active),
+        1,
+        "only the bulky silence stays active"
+    );
     stop(&state).await.unwrap();
 }
 

@@ -1,10 +1,10 @@
 mod tls_support;
 
 use std::io::{Read, Write};
-use std::time::Duration;
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 use mimir_proto::s2::{decode as snappy_decode, encode_snappy};
@@ -41,7 +41,9 @@ fn sort_series(series: &mut [TimeSeries]) {
     series.sort_by_key(|series| labels_key(&series.labels));
     for series in series {
         series.samples.sort_by_key(|sample| sample.timestamp);
-        series.histograms.sort_by_key(|histogram| histogram.timestamp);
+        series
+            .histograms
+            .sort_by_key(|histogram| histogram.timestamp);
     }
 }
 
@@ -289,13 +291,7 @@ fn histogram_chunked_response(series: &TimeSeries, use_float: bool) -> Vec<u8> {
             chunk
                 .appender()
                 .unwrap()
-                .append_histogram(
-                    None,
-                    0,
-                    histogram.timestamp,
-                    &chunk_value(histogram),
-                    false,
-                )
+                .append_histogram(None, 0, histogram.timestamp, &chunk_value(histogram), false)
                 .unwrap();
             chunks.push(Chunk {
                 min_time_ms: histogram.timestamp,
@@ -1097,7 +1093,6 @@ fn TestParseArgsAndPrepareClient() {
     }
 }
 
-
 #[test]
 fn test_native_histograms_samples_mode() {
     let series = histogram_test_series();
@@ -1168,7 +1163,13 @@ fn test_native_histograms_chunked_mode() {
                         chunk
                             .appender()
                             .unwrap()
-                            .append_histogram(None, 0, histogram.timestamp, &chunk_value(&histogram), false)
+                            .append_histogram(
+                                None,
+                                0,
+                                histogram.timestamp,
+                                &chunk_value(&histogram),
+                                false,
+                            )
                             .unwrap();
                         chunks.push(Chunk {
                             min_time_ms: histogram.timestamp,
@@ -1181,7 +1182,13 @@ fn test_native_histograms_chunked_mode() {
                         chunk
                             .appender()
                             .unwrap()
-                            .append_float_histogram(None, 0, histogram.timestamp, &float_histogram_value(&histogram), false)
+                            .append_float_histogram(
+                                None,
+                                0,
+                                histogram.timestamp,
+                                &float_histogram_value(&histogram),
+                                false,
+                            )
                             .unwrap();
                         chunks.push(Chunk {
                             min_time_ms: histogram.timestamp,
@@ -1229,7 +1236,10 @@ fn test_native_histograms_chunked_mode() {
     assert_eq!(values.len(), 3);
     assert!(matches!(values[0].value, RemoteReadValue::Float(_)));
     assert!(matches!(values[1].value, RemoteReadValue::Histogram(_)));
-    assert!(matches!(values[2].value, RemoteReadValue::FloatHistogram(_)));
+    assert!(matches!(
+        values[2].value,
+        RemoteReadValue::FloatHistogram(_)
+    ));
 }
 
 #[test]
@@ -1371,7 +1381,11 @@ fn test_dump_and_stats_exclude_out_of_window_chunk_samples() {
     assert_eq!(t, dumped[0].1);
     let stats = cmd.stats().unwrap();
     let row = stats.lines().nth(1).unwrap();
-    let columns = row.split("  ").filter(|c| !c.trim().is_empty()).map(str::trim).collect::<Vec<_>>();
+    let columns = row
+        .split("  ")
+        .filter(|c| !c.trim().is_empty())
+        .map(str::trim)
+        .collect::<Vec<_>>();
     assert_eq!("1", columns[columns.len() - 4], "{stats}");
     assert_eq!("1", columns[columns.len() - 3], "{stats}");
 }
@@ -1418,7 +1432,10 @@ fn test_chunked_response_is_consumed_frame_by_frame_with_size_limit() {
         set.err()
     );
     let err = cmd.dump().unwrap_err().to_string();
-    assert!(err.contains("message size exceeded the limit 1000000 bytes"), "{err}");
+    assert!(
+        err.contains("message size exceeded the limit 1000000 bytes"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -1503,9 +1520,15 @@ fn tls_command(server: &tls_support::TlsServer) -> RemoteReadCommand {
 fn test_remote_read_uses_private_ca_and_client_certificate() {
     let server = tls_read_server();
     let mut cmd = tls_command(&server);
-    cmd.tls_ca_path = tls_support::testdata("ca.crt").to_string_lossy().into_owned();
-    cmd.tls_cert_path = tls_support::testdata("client.crt").to_string_lossy().into_owned();
-    cmd.tls_key_path = tls_support::testdata("client.key").to_string_lossy().into_owned();
+    cmd.tls_ca_path = tls_support::testdata("ca.crt")
+        .to_string_lossy()
+        .into_owned();
+    cmd.tls_cert_path = tls_support::testdata("client.crt")
+        .to_string_lossy()
+        .into_owned();
+    cmd.tls_key_path = tls_support::testdata("client.key")
+        .to_string_lossy()
+        .into_owned();
     assert_eq!(1, cmd.dump().unwrap().len());
     assert!(server.requests().iter().all(|request| request.client_cert));
 
@@ -1525,7 +1548,11 @@ fn test_remote_read_insecure_skip_verify_accepts_unknown_ca() {
     let server = tls_read_server();
     let mut cmd = tls_command(&server);
     cmd.tls_insecure_skip_verify = true;
-    cmd.tls_cert_path = tls_support::testdata("client.crt").to_string_lossy().into_owned();
-    cmd.tls_key_path = tls_support::testdata("client.key").to_string_lossy().into_owned();
+    cmd.tls_cert_path = tls_support::testdata("client.crt")
+        .to_string_lossy()
+        .into_owned();
+    cmd.tls_key_path = tls_support::testdata("client.key")
+        .to_string_lossy()
+        .into_owned();
     assert_eq!(1, cmd.dump().unwrap().len());
 }

@@ -263,13 +263,21 @@ fn go_vs_rust_memberlist_cluster_label_bidirectional_join_and_push_pull() {
     );
     for p in [&rust_seed, &go_joiner] {
         let ok = wait_until(Duration::from_secs(20), || {
-            http_get(p.http_port, "/ingester/ring")
-                .is_some_and(|(st, b)| st == 200 && b.contains("rust-seed") && b.contains("go-joiner"))
+            http_get(p.http_port, "/ingester/ring").is_some_and(|(st, b)| {
+                st == 200 && b.contains("rust-seed") && b.contains("go-joiner")
+            })
         });
-        assert!(ok, "{} /ingester/ring missing peer:\n{}", p.name, p.log_tail());
+        assert!(
+            ok,
+            "{} /ingester/ring missing peer:\n{}",
+            p.name,
+            p.log_tail()
+        );
     }
     assert!(
-        !go_joiner.log_all().contains("received invalid msgType (244)"),
+        !go_joiner
+            .log_all()
+            .contains("received invalid msgType (244)"),
         "go-joiner hit HasLabel (244) on server reply:\n{}",
         go_joiner.log_tail()
     );
@@ -313,10 +321,16 @@ fn go_vs_rust_memberlist_cluster_label_bidirectional_join_and_push_pull() {
     );
     for p in [&go_seed, &rust_joiner] {
         let ok = wait_until(Duration::from_secs(20), || {
-            http_get(p.http_port, "/ingester/ring")
-                .is_some_and(|(st, b)| st == 200 && b.contains("go-seed") && b.contains("rust-joiner"))
+            http_get(p.http_port, "/ingester/ring").is_some_and(|(st, b)| {
+                st == 200 && b.contains("go-seed") && b.contains("rust-joiner")
+            })
         });
-        assert!(ok, "{} /ingester/ring missing peer:\n{}", p.name, p.log_tail());
+        assert!(
+            ok,
+            "{} /ingester/ring missing peer:\n{}",
+            p.name,
+            p.log_tail()
+        );
     }
 
     // Mismatched label (prod-b) must NOT join prod-a cluster.
@@ -369,7 +383,10 @@ fn go_vs_rust_memberlist_cluster_label_bidirectional_join_and_push_pull() {
             std::thread::sleep(Duration::from_millis(100));
         };
         let status = status.unwrap_or_else(|| panic!("{name} did not exit on >255 cluster_label"));
-        assert!(!status.success(), "{name} must exit non-zero on >255 cluster_label");
+        assert!(
+            !status.success(),
+            "{name} must exit non-zero on >255 cluster_label"
+        );
         assert!(
             p.log_all().contains("memberlist-kv"),
             "{name} log missing 'memberlist-kv':\n{}",
@@ -445,21 +462,34 @@ async fn multi_kv_memberlist_secondary_zero_stall_cas() {
     // Pre-seed secondary as if gossip already delivered the identical state.
     let ts = 1_700_000_000;
     secondary
-        .cas("ring", Box::new(move |_| Ok(CasOutcome::Update(Box::new(make_desc(ts))))))
+        .cas(
+            "ring",
+            Box::new(move |_| Ok(CasOutcome::Update(Box::new(make_desc(ts))))),
+        )
         .await
         .unwrap();
 
     let attempts_before = reg
         .gather()
         .into_iter()
-        .find(|mf| mf.get_name().ends_with("memberlist_client_cas_attempt_total"))
-        .and_then(|mf| mf.get_metric().first().map(|m| m.get_counter().get_value() as u64))
+        .find(|mf| {
+            mf.get_name()
+                .ends_with("memberlist_client_cas_attempt_total")
+        })
+        .and_then(|mf| {
+            mf.get_metric()
+                .first()
+                .map(|m| m.get_counter().get_value() as u64)
+        })
         .unwrap_or(0);
 
     // Synchronous MultiKv::cas must NOT stall for mirror_timeout (3s) and must try secondary only once.
     let started = Instant::now();
     multi
-        .cas("ring", Box::new(move |_| Ok(CasOutcome::Update(Box::new(make_desc(ts))))))
+        .cas(
+            "ring",
+            Box::new(move |_| Ok(CasOutcome::Update(Box::new(make_desc(ts))))),
+        )
         .await
         .unwrap();
     let elapsed = started.elapsed();
@@ -471,8 +501,15 @@ async fn multi_kv_memberlist_secondary_zero_stall_cas() {
     let attempts_after = reg
         .gather()
         .into_iter()
-        .find(|mf| mf.get_name().ends_with("memberlist_client_cas_attempt_total"))
-        .and_then(|mf| mf.get_metric().first().map(|m| m.get_counter().get_value() as u64))
+        .find(|mf| {
+            mf.get_name()
+                .ends_with("memberlist_client_cas_attempt_total")
+        })
+        .and_then(|mf| {
+            mf.get_metric()
+                .first()
+                .map(|m| m.get_counter().get_value() as u64)
+        })
         .unwrap_or(0);
     assert_eq!(
         attempts_after - attempts_before,
@@ -578,13 +615,16 @@ overrides:
           - input: region
             output: reg
 "#;
-    let parsed =
-        parse_runtime_config_yaml(rt_yaml, &defaults, &InstanceLimits::default()).unwrap();
+    let parsed = parse_runtime_config_yaml(rt_yaml, &defaults, &InstanceLimits::default()).unwrap();
     let ta = parsed.overrides["tenant_a"].as_ref().unwrap();
     assert!(ta.cost_attribution_trackers.contains_key("global_base"));
     assert!(ta.cost_attribution_trackers.contains_key("tenant_base"));
-    assert!(ta.additional_cost_attribution_trackers.contains_key("global_add"));
-    assert!(ta.additional_cost_attribution_trackers.contains_key("tenant_add"));
+    assert!(ta
+        .additional_cost_attribution_trackers
+        .contains_key("global_add"));
+    assert!(ta
+        .additional_cost_attribution_trackers
+        .contains_key("tenant_add"));
 
     let mgr = RuntimeConfigManager::new(
         RuntimeConfigConfig::default(),
@@ -595,7 +635,10 @@ overrides:
     mgr.set_values_for_tests(parsed);
     let ov = mgr.overrides();
     assert!(ov.otel_metric_suffixes_enabled("tenant_a"));
-    assert_eq!(ov.name_validation_scheme("tenant_a"), NameValidationScheme::Utf8);
+    assert_eq!(
+        ov.name_validation_scheme("tenant_a"),
+        NameValidationScheme::Utf8
+    );
     assert_eq!(
         ov.otel_translation_strategy("tenant_a").0,
         "UnderscoreEscapingWithoutSuffixes"
@@ -672,7 +715,12 @@ limits:
         let ready = wait_until(Duration::from_secs(30), || {
             http_get(p.http_port, "/ready").is_some_and(|(s, _)| s == 200)
         });
-        assert!(ready, "{} failed to become ready:\n{}", p.name, p.log_tail());
+        assert!(
+            ready,
+            "{} failed to become ready:\n{}",
+            p.name,
+            p.log_tail()
+        );
     }
 
     for q in ["", "?mode=diff", "?mode=diff&mode=defaults"] {

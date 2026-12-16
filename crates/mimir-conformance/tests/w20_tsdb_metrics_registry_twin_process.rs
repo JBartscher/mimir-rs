@@ -112,13 +112,18 @@ fn hist_series(metric: &str, ts: i64, n: i64) -> cortexpb::TimeSeries {
 }
 
 /// Pushes one series; rejections (duplicates, out of bounds...) are part of the workload.
-async fn push(client: &mut IngesterClient<Channel>, ts: cortexpb::TimeSeries) -> Result<(), tonic::Code> {
+async fn push(
+    client: &mut IngesterClient<Channel>,
+    ts: cortexpb::TimeSeries,
+) -> Result<(), tonic::Code> {
     let mut req = tonic::Request::new(cortexpb::WriteRequest {
         timeseries: vec![ts],
         ..Default::default()
     });
-    req.metadata_mut()
-        .insert(LOWER_ORG_ID_HEADER_NAME, MetadataValue::try_from(TENANT).unwrap());
+    req.metadata_mut().insert(
+        LOWER_ORG_ID_HEADER_NAME,
+        MetadataValue::try_from(TENANT).unwrap(),
+    );
     client.push(req).await.map(|_| ()).map_err(|s| s.code())
 }
 
@@ -143,38 +148,76 @@ async fn workload(grpc_port: u16, now_ms: i64) -> Vec<String> {
             }];
         }
         record("float", push(&mut client, floats).await);
-        record("hist", push(&mut client, hist_series("w20_hist", ts, 1 + i)).await);
+        record(
+            "hist",
+            push(&mut client, hist_series("w20_hist", ts, 1 + i)).await,
+        );
     }
     // Staleness markers: float and histogram series.
     let stale = f64::from_bits(0x7ff0_0000_0000_0002);
     record(
         "stale float",
-        push(&mut client, float_series("w20_stale_total", now_ms - 30_000, 1.0)).await,
+        push(
+            &mut client,
+            float_series("w20_stale_total", now_ms - 30_000, 1.0),
+        )
+        .await,
     );
     record(
         "stale float marker",
-        push(&mut client, float_series("w20_stale_total", now_ms - 29_000, stale)).await,
+        push(
+            &mut client,
+            float_series("w20_stale_total", now_ms - 29_000, stale),
+        )
+        .await,
     );
     // Duplicate timestamp with another value, then exact duplicates.
     let dup_ts = now_ms - 60_000 + 19_000;
-    record("dup float", push(&mut client, float_series("w20_float_total", dup_ts, 123.0)).await);
-    record("same float", push(&mut client, float_series("w20_float_total", dup_ts, 19.0)).await);
-    record("dup hist", push(&mut client, hist_series("w20_hist", dup_ts, 99)).await);
+    record(
+        "dup float",
+        push(&mut client, float_series("w20_float_total", dup_ts, 123.0)).await,
+    );
+    record(
+        "same float",
+        push(&mut client, float_series("w20_float_total", dup_ts, 19.0)).await,
+    );
+    record(
+        "dup hist",
+        push(&mut client, hist_series("w20_hist", dup_ts, 99)).await,
+    );
     // Out of order (inside the window when one is configured) and far too old.
     for j in 0..40i64 {
         let ts = now_ms - 300_000 + (39 - j) * 1_000;
-        record("ooo float", push(&mut client, float_series("w20_float_total", ts, 1000.0 + j as f64)).await);
+        record(
+            "ooo float",
+            push(
+                &mut client,
+                float_series("w20_float_total", ts, 1000.0 + j as f64),
+            )
+            .await,
+        );
         if j % 4 == 0 {
-            record("ooo hist", push(&mut client, hist_series("w20_hist", ts, 5 + j)).await);
+            record(
+                "ooo hist",
+                push(&mut client, hist_series("w20_hist", ts, 5 + j)).await,
+            );
         }
     }
     record(
         "too old float",
-        push(&mut client, float_series("w20_float_total", now_ms - 6 * 3_600_000, 1.0)).await,
+        push(
+            &mut client,
+            float_series("w20_float_total", now_ms - 6 * 3_600_000, 1.0),
+        )
+        .await,
     );
     record(
         "too old hist",
-        push(&mut client, hist_series("w20_hist", now_ms - 6 * 3_600_000, 1)).await,
+        push(
+            &mut client,
+            hist_series("w20_hist", now_ms - 6 * 3_600_000, 1),
+        )
+        .await,
     );
     outcomes
 }
@@ -210,7 +253,9 @@ fn parse_exposition(text: &str) -> Exposition {
 
 async fn tsdb_metrics(client: &reqwest::Client, proc: &Proc, http_port: u16) -> Exposition {
     let resp = client
-        .get(format!("http://127.0.0.1:{http_port}/ingester/tsdb_metrics"))
+        .get(format!(
+            "http://127.0.0.1:{http_port}/ingester/tsdb_metrics"
+        ))
         .header("X-Scope-OrgID", TENANT)
         .send()
         .await
@@ -219,7 +264,11 @@ async fn tsdb_metrics(client: &reqwest::Client, proc: &Proc, http_port: u16) -> 
     let text = resp.text().await.unwrap();
     if let Some(dir) = std::env::var_os("W20_TSDB_METRICS_DUMP_DIR") {
         let n = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
-        std::fs::write(Path::new(&dir).join(format!("{n:02}-{}.txt", proc.name)), &text).unwrap();
+        std::fs::write(
+            Path::new(&dir).join(format!("{n:02}-{}.txt", proc.name)),
+            &text,
+        )
+        .unwrap();
     }
     parse_exposition(&text)
 }
@@ -310,7 +359,12 @@ const DETERMINISTIC_VALUES: &[&str] = &[
 
 fn assert_same_registry(stage: &str, go: &Exposition, rust: &Exposition) {
     let mut diffs = Vec::new();
-    for name in go.families.keys().chain(rust.families.keys()).collect::<BTreeSet<_>>() {
+    for name in go
+        .families
+        .keys()
+        .chain(rust.families.keys())
+        .collect::<BTreeSet<_>>()
+    {
         match (go.families.get(name), rust.families.get(name)) {
             (Some(g), Some(r)) if g == r => {}
             (Some(g), Some(r)) => diffs.push(format!(
@@ -323,7 +377,11 @@ fn assert_same_registry(stage: &str, go: &Exposition, rust: &Exposition) {
         }
     }
     for key in go.series.symmetric_difference(&rust.series) {
-        let side = if go.series.contains(key) { "missing in Rust" } else { "only in Rust" };
+        let side = if go.series.contains(key) {
+            "missing in Rust"
+        } else {
+            "only in Rust"
+        };
         diffs.push(format!("series {key} {side}"));
     }
     for (key, gv) in &go.values {
@@ -347,7 +405,11 @@ fn assert_same_registry(stage: &str, go: &Exposition, rust: &Exposition) {
         diffs.len(),
         diffs.join("\n")
     );
-    assert!(go.families.len() >= 80, "[{stage}] Go registry has {} families", go.families.len());
+    assert!(
+        go.families.len() >= 80,
+        "[{stage}] Go registry has {} families",
+        go.families.len()
+    );
 }
 
 fn run_scenario(name: &str, limits: &str) {
@@ -383,7 +445,12 @@ fn run_scenario(name: &str, limits: &str) {
                 .send()
                 .await
                 .unwrap_or_else(|e| panic!("{}: POST /ingester/flush: {e}", proc.name));
-            assert!(resp.status().is_success(), "{}: flush {}", proc.name, resp.status());
+            assert!(
+                resp.status().is_success(),
+                "{}: flush {}",
+                proc.name,
+                resp.status()
+            );
         }
         let go = tsdb_metrics(&client, &procs[0].0, procs[0].1).await;
         let rust = tsdb_metrics(&client, &procs[1].0, procs[1].1).await;
@@ -396,9 +463,12 @@ fn run_scenario(name: &str, limits: &str) {
                 let mut gclient = IngesterClient::connect(format!("http://127.0.0.1:{grpc}"))
                     .await
                     .unwrap();
-                push(&mut gclient, float_series("w21_span_total", now_ms + 1_000, 1.0))
-                    .await
-                    .expect("push span start");
+                push(
+                    &mut gclient,
+                    float_series("w21_span_total", now_ms + 1_000, 1.0),
+                )
+                .await
+                .expect("push span start");
                 push(
                     &mut gclient,
                     float_series("w21_span_total", now_ms + 4 * 3_600_000, 2.0),
@@ -410,11 +480,15 @@ fn run_scenario(name: &str, limits: &str) {
             let go = tsdb_metrics(&client, &procs[0].0, procs[0].1).await;
             let rust = tsdb_metrics(&client, &procs[1].0, procs[1].1).await;
             assert_eq!(
-                go.values.get("prometheus_tsdb_compactions_triggered_total").map(String::as_str),
+                go.values
+                    .get("prometheus_tsdb_compactions_triggered_total")
+                    .map(String::as_str),
                 Some("1"),
             );
             assert_eq!(
-                rust.values.get("prometheus_tsdb_compactions_triggered_total").map(String::as_str),
+                rust.values
+                    .get("prometheus_tsdb_compactions_triggered_total")
+                    .map(String::as_str),
                 Some("1"),
             );
             assert_same_registry(&format!("{name}: after compactable commit"), &go, &rust);

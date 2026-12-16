@@ -12,11 +12,11 @@ use mimir_frontend::querymiddleware::roundtrip::{Config, Context, MetricsQueryRe
 use mimir_frontend::querymiddleware::split_and_cache::{
     split_query_by_interval, SplitAndCacheMiddleware,
 };
-use mimir_proto::prost_types::Any;
-use prost::Message;
 use mimir_frontend::querymiddleware::step_align::aligned_start_end;
 use mimir_frontend::querymiddleware::tripperware::TripperwareBuilder;
 use mimir_frontend::querymiddleware::{Codec, MockLimits, PrometheusRangeQueryRequest};
+use mimir_proto::prost_types::Any;
+use prost::Message;
 
 fn range(start: i64, end: i64, step: i64, query: &str) -> MetricsQueryRequest {
     MetricsQueryRequest::Range(PrometheusRangeQueryRequest::new(
@@ -167,10 +167,16 @@ async fn fetch_cache_extents_accounts_every_returned_entry_once() {
     store("key-large", vec![fresh_large.clone(), fresh_small.clone()]).await;
     store("key-expired", vec![expired]).await;
 
-    let keys: Vec<String> = ["key-small", "key-small", "key-large", "key-expired", "key-missing"]
-        .iter()
-        .map(|k| k.to_string())
-        .collect();
+    let keys: Vec<String> = [
+        "key-small",
+        "key-small",
+        "key-large",
+        "key-expired",
+        "key-missing",
+    ]
+    .iter()
+    .map(|k| k.to_string())
+    .collect();
     let mut fetched = None;
     for _ in 0..100 {
         let got = middleware
@@ -184,16 +190,25 @@ async fn fetch_cache_extents_accounts_every_returned_entry_once() {
     }
     let fetched = fetched.expect("the stored entries were never found");
 
-    assert_eq!(3, fetched.found_keys, "distinct returned entries, not requested keys");
+    assert_eq!(
+        3, fetched.found_keys,
+        "distinct returned entries, not requested keys"
+    );
     assert_eq!(
         used_bytes_of(&fresh_small) + used_bytes_of(&fresh_large) + used_bytes_of(&fresh_small),
         fetched.used_bytes,
         "bytes of retained extents, each entry once; the expired extent is not used"
     );
-    assert!(fetched.extents[0].is_empty(), "the last index owns a repeated key");
+    assert!(
+        fetched.extents[0].is_empty(),
+        "the last index owns a repeated key"
+    );
     assert_eq!(1, fetched.extents[1].len());
     assert_eq!(2, fetched.extents[2].len());
-    assert!(fetched.extents[3].is_empty(), "found but fully filtered out by the TTL");
+    assert!(
+        fetched.extents[3].is_empty(),
+        "found but fully filtered out by the TTL"
+    );
     assert!(fetched.extents[4].is_empty());
 }
 
@@ -223,7 +238,9 @@ fn split_and_cache_stats_are_exact_for_cold_warm_and_partial_requests() {
     }));
     let run = |end: i64| {
         let mut req = http::Request::builder()
-            .uri(format!("/api/v1/query_range?query=up&start=0&end={end}&step=60"))
+            .uri(format!(
+                "/api/v1/query_range?query=up&start=0&end={end}&step=60"
+            ))
             .header("X-Scope-OrgID", "test")
             .body(vec![])
             .unwrap();
@@ -248,7 +265,10 @@ fn split_and_cache_stats_are_exact_for_cold_warm_and_partial_requests() {
     assert!(warm_hit_bytes > 0);
 
     let partial = run(3 * 3600 - 1);
-    assert_eq!(2, partial.results_cache_hit_count, "two of three splits are cached");
+    assert_eq!(
+        2, partial.results_cache_hit_count,
+        "two of three splits are cached"
+    );
     assert_eq!(1, partial.results_cache_miss_count);
     assert_eq!(warm_hit_bytes, partial.results_cache_hit_bytes);
     assert_eq!(1, partial.querier_stats.load_split_queries());

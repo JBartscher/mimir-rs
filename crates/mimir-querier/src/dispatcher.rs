@@ -298,7 +298,8 @@ impl mimir_streamingpromql::operators::selectors::Storage for QueryableStorage {
                     inner: querier,
                     tenant_id: self.tenant_id.clone(),
                     propagated,
-                }) as Box<dyn mimir_streamingpromql::operators::selectors::StorageQuerier>
+                })
+                    as Box<dyn mimir_streamingpromql::operators::selectors::StorageQuerier>
             })
             .map_err(|err| storage_error(&err))
     }
@@ -449,11 +450,13 @@ fn cancellation_error(token: &QueryCancelToken) -> Option<Error> {
         .ctx
         .cause()
         .unwrap_or_else(|| "context canceled".to_string());
-    Some(if cause.to_ascii_lowercase().contains("deadline exceeded") {
-        storage_error(&cause)
-    } else {
-        storage_error(&format!("context canceled: {cause}"))
-    })
+    Some(
+        if cause.to_ascii_lowercase().contains("deadline exceeded") {
+            storage_error(&cause)
+        } else {
+            storage_error(&format!("context canceled: {cause}"))
+        },
+    )
 }
 
 struct QueryableStorageQuerier {
@@ -489,9 +492,7 @@ impl mimir_streamingpromql::operators::selectors::StorageQuerier for QueryableSt
             tenant_id: self.tenant_id.clone(),
             propagation: self.propagated.clone(),
         };
-        let set = self
-            .inner
-            .select(&context, false, Some(&hints), matchers);
+        let set = self.inner.select(&context, false, Some(&hints), matchers);
         if let Some(err) = set.err() {
             return Err(storage_error(&err));
         }
@@ -570,7 +571,11 @@ impl mimir_streamingpromql::operators::selectors::StorageSeriesIterator
             i64::MIN
         } else {
             let st = self.inner.at_st();
-            if st != 0 { st } else { self.inner.at_t() }
+            if st != 0 {
+                st
+            } else {
+                self.inner.at_t()
+            }
         }
     }
 
@@ -1152,47 +1157,22 @@ impl Dispatcher {
             );
         // Go limiter.AddMemoryTrackerToContext: queryables called from the selectors look the
         // tracker up in the context.
-        let query_context = futures::executor::block_on(
-            mimir_proto::client::streaming::with_memory_tracker(Arc::clone(&memory_tracker), async {
-                mimir_proto::client::streaming::QueryContextSnapshot::capture()
-            }),
-        );
+        let query_context =
+            futures::executor::block_on(mimir_proto::client::streaming::with_memory_tracker(
+                Arc::clone(&memory_tracker),
+                async { mimir_proto::client::streaming::QueryContextSnapshot::capture() },
+            ));
         query_context.sync_scope(|| {
-        let (context, tenant_context) = match materialize_context(
-            engine,
-            self.queryable.clone(),
-            ctx.org_id().map(str::to_string),
-            propagated.clone(),
-            &params,
-            Arc::clone(&memory_tracker),
-            ctx.stats(),
-        ) {
-            Ok(context) => context,
-            Err(err) => {
-                resp.write_error(
-                    APIErrorType::BadData,
-                    &MessageError(format!("could not materialize query: {err}")),
-                );
-                return;
-            }
-        };
-        let mut instant_vector_node_count = 0;
-        for (idx, node) in nodes.into_iter().enumerate() {
-            let time_range = QueryTimeRange::decode(&req.nodes[idx].time_range);
-            match node.result_type() {
-                Ok(mimir_streamingpromql::ValueType::Vector) => instant_vector_node_count += 1,
-                Err(err) => {
-                    resp.write_error(
-                        APIErrorType::Internal,
-                        &MessageError(format!("could not get result type for node: {err}")),
-                    );
-                    return;
-                }
-                _ => {}
-            }
-            node_indices_by_ptr.insert(node_key(node.as_ref()), req.nodes[idx].node_index);
-            let operator = match materialize_node(node.as_ref(), time_range, &context) {
-                Ok(operator) => operator,
+            let (context, tenant_context) = match materialize_context(
+                engine,
+                self.queryable.clone(),
+                ctx.org_id().map(str::to_string),
+                propagated.clone(),
+                &params,
+                Arc::clone(&memory_tracker),
+                ctx.stats(),
+            ) {
+                Ok(context) => context,
                 Err(err) => {
                     resp.write_error(
                         APIErrorType::BadData,
@@ -1201,60 +1181,85 @@ impl Dispatcher {
                     return;
                 }
             };
-            requests.push(NodeEvaluationRequest::new(
-                node,
-                time_range,
-                operator,
-                Arc::clone(&memory_tracker),
-            ));
-        }
-        let mut evaluator = match Evaluator::new(requests, params.original_expression.clone()) {
-            Ok(evaluator) => evaluator,
-            Err(err) => {
-                resp.write_error(
-                    APIErrorType::BadData,
-                    &MessageError(format!("could not materialize query: {err}")),
-                );
-                return;
+            let mut instant_vector_node_count = 0;
+            for (idx, node) in nodes.into_iter().enumerate() {
+                let time_range = QueryTimeRange::decode(&req.nodes[idx].time_range);
+                match node.result_type() {
+                    Ok(mimir_streamingpromql::ValueType::Vector) => instant_vector_node_count += 1,
+                    Err(err) => {
+                        resp.write_error(
+                            APIErrorType::Internal,
+                            &MessageError(format!("could not get result type for node: {err}")),
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+                node_indices_by_ptr.insert(node_key(node.as_ref()), req.nodes[idx].node_index);
+                let operator = match materialize_node(node.as_ref(), time_range, &context) {
+                    Ok(operator) => operator,
+                    Err(err) => {
+                        resp.write_error(
+                            APIErrorType::BadData,
+                            &MessageError(format!("could not materialize query: {err}")),
+                        );
+                        return;
+                    }
+                };
+                requests.push(NodeEvaluationRequest::new(
+                    node,
+                    time_range,
+                    operator,
+                    Arc::clone(&memory_tracker),
+                ));
             }
-        };
-        let mut observer = EvaluationObserverAdapter {
-            writer: resp,
-            node_indices: node_indices_by_ptr,
-            batch_size: req.batch_size,
-            series_metadata_batch_size: req.series_metadata_batch_size,
-            send_per_node_annotations: req.enable_per_node_annotations,
-            start_time,
-            time_now: Arc::clone(&self.time_now),
-            instant_vector_batches: HashMap::with_capacity(instant_vector_node_count),
-            original_expression: params.original_expression,
-            stats: ctx.stats(),
-            tenant_context: tenant_context.clone(),
-            node_indices_by_request: req.nodes.iter().map(|node| node.node_index).collect(),
-        };
-        if let Err(err) = evaluate_requests(&mut evaluator, &mut observer, cancel) {
-            let err_str = err.to_string();
-            if let Some((typ, message)) = split_storage_error(&err_str) {
-                if cancel.is_local_timeout() && message.contains(LOCAL_QUERY_TIMEOUT) {
+            let mut evaluator = match Evaluator::new(requests, params.original_expression.clone()) {
+                Ok(evaluator) => evaluator,
+                Err(err) => {
+                    resp.write_error(
+                        APIErrorType::BadData,
+                        &MessageError(format!("could not materialize query: {err}")),
+                    );
+                    return;
+                }
+            };
+            let mut observer = EvaluationObserverAdapter {
+                writer: resp,
+                node_indices: node_indices_by_ptr,
+                batch_size: req.batch_size,
+                series_metadata_batch_size: req.series_metadata_batch_size,
+                send_per_node_annotations: req.enable_per_node_annotations,
+                start_time,
+                time_now: Arc::clone(&self.time_now),
+                instant_vector_batches: HashMap::with_capacity(instant_vector_node_count),
+                original_expression: params.original_expression,
+                stats: ctx.stats(),
+                tenant_context: tenant_context.clone(),
+                node_indices_by_request: req.nodes.iter().map(|node| node.node_index).collect(),
+            };
+            if let Err(err) = evaluate_requests(&mut evaluator, &mut observer, cancel) {
+                let err_str = err.to_string();
+                if let Some((typ, message)) = split_storage_error(&err_str) {
+                    if cancel.is_local_timeout() && message.contains(LOCAL_QUERY_TIMEOUT) {
+                        observer
+                            .writer
+                            .write_typed_error(QueryErrorType::Internal, LOCAL_QUERY_TIMEOUT);
+                    } else {
+                        observer.writer.write_typed_error(typ, message);
+                    }
+                } else if cancel.is_local_timeout() && err_str.contains(LOCAL_QUERY_TIMEOUT) {
                     observer
                         .writer
                         .write_typed_error(QueryErrorType::Internal, LOCAL_QUERY_TIMEOUT);
                 } else {
-                    observer.writer.write_typed_error(typ, message);
+                    observer.writer.write_error(APIErrorType::Exec, &err);
                 }
-            } else if cancel.is_local_timeout() && err_str.contains(LOCAL_QUERY_TIMEOUT) {
-                observer
-                    .writer
-                    .write_typed_error(QueryErrorType::Internal, LOCAL_QUERY_TIMEOUT);
-            } else {
-                observer.writer.write_error(APIErrorType::Exec, &err);
             }
-        }
-        drop(observer);
-        drop(evaluator);
-        if let Some(tenant_context) = &tenant_context {
-            tenant_context.flush_stats();
-        }
+            drop(observer);
+            drop(evaluator);
+            if let Some(tenant_context) = &tenant_context {
+                tenant_context.flush_stats();
+            }
         });
     }
 }
@@ -1287,7 +1292,13 @@ fn materialize_context(
     params: &mimir_streamingpromql::planning::QueryParameters,
     memory_tracker: Arc<mimir_streamingpromql::MemoryConsumptionTracker>,
     stats: Option<Arc<SafeStats>>,
-) -> Result<(MaterializeContext, Option<Arc<crate::query_context::TenantQueryContext>>), Error> {
+) -> Result<
+    (
+        MaterializeContext,
+        Option<Arc<crate::query_context::TenantQueryContext>>,
+    ),
+    Error,
+> {
     let propagated = match &stats {
         Some(stats) => crate::query_context::with_query_stats(&propagated, Arc::clone(stats)),
         None => propagated,
@@ -2043,7 +2054,11 @@ mod timeout_classification_tests {
         // Local query_timeout only -> seeded to ~now + timeout.
         let before = Instant::now();
         let guard_local = QueryCancelGuard::new(&unbounded, Duration::from_secs(5));
-        let dl = guard_local.token.ctx.deadline().expect("local deadline seeded");
+        let dl = guard_local
+            .token
+            .ctx
+            .deadline()
+            .expect("local deadline seeded");
         assert!(dl >= before + Duration::from_secs(4));
         assert!(dl <= Instant::now() + Duration::from_secs(6));
         drop(guard_local);
@@ -2074,7 +2089,9 @@ mod timeout_classification_tests {
         guard_expire_local.token.ctx.cancelled().await;
         assert!(guard_expire_local.token.is_local_timeout());
         late_parent.cancel("late parent cancel");
-        guard_expire_local.token.cancel_parent("late parent cancel".to_string());
+        guard_expire_local
+            .token
+            .cancel_parent("late parent cancel".to_string());
         tokio::task::yield_now().await;
         assert!(
             guard_expire_local.token.is_local_timeout(),

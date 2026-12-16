@@ -11,12 +11,14 @@ use bytes::Bytes;
 use mimir_proto::cortexpb;
 use mimir_proto::prost::Message;
 use mimir_proto::symbols::{
-    v2_common_symbol_ref, v2_common_symbols, CommonSymbols, FastSymbolsTable, LATEST_RECORD_VERSION,
-    MIN_PREALLOCATED_SYMBOLS_PER_REQUEST, RECORD_VERSION_HEADER_KEY, V2_RECORD_SYMBOL_OFFSET,
+    v2_common_symbol_ref, v2_common_symbols, CommonSymbols, FastSymbolsTable,
+    LATEST_RECORD_VERSION, MIN_PREALLOCATED_SYMBOLS_PER_REQUEST, RECORD_VERSION_HEADER_KEY,
+    V2_RECORD_SYMBOL_OFFSET,
 };
 use mimir_proto::zerocopy::{
     decode_write_request, encode_write_request_rw2_split_raw_bytes, from_write_request_to_rw2,
-    BorrowedMetadata, BorrowedWriteRequest, DecodeError, DecodeOptions, EncodeRw2Error, WriteRequestScratch,
+    BorrowedMetadata, BorrowedWriteRequest, DecodeError, DecodeOptions, EncodeRw2Error,
+    WriteRequestScratch,
 };
 use thiserror::Error;
 
@@ -137,9 +139,8 @@ impl RecordSerializer {
         }
 
         let key = Bytes::copy_from_slice(tenant_id.as_bytes());
-        let raw_opt = raw_timeseries.filter(|raw| {
-            raw.len() == req.timeseries.len() && raw.iter().any(Option::is_some)
-        });
+        let raw_opt = raw_timeseries
+            .filter(|raw| raw.len() == req.timeseries.len() && raw.iter().any(Option::is_some));
 
         match self.version {
             RecordVersion::V0 => {
@@ -445,7 +446,10 @@ fn resolve_ref<'a>(
     offset: u32,
 ) -> &'a str {
     if r < offset {
-        common_symbols.get(r as usize).map(String::as_str).unwrap_or("")
+        common_symbols
+            .get(r as usize)
+            .map(String::as_str)
+            .unwrap_or("")
     } else {
         symbols
             .get((r - offset) as usize)
@@ -461,7 +465,10 @@ fn resolved_symbol_size(r: u32, symbols: &[String], offset: u32) -> usize {
     if r < offset {
         return 0;
     }
-    let l = symbols.get((r - offset) as usize).map(String::len).unwrap_or(0);
+    let l = symbols
+        .get((r - offset) as usize)
+        .map(String::len)
+        .unwrap_or(0);
     1 + l + mimir_proto::prost::length_delimiter_len(l)
 }
 
@@ -481,7 +488,8 @@ fn max_rw2_series_size_after_resymbolization(
     let mut syms_size = 0usize;
 
     for &r in &ts.labels_refs {
-        series_size += sym_upper.saturating_sub(mimir_proto::prost::length_delimiter_len(r as usize));
+        series_size +=
+            sym_upper.saturating_sub(mimir_proto::prost::length_delimiter_len(r as usize));
         syms_size += resolved_symbol_size(r, symbols, offset);
     }
     for ex in &ts.exemplars {
@@ -595,7 +603,8 @@ pub fn split_write_request_by_max_marshal_size_rw2(
             next_symbols.configure_common_symbols(offset, Some(common_symbols));
         }
 
-        let new_ts = resymbolize_timeseries_rw2(ts, &req.symbols_rw2, &mut next_symbols, common_symbols);
+        let new_ts =
+            resymbolize_timeseries_rw2(ts, &req.symbols_rw2, &mut next_symbols, common_symbols);
         next_req_size += embedded_message_field_size(new_ts.encoded_len());
         let new_syms_size = next_symbols.symbols_size_proto();
         next_req_size += new_syms_size.saturating_sub(next_req_symbols_size);
@@ -639,10 +648,12 @@ fn prealloc_message_for_request(
         .timeseries
         .iter()
         .enumerate()
-        .map(|(i, ts)| match raw_timeseries.get(i).and_then(Option::as_ref) {
-            Some(raw) => cortexpb::PreallocSeriesWire::Raw(raw.clone()),
-            None => cortexpb::PreallocSeriesWire::Owned(ts.clone()),
-        })
+        .map(
+            |(i, ts)| match raw_timeseries.get(i).and_then(Option::as_ref) {
+                Some(raw) => cortexpb::PreallocSeriesWire::Raw(raw.clone()),
+                None => cortexpb::PreallocSeriesWire::Owned(ts.clone()),
+            },
+        )
         .collect();
     cortexpb::PreallocWriteRequestMessage {
         timeseries,
@@ -1018,7 +1029,12 @@ impl Rw2EncodeScratch {
         self.intern_impl(b, !prevalidated)
     }
 
-    fn intern_metadata_parts(&mut self, r#type: i32, help: &str, unit: &str) -> cortexpb::MetadataRw2 {
+    fn intern_metadata_parts(
+        &mut self,
+        r#type: i32,
+        help: &str,
+        unit: &str,
+    ) -> cortexpb::MetadataRw2 {
         let help_ref = self.intern_prevalidated(help.as_bytes());
         let unit_ref = self.intern_prevalidated(unit.as_bytes());
         cortexpb::MetadataRw2 {
@@ -1132,7 +1148,9 @@ impl Rw2EncodeScratch {
             enc::message::encode(5, &md, &mut self.ts_body);
             if ts.created_timestamp != 0 {
                 enc::int64::encode(6, &ts.created_timestamp, &mut self.ts_body);
-                rw1_len += 1 + mimir_proto::prost::encoding::encoded_len_varint(ts.created_timestamp as u64);
+                rw1_len += 1 + mimir_proto::prost::encoding::encoded_len_varint(
+                    ts.created_timestamp as u64,
+                );
             }
             rw1_size += rw1_embedded_field_len(rw1_len);
             self.flush_series();
@@ -1242,7 +1260,8 @@ impl Rw2EncodeScratch {
                     ex_labels_len += rw1_label_pair_field_len(l.name.len(), l.value.len());
                 }
                 let (value, timestamp_ms) = (ex.value(), ex.timestamp_ms());
-                rw1_len += rw1_embedded_field_len(rw1_exemplar_len(ex_labels_len, value, timestamp_ms));
+                rw1_len +=
+                    rw1_embedded_field_len(rw1_exemplar_len(ex_labels_len, value, timestamp_ms));
                 self.ex_body.clear();
                 push_packed_field(&mut self.ex_body, &self.ex_refs_bytes);
                 if value != 0.0 {
@@ -1325,7 +1344,11 @@ impl Rw2EncodeScratch {
 }
 
 /// RW1 encoded size of the `source` and skip flag fields.
-fn rw1_envelope_len(source: i32, skip_label_validation: bool, skip_label_count_validation: bool) -> usize {
+fn rw1_envelope_len(
+    source: i32,
+    skip_label_validation: bool,
+    skip_label_count_validation: bool,
+) -> usize {
     use mimir_proto::prost::encoding as enc;
     let mut n = 0;
     if source != 0 {
@@ -1514,7 +1537,13 @@ mod tests {
 
         for ver in [RecordVersion::V0, RecordVersion::V1, RecordVersion::V2] {
             let (recs, orig_size) = RecordSerializer::new(ver)
-                .to_records("ingest", 3, "tenant-a", &req, MAX_PRODUCER_RECORD_DATA_BYTES_LIMIT)
+                .to_records(
+                    "ingest",
+                    3,
+                    "tenant-a",
+                    &req,
+                    MAX_PRODUCER_RECORD_DATA_BYTES_LIMIT,
+                )
                 .unwrap();
             assert_eq!(recs.len(), 1);
             assert!(orig_size > 0);
@@ -1523,13 +1552,11 @@ mod tests {
             assert_eq!(rec.partition, 3);
             assert_eq!(rec.key.as_ref(), b"tenant-a");
 
-            let parsed_ver = parse_record_version(
-                rec.headers.iter().map(|(k, v)| (k.as_str(), v.as_ref())),
-            );
+            let parsed_ver =
+                parse_record_version(rec.headers.iter().map(|(k, v)| (k.as_str(), v.as_ref())));
             assert_eq!(parsed_ver, ver as i32);
 
-            let decoded =
-                deserialize_record_content(&rec.value, parsed_ver, &mut scratch).unwrap();
+            let decoded = deserialize_record_content(&rec.value, parsed_ver, &mut scratch).unwrap();
             assert_eq!(decoded.to_owned_write_request(), req);
         }
     }
@@ -1549,7 +1576,9 @@ mod tests {
         let got = serialize_rw2_split(req, expected.len()).unwrap().0;
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].as_ref(), expected.as_slice());
-        let got = serialize_rw2_split(req, MAX_PRODUCER_RECORD_DATA_BYTES_LIMIT).unwrap().0;
+        let got = serialize_rw2_split(req, MAX_PRODUCER_RECORD_DATA_BYTES_LIMIT)
+            .unwrap()
+            .0;
         assert_eq!(got[0].as_ref(), expected.as_slice());
     }
 
@@ -1571,10 +1600,22 @@ mod tests {
                     mk("", ""),
                 ],
                 samples: vec![
-                    cortexpb::Sample { value: 0.0, timestamp_ms: 0 },
-                    cortexpb::Sample { value: -0.0, timestamp_ms: 5 },
-                    cortexpb::Sample { value: f64::NAN, timestamp_ms: -7 },
-                    cortexpb::Sample { value: 1.5, timestamp_ms: 1_700_000_000_000 + i },
+                    cortexpb::Sample {
+                        value: 0.0,
+                        timestamp_ms: 0,
+                    },
+                    cortexpb::Sample {
+                        value: -0.0,
+                        timestamp_ms: 5,
+                    },
+                    cortexpb::Sample {
+                        value: f64::NAN,
+                        timestamp_ms: -7,
+                    },
+                    cortexpb::Sample {
+                        value: 1.5,
+                        timestamp_ms: 1_700_000_000_000 + i,
+                    },
                 ],
                 created_timestamp: if i % 2 == 0 { 0 } else { 123_456 },
                 ..Default::default()
@@ -1677,7 +1718,10 @@ mod tests {
                     cortexpb::LabelPair::from_strs("__name__", "m"),
                     cortexpb::LabelPair::from_strs(format!("l{i}"), format!("value-number-{i}")),
                 ],
-                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: i }],
+                samples: vec![cortexpb::Sample {
+                    value: 1.0,
+                    timestamp_ms: i,
+                }],
                 ..Default::default()
             });
         }
@@ -1716,7 +1760,10 @@ mod tests {
                     name: Bytes::from_static(b"k\xff"),
                     value: Bytes::from_static(b"v\xfe"),
                 }],
-                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: 1 }],
+                samples: vec![cortexpb::Sample {
+                    value: 1.0,
+                    timestamp_ms: 1,
+                }],
                 ..Default::default()
             }],
             ..Default::default()
@@ -1769,9 +1816,8 @@ mod tests {
             let mut scratch = WriteRequestScratch::new();
             let mut total_series = 0;
             for rec in &recs {
-                let v = parse_record_version(
-                    rec.headers.iter().map(|(k, v)| (k.as_str(), v.as_ref())),
-                );
+                let v =
+                    parse_record_version(rec.headers.iter().map(|(k, v)| (k.as_str(), v.as_ref())));
                 let dec = deserialize_record_content(&rec.value, v, &mut scratch).unwrap();
                 total_series += dec.timeseries_len();
             }
@@ -1791,8 +1837,7 @@ mod tests {
             ..Default::default()
         };
         let symbols = vec!["".to_string(), "foo".to_string()];
-        let (series_size, syms_size) =
-            max_rw2_series_size_after_resymbolization(&ts, &symbols, 64);
+        let (series_size, syms_size) = max_rw2_series_size_after_resymbolization(&ts, &symbols, 64);
         // Must include +2 for missing MetadataRW2 (0x2a 0x00) and 2*(sym_upper-1) + 4 for syms.
         let sym_upper = 1 + mimir_proto::prost::length_delimiter_len(symbols.len() + 64);
         assert!(series_size >= ts.encoded_len() + 2 + 2 * (sym_upper - 1));
@@ -1861,7 +1906,10 @@ mod tests {
         let lbls: Vec<(&[u8], &[u8])> = ts.labels().map(|l| (l.name, l.value)).collect();
         assert_eq!(
             lbls,
-            vec![(&b"__name__"[..], &b"non_utf8_metric"[..]), (&b"lbl\xfe"[..], &bad_val[..])]
+            vec![
+                (&b"__name__"[..], &b"non_utf8_metric"[..]),
+                (&b"lbl\xfe"[..], &bad_val[..])
+            ]
         );
         let ex = ts.exemplars().next().unwrap();
         let ex_lbls: Vec<(&[u8], &[u8])> = ex.labels().map(|l| (l.name, l.value)).collect();
@@ -1995,7 +2043,10 @@ mod tests {
                     cortexpb::LabelPair::from_strs("__name__", "m"),
                     cortexpb::LabelPair::from_strs(format!("l{i}"), format!("value-number-{i}")),
                 ],
-                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: i }],
+                samples: vec![cortexpb::Sample {
+                    value: 1.0,
+                    timestamp_ms: i,
+                }],
                 ..Default::default()
             });
         }

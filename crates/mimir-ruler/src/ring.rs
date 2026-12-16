@@ -124,8 +124,8 @@ impl RulerRing {
                 delegate,
             ));
         }
-        let prefixed_reg = registry
-            .map(|r| mimir_ring::kv::Registerer::new(r).wrap_with_prefix("cortex_"));
+        let prefixed_reg =
+            registry.map(|r| mimir_ring::kv::Registerer::new(r).wrap_with_prefix("cortex_"));
         let reg_ref = prefixed_reg
             .as_ref()
             .map(|r| r as &dyn mimir_ring::kv::AsRegisterer);

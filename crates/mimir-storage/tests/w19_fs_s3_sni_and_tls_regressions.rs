@@ -43,7 +43,10 @@ async fn w19_mod_01_filesystem_bucket_creates_dir_lazily_on_write_only() {
 
     // Construction and read probes must NOT create root on disk.
     let bkt = BucketClient::new_filesystem(&root).unwrap();
-    assert!(!root.exists(), "new_filesystem must not create directory eagerly");
+    assert!(
+        !root.exists(),
+        "new_filesystem must not create directory eagerly"
+    );
 
     assert!(!bkt.exists("sanity-check-at-startup").await.unwrap());
     assert!(matches!(
@@ -65,7 +68,10 @@ async fn w19_mod_01_filesystem_bucket_creates_dir_lazily_on_write_only() {
         bkt.delete_strict("sanity-check-at-startup").await,
         Err(BucketError::NotFound(_))
     ));
-    assert!(!root.exists(), "read probes must not create directory on disk");
+    assert!(
+        !root.exists(),
+        "read probes must not create directory on disk"
+    );
 
     // Non-existent top-level path (matching Thanos sanity_check_test.go) must also succeed on
     // construction + read probe without creating directories.

@@ -276,9 +276,14 @@ impl Pool {
         if size < 0 {
             return Err("worker pool size must be >= 0".to_string());
         }
-        let workers = if size == 0 { default_workers() } else { size as usize };
-        let const_labels: HashMap<String, String> =
-            [("pool".to_string(), name.to_string())].into_iter().collect();
+        let workers = if size == 0 {
+            default_workers()
+        } else {
+            size as usize
+        };
+        let const_labels: HashMap<String, String> = [("pool".to_string(), name.to_string())]
+            .into_iter()
+            .collect();
 
         let queue_length = GaugeVec::new(
             Opts::new(
@@ -659,12 +664,21 @@ mod tests {
             p.submit("test", "tenant", || {}),
             Err(SubmitError::PoolStopped)
         );
-        assert_eq!(SubmitError::PoolStopped.to_string(), "worker pool is stopped");
-        assert_eq!(SubmitError::InvalidTenantId.to_string(), "invalid tenant id");
+        assert_eq!(
+            SubmitError::PoolStopped.to_string(),
+            "worker pool is stopped"
+        );
+        assert_eq!(
+            SubmitError::InvalidTenantId.to_string(),
+            "invalid tenant id"
+        );
         // Empty tenant ID is rejected on a running pool like Go pkg/queue.ErrInvalidTenantID.
         let p2 = Pool::new(1, "empty-tenant-test", None).unwrap();
         p2.start().unwrap();
-        assert_eq!(p2.submit("test", "", || {}), Err(SubmitError::InvalidTenantId));
+        assert_eq!(
+            p2.submit("test", "", || {}),
+            Err(SubmitError::InvalidTenantId)
+        );
         p2.stop();
     }
 
@@ -711,11 +725,22 @@ mod tests {
     #[test]
     fn remove_tenant() {
         let p = Pool::new(1, "test", Some(&Registry::new())).unwrap();
-        p.metrics.queue_length.with_label_values(&["tenant-a"]).set(2.0);
+        p.metrics
+            .queue_length
+            .with_label_values(&["tenant-a"])
+            .set(2.0);
         p.metrics.discarded.with_label_values(&["tenant-a"]).inc();
-        p.metrics.queue_length.with_label_values(&["tenant-b"]).set(1.0);
+        p.metrics
+            .queue_length
+            .with_label_values(&["tenant-b"])
+            .set(1.0);
         p.metrics.discarded.with_label_values(&["tenant-b"]).inc();
-        let count = |c: &dyn Collector| c.collect().iter().map(|mf| mf.get_metric().len()).sum::<usize>();
+        let count = |c: &dyn Collector| {
+            c.collect()
+                .iter()
+                .map(|mf| mf.get_metric().len())
+                .sum::<usize>()
+        };
         assert_eq!(count(&p.metrics.queue_length), 2);
         assert_eq!(count(&p.metrics.discarded), 2);
         p.remove_tenant("tenant-a");
@@ -732,7 +757,10 @@ mod tests {
             Pool::new(-1, "test", None).err().unwrap(),
             "worker pool size must be >= 0"
         );
-        assert_eq!(Pool::new(0, "test", None).unwrap().workers(), default_workers());
+        assert_eq!(
+            Pool::new(0, "test", None).unwrap().workers(),
+            default_workers()
+        );
     }
 
     // Exposition: metric names, the `pool` const label and the `user` label, plus the
@@ -748,8 +776,10 @@ mod tests {
             let _ = block_rx.recv();
         })
         .unwrap();
-        p.submit("label-values-series-count", "user-1", || {}).unwrap();
-        p.submit("label-values-series-count", "user-1", || {}).unwrap();
+        p.submit("label-values-series-count", "user-1", || {})
+            .unwrap();
+        p.submit("label-values-series-count", "user-1", || {})
+            .unwrap();
         p.start().unwrap();
         started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
 
@@ -817,10 +847,15 @@ mod tests {
         let (tx, rx) = mpsc::channel::<()>();
         for _ in 0..3 {
             let tx = tx.clone();
-            p.submit_with_done("mydim", "tenant", || 42usize, move |v| {
-                assert_eq!(v, 42);
-                drop(tx);
-            })
+            p.submit_with_done(
+                "mydim",
+                "tenant",
+                || 42usize,
+                move |v| {
+                    assert_eq!(v, 42);
+                    drop(tx);
+                },
+            )
             .unwrap();
         }
         drop(tx);

@@ -665,7 +665,11 @@ async fn grpc_concurrent_streams_by_conn_max_tracks_per_conn_max_cancellation_an
     });
 
     let reg = Arc::new(prometheus::Registry::new());
-    let mut proxy = start(config(std::slice::from_ref(&backend_url), true), Some(reg.clone())).await;
+    let mut proxy = start(
+        config(std::slice::from_ref(&backend_url), true),
+        Some(reg.clone()),
+    )
+    .await;
     let grpc_addr = proxy.grpc_addr().expect("grpc addr");
     assert_eq!(
         metric_gauge_value(&reg, "grpc_concurrent_streams_by_conn_max"),
@@ -690,8 +694,12 @@ async fn grpc_concurrent_streams_by_conn_max_tracks_per_conn_max_cancellation_an
         async move {
             let deadline = Instant::now() + Duration::from_secs(5);
             while arrived.load(std::sync::atomic::Ordering::SeqCst) < target {
-                assert!(Instant::now() < deadline, "timed out waiting for {target} backend arrivals");
-                let _ = tokio::time::timeout(Duration::from_millis(50), arrived_notify.notified()).await;
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for {target} backend arrivals"
+                );
+                let _ = tokio::time::timeout(Duration::from_millis(50), arrived_notify.notified())
+                    .await;
             }
         }
     };
@@ -763,7 +771,10 @@ async fn grpc_concurrent_streams_by_conn_max_tracks_per_conn_max_cancellation_an
 
     // Verify metric is NOT registered when either config flag is disabled.
     let mut cfg_no_stats = config(std::slice::from_ref(&backend_url), true);
-    cfg_no_stats.server.server.grpc_server_stats_tracking_enabled = false;
+    cfg_no_stats
+        .server
+        .server
+        .grpc_server_stats_tracking_enabled = false;
     let reg_no_stats = Arc::new(prometheus::Registry::new());
     let mut p_no_stats = start(cfg_no_stats, Some(reg_no_stats.clone())).await;
     assert_eq!(
@@ -822,7 +833,8 @@ fn stream_tracker_last_close_racing_replacement_open_never_orphans_count() {
 }
 
 #[tokio::test]
-async fn grpc_stream_tracking_counts_streams_before_unary_decode_and_cleans_up_on_cancel_or_decode_error() {
+async fn grpc_stream_tracking_counts_streams_before_unary_decode_and_cleans_up_on_cancel_or_decode_error(
+) {
     let (backend_url, _captured) = spawn_backend().await;
     let mut cfg = config(&[backend_url], true);
     cfg.server.server.grpc_server_stats_tracking_enabled = true;
@@ -835,12 +847,10 @@ async fn grpc_stream_tracking_counts_streams_before_unary_decode_and_cleans_up_o
     // without ending the request stream (blocking tonic's unary decoder before GrpcService::handle runs).
     let stream = tokio::net::TcpStream::connect(grpc_addr).await.unwrap();
     let io = hyper_util::rt::TokioIo::new(stream);
-    let (mut sender, conn) = hyper::client::conn::http2::handshake(
-        hyper_util::rt::TokioExecutor::new(),
-        io,
-    )
-    .await
-    .unwrap();
+    let (mut sender, conn) =
+        hyper::client::conn::http2::handshake(hyper_util::rt::TokioExecutor::new(), io)
+            .await
+            .unwrap();
     let conn_task = tokio::spawn(async move {
         let _ = conn.await;
     });
@@ -929,7 +939,10 @@ async fn grpc_stream_tracking_counts_streams_before_unary_decode_and_cleans_up_o
     while metric_gauge_value(&reg, "grpc_concurrent_streams_by_conn_max") != Some(1.0)
         || grpc_inflight_value(&reg) != 1.0
     {
-        assert!(Instant::now() < deadline2, "second pre-decode stream not counted");
+        assert!(
+            Instant::now() < deadline2,
+            "second pre-decode stream not counted"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     cancel_fut.abort();
@@ -961,12 +974,10 @@ async fn grpc_stream_tracking_counts_streams_before_unary_decode_and_cleans_up_o
             .unwrap();
         let stream_u = tokio::net::TcpStream::connect(grpc_addr).await.unwrap();
         let io_u = hyper_util::rt::TokioIo::new(stream_u);
-        let (mut sender_u, conn_u) = hyper::client::conn::http2::handshake(
-            hyper_util::rt::TokioExecutor::new(),
-            io_u,
-        )
-        .await
-        .unwrap();
+        let (mut sender_u, conn_u) =
+            hyper::client::conn::http2::handshake(hyper_util::rt::TokioExecutor::new(), io_u)
+                .await
+                .unwrap();
         let conn_u_task = tokio::spawn(async move {
             let _ = conn_u.await;
         });
@@ -1021,7 +1032,8 @@ async fn grpc_stream_tracking_counts_streams_before_unary_decode_and_cleans_up_o
 }
 
 #[tokio::test]
-async fn grpc_stats_service_holds_inflight_and_stream_guards_until_response_body_completes_errors_or_drops() {
+async fn grpc_stats_service_holds_inflight_and_stream_guards_until_response_body_completes_errors_or_drops(
+) {
     use std::pin::Pin;
     use std::sync::Mutex;
     use std::task::{Context, Poll};

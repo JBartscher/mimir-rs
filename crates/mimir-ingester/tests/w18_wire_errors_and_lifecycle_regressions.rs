@@ -71,7 +71,11 @@ async fn collect_grpc_http_resp(
     (headers, status, data)
 }
 
-fn new_test_ingester(dir: &std::path::Path, limits: LimitsConfig, push_enabled: bool) -> Arc<Ingester> {
+fn new_test_ingester(
+    dir: &std::path::Path,
+    limits: LimitsConfig,
+    push_enabled: bool,
+) -> Arc<Ingester> {
     let (mut cfg, blocks_cfg, ingest_cfg) = default_ingester_test_config(dir);
     cfg.push_grpc_method_enabled = push_enabled;
     Ingester::new(
@@ -163,9 +167,7 @@ fn w18_sr_03_circuit_breaker_edge_configs_match_failsafe_go() {
         CircuitBreaker::new(&bad_cfg, None, "push", false).is_err(),
         "failure_threshold_percentage=150 must fail construction"
     );
-    assert!(
-        IngesterCircuitBreaker::new(&bad_cfg, &CircuitBreakerConfig::default(), None).is_err()
-    );
+    assert!(IngesterCircuitBreaker::new(&bad_cfg, &CircuitBreakerConfig::default(), None).is_err());
 
     // 2) failure_threshold_percentage == 0: must NOT open on 0 failures; opens only when
     // execution_count >= exec_threshold && failure_count >= 1
@@ -522,7 +524,10 @@ fn w18_wpe_03_format_labels_string_empty_and_go_strconv_quote() {
     assert_eq!(
         format_labels_string([
             ("__name__", "m"),
-            ("k", "a\x07b\x08c\x0cd\ne\rf\tg\x0bh\x00i\x7fj\u{0085}k\u{00ad}l"),
+            (
+                "k",
+                "a\x07b\x08c\x0cd\ne\rf\tg\x0bh\x00i\x7fj\u{0085}k\u{00ad}l"
+            ),
         ]),
         r#"m{k="a\ab\bc\fd\ne\rf\tg\vh\x00i\x7fj\u0085k\u00adl"}"#
     );
@@ -670,13 +675,16 @@ async fn w18_wpe_05_push_validation_order_matches_go() {
         .uri("/cortex.Ingester/Push")
         .header(http::header::CONTENT_TYPE, "application/grpc")
         .header("x-scope-orgid", "user-1")
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(unframed(&[0xff])))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(unframed(
+            &[0xff],
+        )))))
         .unwrap();
     let (_, st1, _) = collect_grpc_http_resp(svc.clone().oneshot(req1).await.unwrap()).await;
     let st1 = st1.unwrap();
     assert_eq!(st1.code(), tonic::Code::Internal);
     assert!(
-        st1.message().starts_with("grpc: failed to unmarshal the received message:"),
+        st1.message()
+            .starts_with("grpc: failed to unmarshal the received message:"),
         "{}",
         st1.message()
     );
@@ -688,7 +696,9 @@ async fn w18_wpe_05_push_validation_order_matches_go() {
         .uri("/cortex.Ingester/Push")
         .header(http::header::CONTENT_TYPE, "application/grpc")
         .header("x-scope-orgid", "a|b")
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(unframed(&empty_wr)))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(unframed(
+            &empty_wr,
+        )))))
         .unwrap();
     let (_, st2, _) = collect_grpc_http_resp(svc.clone().oneshot(req2).await.unwrap()).await;
     let st2 = st2.unwrap();
@@ -701,7 +711,9 @@ async fn w18_wpe_05_push_validation_order_matches_go() {
         .method(http::Method::POST)
         .uri("/cortex.Ingester/Push")
         .header(http::header::CONTENT_TYPE, "application/grpc")
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(unframed(&empty_wr)))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(unframed(
+            &empty_wr,
+        )))))
         .unwrap();
     let (_, st3, _) = collect_grpc_http_resp(svc.oneshot(req3).await.unwrap()).await;
     let st3 = st3.unwrap();
@@ -815,7 +827,9 @@ async fn w18_wpe_06_and_09_echo_grpc_encoding_all_rpcs_and_skip_zero_byte_frames
         .header("grpc-encoding", "snappy")
         .header("grpc-accept-encoding", "snappy,s2,gzip,identity")
         .header("x-scope-orgid", "u-empty")
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(mflm_framed))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+            mflm_framed,
+        ))))
         .unwrap();
     let (h_mflm, st_mflm, body_mflm) =
         collect_grpc_http_resp(svc.oneshot(http_mflm).await.unwrap()).await;
@@ -871,7 +885,10 @@ async fn w18_wpe_08_tsdb_ingest_exemplar_uses_raw_wire_order_labels() {
     let long_val = "x".repeat(130);
     let wr = cortexpb::WriteRequest {
         timeseries: vec![cortexpb::TimeSeries {
-            labels: vec![cortexpb::LabelPair::from_strs("__name__", "ex_order_metric")],
+            labels: vec![cortexpb::LabelPair::from_strs(
+                "__name__",
+                "ex_order_metric",
+            )],
             samples: vec![cortexpb::Sample {
                 value: 1.0,
                 timestamp_ms: ts,
@@ -940,7 +957,9 @@ async fn w18_wpe_10_label_values_order_decoder_prefix_and_midstream_grpc_error_l
         .uri("/cortex.Ingester/LabelValues")
         .header(http::header::CONTENT_TYPE, "application/grpc")
         .header("x-scope-orgid", "a|b")
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(unframed(&lv_bad)))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(unframed(
+            &lv_bad,
+        )))))
         .unwrap();
     let (_, st_lv, _) = collect_grpc_http_resp(svc.clone().oneshot(http_lv).await.unwrap()).await;
     let st_lv = st_lv.unwrap();
@@ -961,7 +980,9 @@ async fn w18_wpe_10_label_values_order_decoder_prefix_and_midstream_grpc_error_l
             .uri(uri)
             .header(http::header::CONTENT_TYPE, "application/grpc")
             .header("x-scope-orgid", "u1")
-            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(unframed(&[0xff])))))
+            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(unframed(
+                &[0xff],
+            )))))
             .unwrap();
         let (_, st_bad, _) =
             collect_grpc_http_resp(svc.clone().oneshot(http_bad).await.unwrap()).await;
@@ -1006,7 +1027,9 @@ async fn w18_wpe_10_label_values_order_decoder_prefix_and_midstream_grpc_error_l
         .uri("/cortex.Ingester/LabelValuesCardinality")
         .header(http::header::CONTENT_TYPE, "application/grpc")
         .header("x-scope-orgid", "u-log")
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(unframed(&lvc_req)))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(unframed(
+            &lvc_req,
+        )))))
         .unwrap();
     http_lvc.extensions_mut().insert(log.clone());
     let (_, st_lvc, _) = collect_grpc_http_resp(svc.oneshot(http_lvc).await.unwrap()).await;

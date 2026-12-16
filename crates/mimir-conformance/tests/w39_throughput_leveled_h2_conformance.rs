@@ -14,7 +14,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_common::block_on_for_tests;
 use mimir_config::{BucketHTTPConfig, S3BucketLookupType, S3Config};
-use mimir_conformance::oracle::{ensure_go_oracle_built, ensure_rust_mimir_release_built, go_mimir_bin, invoke_oracle};
+use mimir_conformance::oracle::{
+    ensure_go_oracle_built, ensure_rust_mimir_release_built, go_mimir_bin, invoke_oracle,
+};
 use mimir_conformance::twin::{free_tcp_ports, start_mimir, Impl, Proc};
 use mimir_proto::cortexpb;
 use mimir_proto::ingesterpb::{self, ingester_client::IngesterClient};
@@ -97,7 +99,11 @@ async fn wait_ready(http: &reqwest::Client, p: &mut Proc, port: u16, timeout: Du
         if let Some(st) = p.try_wait() {
             panic!("process exited early ({st:?}):\n{}", p.log());
         }
-        if let Ok(r) = http.get(format!("http://127.0.0.1:{port}/ready")).send().await {
+        if let Ok(r) = http
+            .get(format!("http://127.0.0.1:{port}/ready"))
+            .send()
+            .await
+        {
             if r.status() == 200 {
                 return;
             }
@@ -136,7 +142,11 @@ async fn query_all_samples(
         }],
         streaming_chunks_batch_size: 8,
     };
-    let mut stream = c.query_stream(with_org(org, req)).await.unwrap().into_inner();
+    let mut stream = c
+        .query_stream(with_org(org, req))
+        .await
+        .unwrap()
+        .into_inner();
     let mut series_labels: Vec<String> = Vec::new();
     let mut saw_end = false;
     let mut chunks_by_idx: BTreeMap<u64, BTreeMap<i64, u64>> = BTreeMap::new();
@@ -322,7 +332,8 @@ fn w39_tsdb_multi_range_block_ranges_period_twin_process_parity() {
                 .unwrap();
             assert_eq!(flush.status(), 204, "{} flush failed", which.name());
 
-            let queried = query_all_samples(&mut c, "t-mr", base_t - 60_000, base_t + 8 * two_h).await;
+            let queried =
+                query_all_samples(&mut c, "t-mr", base_t - 60_000, base_t + 8 * two_h).await;
             assert_eq!(queried.len(), 1, "{} expected 1 series", which.name());
             results.push(queried);
 
@@ -345,7 +356,10 @@ fn w39_tsdb_multi_range_block_ranges_period_twin_process_parity() {
             assert!(st.success(), "{} exit={st:?}:\n{}", which.name(), p.log());
         }
 
-        assert_eq!(results[1], results[0], "multi-range query parity mismatch (rust vs go)");
+        assert_eq!(
+            results[1], results[0],
+            "multi-range query parity mismatch (rust vs go)"
+        );
         assert_eq!(
             shipped_levels_all[1].len(),
             shipped_levels_all[0].len(),
@@ -409,15 +423,26 @@ fn w39_s3_force_attempt_http2_config_and_live_h2_alpn_parity() {
         ])
         .output()
         .unwrap();
-    assert_eq!(g_out.status.code(), Some(0), "go stderr: {}", String::from_utf8_lossy(&g_out.stderr));
-    assert_eq!(r_out.status.code(), Some(0), "rust stderr: {}", String::from_utf8_lossy(&r_out.stderr));
+    assert_eq!(
+        g_out.status.code(),
+        Some(0),
+        "go stderr: {}",
+        String::from_utf8_lossy(&g_out.stderr)
+    );
+    assert_eq!(
+        r_out.status.code(),
+        Some(0),
+        "rust stderr: {}",
+        String::from_utf8_lossy(&r_out.stderr)
+    );
     assert!(String::from_utf8_lossy(&r_out.stdout).contains("force_attempt_http2: true"));
     assert!(String::from_utf8_lossy(&g_out.stdout).contains("force_attempt_http2: true"));
 
     // 3B. Live HTTPS + ALPN h2 wire test: S3Bucket with force_attempt_http2=true MUST negotiate HTTP/2!
     block_on_for_tests(async {
         let pki_dir = tmp.path().join("pki");
-        let pki: TestPki = invoke_oracle("gen-test-pki", &serde_json::json!({ "dir": pki_dir })).unwrap();
+        let pki: TestPki =
+            invoke_oracle("gen-test-pki", &serde_json::json!({ "dir": pki_dir })).unwrap();
 
         let h2_hits = Arc::new(AtomicUsize::new(0));
         let h2_hits_cb = Arc::clone(&h2_hits);
@@ -506,12 +531,10 @@ fn w39_s3_force_attempt_http2_config_and_live_h2_alpn_parity() {
                 Box::new(std::io::sink()),
             ));
         let server = mimir_cmd::server::Server::new(&srv_cfg, &reg, logger).unwrap();
-        let grpc_routes = tonic::service::Routes::new(
-            mimir_cmd::grpc::HealthService::new(
-                Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                mimir_cmd::modules::ModuleStates::new(),
-            ),
-        );
+        let grpc_routes = tonic::service::Routes::new(mimir_cmd::grpc::HealthService::new(
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            mimir_cmd::modules::ModuleStates::new(),
+        ));
         let running = server.start(app, grpc_routes).unwrap();
 
         let s3_cfg = S3Config {
@@ -532,7 +555,13 @@ fn w39_s3_force_attempt_http2_config_and_live_h2_alpn_parity() {
         };
         let bucket = S3Bucket::new(&s3_cfg, "w39-h2").unwrap();
         bucket
-            .upload("probe/hello.txt", mimir_storage::bucket::s3::UploadSource::Bytes(bytes::Bytes::from_static(b"hello over h2")), None)
+            .upload(
+                "probe/hello.txt",
+                mimir_storage::bucket::s3::UploadSource::Bytes(bytes::Bytes::from_static(
+                    b"hello over h2",
+                )),
+                None,
+            )
             .await
             .unwrap();
         let got = bucket.get("probe/hello.txt").await.unwrap();
@@ -544,6 +573,4 @@ fn w39_s3_force_attempt_http2_config_and_live_h2_alpn_parity() {
         );
         let _ = running.shutdown().await;
     });
-
-
 }

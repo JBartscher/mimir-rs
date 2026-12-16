@@ -48,8 +48,7 @@ pub type SharedUsageTracker = Arc<UsageTracker>;
 /// Builds the Kafka broker of one partition handler. Called once per owned partition: every
 /// handler owns its Kafka reader clients, like Go's `newPartitionHandler`, so their metrics and
 /// lifetime follow the partition.
-pub type BrokerFactory =
-    Arc<dyn Fn(i32) -> Result<Arc<dyn PartitionBroker>, String> + Send + Sync>;
+pub type BrokerFactory = Arc<dyn Fn(i32) -> Result<Arc<dyn PartitionBroker>, String> + Send + Sync>;
 
 pub struct UsageTracker {
     pub cfg: Config,

@@ -89,7 +89,10 @@ fn test_spread_minimizing_token_generator_parse_instance_id() {
         ("instance-zone-a-10", Ok(("instance-zone-a-", 10usize))),
         ("instance-zone-b-0", Ok(("instance-zone-b-", 0))),
         ("store-gateway-zone-c-7", Ok(("store-gateway-zone-c-", 7))),
-        ("instance-zone-c", Err("unable to extract instance id from \"instance-zone-c\"")),
+        (
+            "instance-zone-c",
+            Err("unable to extract instance id from \"instance-zone-c\""),
+        ),
         ("", Err("unable to extract instance id from \"\"")),
     ];
 
@@ -306,7 +309,10 @@ fn test_spread_minimizing_token_generator_check_token_uniqueness() {
         let tokens = tg.generate_tokens_by_instance_id().unwrap();
         for tks in tokens.into_iter().take(instance_id + 1) {
             for token in tks {
-                assert!(all_tokens.insert(token), "token {token} found more than once");
+                assert!(
+                    all_tokens.insert(token),
+                    "token {token} found more than once"
+                );
             }
         }
     }
@@ -545,10 +551,7 @@ fn test_get_token_ranges_for_instance() {
         ),
         (
             "extremes",
-            vec![
-                ("instance-0-0", vec![0]),
-                ("instance-0-1", vec![u32::MAX]),
-            ],
+            vec![("instance-0-0", vec![0]), ("instance-0-1", vec![u32::MAX])],
             vec![
                 ("instance-0-0", vec![u32::MAX, u32::MAX]),
                 ("instance-0-1", vec![0, u32::MAX - 1]),
@@ -664,7 +667,12 @@ fn test_checking_of_key_ownership() {
         }
 
         let mut desc = Desc {
-            ingesters: gen_ring_instances(&gen, INSTANCES_PER_ZONE * NUM_ZONES, NUM_ZONES, NUM_TOKENS),
+            ingesters: gen_ring_instances(
+                &gen,
+                INSTANCES_PER_ZONE * NUM_ZONES,
+                NUM_ZONES,
+                NUM_TOKENS,
+            ),
         };
         if randomize {
             for ing in desc.ingesters.values_mut() {
@@ -746,7 +754,10 @@ impl ReadRing for RingMock {
     fn get_all_healthy(&self, _op: Operation) -> Result<ReplicationSet, RingError> {
         Ok(ReplicationSet::default())
     }
-    fn get_replication_set_for_operation(&self, _op: Operation) -> Result<ReplicationSet, RingError> {
+    fn get_replication_set_for_operation(
+        &self,
+        _op: Operation,
+    ) -> Result<ReplicationSet, RingError> {
         Ok(ReplicationSet::default())
     }
     fn get_subring_for_operation_states(&self, _op: Operation) -> Arc<Ring> {
@@ -809,11 +820,56 @@ fn create_starting_ring() -> Arc<Ring> {
     let now_s = system_time_to_unix_secs(SystemTime::now());
     let desc = Desc {
         ingesters: HashMap::from([
-            ("instance-1".into(), InstanceDesc { id: "instance-1".into(), addr: "127.0.0.1".into(), state: InstanceState::Active as i32, timestamp: now_s, ..Default::default() }),
-            ("instance-2".into(), InstanceDesc { id: "instance-2".into(), addr: "127.0.0.2".into(), state: InstanceState::Pending as i32, timestamp: now_s, ..Default::default() }),
-            ("instance-3".into(), InstanceDesc { id: "instance-3".into(), addr: "127.0.0.3".into(), state: InstanceState::Joining as i32, timestamp: now_s, ..Default::default() }),
-            ("instance-4".into(), InstanceDesc { id: "instance-4".into(), addr: "127.0.0.4".into(), state: InstanceState::Leaving as i32, timestamp: now_s, ..Default::default() }),
-            ("instance-5".into(), InstanceDesc { id: "instance-5".into(), addr: "127.0.0.5".into(), state: InstanceState::Active as i32, timestamp: now_s, ..Default::default() }),
+            (
+                "instance-1".into(),
+                InstanceDesc {
+                    id: "instance-1".into(),
+                    addr: "127.0.0.1".into(),
+                    state: InstanceState::Active as i32,
+                    timestamp: now_s,
+                    ..Default::default()
+                },
+            ),
+            (
+                "instance-2".into(),
+                InstanceDesc {
+                    id: "instance-2".into(),
+                    addr: "127.0.0.2".into(),
+                    state: InstanceState::Pending as i32,
+                    timestamp: now_s,
+                    ..Default::default()
+                },
+            ),
+            (
+                "instance-3".into(),
+                InstanceDesc {
+                    id: "instance-3".into(),
+                    addr: "127.0.0.3".into(),
+                    state: InstanceState::Joining as i32,
+                    timestamp: now_s,
+                    ..Default::default()
+                },
+            ),
+            (
+                "instance-4".into(),
+                InstanceDesc {
+                    id: "instance-4".into(),
+                    addr: "127.0.0.4".into(),
+                    state: InstanceState::Leaving as i32,
+                    timestamp: now_s,
+                    ..Default::default()
+                },
+            ),
+            (
+                "instance-5".into(),
+                InstanceDesc {
+                    id: "instance-5".into(),
+                    addr: "127.0.0.5".into(),
+                    state: InstanceState::Active as i32,
+                    timestamp: now_s,
+                    ..Default::default()
+                },
+            ),
         ]),
     };
     let ring = Ring::new_for_testing(
@@ -912,14 +968,21 @@ fn spawn_change_state_periodically(ring: Arc<Ring>) -> Arc<AtomicBool> {
 
 // Upstream: github.com/grafana/dskit/ring/util_test.go::TestWaitRingStability_ShouldReturnAsSoonAsMinStabilityIsReachedOnNoChanges
 #[tokio::test]
-async fn test_wait_ring_stability_should_return_as_soon_as_min_stability_is_reached_on_no_changes() {
+async fn test_wait_ring_stability_should_return_as_soon_as_min_stability_is_reached_on_no_changes()
+{
     let min_stability = Duration::from_secs(2);
     let max_waiting = Duration::from_secs(10);
     let ring = create_starting_ring();
     let start = Instant::now();
-    wait_ring_stability(&RingContext::background(), ring.as_ref(), REPORTING, min_stability, max_waiting)
-        .await
-        .unwrap();
+    wait_ring_stability(
+        &RingContext::background(),
+        ring.as_ref(),
+        REPORTING,
+        min_stability,
+        max_waiting,
+    )
+    .await
+    .unwrap();
     let elapsed = start.elapsed();
     assert!(elapsed >= min_stability, "elapsed {elapsed:?}");
     assert!(elapsed < 2 * min_stability, "elapsed {elapsed:?}");
@@ -927,14 +990,21 @@ async fn test_wait_ring_stability_should_return_as_soon_as_min_stability_is_reac
 
 // Upstream: github.com/grafana/dskit/ring/util_test.go::TestWaitRingTokensStability_ShouldReturnAsSoonAsMinStabilityIsReachedOnNoChanges
 #[tokio::test]
-async fn test_wait_ring_tokens_stability_should_return_as_soon_as_min_stability_is_reached_on_no_changes() {
+async fn test_wait_ring_tokens_stability_should_return_as_soon_as_min_stability_is_reached_on_no_changes(
+) {
     let min_stability = Duration::from_secs(2);
     let max_waiting = Duration::from_secs(10);
     let ring = create_starting_ring();
     let start = Instant::now();
-    wait_ring_tokens_stability(&RingContext::background(), ring.as_ref(), REPORTING, min_stability, max_waiting)
-        .await
-        .unwrap();
+    wait_ring_tokens_stability(
+        &RingContext::background(),
+        ring.as_ref(),
+        REPORTING,
+        min_stability,
+        max_waiting,
+    )
+    .await
+    .unwrap();
     let elapsed = start.elapsed();
     assert!(elapsed >= min_stability, "elapsed {elapsed:?}");
     assert!(elapsed < 2 * min_stability, "elapsed {elapsed:?}");
@@ -949,42 +1019,68 @@ async fn test_wait_ring_stability_should_return_once_min_stability_of_instances_
     let ring = create_starting_ring();
     spawn_add_instance_after(Arc::clone(&ring), add_after);
     let start = Instant::now();
-    wait_ring_stability(&RingContext::background(), ring.as_ref(), REPORTING, min_stability, max_waiting)
-        .await
-        .unwrap();
+    wait_ring_stability(
+        &RingContext::background(),
+        ring.as_ref(),
+        REPORTING,
+        min_stability,
+        max_waiting,
+    )
+    .await
+    .unwrap();
     let elapsed = start.elapsed();
     assert!(elapsed >= min_stability + add_after, "elapsed {elapsed:?}");
-    assert!(elapsed <= min_stability + add_after + Duration::from_secs(3), "elapsed {elapsed:?}");
+    assert!(
+        elapsed <= min_stability + add_after + Duration::from_secs(3),
+        "elapsed {elapsed:?}"
+    );
 }
 
 // Upstream: github.com/grafana/dskit/ring/util_test.go::TestWaitRingTokensStability_ShouldReturnOnceMinStabilityOfInstancesHasBeenReached
 #[tokio::test]
-async fn test_wait_ring_tokens_stability_should_return_once_min_stability_of_instances_has_been_reached() {
+async fn test_wait_ring_tokens_stability_should_return_once_min_stability_of_instances_has_been_reached(
+) {
     let min_stability = Duration::from_secs(3);
     let add_after = Duration::from_secs(2);
     let max_waiting = Duration::from_secs(15);
     let ring = create_starting_ring();
     spawn_add_instance_after(Arc::clone(&ring), add_after);
     let start = Instant::now();
-    wait_ring_tokens_stability(&RingContext::background(), ring.as_ref(), REPORTING, min_stability, max_waiting)
-        .await
-        .unwrap();
+    wait_ring_tokens_stability(
+        &RingContext::background(),
+        ring.as_ref(),
+        REPORTING,
+        min_stability,
+        max_waiting,
+    )
+    .await
+    .unwrap();
     let elapsed = start.elapsed();
     assert!(elapsed >= min_stability + add_after, "elapsed {elapsed:?}");
-    assert!(elapsed <= min_stability + add_after + Duration::from_secs(3), "elapsed {elapsed:?}");
+    assert!(
+        elapsed <= min_stability + add_after + Duration::from_secs(3),
+        "elapsed {elapsed:?}"
+    );
 }
 
 // Upstream: github.com/grafana/dskit/ring/util_test.go::TestWaitRingStability_ShouldReturnErrorIfInstancesAddedAndMaxWaitingIsReached
 #[tokio::test]
-async fn test_wait_ring_stability_should_return_error_if_instances_added_and_max_waiting_is_reached() {
+async fn test_wait_ring_stability_should_return_error_if_instances_added_and_max_waiting_is_reached(
+) {
     let min_stability = Duration::from_secs(2);
     let max_waiting = Duration::from_secs(7);
     let ring = create_starting_ring();
     let stop = spawn_add_instances_periodically(Arc::clone(&ring));
     let start = Instant::now();
-    let err = wait_ring_stability(&RingContext::background(), ring.as_ref(), REPORTING, min_stability, max_waiting)
-        .await
-        .unwrap_err();
+    let err = wait_ring_stability(
+        &RingContext::background(),
+        ring.as_ref(),
+        REPORTING,
+        min_stability,
+        max_waiting,
+    )
+    .await
+    .unwrap_err();
     stop.store(true, Ordering::Release);
     assert_eq!(err, ServiceError::DeadlineExceeded);
     assert!(start.elapsed() >= max_waiting);
@@ -992,15 +1088,22 @@ async fn test_wait_ring_stability_should_return_error_if_instances_added_and_max
 
 // Upstream: github.com/grafana/dskit/ring/util_test.go::TestWaitRingTokensStability_ShouldReturnErrorIfInstancesAddedAndMaxWaitingIsReached
 #[tokio::test]
-async fn test_wait_ring_tokens_stability_should_return_error_if_instances_added_and_max_waiting_is_reached() {
+async fn test_wait_ring_tokens_stability_should_return_error_if_instances_added_and_max_waiting_is_reached(
+) {
     let min_stability = Duration::from_secs(2);
     let max_waiting = Duration::from_secs(7);
     let ring = create_starting_ring();
     let stop = spawn_add_instances_periodically(Arc::clone(&ring));
     let start = Instant::now();
-    let err = wait_ring_tokens_stability(&RingContext::background(), ring.as_ref(), REPORTING, min_stability, max_waiting)
-        .await
-        .unwrap_err();
+    let err = wait_ring_tokens_stability(
+        &RingContext::background(),
+        ring.as_ref(),
+        REPORTING,
+        min_stability,
+        max_waiting,
+    )
+    .await
+    .unwrap_err();
     stop.store(true, Ordering::Release);
     assert_eq!(err, ServiceError::DeadlineExceeded);
     assert!(start.elapsed() >= max_waiting);
@@ -1008,15 +1111,22 @@ async fn test_wait_ring_tokens_stability_should_return_error_if_instances_added_
 
 // Upstream: github.com/grafana/dskit/ring/util_test.go::TestWaitRingStability_ShouldReturnErrorIfInstanceStateIsChangingAndMaxWaitingIsReached
 #[tokio::test]
-async fn test_wait_ring_stability_should_return_error_if_instance_state_is_changing_and_max_waiting_is_reached() {
+async fn test_wait_ring_stability_should_return_error_if_instance_state_is_changing_and_max_waiting_is_reached(
+) {
     let min_stability = Duration::from_secs(2);
     let max_waiting = Duration::from_secs(7);
     let ring = create_starting_ring();
     let stop = spawn_change_state_periodically(Arc::clone(&ring));
     let start = Instant::now();
-    let err = wait_ring_stability(&RingContext::background(), ring.as_ref(), REPORTING, min_stability, max_waiting)
-        .await
-        .unwrap_err();
+    let err = wait_ring_stability(
+        &RingContext::background(),
+        ring.as_ref(),
+        REPORTING,
+        min_stability,
+        max_waiting,
+    )
+    .await
+    .unwrap_err();
     stop.store(true, Ordering::Release);
     assert_eq!(err, ServiceError::DeadlineExceeded);
     assert!(start.elapsed() >= max_waiting);
@@ -1024,15 +1134,22 @@ async fn test_wait_ring_stability_should_return_error_if_instance_state_is_chang
 
 // Upstream: github.com/grafana/dskit/ring/util_test.go::TestWaitRingTokensStability_ShouldReturnOnceMinStabilityOfInstancesHasBeenReachedWhileStateCanChange
 #[tokio::test]
-async fn test_wait_ring_tokens_stability_should_return_once_min_stability_of_instances_has_been_reached_while_state_can_change() {
+async fn test_wait_ring_tokens_stability_should_return_once_min_stability_of_instances_has_been_reached_while_state_can_change(
+) {
     let min_stability = Duration::from_secs(2);
     let max_waiting = Duration::from_secs(7);
     let ring = create_starting_ring();
     let stop = spawn_change_state_periodically(Arc::clone(&ring));
     let start = Instant::now();
-    wait_ring_tokens_stability(&RingContext::background(), ring.as_ref(), REPORTING, min_stability, max_waiting)
-        .await
-        .unwrap();
+    wait_ring_tokens_stability(
+        &RingContext::background(),
+        ring.as_ref(),
+        REPORTING,
+        min_stability,
+        max_waiting,
+    )
+    .await
+    .unwrap();
     stop.store(true, Ordering::Release);
     let elapsed = start.elapsed();
     assert!(elapsed >= min_stability, "elapsed {elapsed:?}");

@@ -10,12 +10,20 @@ use mimir_config::ConfigError;
 use mimir_promql::Parser;
 
 /// Validates `value` for a value of Go type `ty` and returns the value to record.
-pub fn set(ty: &str, enum_options: &[String], stat: Option<&str>, value: &str) -> Result<String, String> {
+pub fn set(
+    ty: &str,
+    enum_options: &[String],
+    stat: Option<&str>,
+    value: &str,
+) -> Result<String, String> {
     let elem = ty.strip_prefix("[]").unwrap_or(ty);
     match elem {
-        "*kingpin.boolValue" => go_parse_bool(value)
-            .map(|b| b.to_string())
-            .ok_or_else(|| format!("strconv.ParseBool: parsing {}: invalid syntax", go_quote(value))),
+        "*kingpin.boolValue" => go_parse_bool(value).map(|b| b.to_string()).ok_or_else(|| {
+            format!(
+                "strconv.ParseBool: parsing {}: invalid syntax",
+                go_quote(value)
+            )
+        }),
         "*flag.boolValue" => go_parse_bool(value)
             .map(|b| b.to_string())
             .ok_or_else(|| "parse error".to_string()),
@@ -58,7 +66,9 @@ pub fn set(ty: &str, enum_options: &[String], stat: Option<&str>, value: &str) -
             Some(e) => Err(e),
             None => regex::Regex::new(value)
                 .map(|_| value.to_string())
-                .map_err(|_| format!("error parsing regexp: invalid or unsupported Perl syntax: `{value}`")),
+                .map_err(|_| {
+                    format!("error parsing regexp: invalid or unsupported Perl syntax: `{value}`")
+                }),
         },
         "*kingpin.urlValue" => url_check(value).map(|_| value.to_string()),
         "*flagext.Time" => flagext_time(value).map(|_| value.to_string()),
@@ -139,10 +149,16 @@ fn go_regexp_error(re: &str) -> Option<String> {
             '*' | '+' | '?' => {
                 if prev_was_repeat && c != '?' {
                     let start = chars[i - 1].0;
-                    return err("invalid nested repetition operator", &re[start..pos + c.len_utf8()]);
+                    return err(
+                        "invalid nested repetition operator",
+                        &re[start..pos + c.len_utf8()],
+                    );
                 }
                 if !prev_repeatable && !prev_was_repeat {
-                    return err("missing argument to repetition operator", &re[pos..pos + c.len_utf8()]);
+                    return err(
+                        "missing argument to repetition operator",
+                        &re[pos..pos + c.len_utf8()],
+                    );
                 }
                 prev_was_repeat = c != '?' || !prev_was_repeat;
                 prev_repeatable = false;
@@ -397,21 +413,48 @@ mod tests {
         assert_eq!(str2duration("1d2h").unwrap(), 26 * 3_600_000_000_000);
         assert_eq!(str2duration("1w").unwrap(), 168 * 3_600_000_000_000);
         assert_eq!(str2duration("-1.5s").unwrap(), -1_500_000_000);
-        assert_eq!(str2duration("x").unwrap_err(), "time: invalid duration \"x\"");
-        assert_eq!(str2duration("1").unwrap_err(), "time: missing unit in duration \"1\"");
-        assert_eq!(str2duration("1y").unwrap_err(), "time: unknown unit \"y\" in duration \"1y\"");
+        assert_eq!(
+            str2duration("x").unwrap_err(),
+            "time: invalid duration \"x\""
+        );
+        assert_eq!(
+            str2duration("1").unwrap_err(),
+            "time: missing unit in duration \"1\""
+        );
+        assert_eq!(
+            str2duration("1y").unwrap_err(),
+            "time: unknown unit \"y\" in duration \"1y\""
+        );
     }
 
     #[test]
     fn value_errors_match_go() {
-        assert_eq!(set("*kingpin.intValue", &[], None, "x").unwrap_err(), "strconv.ParseFloat: parsing \"x\": invalid syntax");
+        assert_eq!(
+            set("*kingpin.intValue", &[], None, "x").unwrap_err(),
+            "strconv.ParseFloat: parsing \"x\": invalid syntax"
+        );
         assert_eq!(set("*kingpin.intValue", &[], None, "1.9").unwrap(), "1");
-        assert_eq!(set("*flag.intValue", &[], None, "x").unwrap_err(), "parse error");
-        assert_eq!(set("*kingpin.boolValue", &[], None, "y").unwrap_err(), "strconv.ParseBool: parsing \"y\": invalid syntax");
-        assert_eq!(set("*kingpin.stringMapValue", &[], None, "a:b=c").unwrap(), "a=b=c");
-        assert_eq!(set("*kingpin.stringMapValue", &[], None, "ab").unwrap_err(), "expected KEY=VALUE got 'ab'");
+        assert_eq!(
+            set("*flag.intValue", &[], None, "x").unwrap_err(),
+            "parse error"
+        );
+        assert_eq!(
+            set("*kingpin.boolValue", &[], None, "y").unwrap_err(),
+            "strconv.ParseBool: parsing \"y\": invalid syntax"
+        );
+        assert_eq!(
+            set("*kingpin.stringMapValue", &[], None, "a:b=c").unwrap(),
+            "a=b=c"
+        );
+        assert_eq!(
+            set("*kingpin.stringMapValue", &[], None, "ab").unwrap_err(),
+            "expected KEY=VALUE got 'ab'"
+        );
         let opts = vec!["a".to_string(), "b".to_string()];
-        assert_eq!(set("*kingpin.enumValue", &opts, None, "c").unwrap_err(), "enum value must be one of a,b, got 'c'");
+        assert_eq!(
+            set("*kingpin.enumValue", &opts, None, "c").unwrap_err(),
+            "enum value must be one of a,b, got 'c'"
+        );
         assert_eq!(clean_path("a//b/../c/"), "a/c");
     }
 }

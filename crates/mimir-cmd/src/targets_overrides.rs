@@ -166,7 +166,11 @@ pub(crate) fn build_config_checked(cfg: &MimirConfig) -> Result<Config> {
     );
     c.ring.auto_forget_unhealthy_periods = extra_i64(
         cfg,
-        &["overrides_exporter", "ring", "auto_forget_unhealthy_periods"],
+        &[
+            "overrides_exporter",
+            "ring",
+            "auto_forget_unhealthy_periods",
+        ],
         "overrides-exporter.ring.auto-forget-unhealthy-periods",
         4,
     );
@@ -210,8 +214,7 @@ pub(crate) fn init(
     registry
         .register(Box::new(exporter.as_ref().clone()))
         .map_err(|e| anyhow!("failed to register overrides-exporter: {e}"))?;
-    let service: Arc<dyn mimir_common::services::Service> =
-        Arc::new(exporter.as_ref().clone());
+    let service: Arc<dyn mimir_common::services::Service> = Arc::new(exporter.as_ref().clone());
     Ok(OverridesExporterModule { exporter, service })
 }
 
@@ -337,7 +340,10 @@ mod tests {
         let oc = build_config_checked(&cfg).unwrap();
         // Go's flagext.StringSlice appends to the default list.
         let names = &oc.ring.common.instance_interface_names;
-        assert_eq!(&names[names.len() - 2..], ["lo0".to_string(), "eth9".to_string()]);
+        assert_eq!(
+            &names[names.len() - 2..],
+            ["lo0".to_string(), "eth9".to_string()]
+        );
         assert!(oc.ring.common.instance_enable_ipv6);
 
         let cfg = cfg_from(&[]);
@@ -363,16 +369,25 @@ mod tests {
     #[test]
     fn overrides_exporter_explicit_empty_enabled_metrics_is_honored() {
         let cfg = cfg_from(&["-overrides-exporter.enabled-metrics="]);
-        assert!(build_config_checked(&cfg).unwrap().enabled_metrics.0.is_empty());
+        assert!(build_config_checked(&cfg)
+            .unwrap()
+            .enabled_metrics
+            .0
+            .is_empty());
         let cfg = cfg_from(&[]);
         assert_eq!(
             build_config_checked(&cfg).unwrap().enabled_metrics,
             Config::default().enabled_metrics
         );
-        let cfg = cfg_from(&["-overrides-exporter.enabled-metrics=ingestion_rate,max_global_series_per_user"]);
+        let cfg = cfg_from(&[
+            "-overrides-exporter.enabled-metrics=ingestion_rate,max_global_series_per_user",
+        ]);
         assert_eq!(
             build_config_checked(&cfg).unwrap().enabled_metrics.0,
-            vec!["ingestion_rate".to_string(), "max_global_series_per_user".to_string()]
+            vec![
+                "ingestion_rate".to_string(),
+                "max_global_series_per_user".to_string()
+            ]
         );
     }
 
@@ -394,10 +409,19 @@ mod tests {
         assert!(module.exporter.ring().is_some());
 
         let limits = mimir_config::Overrides::new(cfg.limits.clone());
-        let err = init(&cfg, limits, None, None, Arc::new(NopLogger), &Registry::new())
-            .err()
-            .expect("missing memberlist must fail");
-        assert!(err.to_string().to_lowercase().contains("memberlist"), "{err}");
+        let err = init(
+            &cfg,
+            limits,
+            None,
+            None,
+            Arc::new(NopLogger),
+            &Registry::new(),
+        )
+        .err()
+        .expect("missing memberlist must fail");
+        assert!(
+            err.to_string().to_lowercase().contains("memberlist"),
+            "{err}"
+        );
     }
 }
-

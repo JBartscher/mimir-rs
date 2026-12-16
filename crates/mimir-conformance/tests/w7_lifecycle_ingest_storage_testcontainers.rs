@@ -102,7 +102,11 @@ impl Redpanda {
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         };
-        ensure!(code == 0, "rpk {args:?} exited {code}: {}", String::from_utf8_lossy(&stderr));
+        ensure!(
+            code == 0,
+            "rpk {args:?} exited {code}: {}",
+            String::from_utf8_lossy(&stderr)
+        );
         Ok(())
     }
 
@@ -116,7 +120,13 @@ struct Ports {
     grpc: u16,
 }
 
-fn ingest_storage_yaml(p: &Ports, dir: &Path, kafka: &str, topic: &str, ring_extra: &str) -> String {
+fn ingest_storage_yaml(
+    p: &Ports,
+    dir: &Path,
+    kafka: &str,
+    topic: &str,
+    ring_extra: &str,
+) -> String {
     format!(
         r#"target: ingester
 server:
@@ -170,7 +180,10 @@ fn http_client() -> reqwest::Client {
 }
 
 /// `GET /ingester/partition-ring` (JSON): `(partition id, state, owners)` sorted by id.
-async fn partitions(client: &reqwest::Client, port: u16) -> Result<Vec<(i64, serde_json::Value, Vec<String>)>, String> {
+async fn partitions(
+    client: &reqwest::Client,
+    port: u16,
+) -> Result<Vec<(i64, serde_json::Value, Vec<String>)>, String> {
     let (code, _, body) = http_get(client, port, "/ingester/partition-ring", true).await?;
     if code != 200 {
         return Err(format!("{code} {body}"));
@@ -186,7 +199,11 @@ async fn partitions(client: &reqwest::Client, port: u16) -> Result<Vec<(i64, ser
                         p["state"].clone(),
                         p["owner_ids"]
                             .as_array()
-                            .map(|o| o.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                            .map(|o| {
+                                o.iter()
+                                    .filter_map(|x| x.as_str().map(str::to_string))
+                                    .collect()
+                            })
                             .unwrap_or_default(),
                     )
                 })
@@ -203,7 +220,12 @@ fn stop_all(procs: &mut [(Impl, Proc, Ports)]) {
     }
     for (_, proc, _) in procs.iter_mut() {
         match proc.wait_exit(Duration::from_secs(60)) {
-            Some(s) => assert!(s.success(), "{} exited with {s}:\n{}", proc.name, proc.log()),
+            Some(s) => assert!(
+                s.success(),
+                "{} exited with {s}:\n{}",
+                proc.name,
+                proc.log()
+            ),
             None => panic!("{} did not exit:\n{}", proc.name, proc.log()),
         }
     }
@@ -220,7 +242,9 @@ fn lc1_tokenless_ingester_ring_becomes_ready() {
     if skip_docker("lc1_tokenless_ingester_ring_becomes_ready") {
         return;
     }
-    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     block_on_for_tests(async {
         let rp = Redpanda::start().await.expect("start Redpanda");
         let client = http_client();
@@ -229,7 +253,10 @@ fn lc1_tokenless_ingester_ring_becomes_ready() {
             let mut procs = Vec::new();
             for which in [Impl::Go, Impl::Rust] {
                 let pp = free_tcp_ports(2);
-                let p = Ports { http: pp[0], grpc: pp[1] };
+                let p = Ports {
+                    http: pp[0],
+                    grpc: pp[1],
+                };
                 let dir = tmp.path().join(format!("tokenless-{}", which.name()));
                 let yaml = ingest_storage_yaml(
                     &p,
@@ -266,7 +293,9 @@ fn lc3_partition_registered_only_after_ingester_is_active() {
     if skip_docker("lc3_partition_registered_only_after_ingester_is_active") {
         return;
     }
-    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     block_on_for_tests(async {
         let rp = Redpanda::start().await.expect("start Redpanda");
         let client = http_client();
@@ -276,7 +305,10 @@ fn lc3_partition_registered_only_after_ingester_is_active() {
             let mut procs = Vec::new();
             for which in [Impl::Go, Impl::Rust] {
                 let pp = free_tcp_ports(2);
-                let p = Ports { http: pp[0], grpc: pp[1] };
+                let p = Ports {
+                    http: pp[0],
+                    grpc: pp[1],
+                };
                 let dir = tmp.path().join(format!("partition-{}", which.name()));
                 let yaml = ingest_storage_yaml(
                     &p,
@@ -298,15 +330,26 @@ fn lc3_partition_registered_only_after_ingester_is_active() {
             tokio::time::sleep(Duration::from_secs(15)).await;
             let mut views = Vec::new();
             for (_, proc, p) in procs.iter_mut() {
-                assert!(proc.try_wait().is_none(), "{} exited:\n{}", proc.name, proc.log());
+                assert!(
+                    proc.try_wait().is_none(),
+                    "{} exited:\n{}",
+                    proc.name,
+                    proc.log()
+                );
                 let ready = http_get(&client, p.http, "/ready", false).await.unwrap();
                 let parts = partitions(&client, p.http).await.unwrap();
                 views.push((proc.name.clone(), ready.0, ready.2, parts));
             }
             for (name, code, body, parts) in &views {
                 assert_eq!(*code, 503, "{name}: {body}");
-                assert!(body.contains("ingester-service: Starting"), "{name}: {body}");
-                assert!(parts.is_empty(), "{name}: partition registered before the ingester is ACTIVE: {parts:?}");
+                assert!(
+                    body.contains("ingester-service: Starting"),
+                    "{name}: {body}"
+                );
+                assert!(
+                    parts.is_empty(),
+                    "{name}: partition registered before the ingester is ACTIVE: {parts:?}"
+                );
             }
 
             rp.container.unpause().await.expect("unpause Redpanda");
@@ -319,13 +362,18 @@ fn lc3_partition_registered_only_after_ingester_is_active() {
                 for (_, _, p) in &procs {
                     all.push(partitions(&client, p.http).await.unwrap());
                 }
-                let registered = all
-                    .iter()
-                    .all(|parts| parts.len() == 1 && parts[0].0 == 0 && parts[0].2 == vec![INSTANCE_ID.to_string()]);
+                let registered = all.iter().all(|parts| {
+                    parts.len() == 1
+                        && parts[0].0 == 0
+                        && parts[0].2 == vec![INSTANCE_ID.to_string()]
+                });
                 if registered {
                     break;
                 }
-                assert!(Instant::now() < deadline, "partition 0 not registered by both: {all:?}");
+                assert!(
+                    Instant::now() < deadline,
+                    "partition 0 not registered by both: {all:?}"
+                );
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
 
@@ -338,7 +386,10 @@ fn lc3_partition_registered_only_after_ingester_is_active() {
             let mut after_edit = Vec::new();
             for (_, proc, p) in &procs {
                 let resp = no_redirect
-                    .post(format!("http://127.0.0.1:{}/ingester/partition-ring", p.http))
+                    .post(format!(
+                        "http://127.0.0.1:{}/ingester/partition-ring",
+                        p.http
+                    ))
                     .form(&[
                         ("action", "change_state"),
                         ("partition_id", "0"),
@@ -374,7 +425,10 @@ fn lc3_partition_registered_only_after_ingester_is_active() {
                 series[1].0
             );
             assert!(
-                series[0].1.iter().any(|s| s.starts_with("cortex_partition_ring_partitions{")),
+                series[0]
+                    .1
+                    .iter()
+                    .any(|s| s.starts_with("cortex_partition_ring_partitions{")),
                 "{:#?}",
                 series[0].1
             );

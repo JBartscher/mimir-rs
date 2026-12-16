@@ -56,7 +56,11 @@ async fn serve_tls(versions: &[&'static rustls::SupportedProtocolVersion]) -> St
 fn settings(ca: &str) -> GrpcClientSettings {
     GrpcClientSettings {
         tls_enabled: true,
-        tls_ca_path: if ca.is_empty() { String::new() } else { fixture(ca) },
+        tls_ca_path: if ca.is_empty() {
+            String::new()
+        } else {
+            fixture(ca)
+        },
         ..Default::default()
     }
 }
@@ -72,7 +76,9 @@ async fn handshake(settings: &GrpcClientSettings, addr: &str) -> std::io::Result
 #[tokio::test]
 async fn custom_ca_is_trusted() {
     let addr = serve_tls(rustls::ALL_VERSIONS).await;
-    handshake(&settings("ca_a.pem"), &addr).await.expect("server cert signed by the configured CA");
+    handshake(&settings("ca_a.pem"), &addr)
+        .await
+        .expect("server cert signed by the configured CA");
 }
 
 #[tokio::test]
@@ -95,7 +101,9 @@ async fn insecure_skip_verify_accepts_untrusted_server() {
 async fn min_version_is_enforced() {
     let tls12_only = serve_tls(&[&rustls::version::TLS12]).await;
     let mut s = settings("ca_a.pem");
-    handshake(&s, &tls12_only).await.expect("TLS 1.2 allowed by default");
+    handshake(&s, &tls12_only)
+        .await
+        .expect("TLS 1.2 allowed by default");
     s.tls_min_version = "VersionTLS12".to_string();
     handshake(&s, &tls12_only).await.expect("TLS 1.2 allowed");
     s.tls_min_version = "VersionTLS13".to_string();
@@ -108,7 +116,12 @@ async fn min_version_is_enforced() {
 async fn endpoint_connect_runs_the_resolved_tls_policy() {
     let addr = serve_tls(rustls::ALL_VERSIONS).await;
     assert!(
-        settings("ca_b.pem").connect(&addr).unwrap().connect().await.is_err(),
+        settings("ca_b.pem")
+            .connect(&addr)
+            .unwrap()
+            .connect()
+            .await
+            .is_err(),
         "untrusted CA must fail the endpoint connect"
     );
 }
@@ -120,16 +133,25 @@ fn zero_keepalive_falls_back_to_go_defaults() {
         keepalive_timeout: Duration::ZERO,
         ..Default::default()
     };
-    assert_eq!(s.keepalive_params(), (Duration::from_secs(20), Duration::from_secs(10)));
+    assert_eq!(
+        s.keepalive_params(),
+        (Duration::from_secs(20), Duration::from_secs(10))
+    );
     let s = GrpcClientSettings {
         keepalive_time: Duration::from_secs(3),
         keepalive_timeout: Duration::from_secs(4),
         ..Default::default()
     };
-    assert_eq!(s.keepalive_params(), (Duration::from_secs(3), Duration::from_secs(4)));
-    GrpcClientSettings { keepalive_time: Duration::ZERO, ..Default::default() }
-        .connect("127.0.0.1:1")
-        .expect("endpoint with zero keepalive");
+    assert_eq!(
+        s.keepalive_params(),
+        (Duration::from_secs(3), Duration::from_secs(4))
+    );
+    GrpcClientSettings {
+        keepalive_time: Duration::ZERO,
+        ..Default::default()
+    }
+    .connect("127.0.0.1:1")
+    .expect("endpoint with zero keepalive");
 }
 
 #[test]
@@ -141,6 +163,7 @@ fn https_address_without_tls_is_refused_instead_of_downgraded_to_plaintext() {
         .err()
         .expect("https:// with tls_enabled=false must not build an endpoint");
     assert!(err.contains("requires TLS"), "{err}");
-    s.connect("http://127.0.0.1:9095").expect("plain http target is fine");
+    s.connect("http://127.0.0.1:9095")
+        .expect("plain http target is fine");
     s.connect("127.0.0.1:9095").expect("bare host:port is fine");
 }

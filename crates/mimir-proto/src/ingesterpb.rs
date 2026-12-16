@@ -569,8 +569,7 @@ pub mod ingester_client {
         pub async fn user_stats(
             &mut self,
             request: impl tonic::IntoRequest<super::UserStatsRequest>,
-        ) -> std::result::Result<tonic::Response<super::UserStatsResponse>, tonic::Status>
-        {
+        ) -> std::result::Result<tonic::Response<super::UserStatsResponse>, tonic::Status> {
             self.inner.ready().await.map_err(|e| {
                 tonic::Status::unknown(format!("Service was not ready: {}", e.into()))
             })?;
@@ -612,8 +611,10 @@ pub mod ingester_client {
             let path =
                 http::uri::PathAndQuery::from_static("/cortex.Ingester/MetricsForLabelMatchers");
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(GrpcMethod::new("cortex.Ingester", "MetricsForLabelMatchers"));
+            req.extensions_mut().insert(GrpcMethod::new(
+                "cortex.Ingester",
+                "MetricsForLabelMatchers",
+            ));
             self.inner.unary(req, path, codec).await
         }
 
@@ -644,8 +645,7 @@ pub mod ingester_client {
                 tonic::Status::unknown(format!("Service was not ready: {}", e.into()))
             })?;
             let codec = tonic::codec::ProstCodec::default();
-            let path =
-                http::uri::PathAndQuery::from_static("/cortex.Ingester/LabelNamesAndValues");
+            let path = http::uri::PathAndQuery::from_static("/cortex.Ingester/LabelNamesAndValues");
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(GrpcMethod::new("cortex.Ingester", "LabelNamesAndValues"));
@@ -805,10 +805,7 @@ pub mod ingester_server {
         async fn label_values_cardinality(
             &self,
             request: tonic::Request<super::LabelValuesCardinalityRequest>,
-        ) -> std::result::Result<
-            tonic::Response<Self::LabelValuesCardinalityStream>,
-            tonic::Status,
-        >;
+        ) -> std::result::Result<tonic::Response<Self::LabelValuesCardinalityStream>, tonic::Status>;
 
         type ActiveSeriesStream: tonic::codegen::tokio_stream::Stream<
                 Item = std::result::Result<super::ActiveSeriesResponse, tonic::Status>,

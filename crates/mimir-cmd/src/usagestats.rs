@@ -15,9 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use mimir_common::backoff::{Backoff, BackoffConfig};
-use mimir_ring::kv::memberlist::gofmt::format_go_time_string;
 use mimir_common::services::{basic_service, ManagedBasicService, ServiceContext, ServiceError};
 use mimir_common::usagestats;
+use mimir_ring::kv::memberlist::gofmt::format_go_time_string;
 use mimir_storage::bucket::{BucketClient, MIMIR_INTERNALS_PREFIX};
 use prometheus::{Counter, Histogram, HistogramOpts, Opts, Registry};
 use rand::Rng;
@@ -89,7 +89,8 @@ mod go_time {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<SystemTime, D::Error> {
         let s = String::deserialize(d)?;
-        super::parse_rfc3339(&s).ok_or_else(|| serde::de::Error::custom(format!("invalid time {s:?}")))
+        super::parse_rfc3339(&s)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid time {s:?}")))
     }
 }
 
@@ -106,7 +107,14 @@ fn new_uuid_v4() -> String {
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
 }
 
 /// `newClusterSeed`.
@@ -142,15 +150,14 @@ pub async fn read_seed_file(bucket: &BucketClient) -> Result<ClusterSeed, SeedEr
         .download(CLUSTER_SEED_FILE_NAME)
         .await
         .map_err(|e| {
-        if e.is_not_found() {
-            SeedError::NotFound
-        } else {
-            SeedError::Other(e.to_string())
-        }
-    })?;
-    serde_json::from_slice(&data).map_err(|e| {
-        SeedError::Corrupted(format!("{e}: the cluster seed file is corrupted"))
-    })
+            if e.is_not_found() {
+                SeedError::NotFound
+            } else {
+                SeedError::Other(e.to_string())
+            }
+        })?;
+    serde_json::from_slice(&data)
+        .map_err(|e| SeedError::Corrupted(format!("{e}: the cluster seed file is corrupted")))
 }
 
 /// `writeSeedFile`.
@@ -220,7 +227,11 @@ async fn wait_seed_file_stability(
         }
         info!(cluster_id = %seed.uid, created_at = %format_local_go_time_string(seed.created_at),
             "found a cluster seed file created recently, waiting until stable");
-        sleep_or_cancel(ctx, duration_with_positive_jitter(min_stability - created_ago, 0.2)).await?;
+        sleep_or_cancel(
+            ctx,
+            duration_with_positive_jitter(min_stability - created_ago, 0.2),
+        )
+        .await?;
     }
     Err(SeedError::Canceled)
 }
@@ -271,7 +282,11 @@ pub async fn init_seed_file(
 
 /// `getNextReportAt`: `createdAt + ceil((now - createdAt) / interval) * interval`, i.e. the same
 /// instant for all instances of the cluster.
-pub fn get_next_report_at(interval: Duration, created_at: SystemTime, now: SystemTime) -> SystemTime {
+pub fn get_next_report_at(
+    interval: Duration,
+    created_at: SystemTime,
+    now: SystemTime,
+) -> SystemTime {
     let since_ns: i128 = match now.duration_since(created_at) {
         Ok(d) => d.as_nanos() as i128,
         Err(e) => -(e.duration().as_nanos() as i128),
@@ -506,7 +521,8 @@ impl Reporter {
 
     /// `running`.
     async fn running(self: Arc<Self>, ctx: ServiceContext) -> Result<(), ServiceError> {
-        let seed = match init_seed_file(&ctx, &self.bucket, self.cfg.seed_file_min_stability).await {
+        let seed = match init_seed_file(&ctx, &self.bucket, self.cfg.seed_file_min_stability).await
+        {
             Ok(seed) => seed,
             Err(SeedError::Canceled) => return Ok(()),
             Err(e) => return Err(ServiceError::failure(e.to_string())),
@@ -600,7 +616,10 @@ mod tests {
         let a = parse_rfc3339("2026-11-17T00:24:13.728715478+01:00").unwrap();
         let b = parse_rfc3339("2026-11-16T23:24:13.728715478Z").unwrap();
         assert_eq!(a, b);
-        assert_eq!(mimir_common::logging::format_rfc3339_nano_utc(b), "2026-11-16T23:24:13.728715478Z");
+        assert_eq!(
+            mimir_common::logging::format_rfc3339_nano_utc(b),
+            "2026-11-16T23:24:13.728715478Z"
+        );
     }
 
     // Upstream: pkg/usagestats/seed_test.go (seed creation, reading an existing seed).
@@ -630,7 +649,10 @@ mod tests {
             .unwrap();
         let s = read_seed_file(&go_bucket).await.unwrap();
         assert_eq!(s.uid, "3a7a4c2c-5c2b-4a6a-9d31-1d9f1b2b9f10");
-        assert_eq!(mimir_common::logging::format_rfc3339_nano_utc(s.created_at), "2024-01-01T08:00:00.123456789Z");
+        assert_eq!(
+            mimir_common::logging::format_rfc3339_nano_utc(s.created_at),
+            "2024-01-01T08:00:00.123456789Z"
+        );
     }
 
     #[tokio::test]
@@ -643,7 +665,9 @@ mod tests {
             axum::routing::post(move |body: axum::body::Bytes| {
                 let rec = Arc::clone(&rec);
                 async move {
-                    rec.lock().unwrap().push(serde_json::from_slice(&body).unwrap());
+                    rec.lock()
+                        .unwrap()
+                        .push(serde_json::from_slice(&body).unwrap());
                     "ok"
                 }
             }),

@@ -67,8 +67,16 @@ async fn test_batch_tracker_record() {
     let replication_factor = 3;
 
     let execute_scenario = |scenarios: Vec<(Vec<usize>, Option<BoxDynError>)>| async move {
-        let it1 = Arc::new(ItemTracker::new(min_success, max_failure, replication_factor));
-        let it2 = Arc::new(ItemTracker::new(min_success, max_failure, replication_factor));
+        let it1 = Arc::new(ItemTracker::new(
+            min_success,
+            max_failure,
+            replication_factor,
+        ));
+        let it2 = Arc::new(ItemTracker::new(
+            min_success,
+            max_failure,
+            replication_factor,
+        ));
         let trackers = [it1, it2];
         let (bt, done_rx, err_rx) = BatchTracker::new(trackers.len() as i32);
 
@@ -76,8 +84,10 @@ async fn test_batch_tracker_record() {
         let trackers_c = trackers.clone();
         tokio::spawn(async move {
             for (idxs, err) in scenarios {
-                let slice: Vec<Arc<ItemTracker>> =
-                    idxs.into_iter().map(|i| Arc::clone(&trackers_c[i])).collect();
+                let slice: Vec<Arc<ItemTracker>> = idxs
+                    .into_iter()
+                    .map(|i| Arc::clone(&trackers_c[i]))
+                    .collect();
                 bt_c.record(&slice, err, &is_http_status_4xx);
             }
         });
@@ -126,10 +136,7 @@ fn inst(addr: &str, ts: i64, state: InstanceState, tokens: Vec<u32>) -> Instance
 
 fn desc_from(items: Vec<(&str, InstanceDesc)>) -> Desc {
     Desc {
-        ingesters: items
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
+        ingesters: items.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
     }
 }
 
@@ -138,7 +145,11 @@ fn merge_descs(ring1: &mut Desc, ring2: &mut Desc) -> Option<Desc> {
 }
 
 fn merge_local_cas(ring1: &mut Desc, ring2: &mut Desc, now_unix: i64) -> Option<Desc> {
-    ring1.merge_with_time(ring2, true, UNIX_EPOCH + Duration::from_secs(now_unix as u64))
+    ring1.merge_with_time(
+        ring2,
+        true,
+        UNIX_EPOCH + Duration::from_secs(now_unix as u64),
+    )
 }
 
 // Upstream: github.com/grafana/dskit/ring/merge_test.go::TestNormalizationAndConflictResolution
@@ -146,13 +157,27 @@ fn merge_local_cas(ring1: &mut Desc, ring2: &mut Desc, now_unix: i64) -> Option<
 fn test_normalization_and_conflict_resolution() {
     let now = system_time_to_unix_secs(SystemTime::now());
     let mut first = desc_from(vec![
-        ("Ing 1", inst("addr1", now, InstanceState::Active, vec![50, 40, 40, 30])),
+        (
+            "Ing 1",
+            inst("addr1", now, InstanceState::Active, vec![50, 40, 40, 30]),
+        ),
         (
             "Ing 2",
-            inst("addr2", 123456, InstanceState::Leaving, vec![100, 5, 5, 100, 100, 200, 20, 10]),
+            inst(
+                "addr2",
+                123456,
+                InstanceState::Leaving,
+                vec![100, 5, 5, 100, 100, 200, 20, 10],
+            ),
         ),
-        ("Ing 3", inst("addr3", now, InstanceState::Left, vec![100, 200, 300])),
-        ("Ing 4", inst("addr4", now, InstanceState::Leaving, vec![30, 40, 50])),
+        (
+            "Ing 3",
+            inst("addr3", now, InstanceState::Left, vec![100, 200, 300]),
+        ),
+        (
+            "Ing 4",
+            inst("addr4", now, InstanceState::Leaving, vec![30, 40, 50]),
+        ),
         ("Unknown", inst("", 0, InstanceState::Active, vec![100])),
     ]);
     let mut second = desc_from(vec![(
@@ -165,11 +190,25 @@ fn test_normalization_and_conflict_resolution() {
     assert_eq!(
         first,
         desc_from(vec![
-            ("Ing 1", inst("addr1", now, InstanceState::Active, vec![30, 40, 50])),
-            ("Ing 2", inst("addr2", 123456, InstanceState::Leaving, vec![5, 10, 20, 100, 200])),
+            (
+                "Ing 1",
+                inst("addr1", now, InstanceState::Active, vec![30, 40, 50])
+            ),
+            (
+                "Ing 2",
+                inst(
+                    "addr2",
+                    123456,
+                    InstanceState::Leaving,
+                    vec![5, 10, 20, 100, 200]
+                )
+            ),
             ("Ing 3", inst("addr3", now, InstanceState::Left, vec![])),
             ("Ing 4", inst("addr4", now, InstanceState::Leaving, vec![])),
-            ("Unknown", inst("", now + 10, InstanceState::Active, vec![1000, 2000])),
+            (
+                "Unknown",
+                inst("", now + 10, InstanceState::Active, vec![1000, 2000])
+            ),
         ])
     );
     assert_eq!(
@@ -187,34 +226,100 @@ fn test_merge() {
     let now = system_time_to_unix_secs(SystemTime::now());
     let first_ring = || {
         desc_from(vec![
-            ("Ing 1", inst("addr1", now, InstanceState::Active, vec![30, 40, 50])),
-            ("Ing 2", inst("addr2", now, InstanceState::Joining, vec![5, 10, 20, 100, 200])),
+            (
+                "Ing 1",
+                inst("addr1", now, InstanceState::Active, vec![30, 40, 50]),
+            ),
+            (
+                "Ing 2",
+                inst(
+                    "addr2",
+                    now,
+                    InstanceState::Joining,
+                    vec![5, 10, 20, 100, 200],
+                ),
+            ),
         ])
     };
     let second_ring = || {
         desc_from(vec![
-            ("Ing 3", inst("addr3", now + 5, InstanceState::Active, vec![150, 250, 350])),
-            ("Ing 2", inst("addr2", now + 5, InstanceState::Active, vec![5, 10, 20, 100, 200])),
+            (
+                "Ing 3",
+                inst("addr3", now + 5, InstanceState::Active, vec![150, 250, 350]),
+            ),
+            (
+                "Ing 2",
+                inst(
+                    "addr2",
+                    now + 5,
+                    InstanceState::Active,
+                    vec![5, 10, 20, 100, 200],
+                ),
+            ),
         ])
     };
     let third_ring = || {
         desc_from(vec![
-            ("Ing 1", inst("addr1", now + 10, InstanceState::Leaving, vec![30, 40, 50])),
-            ("Ing 3", inst("addr3", now + 10, InstanceState::Active, vec![150, 250, 350])),
+            (
+                "Ing 1",
+                inst("addr1", now + 10, InstanceState::Leaving, vec![30, 40, 50]),
+            ),
+            (
+                "Ing 3",
+                inst(
+                    "addr3",
+                    now + 10,
+                    InstanceState::Active,
+                    vec![150, 250, 350],
+                ),
+            ),
         ])
     };
     let expected_1_2 = || {
         desc_from(vec![
-            ("Ing 1", inst("addr1", now, InstanceState::Active, vec![30, 40, 50])),
-            ("Ing 2", inst("addr2", now + 5, InstanceState::Active, vec![5, 10, 20, 100, 200])),
-            ("Ing 3", inst("addr3", now + 5, InstanceState::Active, vec![150, 250, 350])),
+            (
+                "Ing 1",
+                inst("addr1", now, InstanceState::Active, vec![30, 40, 50]),
+            ),
+            (
+                "Ing 2",
+                inst(
+                    "addr2",
+                    now + 5,
+                    InstanceState::Active,
+                    vec![5, 10, 20, 100, 200],
+                ),
+            ),
+            (
+                "Ing 3",
+                inst("addr3", now + 5, InstanceState::Active, vec![150, 250, 350]),
+            ),
         ])
     };
     let expected_1_2_3 = || {
         desc_from(vec![
-            ("Ing 1", inst("addr1", now + 10, InstanceState::Leaving, vec![30, 40, 50])),
-            ("Ing 2", inst("addr2", now + 5, InstanceState::Active, vec![5, 10, 20, 100, 200])),
-            ("Ing 3", inst("addr3", now + 10, InstanceState::Active, vec![150, 250, 350])),
+            (
+                "Ing 1",
+                inst("addr1", now + 10, InstanceState::Leaving, vec![30, 40, 50]),
+            ),
+            (
+                "Ing 2",
+                inst(
+                    "addr2",
+                    now + 5,
+                    InstanceState::Active,
+                    vec![5, 10, 20, 100, 200],
+                ),
+            ),
+            (
+                "Ing 3",
+                inst(
+                    "addr3",
+                    now + 10,
+                    InstanceState::Active,
+                    vec![150, 250, 350],
+                ),
+            ),
         ])
     };
     let fourth_ring = || {
@@ -225,9 +330,28 @@ fn test_merge() {
     };
     let expected_1_2_3_4 = || {
         desc_from(vec![
-            ("Ing 1", inst("addr1", now + 10, InstanceState::Left, vec![])),
-            ("Ing 2", inst("addr2", now + 5, InstanceState::Active, vec![5, 10, 20, 100, 200])),
-            ("Ing 3", inst("addr3", now + 10, InstanceState::Active, vec![150, 250, 350])),
+            (
+                "Ing 1",
+                inst("addr1", now + 10, InstanceState::Left, vec![]),
+            ),
+            (
+                "Ing 2",
+                inst(
+                    "addr2",
+                    now + 5,
+                    InstanceState::Active,
+                    vec![5, 10, 20, 100, 200],
+                ),
+            ),
+            (
+                "Ing 3",
+                inst(
+                    "addr3",
+                    now + 10,
+                    InstanceState::Active,
+                    vec![150, 250, 350],
+                ),
+            ),
         ])
     };
 
@@ -286,21 +410,47 @@ fn test_tokens_takeover() {
     let now = system_time_to_unix_secs(SystemTime::now());
     let first = || {
         desc_from(vec![
-            ("Ing 1", inst("addr1", now, InstanceState::Active, vec![30, 40, 50])),
-            ("Ing 2", inst("addr2", now, InstanceState::Joining, vec![5, 10, 20])),
+            (
+                "Ing 1",
+                inst("addr1", now, InstanceState::Active, vec![30, 40, 50]),
+            ),
+            (
+                "Ing 2",
+                inst("addr2", now, InstanceState::Joining, vec![5, 10, 20]),
+            ),
         ])
     };
     let second = || {
         desc_from(vec![
-            ("Ing 2", inst("addr2", now + 5, InstanceState::Active, vec![5, 10, 20])),
-            ("Ing 3", inst("addr3", now + 5, InstanceState::Leaving, vec![5, 10, 20, 100, 200])),
+            (
+                "Ing 2",
+                inst("addr2", now + 5, InstanceState::Active, vec![5, 10, 20]),
+            ),
+            (
+                "Ing 3",
+                inst(
+                    "addr3",
+                    now + 5,
+                    InstanceState::Leaving,
+                    vec![5, 10, 20, 100, 200],
+                ),
+            ),
         ])
     };
     let merged = || {
         desc_from(vec![
-            ("Ing 1", inst("addr1", now, InstanceState::Active, vec![30, 40, 50])),
-            ("Ing 2", inst("addr2", now + 5, InstanceState::Active, vec![5, 10, 20])),
-            ("Ing 3", inst("addr3", now + 5, InstanceState::Leaving, vec![100, 200])),
+            (
+                "Ing 1",
+                inst("addr1", now, InstanceState::Active, vec![30, 40, 50]),
+            ),
+            (
+                "Ing 2",
+                inst("addr2", now + 5, InstanceState::Active, vec![5, 10, 20]),
+            ),
+            (
+                "Ing 3",
+                inst("addr3", now + 5, InstanceState::Leaving, vec![100, 200]),
+            ),
         ])
     };
 
@@ -310,8 +460,14 @@ fn test_tokens_takeover() {
     assert_eq!(
         ch,
         Some(desc_from(vec![
-            ("Ing 2", inst("addr2", now + 5, InstanceState::Active, vec![5, 10, 20])),
-            ("Ing 3", inst("addr3", now + 5, InstanceState::Leaving, vec![100, 200])),
+            (
+                "Ing 2",
+                inst("addr2", now + 5, InstanceState::Active, vec![5, 10, 20])
+            ),
+            (
+                "Ing 3",
+                inst("addr3", now + 5, InstanceState::Leaving, vec![100, 200])
+            ),
         ]))
     );
 
@@ -338,17 +494,44 @@ fn test_merge_left() {
     let now = system_time_to_unix_secs(SystemTime::now());
     let first_ring = || {
         desc_from(vec![
-            ("Ing 1", inst("addr1", now, InstanceState::Active, vec![30, 40, 50])),
-            ("Ing 2", inst("addr2", now, InstanceState::Joining, vec![5, 10, 20, 100, 200])),
+            (
+                "Ing 1",
+                inst("addr1", now, InstanceState::Active, vec![30, 40, 50]),
+            ),
+            (
+                "Ing 2",
+                inst(
+                    "addr2",
+                    now,
+                    InstanceState::Joining,
+                    vec![5, 10, 20, 100, 200],
+                ),
+            ),
         ])
     };
     let first_not_norm = || {
         desc_from(vec![
-            ("Ing 1", inst("addr1", now, InstanceState::Active, vec![30, 40, 40, 50])),
-            ("Ing 2", inst("addr2", now, InstanceState::Joining, vec![20, 10, 5, 10, 20, 100, 200, 100])),
+            (
+                "Ing 1",
+                inst("addr1", now, InstanceState::Active, vec![30, 40, 40, 50]),
+            ),
+            (
+                "Ing 2",
+                inst(
+                    "addr2",
+                    now,
+                    InstanceState::Joining,
+                    vec![20, 10, 5, 10, 20, 100, 200, 100],
+                ),
+            ),
         ])
     };
-    let second_ring = || desc_from(vec![("Ing 2", inst("addr2", now, InstanceState::Left, vec![]))]);
+    let second_ring = || {
+        desc_from(vec![(
+            "Ing 2",
+            inst("addr2", now, InstanceState::Left, vec![]),
+        )])
+    };
     let second_not_norm = || {
         desc_from(vec![(
             "Ing 2",
@@ -357,19 +540,36 @@ fn test_merge_left() {
     };
     let expected_1_2 = || {
         desc_from(vec![
-            ("Ing 1", inst("addr1", now, InstanceState::Active, vec![30, 40, 50])),
+            (
+                "Ing 1",
+                inst("addr1", now, InstanceState::Active, vec![30, 40, 50]),
+            ),
             ("Ing 2", inst("addr2", now, InstanceState::Left, vec![])),
         ])
     };
     let third_ring = || {
         desc_from(vec![
-            ("Ing 1", inst("addr1", now + 10, InstanceState::Leaving, vec![30, 40, 50])),
-            ("Ing 2", inst("addr2", now, InstanceState::Joining, vec![5, 10, 20, 100, 200])),
+            (
+                "Ing 1",
+                inst("addr1", now + 10, InstanceState::Leaving, vec![30, 40, 50]),
+            ),
+            (
+                "Ing 2",
+                inst(
+                    "addr2",
+                    now,
+                    InstanceState::Joining,
+                    vec![5, 10, 20, 100, 200],
+                ),
+            ),
         ])
     };
     let expected_1_2_3 = || {
         desc_from(vec![
-            ("Ing 1", inst("addr1", now + 10, InstanceState::Leaving, vec![30, 40, 50])),
+            (
+                "Ing 1",
+                inst("addr1", now + 10, InstanceState::Leaving, vec![30, 40, 50]),
+            ),
             ("Ing 2", inst("addr2", now, InstanceState::Left, vec![])),
         ])
     };
@@ -417,21 +617,62 @@ fn test_merge_remove_missing() {
     let now = system_time_to_unix_secs(SystemTime::now());
     let first = || {
         desc_from(vec![
-            ("Ing 1", inst("addr1", now, InstanceState::Active, vec![30, 40, 50])),
-            ("Ing 2", inst("addr2", now, InstanceState::Joining, vec![5, 10, 20, 100, 200])),
-            ("Ing 3", inst("addr3", now, InstanceState::Leaving, vec![5, 10, 20, 100, 200])),
+            (
+                "Ing 1",
+                inst("addr1", now, InstanceState::Active, vec![30, 40, 50]),
+            ),
+            (
+                "Ing 2",
+                inst(
+                    "addr2",
+                    now,
+                    InstanceState::Joining,
+                    vec![5, 10, 20, 100, 200],
+                ),
+            ),
+            (
+                "Ing 3",
+                inst(
+                    "addr3",
+                    now,
+                    InstanceState::Leaving,
+                    vec![5, 10, 20, 100, 200],
+                ),
+            ),
         ])
     };
     let second = || {
         desc_from(vec![
-            ("Ing 1", inst("addr1", now, InstanceState::Active, vec![30, 40, 50])),
-            ("Ing 2", inst("addr2", now + 5, InstanceState::Active, vec![5, 10, 20, 100, 200])),
+            (
+                "Ing 1",
+                inst("addr1", now, InstanceState::Active, vec![30, 40, 50]),
+            ),
+            (
+                "Ing 2",
+                inst(
+                    "addr2",
+                    now + 5,
+                    InstanceState::Active,
+                    vec![5, 10, 20, 100, 200],
+                ),
+            ),
         ])
     };
     let expected = || {
         desc_from(vec![
-            ("Ing 1", inst("addr1", now, InstanceState::Active, vec![30, 40, 50])),
-            ("Ing 2", inst("addr2", now + 5, InstanceState::Active, vec![5, 10, 20, 100, 200])),
+            (
+                "Ing 1",
+                inst("addr1", now, InstanceState::Active, vec![30, 40, 50]),
+            ),
+            (
+                "Ing 2",
+                inst(
+                    "addr2",
+                    now + 5,
+                    InstanceState::Active,
+                    vec![5, 10, 20, 100, 200],
+                ),
+            ),
             ("Ing 3", inst("addr3", now + 3, InstanceState::Left, vec![])),
         ])
     };
@@ -443,7 +684,15 @@ fn test_merge_remove_missing() {
         assert_eq!(
             ch,
             Some(desc_from(vec![
-                ("Ing 2", inst("addr2", now + 5, InstanceState::Active, vec![5, 10, 20, 100, 200])),
+                (
+                    "Ing 2",
+                    inst(
+                        "addr2",
+                        now + 5,
+                        InstanceState::Active,
+                        vec![5, 10, 20, 100, 200]
+                    )
+                ),
                 ("Ing 3", inst("addr3", now + 3, InstanceState::Left, vec![])),
             ]))
         );
@@ -460,8 +709,19 @@ fn test_merge_remove_missing() {
         assert_eq!(
             our,
             desc_from(vec![
-                ("Ing 1", inst("addr1", now, InstanceState::Active, vec![30, 40, 50])),
-                ("Ing 2", inst("addr2", now + 5, InstanceState::Active, vec![5, 10, 20, 100, 200])),
+                (
+                    "Ing 1",
+                    inst("addr1", now, InstanceState::Active, vec![30, 40, 50])
+                ),
+                (
+                    "Ing 2",
+                    inst(
+                        "addr2",
+                        now + 5,
+                        InstanceState::Active,
+                        vec![5, 10, 20, 100, 200]
+                    )
+                ),
                 ("Ing 3", inst("addr3", now, InstanceState::Leaving, vec![])),
             ])
         );
@@ -480,28 +740,72 @@ fn test_merge_remove_missing() {
 fn test_merge_missing_into_left() {
     let now = system_time_to_unix_secs(SystemTime::now());
     let mut ring1 = desc_from(vec![
-        ("Ing 1", inst("addr1", now, InstanceState::Active, vec![30, 40, 50])),
-        ("Ing 2", inst("addr2", now + 5, InstanceState::Active, vec![5, 10, 20, 100, 200])),
+        (
+            "Ing 1",
+            inst("addr1", now, InstanceState::Active, vec![30, 40, 50]),
+        ),
+        (
+            "Ing 2",
+            inst(
+                "addr2",
+                now + 5,
+                InstanceState::Active,
+                vec![5, 10, 20, 100, 200],
+            ),
+        ),
         ("Ing 3", inst("addr3", now, InstanceState::Left, vec![])),
     ]);
     let mut ring2 = desc_from(vec![
-        ("Ing 1", inst("addr1", now + 10, InstanceState::Active, vec![30, 40, 50])),
-        ("Ing 2", inst("addr2", now + 10, InstanceState::Active, vec![5, 10, 20, 100, 200])),
+        (
+            "Ing 1",
+            inst("addr1", now + 10, InstanceState::Active, vec![30, 40, 50]),
+        ),
+        (
+            "Ing 2",
+            inst(
+                "addr2",
+                now + 10,
+                InstanceState::Active,
+                vec![5, 10, 20, 100, 200],
+            ),
+        ),
     ]);
     let ch = merge_local_cas(&mut ring1, &mut ring2, now + 10);
     assert_eq!(
         ring1,
         desc_from(vec![
-            ("Ing 1", inst("addr1", now + 10, InstanceState::Active, vec![30, 40, 50])),
-            ("Ing 2", inst("addr2", now + 10, InstanceState::Active, vec![5, 10, 20, 100, 200])),
+            (
+                "Ing 1",
+                inst("addr1", now + 10, InstanceState::Active, vec![30, 40, 50])
+            ),
+            (
+                "Ing 2",
+                inst(
+                    "addr2",
+                    now + 10,
+                    InstanceState::Active,
+                    vec![5, 10, 20, 100, 200]
+                )
+            ),
             ("Ing 3", inst("addr3", now, InstanceState::Left, vec![])),
         ])
     );
     assert_eq!(
         ch,
         Some(desc_from(vec![
-            ("Ing 1", inst("addr1", now + 10, InstanceState::Active, vec![30, 40, 50])),
-            ("Ing 2", inst("addr2", now + 10, InstanceState::Active, vec![5, 10, 20, 100, 200])),
+            (
+                "Ing 1",
+                inst("addr1", now + 10, InstanceState::Active, vec![30, 40, 50])
+            ),
+            (
+                "Ing 2",
+                inst(
+                    "addr2",
+                    now + 10,
+                    InstanceState::Active,
+                    vec![5, 10, 20, 100, 200]
+                )
+            ),
         ]))
     );
 }
@@ -518,80 +822,191 @@ fn test_merge_future_timestamps() {
     let cases: Vec<MergeCase<'_>> = vec![
         (
             "incoming entry too far in the future is ignored",
-            desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]))]),
-            desc_from(vec![("Ing 1", inst("addr1", skewed, InstanceState::Leaving, vec![30, 40, 50]))]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]),
+            )]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", skewed, InstanceState::Leaving, vec![30, 40, 50]),
+            )]),
             false,
-            desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]))]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]),
+            )]),
             None,
         ),
         (
             "incoming new entry too far in the future is not added",
-            desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]))]),
-            desc_from(vec![("Ing 2", inst("addr2", skewed, InstanceState::Active, vec![5, 10, 20]))]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]),
+            )]),
+            desc_from(vec![(
+                "Ing 2",
+                inst("addr2", skewed, InstanceState::Active, vec![5, 10, 20]),
+            )]),
             false,
-            desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]))]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]),
+            )]),
             None,
         ),
         (
             "incoming LEFT entry too far in the future is ignored",
-            desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]))]),
-            desc_from(vec![("Ing 1", inst("addr1", skewed, InstanceState::Left, vec![]))]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]),
+            )]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", skewed, InstanceState::Left, vec![]),
+            )]),
             false,
-            desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]))]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]),
+            )]),
             None,
         ),
         (
             "incoming entry in the future within the allowed skew is accepted",
-            desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]))]),
-            desc_from(vec![("Ing 1", inst("addr1", within_skew, InstanceState::Leaving, vec![30, 40, 50]))]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]),
+            )]),
+            desc_from(vec![(
+                "Ing 1",
+                inst(
+                    "addr1",
+                    within_skew,
+                    InstanceState::Leaving,
+                    vec![30, 40, 50],
+                ),
+            )]),
             false,
-            desc_from(vec![("Ing 1", inst("addr1", within_skew, InstanceState::Leaving, vec![30, 40, 50]))]),
-            Some(desc_from(vec![("Ing 1", inst("addr1", within_skew, InstanceState::Leaving, vec![30, 40, 50]))])),
+            desc_from(vec![(
+                "Ing 1",
+                inst(
+                    "addr1",
+                    within_skew,
+                    InstanceState::Leaving,
+                    vec![30, 40, 50],
+                ),
+            )]),
+            Some(desc_from(vec![(
+                "Ing 1",
+                inst(
+                    "addr1",
+                    within_skew,
+                    InstanceState::Leaving,
+                    vec![30, 40, 50],
+                ),
+            )])),
         ),
         (
             "local entry too far in the future is replaced by an older incoming entry",
-            desc_from(vec![("Ing 1", inst("addr1", skewed, InstanceState::Active, vec![30, 40, 50]))]),
-            desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]))]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", skewed, InstanceState::Active, vec![30, 40, 50]),
+            )]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]),
+            )]),
             false,
-            desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]))]),
-            Some(desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]))])),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]),
+            )]),
+            Some(desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]),
+            )])),
         ),
         (
             "local entry too far in the future is replaced by an older incoming LEFT entry",
-            desc_from(vec![("Ing 1", inst("addr1", skewed, InstanceState::Active, vec![30, 40, 50]))]),
-            desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Left, vec![]))]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", skewed, InstanceState::Active, vec![30, 40, 50]),
+            )]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Left, vec![]),
+            )]),
             false,
-            desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Left, vec![]))]),
-            Some(desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Left, vec![]))])),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Left, vec![]),
+            )]),
+            Some(desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Left, vec![]),
+            )])),
         ),
         (
             "local entry too far in the future is not replaced by itself",
-            desc_from(vec![("Ing 1", inst("addr1", skewed, InstanceState::Active, vec![30, 40, 50]))]),
-            desc_from(vec![("Ing 1", inst("addr1", skewed, InstanceState::Active, vec![30, 40, 50]))]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", skewed, InstanceState::Active, vec![30, 40, 50]),
+            )]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", skewed, InstanceState::Active, vec![30, 40, 50]),
+            )]),
             false,
-            desc_from(vec![("Ing 1", inst("addr1", skewed, InstanceState::Active, vec![30, 40, 50]))]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", skewed, InstanceState::Active, vec![30, 40, 50]),
+            )]),
             None,
         ),
         (
             "local CAS removing an entry too far in the future marks it as LEFT now",
             desc_from(vec![
-                ("Ing 1", inst("addr1", skewed, InstanceState::Active, vec![30, 40, 50])),
-                ("Ing 2", inst("addr2", valid, InstanceState::Active, vec![5, 10, 20])),
+                (
+                    "Ing 1",
+                    inst("addr1", skewed, InstanceState::Active, vec![30, 40, 50]),
+                ),
+                (
+                    "Ing 2",
+                    inst("addr2", valid, InstanceState::Active, vec![5, 10, 20]),
+                ),
             ]),
-            desc_from(vec![("Ing 2", inst("addr2", valid, InstanceState::Active, vec![5, 10, 20]))]),
+            desc_from(vec![(
+                "Ing 2",
+                inst("addr2", valid, InstanceState::Active, vec![5, 10, 20]),
+            )]),
             true,
             desc_from(vec![
                 ("Ing 1", inst("addr1", valid, InstanceState::Left, vec![])),
-                ("Ing 2", inst("addr2", valid, InstanceState::Active, vec![5, 10, 20])),
+                (
+                    "Ing 2",
+                    inst("addr2", valid, InstanceState::Active, vec![5, 10, 20]),
+                ),
             ]),
-            Some(desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Left, vec![]))])),
+            Some(desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Left, vec![]),
+            )])),
         ),
         (
             "local CAS ignores an incoming entry too far in the future",
-            desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]))]),
-            desc_from(vec![("Ing 1", inst("addr1", skewed, InstanceState::Active, vec![30, 40, 50]))]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]),
+            )]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", skewed, InstanceState::Active, vec![30, 40, 50]),
+            )]),
             true,
-            desc_from(vec![("Ing 1", inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]))]),
+            desc_from(vec![(
+                "Ing 1",
+                inst("addr1", valid, InstanceState::Active, vec![30, 40, 50]),
+            )]),
             None,
         ),
     ];
@@ -727,7 +1142,11 @@ fn test_instance_desc_is_healthy_for_ingester_operations() {
     for (name, ing, timeout, w, r, rep) in cases {
         assert_eq!(ing.is_healthy(WRITE, timeout, now), w, "{name} WRITE");
         assert_eq!(ing.is_healthy(READ, timeout, now), r, "{name} READ");
-        assert_eq!(ing.is_healthy(REPORTING, timeout, now), rep, "{name} REPORTING");
+        assert_eq!(
+            ing.is_healthy(REPORTING, timeout, now),
+            rep,
+            "{name} REPORTING"
+        );
     }
 }
 
@@ -769,7 +1188,13 @@ fn test_instance_desc_get_last_heartbeat_at() {
 #[test]
 fn test_claim_tokens_from_normalized_to_normalized() {
     let mut r = desc_from(vec![
-        ("first", InstanceDesc { tokens: vec![100, 200, 300], ..Default::default() }),
+        (
+            "first",
+            InstanceDesc {
+                tokens: vec![100, 200, 300],
+                ..Default::default()
+            },
+        ),
         ("second", InstanceDesc::default()),
     ]);
     let result = r.claim_tokens("first", "second");
@@ -778,7 +1203,13 @@ fn test_claim_tokens_from_normalized_to_normalized() {
         r,
         desc_from(vec![
             ("first", InstanceDesc::default()),
-            ("second", InstanceDesc { tokens: vec![100, 200, 300], ..Default::default() }),
+            (
+                "second",
+                InstanceDesc {
+                    tokens: vec![100, 200, 300],
+                    ..Default::default()
+                }
+            ),
         ])
     );
 }
@@ -830,9 +1261,30 @@ fn test_desc_get_tokens_by_zone() {
     assert!(empty.get_tokens_by_zone().is_empty());
 
     let single = desc_from(vec![
-        ("instance-1", InstanceDesc { addr: "127.0.0.1".into(), tokens: vec![1, 5], ..Default::default() }),
-        ("instance-2", InstanceDesc { addr: "127.0.0.1".into(), tokens: vec![2, 4], ..Default::default() }),
-        ("instance-3", InstanceDesc { addr: "127.0.0.1".into(), tokens: vec![3, 6], ..Default::default() }),
+        (
+            "instance-1",
+            InstanceDesc {
+                addr: "127.0.0.1".into(),
+                tokens: vec![1, 5],
+                ..Default::default()
+            },
+        ),
+        (
+            "instance-2",
+            InstanceDesc {
+                addr: "127.0.0.1".into(),
+                tokens: vec![2, 4],
+                ..Default::default()
+            },
+        ),
+        (
+            "instance-3",
+            InstanceDesc {
+                addr: "127.0.0.1".into(),
+                tokens: vec![3, 6],
+                ..Default::default()
+            },
+        ),
     ]);
     assert_eq!(
         single.get_tokens_by_zone(),
@@ -840,9 +1292,33 @@ fn test_desc_get_tokens_by_zone() {
     );
 
     let multi = desc_from(vec![
-        ("instance-1", InstanceDesc { addr: "127.0.0.1".into(), tokens: vec![1, 5], zone: "zone-1".into(), ..Default::default() }),
-        ("instance-2", InstanceDesc { addr: "127.0.0.1".into(), tokens: vec![2, 4], zone: "zone-1".into(), ..Default::default() }),
-        ("instance-3", InstanceDesc { addr: "127.0.0.1".into(), tokens: vec![3, 6], zone: "zone-2".into(), ..Default::default() }),
+        (
+            "instance-1",
+            InstanceDesc {
+                addr: "127.0.0.1".into(),
+                tokens: vec![1, 5],
+                zone: "zone-1".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            "instance-2",
+            InstanceDesc {
+                addr: "127.0.0.1".into(),
+                tokens: vec![2, 4],
+                zone: "zone-1".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            "instance-3",
+            InstanceDesc {
+                addr: "127.0.0.1".into(),
+                tokens: vec![3, 6],
+                zone: "zone-2".into(),
+                ..Default::default()
+            },
+        ),
     ]);
     assert_eq!(
         multi.get_tokens_by_zone(),
@@ -860,92 +1336,300 @@ fn test_desc_tokens_for() {
     assert_eq!(empty.tokens_for("instance-1"), (vec![], vec![]));
 
     let single = desc_from(vec![
-        ("instance-1", InstanceDesc { addr: "127.0.0.1".into(), tokens: vec![1, 5], ..Default::default() }),
-        ("instance-2", InstanceDesc { addr: "127.0.0.1".into(), tokens: vec![2, 4], ..Default::default() }),
-        ("instance-3", InstanceDesc { addr: "127.0.0.1".into(), tokens: vec![3, 6], ..Default::default() }),
+        (
+            "instance-1",
+            InstanceDesc {
+                addr: "127.0.0.1".into(),
+                tokens: vec![1, 5],
+                ..Default::default()
+            },
+        ),
+        (
+            "instance-2",
+            InstanceDesc {
+                addr: "127.0.0.1".into(),
+                tokens: vec![2, 4],
+                ..Default::default()
+            },
+        ),
+        (
+            "instance-3",
+            InstanceDesc {
+                addr: "127.0.0.1".into(),
+                tokens: vec![3, 6],
+                ..Default::default()
+            },
+        ),
     ]);
-    assert_eq!(single.tokens_for("instance-1"), (vec![1, 5], vec![1, 2, 3, 4, 5, 6]));
+    assert_eq!(
+        single.tokens_for("instance-1"),
+        (vec![1, 5], vec![1, 2, 3, 4, 5, 6])
+    );
 
     let multi = desc_from(vec![
-        ("instance-1", InstanceDesc { addr: "127.0.0.1".into(), tokens: vec![1, 5], zone: "zone-1".into(), ..Default::default() }),
-        ("instance-2", InstanceDesc { addr: "127.0.0.1".into(), tokens: vec![2, 4], zone: "zone-1".into(), ..Default::default() }),
-        ("instance-3", InstanceDesc { addr: "127.0.0.1".into(), tokens: vec![3, 6], zone: "zone-2".into(), ..Default::default() }),
+        (
+            "instance-1",
+            InstanceDesc {
+                addr: "127.0.0.1".into(),
+                tokens: vec![1, 5],
+                zone: "zone-1".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            "instance-2",
+            InstanceDesc {
+                addr: "127.0.0.1".into(),
+                tokens: vec![2, 4],
+                zone: "zone-1".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            "instance-3",
+            InstanceDesc {
+                addr: "127.0.0.1".into(),
+                tokens: vec![3, 6],
+                zone: "zone-2".into(),
+                ..Default::default()
+            },
+        ),
     ]);
-    assert_eq!(multi.tokens_for("instance-1"), (vec![1, 5], vec![1, 2, 3, 4, 5, 6]));
+    assert_eq!(
+        multi.tokens_for("instance-1"),
+        (vec![1, 5], vec![1, 2, 3, 4, 5, 6])
+    );
 }
 
 // Upstream: github.com/grafana/dskit/ring/model_test.go::TestDesc_RingsCompare
 #[test]
 fn test_desc_rings_compare() {
     let cases = [
-        ("two empty", Desc::default(), Desc::default(), CompareResult::Equal),
+        (
+            "two empty",
+            Desc::default(),
+            Desc::default(),
+            CompareResult::Equal,
+        ),
         (
             "same single",
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), ..Default::default() })]),
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), ..Default::default() })]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    ..Default::default()
+                },
+            )]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    ..Default::default()
+                },
+            )]),
             CompareResult::Equal,
         ),
         (
             "different timestamp",
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), timestamp: 123456, ..Default::default() })]),
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), timestamp: 789012, ..Default::default() })]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    timestamp: 123456,
+                    ..Default::default()
+                },
+            )]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    timestamp: 789012,
+                    ..Default::default()
+                },
+            )]),
             CompareResult::EqualButStatesAndTimestamps,
         ),
         (
             "different state",
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), state: InstanceState::Active as i32, ..Default::default() })]),
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), state: InstanceState::Joining as i32, ..Default::default() })]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    state: InstanceState::Active as i32,
+                    ..Default::default()
+                },
+            )]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    state: InstanceState::Joining as i32,
+                    ..Default::default()
+                },
+            )]),
             CompareResult::EqualButStatesAndTimestamps,
         ),
         (
             "different registered_timestamp",
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), registered_timestamp: 1, ..Default::default() })]),
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), registered_timestamp: 2, ..Default::default() })]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    registered_timestamp: 1,
+                    ..Default::default()
+                },
+            )]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    registered_timestamp: 2,
+                    ..Default::default()
+                },
+            )]),
             CompareResult::Different,
         ),
         (
             "different read_only",
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), ..Default::default() })]),
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), read_only: true, ..Default::default() })]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    ..Default::default()
+                },
+            )]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    read_only: true,
+                    ..Default::default()
+                },
+            )]),
             CompareResult::Different,
         ),
         (
             "different read_only_updated_timestamp",
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), read_only_updated_timestamp: 0, ..Default::default() })]),
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), read_only_updated_timestamp: 100, ..Default::default() })]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    read_only_updated_timestamp: 0,
+                    ..Default::default()
+                },
+            )]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    read_only_updated_timestamp: 100,
+                    ..Default::default()
+                },
+            )]),
             CompareResult::Different,
         ),
         (
             "different zone",
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), zone: "one".into(), ..Default::default() })]),
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), zone: "two".into(), ..Default::default() })]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    zone: "one".into(),
+                    ..Default::default()
+                },
+            )]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    zone: "two".into(),
+                    ..Default::default()
+                },
+            )]),
             CompareResult::Different,
         ),
         (
             "different addr",
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), ..Default::default() })]),
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr2".into(), ..Default::default() })]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    ..Default::default()
+                },
+            )]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr2".into(),
+                    ..Default::default()
+                },
+            )]),
             CompareResult::Different,
         ),
         (
             "more instances",
             desc_from(vec![
-                ("ing1", InstanceDesc { addr: "addr1".into(), ..Default::default() }),
-                ("ing2", InstanceDesc { addr: "ing2".into(), ..Default::default() }),
+                (
+                    "ing1",
+                    InstanceDesc {
+                        addr: "addr1".into(),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "ing2",
+                    InstanceDesc {
+                        addr: "ing2".into(),
+                        ..Default::default()
+                    },
+                ),
             ]),
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), ..Default::default() })]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    ..Default::default()
+                },
+            )]),
             CompareResult::Different,
         ),
         (
             "different tokens",
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), tokens: vec![1, 2, 3], ..Default::default() })]),
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), ..Default::default() })]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    tokens: vec![1, 2, 3],
+                    ..Default::default()
+                },
+            )]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    ..Default::default()
+                },
+            )]),
             CompareResult::Different,
         ),
         (
             "different tokens 2",
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), tokens: vec![1, 2, 3], ..Default::default() })]),
-            desc_from(vec![("ing1", InstanceDesc { addr: "addr1".into(), tokens: vec![1, 2, 4], ..Default::default() })]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    tokens: vec![1, 2, 3],
+                    ..Default::default()
+                },
+            )]),
+            desc_from(vec![(
+                "ing1",
+                InstanceDesc {
+                    addr: "addr1".into(),
+                    tokens: vec![1, 2, 4],
+                    ..Default::default()
+                },
+            )]),
             CompareResult::Different,
         ),
     ];
@@ -972,7 +1656,10 @@ fn test_desc_ring_compare_shared_token_storage() {
     let mut d2 = d1.clone();
     assert_eq!(d1.ring_compare(&d2), CompareResult::Equal);
     d2.ingesters.get_mut("ing1").unwrap().timestamp += 1;
-    assert_eq!(d1.ring_compare(&d2), CompareResult::EqualButStatesAndTimestamps);
+    assert_eq!(
+        d1.ring_compare(&d2),
+        CompareResult::EqualButStatesAndTimestamps
+    );
 
     let d_slice = desc_from(vec![(
         "ing1",
@@ -1017,7 +1704,13 @@ fn test_merge_tokens() {
         vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
     assert_eq!(
-        merge_tokens(&[vec![1, 3, 4, 8], vec![], vec![0, 2, 6, 9], vec![], vec![5, 7, 10, 11]]),
+        merge_tokens(&[
+            vec![1, 3, 4, 8],
+            vec![],
+            vec![0, 2, 6, 9],
+            vec![],
+            vec![5, 7, 10, 11]
+        ]),
         vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
 }
@@ -1037,7 +1730,10 @@ fn test_merge_tokens_by_zone() {
     );
 
     let multi = HashMap::from([
-        ("zone-1".to_string(), vec![vec![1, 3, 4, 8], vec![2, 5, 6, 7]]),
+        (
+            "zone-1".to_string(),
+            vec![vec![1, 3, 4, 8], vec![2, 5, 6, 7]],
+        ),
         ("zone-2".to_string(), vec![vec![3, 5], vec![2, 4]]),
     ]);
     assert_eq!(
@@ -1298,7 +1994,10 @@ impl RingAccess for FakeRingAccess {
     }
 }
 
-async fn run_handler_get(handler: &RingPageHandler, raw_query: Option<&str>) -> (StatusCode, String, String) {
+async fn run_handler_get(
+    handler: &RingPageHandler,
+    raw_query: Option<&str>,
+) -> (StatusCode, String, String) {
     let headers = HeaderMap::new();
     let resp = handler.handle_get(&headers, raw_query).await;
     let status = resp.status();
@@ -1417,12 +2116,20 @@ async fn test_ring_page_handler_handle() {
                 ]),
             },
         });
-        let ro_handler = RingPageHandler::new(ro_access, Duration::from_secs(10), StatusPageConfig::default());
+        let ro_handler = RingPageHandler::new(
+            ro_access,
+            Duration::from_secs(10),
+            StatusPageConfig::default(),
+        );
         let (code, _, body) = run_handler_get(&ro_handler, None).await;
         assert_eq!(code, StatusCode::OK);
         assert!(Regex::new(r"(?m)<td>\s*addr-ro\s*</td>\s*<td>\s*</td>\s*<td>\s*true\s*</td>\s*<td>\s*.+ago.+\s*</td>").unwrap().is_match(&body));
         assert!(Regex::new(r"(?m)<td>\s*addr-rw\s*</td>\s*<td>\s*</td>\s*<td>\s*false\s*</td>\s*<td>\s*\d{4}-\d{2}-\d{2}T.+Z\s*</td>").unwrap().is_match(&body));
-        assert!(Regex::new(r"(?m)<td>\s*addr-never\s*</td>\s*<td>\s*</td>\s*<td>\s*false\s*</td>\s*<td>\s*</td>").unwrap().is_match(&body));
+        assert!(Regex::new(
+            r"(?m)<td>\s*addr-never\s*</td>\s*<td>\s*</td>\s*<td>\s*false\s*</td>\s*<td>\s*</td>"
+        )
+        .unwrap()
+        .is_match(&body));
     }
 
     // 3. displays Show Tokens button by default
@@ -1458,9 +2165,17 @@ async fn test_ring_page_handler_handle() {
         let (code, ct, body) = run_handler_get(&token_disabled_handler, None).await;
         assert_eq!(code, StatusCode::OK);
         assert_eq!(ct, "text/html");
-        assert!(!Regex::new(r"(?m)<th>\s*Tokens\s*</th>\s*<th>\s*Ownership\s*</th>").unwrap().is_match(&body));
-        assert!(!Regex::new(r"(?m)<td>\s*3\s*</td>\s*<td>\s*100%\s*</td>").unwrap().is_match(&body));
-        assert!(!Regex::new(r"(?m)<td>\s*4\s*</td>\s*<td>\s*100%\s*</td>").unwrap().is_match(&body));
+        assert!(
+            !Regex::new(r"(?m)<th>\s*Tokens\s*</th>\s*<th>\s*Ownership\s*</th>")
+                .unwrap()
+                .is_match(&body)
+        );
+        assert!(!Regex::new(r"(?m)<td>\s*3\s*</td>\s*<td>\s*100%\s*</td>")
+            .unwrap()
+            .is_match(&body));
+        assert!(!Regex::new(r"(?m)<td>\s*4\s*</td>\s*<td>\s*100%\s*</td>")
+            .unwrap()
+            .is_match(&body));
         assert!(!body.contains(r#"input type="button" value="Show Tokens""#));
     }
 
@@ -1479,9 +2194,19 @@ async fn test_ring_page_handler_handle() {
         let (code, ct, body) = run_handler_get(&versions_disabled_handler, None).await;
         assert_eq!(code, StatusCode::OK);
         assert_eq!(ct, "text/html");
-        assert!(!Regex::new(r"(?m)<th>\s*Versions\s*</th>").unwrap().is_match(&body));
-        assert!(!Regex::new(r"(?m)<td>\s*1 \(Component X\): v2\s*<br/>\s*3: v4\s*<br/>\s*</td>").unwrap().is_match(&body));
-        assert!(!Regex::new(r"(?m)<td>\s*1 \(Component X\): v3\s*<br/>\s*3: v5\s*<br/>\s*</td>").unwrap().is_match(&body));
+        assert!(!Regex::new(r"(?m)<th>\s*Versions\s*</th>")
+            .unwrap()
+            .is_match(&body));
+        assert!(
+            !Regex::new(r"(?m)<td>\s*1 \(Component X\): v2\s*<br/>\s*3: v4\s*<br/>\s*</td>")
+                .unwrap()
+                .is_match(&body)
+        );
+        assert!(
+            !Regex::new(r"(?m)<td>\s*1 \(Component X\): v3\s*<br/>\s*3: v5\s*<br/>\s*</td>")
+                .unwrap()
+                .is_match(&body)
+        );
     }
 
     // 8. displays instances without links by default
@@ -1509,10 +2234,20 @@ async fn test_ring_page_handler_handle() {
     {
         let (code, _, body) = run_handler_get(&link_handler, None).await;
         assert_eq!(code, StatusCode::OK);
-        assert!(Regex::new(r#"(?m)<td>\s*<a href="http://addr-a/instance/1">1</a>\s*</td>\s*<td>\s*zone-a\s*</td>"#).unwrap().is_match(&body));
-        assert!(Regex::new(r"(?m)<td>\s*2\s*</td>\s*<td>\s*zone-b\s*</td>").unwrap().is_match(&body));
+        assert!(Regex::new(
+            r#"(?m)<td>\s*<a href="http://addr-a/instance/1">1</a>\s*</td>\s*<td>\s*zone-a\s*</td>"#
+        )
+        .unwrap()
+        .is_match(&body));
+        assert!(Regex::new(r"(?m)<td>\s*2\s*</td>\s*<td>\s*zone-b\s*</td>")
+            .unwrap()
+            .is_match(&body));
     }
-    let _ = (BTreeMap::<u64, u64>::new(), Ordering::SeqCst, Request::builder());
+    let _ = (
+        BTreeMap::<u64, u64>::new(),
+        Ordering::SeqCst,
+        Request::builder(),
+    );
 }
 
 // ============================================================================
@@ -1525,7 +2260,10 @@ async fn test_new_disableable_ticker_enabled() {
     let (stop, ch) = new_disableable_ticker(Duration::from_millis(10));
     let mut rx = ch.expect("enabled ticker must return channel");
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(rx.try_recv().is_ok(), "ticker should have ticked when enabled");
+    assert!(
+        rx.try_recv().is_ok(),
+        "ticker should have ticked when enabled"
+    );
     stop.stop();
 }
 
@@ -1550,7 +2288,10 @@ fn test_random_token_generator_generate_tokens() {
     let mut dups = HashMap::with_capacity(tokens.len());
     for (ix, &v) in tokens.iter().enumerate() {
         if let Some(ox) = dups.insert(v, ix) {
-            panic!("Found duplicate token {v}, tokens[{ix}]={}, tokens[{ox}]={}", tokens[ix], tokens[ox]);
+            panic!(
+                "Found duplicate token {v}, tokens[{ix}]={}, tokens[{ox}]={}",
+                tokens[ix], tokens[ox]
+            );
         }
     }
 }

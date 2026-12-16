@@ -75,8 +75,17 @@ fn with_tenant<T>(tenant: &str, msg: T) -> tonic::Request<T> {
 
 fn assert_exit_ok(proc: &mut Proc, timeout: Duration) {
     match proc.wait_exit(timeout) {
-        Some(s) => assert!(s.success(), "{} exited with {s}:\n{}", proc.name, proc.log()),
-        None => panic!("{} did not exit within {timeout:?}:\n{}", proc.name, proc.log()),
+        Some(s) => assert!(
+            s.success(),
+            "{} exited with {s}:\n{}",
+            proc.name,
+            proc.log()
+        ),
+        None => panic!(
+            "{} did not exit within {timeout:?}:\n{}",
+            proc.name,
+            proc.log()
+        ),
     }
 }
 
@@ -333,7 +342,10 @@ fn sample_histogram(ts: i64) -> cortexpb::Histogram {
         negative_spans: Vec::new(),
         negative_deltas: Vec::new(),
         negative_counts: Vec::new(),
-        positive_spans: vec![cortexpb::BucketSpan { offset: 0, length: 2 }],
+        positive_spans: vec![cortexpb::BucketSpan {
+            offset: 0,
+            length: 2,
+        }],
         positive_deltas: vec![2, 0],
         positive_counts: Vec::new(),
         reset_hint: 0,
@@ -372,7 +384,11 @@ fn w35_sigterm_during_startup_and_double_sigterm() {
             let dl = Instant::now() + Duration::from_secs(20);
             loop {
                 if let Ok((code, _, _)) = http_get(&client, ports[0], "/ready", false).await {
-                    assert_eq!(code, 503, "{} expected 503 during observe_period", proc.name);
+                    assert_eq!(
+                        code, 503,
+                        "{} expected 503 during observe_period",
+                        proc.name
+                    );
                     break;
                 }
                 assert!(Instant::now() < dl, "{} /ready never came up", proc.name);
@@ -416,7 +432,11 @@ fn w35_sigterm_during_startup_and_double_sigterm() {
                         break;
                     }
                 }
-                assert!(Instant::now() < dl, "{} did not flip /ready to stopping", proc.name);
+                assert!(
+                    Instant::now() < dl,
+                    "{} did not flip /ready to stopping",
+                    proc.name
+                );
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             assert!(
@@ -428,15 +448,13 @@ fn w35_sigterm_during_startup_and_double_sigterm() {
             // 2nd SIGTERM must immediately kill the process instead of waiting 30s!
             let t0 = Instant::now();
             proc.sigterm();
-            let status = proc
-                .wait_exit(Duration::from_secs(5))
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{} swallowed 2nd SIGTERM during shutdown_delay!\n{}",
-                        proc.name,
-                        proc.log()
-                    )
-                });
+            let status = proc.wait_exit(Duration::from_secs(5)).unwrap_or_else(|| {
+                panic!(
+                    "{} swallowed 2nd SIGTERM during shutdown_delay!\n{}",
+                    proc.name,
+                    proc.log()
+                )
+            });
             assert!(
                 t0.elapsed() < Duration::from_secs(5),
                 "{} 2nd SIGTERM took {:?}",
@@ -477,7 +495,12 @@ fn w35_shutdown_delay_ready_503_inflight_rpc_and_unprefaced_grpc_tcp() {
             );
             let mut proc = start_mimir(which, "drain", &dir, &yaml, &[]);
             wait_ready(&client, &mut proc, ports[0], Duration::from_secs(30)).await;
-            assert_eq!(grpc_health(ports[1]).await.unwrap(), 1, "{} SERVING", proc.name);
+            assert_eq!(
+                grpc_health(ports[1]).await.unwrap(),
+                1,
+                "{} SERVING",
+                proc.name
+            );
 
             // Keep an idle HTTP/2 gRPC channel open across shutdown on both Go and Rust, plus
             // an un-prefaced raw TCP socket on Rust (verifying CMD-01 does not hang indefinitely;
@@ -497,7 +520,11 @@ fn w35_shutdown_delay_ready_503_inflight_rpc_and_unprefaced_grpc_tcp() {
                         break r;
                     }
                 }
-                assert!(Instant::now() < dl, "{} did not flip /ready to 503", proc.name);
+                assert!(
+                    Instant::now() < dl,
+                    "{} did not flip /ready to 503",
+                    proc.name
+                );
                 tokio::time::sleep(Duration::from_millis(50)).await;
             };
             assert_eq!(code, 503, "{} /ready during shutdown_delay", proc.name);
@@ -523,7 +550,10 @@ fn w35_shutdown_delay_ready_503_inflight_rpc_and_unprefaced_grpc_tcp() {
                 "t-drain",
                 vec![cortexpb::TimeSeries {
                     labels: vec![cortexpb::LabelPair::from_static("__name__", "drain_metric")],
-                    samples: vec![cortexpb::Sample { value: 42.0, timestamp_ms: ts }],
+                    samples: vec![cortexpb::Sample {
+                        value: 42.0,
+                        timestamp_ms: ts,
+                    }],
                     ..Default::default()
                 }],
             )
@@ -531,7 +561,12 @@ fn w35_shutdown_delay_ready_503_inflight_rpc_and_unprefaced_grpc_tcp() {
             .unwrap_or_else(|e| panic!("{} Push failed during shutdown_delay: {e}", proc.name));
 
             let series = query_all_series(&mut grpc, "t-drain", ts - 10_000, ts + 10_000).await;
-            assert_eq!(series.len(), 1, "{} QueryStream during shutdown_delay", proc.name);
+            assert_eq!(
+                series.len(),
+                1,
+                "{} QueryStream during shutdown_delay",
+                proc.name
+            );
             drop(grpc);
 
             // Must exit cleanly within 15s even while _raw_stalled_grpc stays open!
@@ -625,7 +660,10 @@ fn w35_sigkill_mid_write_and_dirty_tmp_crash_recovery() {
 
             // Force flush/compact so a block + WAL checkpoint are created on top of Boot #1's snapshot.
             let flush_resp = client
-                .post(format!("http://127.0.0.1:{}/ingester/flush?wait=true", ports[0]))
+                .post(format!(
+                    "http://127.0.0.1:{}/ingester/flush?wait=true",
+                    ports[0]
+                ))
                 .send()
                 .await
                 .unwrap();
@@ -648,9 +686,7 @@ fn w35_sigkill_mid_write_and_dirty_tmp_crash_recovery() {
                         ..Default::default()
                     },
                     cortexpb::TimeSeries {
-                        labels: vec![
-                            cortexpb::LabelPair::from_static("__name__", "crash_ooo"),
-                        ],
+                        labels: vec![cortexpb::LabelPair::from_static("__name__", "crash_ooo")],
                         samples: vec![cortexpb::Sample {
                             value: 100.0,
                             timestamp_ms: base_ts + 50_000,
@@ -693,12 +729,25 @@ fn w35_sigkill_mid_write_and_dirty_tmp_crash_recovery() {
             let mut proc3 = start_mimir(which, "crash-3", &dir, &yaml, &[]);
             wait_ready(&client, &mut proc3, ports[0], Duration::from_secs(30)).await;
 
-            assert!(!fake_block_tmp.exists(), "{} leaked tmp block dir", proc3.name);
-            assert!(!fake_snap_tmp.exists(), "{} leaked tmp chunk_snapshot dir", proc3.name);
-            assert!(!fake_cp_tmp.exists(), "{} leaked tmp checkpoint dir", proc3.name);
+            assert!(
+                !fake_block_tmp.exists(),
+                "{} leaked tmp block dir",
+                proc3.name
+            );
+            assert!(
+                !fake_snap_tmp.exists(),
+                "{} leaked tmp chunk_snapshot dir",
+                proc3.name
+            );
+            assert!(
+                !fake_cp_tmp.exists(),
+                "{} leaked tmp checkpoint dir",
+                proc3.name
+            );
 
             let mut grpc = connect_ingester(ports[1]).await;
-            let got = query_all_series(&mut grpc, "t-crash", base_ts - 10_000, base_ts + 90_000).await;
+            let got =
+                query_all_series(&mut grpc, "t-crash", base_ts - 10_000, base_ts + 90_000).await;
             let float_key = vec![
                 ("__name__".to_string(), "crash_float".to_string()),
                 ("wave".to_string(), "all".to_string()),
@@ -779,7 +828,10 @@ fn w35_prepare_shutdown_marker_survives_sigkill_and_http_shutdown_idempotency() 
                 "t-prep",
                 vec![cortexpb::TimeSeries {
                     labels: vec![cortexpb::LabelPair::from_static("__name__", "prep_metric")],
-                    samples: vec![cortexpb::Sample { value: 7.0, timestamp_ms: ts }],
+                    samples: vec![cortexpb::Sample {
+                        value: 7.0,
+                        timestamp_ms: ts,
+                    }],
                     ..Default::default()
                 }],
             )
@@ -788,7 +840,10 @@ fn w35_prepare_shutdown_marker_survives_sigkill_and_http_shutdown_idempotency() 
             drop(grpc);
 
             let post = client
-                .post(format!("http://127.0.0.1:{}/ingester/prepare-shutdown", ports[0]))
+                .post(format!(
+                    "http://127.0.0.1:{}/ingester/prepare-shutdown",
+                    ports[0]
+                ))
                 .send()
                 .await
                 .unwrap();
@@ -799,7 +854,11 @@ fn w35_prepare_shutdown_marker_survives_sigkill_and_http_shutdown_idempotency() 
 
             // Crash with SIGKILL before shutdown!
             sigkill_and_wait(&mut proc1);
-            assert!(marker.exists(), "{} marker must survive SIGKILL", proc1.name);
+            assert!(
+                marker.exists(),
+                "{} marker must survive SIGKILL",
+                proc1.name
+            );
 
             // Restart on same PVC -> marker MUST be detected on startup.
             let mut proc2 = start_mimir(which, "prep-2", &dir, &yaml, &[]);
@@ -809,9 +868,15 @@ fn w35_prepare_shutdown_marker_survives_sigkill_and_http_shutdown_idempotency() 
                 .await
                 .unwrap();
             assert_eq!(code, 200);
-            assert_eq!(body, "set\n", "{} marker must remain set after restart", proc2.name);
+            assert_eq!(
+                body, "set\n",
+                "{} marker must remain set after restart",
+                proc2.name
+            );
 
-            let (_, _, metrics) = http_get(&client, ports[0], "/metrics", false).await.unwrap();
+            let (_, _, metrics) = http_get(&client, ports[0], "/metrics", false)
+                .await
+                .unwrap();
             assert!(
                 metrics.contains("cortex_ingester_prepare_shutdown_requested 1"),
                 "{} missing prepare_shutdown metric after restart",
@@ -867,7 +932,10 @@ fn w35_prepare_shutdown_marker_survives_sigkill_and_http_shutdown_idempotency() 
                 "t-shut",
                 vec![cortexpb::TimeSeries {
                     labels: vec![cortexpb::LabelPair::from_static("__name__", "shut_metric")],
-                    samples: vec![cortexpb::Sample { value: 3.5, timestamp_ms: ts }],
+                    samples: vec![cortexpb::Sample {
+                        value: 3.5,
+                        timestamp_ms: ts,
+                    }],
                     ..Default::default()
                 }],
             )
@@ -891,14 +959,22 @@ fn w35_prepare_shutdown_marker_survives_sigkill_and_http_shutdown_idempotency() 
                 proc.name
             );
             let (ready_code, _, _) = http_get(&client, ports[0], "/ready", false).await.unwrap();
-            assert_eq!(ready_code, 503, "{} /ready must be 503 after /ingester/shutdown", proc.name);
+            assert_eq!(
+                ready_code, 503,
+                "{} /ready must be 503 after /ingester/shutdown",
+                proc.name
+            );
 
             let puts: Vec<_> = s3
                 .requests()
                 .into_iter()
                 .filter(|r| r.method == "PUT" && r.path.starts_with("/blocks/t-shut/"))
                 .collect();
-            assert!(!puts.is_empty(), "{} expected S3 block upload on /ingester/shutdown", proc.name);
+            assert!(
+                !puts.is_empty(),
+                "{} expected S3 block upload on /ingester/shutdown",
+                proc.name
+            );
 
             // 2nd POST /ingester/shutdown must be idempotent (204, no hang/panic).
             let resp2 = client
@@ -909,7 +985,11 @@ fn w35_prepare_shutdown_marker_survives_sigkill_and_http_shutdown_idempotency() 
             assert_eq!(resp2.status(), StatusCode::NO_CONTENT);
 
             // Process is still alive until SIGTERM, then exits 0 cleanly.
-            assert!(proc.try_wait().is_none(), "{} should remain alive until SIGTERM", proc.name);
+            assert!(
+                proc.try_wait().is_none(),
+                "{} should remain alive until SIGTERM",
+                proc.name
+            );
             proc.sigterm();
             assert_exit_ok(&mut proc, Duration::from_secs(20));
         }
@@ -953,10 +1033,7 @@ fn w35_rf3_mixed_memberlist_rolling_restart_zero_data_loss() {
                 let dir = tmp.path().join(id);
                 std::fs::create_dir_all(dir.join("tsdb")).unwrap();
                 std::fs::create_dir_all(dir.join("bucket")).unwrap();
-                let join_yaml: String = join_addrs
-                    .iter()
-                    .map(|a| format!("    - {a}\n"))
-                    .collect();
+                let join_yaml: String = join_addrs.iter().map(|a| format!("    - {a}\n")).collect();
                 let tokens_path = dir.join("tsdb").join("tokens");
                 let yaml = format!(
                     r#"target: ingester
@@ -1032,8 +1109,9 @@ activity_tracker:
                 let mut all_ok = true;
                 for n in nodes {
                     match ingester_ring(client, n.http).await {
-                        Ok(r) if r.len() == 3
-                            && r.values().all(|(st, toks)| st == "ACTIVE" && *toks == 16) => {}
+                        Ok(r)
+                            if r.len() == 3
+                                && r.values().all(|(st, toks)| st == "ACTIVE" && *toks == 16) => {}
                         _ => {
                             all_ok = false;
                             break;
@@ -1148,8 +1226,13 @@ activity_tracker:
             );
             nodes[idx].proc = Some(restarted);
             let http = nodes[idx].http;
-            wait_ready(&client, nodes[idx].proc.as_mut().unwrap(), http, Duration::from_secs(45))
-                .await;
+            wait_ready(
+                &client,
+                nodes[idx].proc.as_mut().unwrap(),
+                http,
+                Duration::from_secs(45),
+            )
+            .await;
             wait_all_active(&client, &nodes).await;
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
@@ -1172,13 +1255,8 @@ activity_tracker:
         let series_key = vec![("__name__".to_string(), "rolling_counter".to_string())];
         for (node_idx, n) in nodes.iter().enumerate() {
             let mut grpc = connect_ingester(n.grpc).await;
-            let got = query_all_series(
-                &mut grpc,
-                "t-roll",
-                base_ts - 10_000,
-                base_ts + 3_600_000,
-            )
-            .await;
+            let got =
+                query_all_series(&mut grpc, "t-roll", base_ts - 10_000, base_ts + 3_600_000).await;
             let mut node_samples: BTreeSet<(i64, u64)> = BTreeSet::new();
             if let Some(vals) = got.get(&series_key) {
                 for v in vals {
@@ -1255,7 +1333,13 @@ async fn run_bidirectional_pvc_handoff(sigkill: bool) {
     let mode = if sigkill { "sigkill" } else { "graceful" };
 
     // Phase 1: Go writes float + native histogram + OOO + exemplar.
-    let mut go1 = start_mimir(Impl::Go, &format!("pvc-go1-{mode}"), &shared_dir, &yaml, &[]);
+    let mut go1 = start_mimir(
+        Impl::Go,
+        &format!("pvc-go1-{mode}"),
+        &shared_dir,
+        &yaml,
+        &[],
+    );
     wait_ready(&client, &mut go1, ports[0], Duration::from_secs(30)).await;
     {
         let mut grpc = connect_ingester(ports[1]).await;
@@ -1319,7 +1403,13 @@ async fn run_bidirectional_pvc_handoff(sigkill: bool) {
     }
 
     // Phase 2: Rust opens Go's PVC, verifies Phase 1 data, writes Phase 2 data!
-    let mut rs = start_mimir(Impl::Rust, &format!("pvc-rs-{mode}"), &shared_dir, &yaml, &[]);
+    let mut rs = start_mimir(
+        Impl::Rust,
+        &format!("pvc-rs-{mode}"),
+        &shared_dir,
+        &yaml,
+        &[],
+    );
     wait_ready(&client, &mut rs, ports[0], Duration::from_secs(30)).await;
     {
         let mut grpc = connect_ingester(ports[1]).await;
@@ -1371,7 +1461,10 @@ async fn run_bidirectional_pvc_handoff(sigkill: bool) {
                     ..Default::default()
                 },
                 cortexpb::TimeSeries {
-                    labels: vec![cortexpb::LabelPair::from_static("__name__", "handoff_rust_only")],
+                    labels: vec![cortexpb::LabelPair::from_static(
+                        "__name__",
+                        "handoff_rust_only",
+                    )],
                     samples: vec![cortexpb::Sample {
                         value: 77.75,
                         timestamp_ms: base_ts + 60_000,
@@ -1399,7 +1492,13 @@ async fn run_bidirectional_pvc_handoff(sigkill: bool) {
     }
 
     // Phase 3: Go reopens the SAME PVC after Rust and must read ALL Phase 1 + Phase 2 data!
-    let mut go2 = start_mimir(Impl::Go, &format!("pvc-go2-{mode}"), &shared_dir, &yaml, &[]);
+    let mut go2 = start_mimir(
+        Impl::Go,
+        &format!("pvc-go2-{mode}"),
+        &shared_dir,
+        &yaml,
+        &[],
+    );
     wait_ready(&client, &mut go2, ports[0], Duration::from_secs(30)).await;
     {
         let mut grpc = connect_ingester(ports[1]).await;
@@ -1595,7 +1694,11 @@ activity_tracker:
                 if !got.is_empty() {
                     break;
                 }
-                assert!(Instant::now() < dl, "{} Kafka record not consumed", proc1.name);
+                assert!(
+                    Instant::now() < dl,
+                    "{} Kafka record not consumed",
+                    proc1.name
+                );
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             drop(grpc_c);

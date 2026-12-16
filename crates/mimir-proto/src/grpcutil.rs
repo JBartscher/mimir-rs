@@ -172,28 +172,51 @@ mod fallback_tests {
     use super::*;
     use crate::alertmanagerpb::alertmanager_server::AlertmanagerServer;
     use crate::rulerpb::ruler_server::RulerServer;
-    use crate::schedulerpb::{scheduler_for_frontend_server::SchedulerForFrontendServer, scheduler_for_querier_server::SchedulerForQuerierServer};
+    use crate::schedulerpb::{
+        scheduler_for_frontend_server::SchedulerForFrontendServer,
+        scheduler_for_querier_server::SchedulerForQuerierServer,
+    };
     use crate::storegatewaypb::store_gateway_server::StoreGatewayServer;
 
     #[test]
     fn validate_status_details_before_classifying_cancellation() {
-        let details = google_rpc::Status { code: 1, message: "embedded".into(), details: vec![] }.encode_to_vec();
-        let matched = tonic::Status::with_details(tonic::Code::Cancelled, "outer", details.clone().into());
+        let details = google_rpc::Status {
+            code: 1,
+            message: "embedded".into(),
+            details: vec![],
+        }
+        .encode_to_vec();
+        let matched =
+            tonic::Status::with_details(tonic::Code::Cancelled, "outer", details.clone().into());
         assert!(is_canceled(Some(&matched)));
         assert_eq!(error_to_status(Some(&matched)).unwrap().message, "embedded");
-        let mismatched = tonic::Status::with_details(tonic::Code::Unavailable, "outer", details.into());
+        let mismatched =
+            tonic::Status::with_details(tonic::Code::Unavailable, "outer", details.into());
         assert!(!is_canceled(Some(&mismatched)));
         let actual = error_to_status(Some(&mismatched)).unwrap();
         assert_eq!(actual.code, tonic::Code::Internal as i32);
-        assert!(actual.message.contains("grpc-status-details-bin mismatch: grpc-status=Unavailable"));
+        assert!(actual
+            .message
+            .contains("grpc-status-details-bin mismatch: grpc-status=Unavailable"));
     }
 
     #[test]
     fn raw_wire_status_survives_tonic_enum_mapping() {
         for (raw_code, expected) in [(429, 429), (503, tonic::Code::Internal as i32)] {
-            let details = google_rpc::Status { code: 429, message: "rate limited".into(), details: vec![] };
-            let mut response = tonic::Status::with_details(tonic::Code::Unknown, "outer", details.encode_to_vec().into()).into_http();
-            response.headers_mut().insert(tonic::Status::GRPC_STATUS, raw_code.into());
+            let details = google_rpc::Status {
+                code: 429,
+                message: "rate limited".into(),
+                details: vec![],
+            };
+            let mut response = tonic::Status::with_details(
+                tonic::Code::Unknown,
+                "outer",
+                details.encode_to_vec().into(),
+            )
+            .into_http();
+            response
+                .headers_mut()
+                .insert(tonic::Status::GRPC_STATUS, raw_code.into());
             let status = wire_error(response.headers()).unwrap();
             assert_eq!(error_to_status_code(Some(&status)), expected);
         }
@@ -205,7 +228,10 @@ mod fallback_tests {
             let res = unknown_method::<S>(&format!("/{name}/Example%25")).into_http();
             let status = tonic::Status::from_header_map(res.headers()).unwrap();
             assert_eq!(status.code(), tonic::Code::Unimplemented);
-            assert_eq!(status.message(), format!("unknown method Example%25 for service {name}"));
+            assert_eq!(
+                status.message(),
+                format!("unknown method Example%25 for service {name}")
+            );
         }
         check::<RulerServer<()>>("ruler.Ruler");
         check::<AlertmanagerServer<()>>("alertmanagerpb.Alertmanager");
@@ -276,13 +302,22 @@ pub(crate) fn checked_rpc_status(code: i32, message: &str, details: &[u8]) -> go
             };
         }
     }
-    google_rpc::Status { code, message: message.to_string(), details: Vec::new() }
+    google_rpc::Status {
+        code,
+        message: message.to_string(),
+        details: Vec::new(),
+    }
 }
 
 /// Recover numeric codes before tonic maps nonstandard grpc-status to Unknown.
 /// Handles trailers-only responses as well as trailers on a streaming body.
 pub fn wire_error(headers: &tonic::codegen::http::HeaderMap) -> Option<tonic::Status> {
-    let code = headers.get(tonic::Status::GRPC_STATUS)?.to_str().ok()?.parse::<i32>().ok()?;
+    let code = headers
+        .get(tonic::Status::GRPC_STATUS)?
+        .to_str()
+        .ok()?
+        .parse::<i32>()
+        .ok()?;
     let first_detail = headers.get(tonic::Status::GRPC_STATUS_DETAILS);
     if first_detail.is_none() && (0..=16).contains(&code) {
         return None;
@@ -293,14 +328,23 @@ pub fn wire_error(headers: &tonic::codegen::http::HeaderMap) -> Option<tonic::St
     let outer = tonic::Status::from_header_map(&outer)?;
     let metadata = MetadataMap::from_headers(headers.clone());
     let mut details = metadata.get_all_bin("grpc-status-details-bin").iter();
-    let details = details.next().and_then(|v| v.to_bytes().ok()).filter(|_| details.next().is_none());
-    let checked = checked_rpc_status(code, outer.message(), details.as_deref().unwrap_or_default());
+    let details = details
+        .next()
+        .and_then(|v| v.to_bytes().ok())
+        .filter(|_| details.next().is_none());
+    let checked = checked_rpc_status(
+        code,
+        outer.message(),
+        details.as_deref().unwrap_or_default(),
+    );
     if checked.code == 0 {
         return None;
     }
     let mut status = tonic::Status::with_details_and_metadata(
-        tonic::Code::from_i32(checked.code), checked.message.clone(),
-        checked.encode_to_vec().into(), outer.metadata().clone(),
+        tonic::Code::from_i32(checked.code),
+        checked.message.clone(),
+        checked.encode_to_vec().into(),
+        outer.metadata().clone(),
     );
     if !(0..=16).contains(&checked.code) {
         status.set_source(Arc::new(RawRpcStatusError { status: checked }));
@@ -314,7 +358,9 @@ pub fn error_to_status(err: Option<&(dyn StdError + 'static)>) -> Option<google_
     let mut cur = err;
     while let Some(e) = cur {
         if let Some(st) = e.downcast_ref::<tonic::Status>() {
-            let code = st.source().and_then(|e| e.downcast_ref::<RawRpcStatusError>())
+            let code = st
+                .source()
+                .and_then(|e| e.downcast_ref::<RawRpcStatusError>())
                 .map_or(st.code() as i32, |raw| raw.status.code);
             return Some(checked_rpc_status(code, st.message(), st.details()));
         }
@@ -437,7 +483,8 @@ impl TapContext {
 
 pub type TapError = Box<dyn StdError + Send + Sync>;
 
-pub type TapHandle = Arc<dyn Fn(TapContext, &TapInfo) -> Result<TapContext, TapError> + Send + Sync>;
+pub type TapHandle =
+    Arc<dyn Fn(TapContext, &TapInfo) -> Result<TapContext, TapError> + Send + Sync>;
 
 /// Composes multiple `TapHandle`s into a single `TapHandle` that runs them in order and
 /// short-circuits on the first error.

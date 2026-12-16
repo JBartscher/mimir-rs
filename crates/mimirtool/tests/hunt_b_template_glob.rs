@@ -12,10 +12,22 @@ fn render(glob: String, text: &str) -> Result<String, String> {
 
 fn fixture() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a.tmpl"), "{{ define \"probe\" }}works{{ end }}").unwrap();
-    std::fs::write(dir.path().join("b.tmpl"), "{{ define \"other\" }}x{{ end }}").unwrap();
+    std::fs::write(
+        dir.path().join("a.tmpl"),
+        "{{ define \"probe\" }}works{{ end }}",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("b.tmpl"),
+        "{{ define \"other\" }}x{{ end }}",
+    )
+    .unwrap();
     std::fs::create_dir(dir.path().join("d1")).unwrap();
-    std::fs::write(dir.path().join("d1/p.tmpl"), "{{ define \"nested\" }}deep{{ end }}").unwrap();
+    std::fs::write(
+        dir.path().join("d1/p.tmpl"),
+        "{{ define \"nested\" }}deep{{ end }}",
+    )
+    .unwrap();
     dir
 }
 
@@ -39,7 +51,11 @@ fn glob_matches_per_component_and_rejects_bad_patterns() {
     let dir = fixture();
     let root = dir.path().display();
     assert_eq!(
-        render(format!("{root}/d[0-9]/*.tmpl"), "{{ template \"nested\" . }}").unwrap(),
+        render(
+            format!("{root}/d[0-9]/*.tmpl"),
+            "{{ template \"nested\" . }}"
+        )
+        .unwrap(),
         "deep"
     );
     assert!(render(format!("{root}/*.tmpl"), "{{ template \"nested\" . }}").is_err());

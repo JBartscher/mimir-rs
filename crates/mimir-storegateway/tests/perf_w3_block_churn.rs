@@ -20,7 +20,9 @@ const WINDOW: usize = 4;
 const HASH_CACHE_BYTES: u64 = 36 * 4 * 64;
 
 fn open_fds() -> usize {
-    std::fs::read_dir("/proc/self/fd").map(|d| d.count()).unwrap_or(0)
+    std::fs::read_dir("/proc/self/fd")
+        .map(|d| d.count())
+        .unwrap_or(0)
 }
 
 fn rss_kib() -> u64 {
@@ -39,7 +41,8 @@ fn label_sets(series: &[SeriesOut]) -> BTreeSet<LabelPairs> {
 }
 
 fn in_shard_one_of_two(labels: &LabelPairs) -> bool {
-    let hash = Labels::from_pairs(labels.iter().map(|(n, v)| (n.as_str(), v.as_str()))).stable_hash();
+    let hash =
+        Labels::from_pairs(labels.iter().map(|(n, v)| (n.as_str(), v.as_str()))).stable_hash();
     hash.is_multiple_of(2)
 }
 
@@ -84,14 +87,22 @@ fn block_churn_retains_no_blocks_readers_handles_or_hash_entries() {
     let bucket = BucketClient::new_in_memory("test");
     upload_blocks(&bucket, &[(TENANT, &refs)]);
     let user_bucket = bucket.for_user(TENANT);
-    let (full, _) = run(async { Updater::new(&user_bucket, "", 1, 1).update_index(None).await.unwrap() });
+    let (full, _) = run(async {
+        Updater::new(&user_bucket, "", 1, 1)
+            .update_index(None)
+            .await
+            .unwrap()
+    });
     let mut ordered: Vec<Ulid> = full.blocks.iter().map(|b| b.id).collect();
     ordered.sort_by_key(|id| full.blocks.iter().find(|b| b.id == *id).map(|b| b.min_time));
     assert_eq!(TOTAL_BLOCKS, ordered.len());
 
     let publish = |from: usize| {
-        let live: std::collections::HashSet<Ulid> =
-            ordered[from..(from + WINDOW).min(ordered.len())].iter().copied().collect();
+        let live: std::collections::HashSet<Ulid> = ordered
+            [from..(from + WINDOW).min(ordered.len())]
+            .iter()
+            .copied()
+            .collect();
         let mut idx = full.clone();
         idx.blocks.retain(|b| live.contains(&b.id));
         run(async { write_index(&user_bucket, "", &idx).await.unwrap() });
@@ -108,8 +119,11 @@ fn block_churn_retains_no_blocks_readers_handles_or_hash_entries() {
         .with_sync_dir(sync.path().to_string_lossy().into_owned());
     stores.initial_sync().unwrap();
 
-    let mut tracked: Vec<(Ulid, Weak<BucketBlock>, Weak<dyn mimir_storage::indexheader::Reader>)> =
-        Vec::new();
+    let mut tracked: Vec<(
+        Ulid,
+        Weak<BucketBlock>,
+        Weak<dyn mimir_storage::indexheader::Reader>,
+    )> = Vec::new();
     let mut fds_after_warmup = 0;
     let mut rss_after_warmup = 0;
     let mut max_entries = 0u64;
@@ -117,7 +131,9 @@ fn block_churn_retains_no_blocks_readers_handles_or_hash_entries() {
     let mut total_sharded = 0usize;
     let full_range = series_request("metric", 0, (TOTAL_BLOCKS as i64) * 1000, false, 0);
     let mut sharded = full_range.clone();
-    sharded.matchers.push(eq_matcher(mimir_storage::sharding::SHARD_LABEL, "1_of_2"));
+    sharded
+        .matchers
+        .push(eq_matcher(mimir_storage::sharding::SHARD_LABEL, "1_of_2"));
 
     for start in 0..=(TOTAL_BLOCKS - WINDOW) {
         publish(start);
@@ -141,8 +157,16 @@ fn block_churn_retains_no_blocks_readers_handles_or_hash_entries() {
             .filter(|labels| in_shard_one_of_two(labels))
             .cloned()
             .collect();
-        assert_eq!(half.len(), label_sets(&half).len(), "cycle {start}: duplicate series");
-        assert_eq!(expected_half, label_sets(&half), "cycle {start}: wrong shard membership");
+        assert_eq!(
+            half.len(),
+            label_sets(&half).len(),
+            "cycle {start}: duplicate series"
+        );
+        assert_eq!(
+            expected_half,
+            label_sets(&half),
+            "cycle {start}: wrong shard membership"
+        );
         total_unsharded += unsharded.len();
         total_sharded += half.len();
         assert_eq!(
@@ -163,7 +187,10 @@ fn block_churn_retains_no_blocks_readers_handles_or_hash_entries() {
     }
 
     assert!(total_sharded > 0, "the shard never matched a series");
-    assert!(total_sharded < total_unsharded, "the shard filter never excluded a series");
+    assert!(
+        total_sharded < total_unsharded,
+        "the shard filter never excluded a series"
+    );
 
     let store = stores.get_store(TENANT).unwrap();
     let open: Vec<Ulid> = store.block_set.open_blocks_ulids();
@@ -181,9 +208,16 @@ fn block_churn_retains_no_blocks_readers_handles_or_hash_entries() {
             retained_readers += 1;
         }
     }
-    assert!(tracked.len() >= TOTAL_BLOCKS - 1, "tracked only {} blocks", tracked.len());
+    assert!(
+        tracked.len() >= TOTAL_BLOCKS - 1,
+        "tracked only {} blocks",
+        tracked.len()
+    );
     assert_eq!(0, retained_blocks, "unloaded BucketBlocks still referenced");
-    assert_eq!(0, retained_readers, "unloaded index-header readers still referenced");
+    assert_eq!(
+        0, retained_readers,
+        "unloaded index-header readers still referenced"
+    );
 
     let fds = open_fds();
     println!(
@@ -198,7 +232,10 @@ fn block_churn_retains_no_blocks_readers_handles_or_hash_entries() {
         "open file handles grew from {fds_after_warmup} to {fds} over the churn"
     );
     let rss_growth = rss_kib().saturating_sub(rss_after_warmup);
-    assert!(rss_growth < 96 * 1024, "RSS grew by {rss_growth} KiB over the churn");
+    assert!(
+        rss_growth < 96 * 1024,
+        "RSS grew by {rss_growth} KiB over the churn"
+    );
 
     let per_generation = HASH_CACHE_BYTES / 36 / 4;
     assert!(
@@ -214,7 +251,9 @@ fn block_churn_retains_no_blocks_readers_handles_or_hash_entries() {
     let cache = &stores.series_hash_cache;
     let live: Vec<Arc<BucketBlock>> = {
         let mut blocks = Vec::new();
-        store.block_set.for_each(|block| blocks.push(Arc::clone(block)));
+        store
+            .block_set
+            .for_each(|block| blocks.push(Arc::clone(block)));
         blocks
     };
     assert_eq!(WINDOW, live.len());
@@ -235,12 +274,18 @@ fn block_churn_retains_no_blocks_readers_handles_or_hash_entries() {
     let handle = cache.get_block_cache(TENANT, &cold_id);
     std::thread::scope(|scope| {
         let removal = scope.spawn(|| store.remove_block(cold.meta.ulid).unwrap());
-        wait_until("the block to stop admitting pins", || cold.try_pin().is_none());
+        wait_until("the block to stop admitting pins", || {
+            cold.try_pin().is_none()
+        });
         handle.store_many(&[(1, 11), (2, 22), (3, 33)]);
         drop(pin);
         removal.join().unwrap();
     });
-    assert_eq!((WINDOW - 2) * 6, cache.entry_count() as usize, "unloaded block repopulated");
+    assert_eq!(
+        (WINDOW - 2) * 6,
+        cache.entry_count() as usize,
+        "unloaded block repopulated"
+    );
     assert_eq!(WINDOW - 2, cache.tracked_block_count());
     assert_eq!(None, cache.get_block_cache(TENANT, &cold_id).fetch(1));
 
@@ -255,7 +300,9 @@ fn block_churn_retains_no_blocks_readers_handles_or_hash_entries() {
     let handle = cache.get_block_cache(TENANT, &last_id);
     std::thread::scope(|scope| {
         let closing = scope.spawn(|| stores.close_bucket_store(TENANT).unwrap());
-        wait_until("the tenant close to stop admitting pins", || last.try_pin().is_none());
+        wait_until("the tenant close to stop admitting pins", || {
+            last.try_pin().is_none()
+        });
         handle.store_many(&[(7, 70), (8, 80)]);
         drop(pin);
         closing.join().unwrap();

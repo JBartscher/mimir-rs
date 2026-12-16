@@ -322,7 +322,13 @@ impl<'a> HistogramStAppender<'a> {
         t: i64,
         h: &Histogram,
         append_only: bool,
-    ) -> Result<(AppendHistogramStOutcome, (HistogramAppenderState, StEncoder)), ChunkError> {
+    ) -> Result<
+        (
+            AppendHistogramStOutcome,
+            (HistogramAppenderState, StEncoder),
+        ),
+        ChunkError,
+    > {
         let (out, next_cached) = self.append_histogram_inner(prev, st, t, h, append_only, true)?;
         let cached = next_cached.unwrap_or((self.state, self.st_enc));
         Ok((out, cached))
@@ -337,7 +343,13 @@ impl<'a> HistogramStAppender<'a> {
         h: &Histogram,
         append_only: bool,
         return_new_state: bool,
-    ) -> Result<(AppendHistogramStOutcome, Option<(HistogramAppenderState, StEncoder)>), ChunkError> {
+    ) -> Result<
+        (
+            AppendHistogramStOutcome,
+            Option<(HistogramAppenderState, StEncoder)>,
+        ),
+        ChunkError,
+    > {
         let num_samples = self.chunk.num_samples();
         if num_samples == HISTOGRAM_ST_SAMPLE_COUNT_MASK as usize {
             return Err(ChunkError::CapacityExceeded);
@@ -389,10 +401,8 @@ impl<'a> HistogramStAppender<'a> {
                     h_owned.positive_spans = self.state.p_spans.clone();
                     h_owned.negative_spans = self.state.n_spans.clone();
                 } else {
-                    h_owned.positive_spans =
-                        adjust_for_inserts(&h_owned.positive_spans, &p_bwd);
-                    h_owned.negative_spans =
-                        adjust_for_inserts(&h_owned.negative_spans, &n_bwd);
+                    h_owned.positive_spans = adjust_for_inserts(&h_owned.positive_spans, &p_bwd);
+                    h_owned.negative_spans = adjust_for_inserts(&h_owned.negative_spans, &n_bwd);
                 }
                 HistogramAppender::recode_histogram(&mut h_owned, &p_bwd, &n_bwd);
                 h_ref = &h_owned;
@@ -573,7 +583,10 @@ mod tests {
             schema: 0,
             count: 2,
             sum: 3.0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![2],
             ..Default::default()
         };
@@ -581,7 +594,10 @@ mod tests {
             schema: 0,
             count: 5,
             sum: 7.0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![5],
             ..Default::default()
         };

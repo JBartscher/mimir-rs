@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use mimir_common::summary::{Summary, SummaryOpts, SummaryVec};
 use mimir_common::native_histogram::{Histogram, HistogramOpts, HistogramVec};
+use mimir_common::summary::{Summary, SummaryOpts, SummaryVec};
 use prometheus::{Counter, Gauge, Opts, Registry};
 
 pub const SLICE_QUEUE_TIME: &str = "queue_time";
@@ -43,7 +43,8 @@ pub struct EngineMetrics {
 
 impl EngineMetrics {
     pub fn new() -> Self {
-        let mut summary_opts = SummaryOpts::new("prometheus_engine_query_duration_seconds", "Query timings");
+        let mut summary_opts =
+            SummaryOpts::new("prometheus_engine_query_duration_seconds", "Query timings");
         summary_opts.objectives = vec![(0.5, 0.05), (0.9, 0.01), (0.99, 0.001)];
         let summary = SummaryVec::new(summary_opts, &["slice"]).expect("valid summary options");
         let histogram = HistogramVec::new(
@@ -60,8 +61,12 @@ impl EngineMetrics {
             summary: summary.with_label_values(&[name]),
             histogram: histogram.with_label_values(&[name]),
         };
-        let gauge = |name: &str, help: &str| Gauge::with_opts(Opts::new(name, help)).expect("valid gauge options");
-        let counter = |name: &str, help: &str| Counter::with_opts(Opts::new(name, help)).expect("valid counter options");
+        let gauge = |name: &str, help: &str| {
+            Gauge::with_opts(Opts::new(name, help)).expect("valid gauge options")
+        };
+        let counter = |name: &str, help: &str| {
+            Counter::with_opts(Opts::new(name, help)).expect("valid counter options")
+        };
         Self {
             current_queries: gauge("prometheus_engine_queries", "The current number of queries being executed or waiting."),
             max_concurrent_queries: gauge("prometheus_engine_queries_concurrent_max", "The max number of concurrent queries."),

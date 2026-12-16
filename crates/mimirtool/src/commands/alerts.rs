@@ -131,7 +131,8 @@ fn client(ctx: &Context, env: &EnvVarNames) -> Result<crate::client::client::Mim
         },
         ..Default::default()
     };
-    crate::client::client::MimirClient::new_with_logger(config, logger(ctx)).map_err(|err| anyhow!(err))
+    crate::client::client::MimirClient::new_with_logger(config, logger(ctx))
+        .map_err(|err| anyhow!(err))
 }
 
 fn absolute(path: &str) -> Result<PathBuf, String> {
@@ -283,8 +284,8 @@ fn get_config(ctx: &Context, env: &EnvVarNames) -> Result<()> {
             cmd.force_color,
             std::io::stdout().is_terminal(),
         )
-            .print_alertmanager_config(&config, &templates)
-            .map_err(|err| anyhow!(err))
+        .print_alertmanager_config(&config, &templates)
+        .map_err(|err| anyhow!(err))
     } else {
         output_alertmanager_config(ctx, &config, &templates)
     }
@@ -357,8 +358,12 @@ fn verify_alertmanager(ctx: &Context) -> Result<()> {
 
 fn migrate_utf8(ctx: &Context) -> Result<()> {
     let (config, templates) = read_alertmanager_config(ctx)?;
-    matcher_compat::check_config(&config, ctx.bool("utf8-strict-mode"), &mut std::io::stdout())
-        .map_err(|err| anyhow!("failed to migrate cfg: failed to load config from YAML: {err}"))?;
+    matcher_compat::check_config(
+        &config,
+        ctx.bool("utf8-strict-mode"),
+        &mut std::io::stdout(),
+    )
+    .map_err(|err| anyhow!("failed to migrate cfg: failed to load config from YAML: {err}"))?;
     let config = crate::commands::migrate::migrate_cfg(&config)
         .map_err(|err| anyhow!("failed to migrate cfg: {err}"))?;
     let cmd = alertmanager_command(ctx);
@@ -368,8 +373,8 @@ fn migrate_utf8(ctx: &Context) -> Result<()> {
             cmd.force_color,
             std::io::stdout().is_terminal(),
         )
-            .print_alertmanager_config(&config, &templates)
-            .map_err(|err| anyhow!(err))
+        .print_alertmanager_config(&config, &templates)
+        .map_err(|err| anyhow!(err))
     } else {
         output_alertmanager_config(ctx, &config, &templates)
     }
@@ -533,11 +538,7 @@ fn run_verify_loop(
     })
 }
 
-fn run_verify_query(
-    ctx: &Context,
-    query: &str,
-    ignore: &BTreeSet<String>,
-) -> Result<usize> {
+fn run_verify_query(ctx: &Context, query: &str, ignore: &BTreeSet<String>) -> Result<usize> {
     let client = client(ctx, &EnvVarNames::default())?;
     let response = client.query(query).map_err(|err| anyhow!(err))?;
     let body = response.bytes().map_err(|err| anyhow!(err))?;
@@ -623,7 +624,12 @@ pub mod matcher_compat {
 
         fn render(&self) -> String {
             if self.name.chars().any(is_reserved) {
-                return format!("{}{}{}", go_quote(&self.name), self.ty.as_str(), go_quote(&self.value));
+                return format!(
+                    "{}{}{}",
+                    go_quote(&self.name),
+                    self.ty.as_str(),
+                    go_quote(&self.value)
+                );
             }
             let mut escaped = String::new();
             for c in self.value.chars() {
@@ -1184,7 +1190,12 @@ pub mod matcher_compat {
             };
             let name = unquote(&token).ok_or_else(|| invalid(&token))?;
             let op = self
-                .expect(&[Kind::Equals, Kind::NotEquals, Kind::Matches, Kind::NotMatches])
+                .expect(&[
+                    Kind::Equals,
+                    Kind::NotEquals,
+                    Kind::Matches,
+                    Kind::NotMatches,
+                ])
                 .map_err(|e| wrap(e, "expected an operator such as '=', '!=', '=~' or '!~'"))?;
             let ty = match op.kind {
                 Kind::Equals => Ty::Equal,
@@ -1246,7 +1257,12 @@ pub mod matcher_compat {
     }
 
     pub fn warn_strict_mode(out: &mut dyn Write) {
-        warn(out, "featurecontrol.go:160", "UTF-8 strict mode enabled", &[]);
+        warn(
+            out,
+            "featurecontrol.go:160",
+            "UTF-8 strict mode enabled",
+            &[],
+        );
     }
 
     fn warn(out: &mut dyn Write, caller: &str, msg: &str, attrs: &[(&str, &str)]) {
@@ -1323,7 +1339,9 @@ pub mod matcher_compat {
                 Some("inhibit_rules") => {
                     if let Some(rules) = value.as_sequence() {
                         for rule in rules {
-                            let Some(rule) = rule.as_mapping() else { continue };
+                            let Some(rule) = rule.as_mapping() else {
+                                continue;
+                            };
                             for (key, value) in rule {
                                 if matches!(
                                     key.as_str(),
@@ -1341,7 +1359,11 @@ pub mod matcher_compat {
         Ok(())
     }
 
-    fn check_route(route: &serde_yaml::Value, strict: bool, out: &mut dyn Write) -> Result<(), String> {
+    fn check_route(
+        route: &serde_yaml::Value,
+        strict: bool,
+        out: &mut dyn Write,
+    ) -> Result<(), String> {
         let Some(route) = route.as_mapping() else {
             return Ok(());
         };
@@ -1361,7 +1383,11 @@ pub mod matcher_compat {
         Ok(())
     }
 
-    fn check_lines(lines: &serde_yaml::Value, strict: bool, out: &mut dyn Write) -> Result<(), String> {
+    fn check_lines(
+        lines: &serde_yaml::Value,
+        strict: bool,
+        out: &mut dyn Write,
+    ) -> Result<(), String> {
         let Some(lines) = lines.as_sequence() else {
             return Ok(());
         };

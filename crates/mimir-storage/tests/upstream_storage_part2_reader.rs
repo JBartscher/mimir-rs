@@ -268,9 +268,12 @@ fn test_single_cluster_partition_reader_requires_offset_file_path() {
     let cfg = create_test_kafka_config("127.0.0.1:9092", "test");
     let consumer = TestConsumer::new(1);
     let res = SingleClusterPartitionReader::new_strict(cfg, 1, "test-group", "", consumer, None);
-    let err = res.err().expect("expected error when offset file path empty");
+    let err = res
+        .err()
+        .expect("expected error when offset file path empty");
     assert!(
-        err.to_string().contains("offset file path must be specified"),
+        err.to_string()
+            .contains("offset file path must be specified"),
         "{err}"
     );
 }
@@ -847,8 +850,13 @@ async fn test_single_cluster_partition_reader_enforce_read_max_delay() {
         )
         .unwrap();
         reader.start().await.unwrap();
-        assert_eq!(reader.highest_consumed_timestamp_before_partition_end_ms(), i64::MIN);
-        reader.enforce_read_max_delay(Duration::from_secs(60)).unwrap();
+        assert_eq!(
+            reader.highest_consumed_timestamp_before_partition_end_ms(),
+            i64::MIN
+        );
+        reader
+            .enforce_read_max_delay(Duration::from_secs(60))
+            .unwrap();
         reader.stop().await;
         cluster.close();
     }
@@ -906,8 +914,13 @@ async fn test_single_cluster_partition_reader_enforce_read_max_delay() {
             assert!(Instant::now() < dl);
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert_eq!(reader.highest_consumed_timestamp_before_partition_end_ms(), i64::MIN);
-        reader.enforce_read_max_delay(Duration::from_secs(60)).unwrap();
+        assert_eq!(
+            reader.highest_consumed_timestamp_before_partition_end_ms(),
+            i64::MIN
+        );
+        reader
+            .enforce_read_max_delay(Duration::from_secs(60))
+            .unwrap();
 
         reader.stop().await;
         cluster.close();
@@ -948,7 +961,14 @@ async fn test_single_cluster_partition_reader_enforce_read_max_delay() {
         let payload = Bytes::from(vec![0xabu8; 512 * 1024]);
         let old_ts = now_ms() - (5 * 60 * 1000);
         for _ in 0..8 {
-            cluster.produce_direct(TOPIC, PARTITION_ID, None, Some(payload.clone()), vec![], Some(old_ts));
+            cluster.produce_direct(
+                TOPIC,
+                PARTITION_ID,
+                None,
+                Some(payload.clone()),
+                vec![],
+                Some(old_ts),
+            );
         }
 
         let dl = Instant::now() + Duration::from_secs(5);
@@ -1580,10 +1600,9 @@ async fn test_single_cluster_partition_reader_consume_at_startup() {
 
         reader.start().await.unwrap();
         assert_eq!(reader.state(), ReaderState::Running);
-        assert!(logs
-            .lock()
-            .join("\n")
-            .contains("lower than configured max consumer lag but higher than target consumer lag"));
+        assert!(logs.lock().join("\n").contains(
+            "lower than configured max consumer lag but higher than target consumer lag"
+        ));
 
         stop_prod.store(true, Ordering::Relaxed);
         let _ = prod_h.await;
@@ -1727,8 +1746,8 @@ async fn test_single_cluster_partition_reader_consume_at_startup() {
 // Upstream relies on synctest to have the reader fetch record-3 and record-4 separately; here
 // record-4 is produced once the consumer is blocked on record-3.
 #[tokio::test]
-async fn test_single_cluster_partition_reader_should_not_buffer_records_in_the_kafka_client_when_done()
-{
+async fn test_single_cluster_partition_reader_should_not_buffer_records_in_the_kafka_client_when_done(
+) {
     const TOPIC: &str = "test";
     const PARTITION_ID: i32 = 1;
     const MAX_BUFFERED_BYTES: i64 = 2_000_000;
@@ -1805,10 +1824,26 @@ async fn test_single_cluster_partition_reader_should_not_buffer_records_in_the_k
             tokio::time::sleep(Duration::from_millis(300)).await;
             let gauges = |reg: &Registry| {
                 (
-                    get_gauge_value(reg, "cortex_ingest_storage_reader_last_consumed_offset", &[("partition", "1")]),
-                    get_gauge_value(reg, "cortex_ingest_storage_reader_buffered_fetch_records_total", &[("component", "partition-reader")]),
-                    get_gauge_value(reg, "cortex_ingest_storage_reader_buffered_fetched_records", &[]),
-                    get_gauge_value(reg, "cortex_ingest_storage_reader_buffered_fetched_bytes", &[]),
+                    get_gauge_value(
+                        reg,
+                        "cortex_ingest_storage_reader_last_consumed_offset",
+                        &[("partition", "1")],
+                    ),
+                    get_gauge_value(
+                        reg,
+                        "cortex_ingest_storage_reader_buffered_fetch_records_total",
+                        &[("component", "partition-reader")],
+                    ),
+                    get_gauge_value(
+                        reg,
+                        "cortex_ingest_storage_reader_buffered_fetched_records",
+                        &[],
+                    ),
+                    get_gauge_value(
+                        reg,
+                        "cortex_ingest_storage_reader_buffered_fetched_bytes",
+                        &[],
+                    ),
                 )
             };
             let (last, client_recs, recs, _) = gauges(&reg);
@@ -1821,7 +1856,10 @@ async fn test_single_cluster_partition_reader_should_not_buffer_records_in_the_k
             produce_record_to_cluster(&cluster, TOPIC, PARTITION_ID, b"record-3", Some(1));
             let dl = Instant::now() + Duration::from_secs(5);
             while !waiting.load(Ordering::SeqCst) {
-                assert!(Instant::now() < dl, "consumer never received record-3 (conc {conc})");
+                assert!(
+                    Instant::now() < dl,
+                    "consumer never received record-3 (conc {conc})"
+                );
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             produce_record_to_cluster(&cluster, TOPIC, PARTITION_ID, b"record-4", Some(1));
@@ -1869,8 +1907,8 @@ async fn test_single_cluster_partition_reader_should_not_buffer_records_in_the_k
 
 // Upstream: pkg/storage/ingest/reader_test.go::TestSingleClusterPartitionReader_ShouldNotPanicIfBufferedRecordsIsCalledBeforeStarting
 #[test]
-fn test_single_cluster_partition_reader_should_not_panic_if_buffered_records_is_called_before_starting()
-{
+fn test_single_cluster_partition_reader_should_not_panic_if_buffered_records_is_called_before_starting(
+) {
     let cfg = create_test_kafka_config("127.0.0.1:9092", "test");
     let dir = tempfile::tempdir().unwrap();
     let reader = SingleClusterPartitionReader::new(
@@ -1977,8 +2015,8 @@ async fn test_single_cluster_partition_reader_should_not_miss_records_on_partial
 
 // Upstream: pkg/storage/ingest/reader_test.go::TestSingleClusterPartitionReader_ShouldNotMissRecordsIfKafkaReturnsAFetchBothWithAnErrorAndSomeRecords
 #[tokio::test]
-async fn test_single_cluster_partition_reader_should_not_miss_records_if_fetch_has_error_and_records()
-{
+async fn test_single_cluster_partition_reader_should_not_miss_records_if_fetch_has_error_and_records(
+) {
     const TOPIC: &str = "test";
     const PARTITION_ID: i32 = 1;
     const TOTAL_RECORDS: usize = 20;
@@ -2580,9 +2618,7 @@ struct TestPreCommitNotifier {
 }
 
 impl PreCommitNotifier for TestPreCommitNotifier {
-    fn notify_pre_commit(
-        &self,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+    fn notify_pre_commit(&self) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async move {
             self.count.fetch_add(1, Ordering::SeqCst);
             if let Some(ref cb) = self.on_notify {
@@ -2660,7 +2696,10 @@ async fn test_partition_committer() {
     let client = Arc::new(KafkaClient::from_config(&cfg).unwrap());
     let adm: Arc<dyn AdmClient> = Arc::new(KafkaAdmClient::new(client));
     let dir = tempfile::tempdir().unwrap();
-    let off_file = Arc::new(OffsetFile::new(dir.path().join("offset.json"), PARTITION_ID));
+    let off_file = Arc::new(OffsetFile::new(
+        dir.path().join("offset.json"),
+        PARTITION_ID,
+    ));
     let reg = Registry::new();
 
     let committer = Arc::new(PartitionCommitter::new(
@@ -2722,7 +2761,10 @@ async fn test_partition_committer_commit() {
         let client = Arc::new(KafkaClient::from_config(&cfg).unwrap());
         let adm: Arc<dyn AdmClient> = Arc::new(KafkaAdmClient::new(client));
         let dir = tempfile::tempdir().unwrap();
-        let off_file = Arc::new(OffsetFile::new(dir.path().join("offset.json"), PARTITION_ID));
+        let off_file = Arc::new(OffsetFile::new(
+            dir.path().join("offset.json"),
+            PARTITION_ID,
+        ));
         let reg = Registry::new();
 
         let committer = PartitionCommitter::new(
@@ -2762,7 +2804,10 @@ async fn test_partition_committer_commit() {
         let client = Arc::new(KafkaClient::from_config(&cfg).unwrap());
         let adm: Arc<dyn AdmClient> = Arc::new(KafkaAdmClient::new(client));
         let dir = tempfile::tempdir().unwrap();
-        let off_file = Arc::new(OffsetFile::new(dir.path().join("offset.json"), PARTITION_ID));
+        let off_file = Arc::new(OffsetFile::new(
+            dir.path().join("offset.json"),
+            PARTITION_ID,
+        ));
         let reg = Registry::new();
 
         let committer = PartitionCommitter::new(
@@ -2836,7 +2881,10 @@ async fn test_partition_committer_commit() {
             count: AtomicI32::new(0),
             err: None,
             on_notify: Some(Box::new(move || {
-                assert!(!c1.load(Ordering::SeqCst), "Commit happened before notification");
+                assert!(
+                    !c1.load(Ordering::SeqCst),
+                    "Commit happened before notification"
+                );
             })),
         });
         let adm = Arc::new(MockAdmClient {
@@ -2845,7 +2893,10 @@ async fn test_partition_committer_commit() {
             })),
         });
         let dir = tempfile::tempdir().unwrap();
-        let off_file = Arc::new(OffsetFile::new(dir.path().join("offset.json"), PARTITION_ID));
+        let off_file = Arc::new(OffsetFile::new(
+            dir.path().join("offset.json"),
+            PARTITION_ID,
+        ));
         let committer = PartitionCommitter::new(
             cfg,
             adm,
@@ -2869,7 +2920,10 @@ async fn test_partition_committer_commit() {
             count: AtomicI32::new(0),
             err: Some("notification failed".to_string()),
             on_notify: Some(Box::new(move || {
-                assert!(!c1.load(Ordering::SeqCst), "Commit happened before notification");
+                assert!(
+                    !c1.load(Ordering::SeqCst),
+                    "Commit happened before notification"
+                );
             })),
         });
         let adm = Arc::new(MockAdmClient {
@@ -2907,7 +2961,10 @@ async fn test_partition_committer_last_committed_offset() {
     {
         let cfg = create_test_kafka_config("127.0.0.1:9092", TOPIC);
         let dir = tempfile::tempdir().unwrap();
-        let off_file = Arc::new(OffsetFile::new(dir.path().join("offset.json"), PARTITION_ID));
+        let off_file = Arc::new(OffsetFile::new(
+            dir.path().join("offset.json"),
+            PARTITION_ID,
+        ));
         let committer = PartitionCommitter::new(
             cfg,
             Arc::new(MockAdmClient { on_commit: None }),
@@ -2927,7 +2984,10 @@ async fn test_partition_committer_last_committed_offset() {
         let client = Arc::new(KafkaClient::from_config(&cfg).unwrap());
         let adm: Arc<dyn AdmClient> = Arc::new(KafkaAdmClient::new(client));
         let dir = tempfile::tempdir().unwrap();
-        let off_file = Arc::new(OffsetFile::new(dir.path().join("offset.json"), PARTITION_ID));
+        let off_file = Arc::new(OffsetFile::new(
+            dir.path().join("offset.json"),
+            PARTITION_ID,
+        ));
         let committer = PartitionCommitter::new(
             cfg,
             adm,
@@ -2957,7 +3017,10 @@ async fn test_partition_committer_last_committed_offset() {
         let client = Arc::new(KafkaClient::from_config(&cfg).unwrap());
         let adm: Arc<dyn AdmClient> = Arc::new(KafkaAdmClient::new(client));
         let dir = tempfile::tempdir().unwrap();
-        let off_file = Arc::new(OffsetFile::new(dir.path().join("offset.json"), PARTITION_ID));
+        let off_file = Arc::new(OffsetFile::new(
+            dir.path().join("offset.json"),
+            PARTITION_ID,
+        ));
         let committer = PartitionCommitter::new(
             cfg,
             adm,
@@ -2975,8 +3038,8 @@ async fn test_partition_committer_last_committed_offset() {
 
 // Upstream: pkg/storage/ingest/reader_test.go::TestSingleClusterPartitionReader_ShouldWarnIfClientRackIsSetWithConcurrentFetching
 #[tokio::test]
-async fn test_single_cluster_partition_reader_should_warn_if_client_rack_is_set_with_concurrent_fetching()
-{
+async fn test_single_cluster_partition_reader_should_warn_if_client_rack_is_set_with_concurrent_fetching(
+) {
     const TOPIC: &str = "test";
     const PARTITION_ID: i32 = 1;
     const WARNING: &str =
@@ -3305,7 +3368,11 @@ async fn test_single_cluster_partition_reader_last_committed_offset() {
     }
 }
 
-fn histogram_buckets(reg: &Registry, name: &str, labels: &[(&str, &str)]) -> Option<(Vec<f64>, u64)> {
+fn histogram_buckets(
+    reg: &Registry,
+    name: &str,
+    labels: &[(&str, &str)],
+) -> Option<(Vec<f64>, u64)> {
     for mf in reg.gather() {
         if mf.get_name() != name {
             continue;
@@ -3339,40 +3406,55 @@ async fn test_single_cluster_partition_reader_counts_missed_records() {
     for conc in [0i64, 2] {
         let cluster = FakeKafkaCluster::start(PARTITION_ID + 1, TOPIC).await;
         for i in 0..6 {
-            produce_record_to_cluster(&cluster, TOPIC, PARTITION_ID, format!("record-{i}").as_bytes(), Some(1));
+            produce_record_to_cluster(
+                &cluster,
+                TOPIC,
+                PARTITION_ID,
+                format!("record-{i}").as_bytes(),
+                Some(1),
+            );
         }
         // The broker never returns offsets 2 and 3 (e.g. deleted by retention between fetches).
-        *cluster.hooks.fetch.lock() = Some(Arc::new(move |req: kafka_protocol::messages::FetchRequest| {
-            Box::pin(async move {
-                let fp = &req.topics[0].partitions[0];
-                if fp.fetch_offset < 4 {
-                    // Offsets 0..1 come in a first response, then the broker jumps to 4.
-                    let range = if fp.fetch_offset <= 1 { fp.fetch_offset..2 } else { 4..6 };
-                    let mut resp = FetchResponse::default();
-                    let mut ft = FetchableTopicResponse::default();
-                    ft.topic = req.topics[0].topic.clone();
-                    ft.topic_id = req.topics[0].topic_id;
-                    let mut pd = PartitionData::default();
-                    pd.partition_index = fp.partition;
-                    pd.high_watermark = 6;
-                    pd.log_start_offset = 0;
-                    let recs: Vec<helpers::StoredRecord> = range
-                        .map(|o| helpers::StoredRecord {
-                            offset: o,
-                            timestamp_ms: now_ms(),
-                            key: None,
-                            value: Some(Bytes::from(format!("record-{o}"))),
-                            headers: vec![("Version".to_string(), Some(Bytes::copy_from_slice(&1u32.to_be_bytes())))],
-                        })
-                        .collect();
-                    pd.records = Some(helpers::encode_stored_records(&recs));
-                    ft.partitions = vec![pd];
-                    resp.responses = vec![ft];
-                    return HookAction::Respond(resp);
-                }
-                HookAction::PassThrough
-            })
-        }));
+        *cluster.hooks.fetch.lock() = Some(Arc::new(
+            move |req: kafka_protocol::messages::FetchRequest| {
+                Box::pin(async move {
+                    let fp = &req.topics[0].partitions[0];
+                    if fp.fetch_offset < 4 {
+                        // Offsets 0..1 come in a first response, then the broker jumps to 4.
+                        let range = if fp.fetch_offset <= 1 {
+                            fp.fetch_offset..2
+                        } else {
+                            4..6
+                        };
+                        let mut resp = FetchResponse::default();
+                        let mut ft = FetchableTopicResponse::default();
+                        ft.topic = req.topics[0].topic.clone();
+                        ft.topic_id = req.topics[0].topic_id;
+                        let mut pd = PartitionData::default();
+                        pd.partition_index = fp.partition;
+                        pd.high_watermark = 6;
+                        pd.log_start_offset = 0;
+                        let recs: Vec<helpers::StoredRecord> = range
+                            .map(|o| helpers::StoredRecord {
+                                offset: o,
+                                timestamp_ms: now_ms(),
+                                key: None,
+                                value: Some(Bytes::from(format!("record-{o}"))),
+                                headers: vec![(
+                                    "Version".to_string(),
+                                    Some(Bytes::copy_from_slice(&1u32.to_be_bytes())),
+                                )],
+                            })
+                            .collect();
+                        pd.records = Some(helpers::encode_stored_records(&recs));
+                        ft.partitions = vec![pd];
+                        resp.responses = vec![ft];
+                        return HookAction::Respond(resp);
+                    }
+                    HookAction::PassThrough
+                })
+            },
+        ));
 
         let consumed = Arc::new(SyncMutex::new(Vec::<i64>::new()));
         let c = Arc::clone(&consumed);
@@ -3402,11 +3484,19 @@ async fn test_single_cluster_partition_reader_counts_missed_records() {
 
         let dl = Instant::now() + Duration::from_secs(10);
         while !consumed.lock().contains(&5) {
-            assert!(Instant::now() < dl, "conc {conc}: consumed {:?}", consumed.lock());
+            assert!(
+                Instant::now() < dl,
+                "conc {conc}: consumed {:?}",
+                consumed.lock()
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let got = consumed.lock().clone();
-        let missed = get_counter_value(&reg, "cortex_ingest_storage_reader_missed_records_total", &[]);
+        let missed = get_counter_value(
+            &reg,
+            "cortex_ingest_storage_reader_missed_records_total",
+            &[],
+        );
         assert_eq!(got, vec![0, 1, 4, 5], "conc {conc}");
         assert_eq!(missed, 2.0, "conc {conc}");
         reader.stop().await;
@@ -3479,7 +3569,10 @@ async fn test_single_cluster_partition_reader_metrics_match_upstream() {
             if count == 1 {
                 break;
             }
-            assert!(Instant::now() < dl, "conc {conc}: running phase never observed");
+            assert!(
+                Instant::now() < dl,
+                "conc {conc}: running phase never observed"
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
@@ -3500,18 +3593,28 @@ async fn test_single_cluster_partition_reader_metrics_match_upstream() {
         }
         // The concurrent fetchers observe their own series; the client path doesn't fetch
         // through them.
-        let (_, max_bytes_count) =
-            histogram_buckets(&reg, "cortex_ingest_storage_reader_records_batch_fetch_max_bytes", &[]).unwrap();
+        let (_, max_bytes_count) = histogram_buckets(
+            &reg,
+            "cortex_ingest_storage_reader_records_batch_fetch_max_bytes",
+            &[],
+        )
+        .unwrap();
         assert_eq!(max_bytes_count > 0, conc > 0, "conc {conc}");
         // kprom client metrics.
         assert!(
-            get_counter_value(&reg, "cortex_ingest_storage_reader_fetch_records_total", &[("component", "partition-reader")])
-                >= 3.0,
+            get_counter_value(
+                &reg,
+                "cortex_ingest_storage_reader_fetch_records_total",
+                &[("component", "partition-reader")]
+            ) >= 3.0,
             "conc {conc}"
         );
         assert!(
-            get_counter_value(&reg, "cortex_ingest_storage_reader_connects_total", &[("component", "partition-reader")])
-                >= 1.0,
+            get_counter_value(
+                &reg,
+                "cortex_ingest_storage_reader_connects_total",
+                &[("component", "partition-reader")]
+            ) >= 1.0,
             "conc {conc}"
         );
 

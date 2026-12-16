@@ -111,7 +111,10 @@ fn test_subquery_spin_off_scalar_downstream_preserves_type() {
     assert!(contains_scalar_evaluation_root(&rewritten));
 }
 
-type SpinOffPass = OptimizationPass<Enabled, mimir_streamingpromql::optimize::ast::subqueryspinoff::wrapper::EvaluationRootWrapperImpl>;
+type SpinOffPass = OptimizationPass<
+    Enabled,
+    mimir_streamingpromql::optimize::ast::subqueryspinoff::wrapper::EvaluationRootWrapperImpl,
+>;
 
 /// Registers the spin-off pass on a planner like Go's `planner.RegisterASTOptimizationPass`.
 struct RegisteredSpinOff(Arc<Mutex<SpinOffPass>>);
@@ -121,8 +124,16 @@ impl AstOptimizationPass for RegisteredSpinOff {
         "Subquery spin-off"
     }
 
-    fn apply(&self, _ctx: Option<&QueryContext>, mut expr: Expr, params: &QueryParameters) -> Result<Expr, String> {
-        self.0.lock().unwrap().apply(&mut expr, params.time_range, "tenant-1")?;
+    fn apply(
+        &self,
+        _ctx: Option<&QueryContext>,
+        mut expr: Expr,
+        params: &QueryParameters,
+    ) -> Result<Expr, String> {
+        self.0
+            .lock()
+            .unwrap()
+            .apply(&mut expr, params.time_range, "tenant-1")?;
         Ok(expr)
     }
 }
@@ -145,14 +156,23 @@ fn spin_off_pass() -> Arc<Mutex<SpinOffPass>> {
     )))
 }
 
-fn exec(engine: &Engine, storage: &mimir_streamingpromql::operators::selectors::MemoryStorage, expr: &str, at_ms: i64) -> QueryResult {
-    let storage: Arc<dyn mimir_streamingpromql::operators::selectors::Storage> = Arc::new(storage.clone());
+fn exec(
+    engine: &Engine,
+    storage: &mimir_streamingpromql::operators::selectors::MemoryStorage,
+    expr: &str,
+    at_ms: i64,
+) -> QueryResult {
+    let storage: Arc<dyn mimir_streamingpromql::operators::selectors::Storage> =
+        Arc::new(storage.clone());
     mimir_streamingpromql::test_engine::eval_instant(engine, storage, expr, at_ms)
 }
 
 fn assert_same_outcome(expr: &str, baseline: &QueryResult, spun_off: &QueryResult) {
     assert_eq!(baseline.error, spun_off.error, "{expr}: error");
-    assert_eq!(baseline.value, spun_off.value, "{expr}: values and timestamps");
+    assert_eq!(
+        baseline.value, spun_off.value,
+        "{expr}: values and timestamps"
+    );
     assert_eq!(baseline.warnings, spun_off.warnings, "{expr}: warnings");
     assert_eq!(baseline.infos, spun_off.infos, "{expr}: infos");
 }
@@ -201,7 +221,12 @@ fn spun_off_queries_evaluate_to_the_baseline_results() {
     }
 
     // A range-only selector is not an instant query result.
-    let spun_off = exec(&engine(Some(spin_off_pass())), &storage, "metric_a[5m]", eval_ms);
+    let spun_off = exec(
+        &engine(Some(spin_off_pass())),
+        &storage,
+        "metric_a[5m]",
+        eval_ms,
+    );
     let baseline = exec(&baseline_engine, &storage, "metric_a[5m]", eval_ms);
     assert_same_outcome("metric_a[5m]", &baseline, &spun_off);
 }
@@ -209,12 +234,14 @@ fn spun_off_queries_evaluate_to_the_baseline_results() {
 // Upstream: pkg/streamingpromql/optimize/ast/subqueryspinoff/subquery_spinoff_test.go::TestSubquerySpinOff_ScalarDownstreamPreservesType (evaluation)
 #[test]
 fn scalar_downstream_keeps_the_duplicate_labelset_error() {
-    let storage = load("
+    let storage = load(
+        "
         load 1m
             metric_a{instance=\"x\"} 0+5x300
             metric_b{instance=\"x\"} 0+7x300
             metric_c               0+1x300
-    ")
+    ",
+    )
     .unwrap();
     let expr = "last_over_time(({__name__=~\"metric_a|metric_b\", instance=\"x\"} unless metric_missing)[2h:1m]) + scalar(metric_c)";
     let eval_ms = 250 * 60_000;
@@ -223,7 +250,17 @@ fn scalar_downstream_keeps_the_duplicate_labelset_error() {
     let baseline = exec(&engine(None), &storage, expr, eval_ms);
     let spun_off = exec(&engine(Some(pass.clone())), &storage, expr, eval_ms);
 
-    assert_eq!(Some("vector cannot contain metrics with the same labelset".to_string()), baseline.error);
-    assert_eq!(baseline.error, spun_off.error, "spin-off changed the query outcome");
-    assert_eq!(1, pass.lock().unwrap().metrics.successes, "the subquery must have been spun off");
+    assert_eq!(
+        Some("vector cannot contain metrics with the same labelset".to_string()),
+        baseline.error
+    );
+    assert_eq!(
+        baseline.error, spun_off.error,
+        "spin-off changed the query outcome"
+    );
+    assert_eq!(
+        1,
+        pass.lock().unwrap().metrics.successes,
+        "the subquery must have been spun off"
+    );
 }

@@ -66,11 +66,21 @@ impl SubRegistryCollector {
             let labels = mf
                 .get_metric()
                 .first()
-                .map(|m| m.get_label().iter().map(|l| l.get_name().to_string()).collect())
+                .map(|m| {
+                    m.get_label()
+                        .iter()
+                        .map(|l| l.get_name().to_string())
+                        .collect()
+                })
                 .unwrap_or_default();
             descs.push(
-                Desc::new(mf.get_name().to_string(), mf.get_help().to_string(), labels, HashMap::new())
-                    .map_err(|e| e.to_string())?,
+                Desc::new(
+                    mf.get_name().to_string(),
+                    mf.get_help().to_string(),
+                    labels,
+                    HashMap::new(),
+                )
+                .map_err(|e| e.to_string())?,
             );
         }
         if descs.is_empty() {
@@ -286,7 +296,9 @@ pub fn new_store_caching_bucket(
             metadata_cache: storage_metadata_cache_config(&cfg.metadata_cache),
             index_header_cache: storage_caching::IndexHeaderCacheConfig {
                 attributes_ttl: cfg.index_header_cache.attributes_ttl,
-                attributes_in_memory_max_items: cfg.index_header_cache.attributes_in_memory_max_items,
+                attributes_in_memory_max_items: cfg
+                    .index_header_cache
+                    .attributes_in_memory_max_items,
                 subrange_ttl: cfg.index_header_cache.subrange_ttl,
                 subrange_in_memory_max_items: cfg.index_header_cache.subrange_in_memory_max_items,
                 max_get_range_requests: cfg.index_header_cache.max_get_range_requests,
@@ -334,7 +346,8 @@ pub fn new_metadata_caching_bucket(
     let Some(client) = client else {
         return Ok(None);
     };
-    let caching = new_metadata_caching_bucket_with_client(bucket, cache_bucket_id, cfg, client, &registries)?;
+    let caching =
+        new_metadata_caching_bucket_with_client(bucket, cache_bucket_id, cfg, client, &registries)?;
     registries.register_for_component(component, registry)?;
     Ok(Some(caching))
 }
@@ -349,7 +362,8 @@ pub fn new_metadata_caching_bucket_with_cache(
     registry: Option<&Registry>,
 ) -> Result<CachingBucket, String> {
     let registries = CacheRegistries::new()?;
-    let caching = new_metadata_caching_bucket_with_client(bucket, cache_bucket_id, cfg, cache, &registries)?;
+    let caching =
+        new_metadata_caching_bucket_with_client(bucket, cache_bucket_id, cfg, cache, &registries)?;
     registries.register_for_component(component, registry)?;
     Ok(caching)
 }
@@ -400,7 +414,9 @@ fn storage_metadata_cache_config(
 fn cache_runtime() -> tokio::runtime::Handle {
     static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
     match tokio::runtime::Handle::try_current() {
-        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => handle,
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            handle
+        }
         _ => RUNTIME
             .get_or_init(|| {
                 tokio::runtime::Builder::new_multi_thread()
@@ -453,8 +469,12 @@ impl BucketRemoteCache for BucketCacheAdapter {
     fn get_multi(&self, keys: &[String]) -> HashMap<String, Vec<u8>> {
         let inner = Arc::clone(&self.inner);
         let keys = keys.to_vec();
-        block_on(&self.runtime, async move { inner.get_multi(&CacheContext::background(), &keys, &[]).await })
-            .unwrap_or_default()
+        block_on(&self.runtime, async move {
+            inner
+                .get_multi(&CacheContext::background(), &keys, &[])
+                .await
+        })
+        .unwrap_or_default()
     }
 
     fn get_multi_with_error(&self, keys: &[String]) -> BucketCacheResult<HashMap<String, Vec<u8>>> {
@@ -465,7 +485,9 @@ impl BucketRemoteCache for BucketCacheAdapter {
                 .get_multi_with_error(&CacheContext::background(), &keys, &[])
                 .await
         }) else {
-            return Err(BucketCacheError::Other("cache operation task dropped".to_string()));
+            return Err(BucketCacheError::Other(
+                "cache operation task dropped".to_string(),
+            ));
         };
         match err {
             Some(err) => Err(to_bucket_cache_error(err)),
@@ -544,13 +566,29 @@ mod tests {
         fn set_multi_async(&self, data: HashMap<String, Vec<u8>>, ttl: Duration) {
             self.0.set_multi_async(data, ttl)
         }
-        async fn set(&self, ctx: &CacheContext, key: &str, value: Vec<u8>, ttl: Duration) -> Result<(), mimir_cache::CacheError> {
+        async fn set(
+            &self,
+            ctx: &CacheContext,
+            key: &str,
+            value: Vec<u8>,
+            ttl: Duration,
+        ) -> Result<(), mimir_cache::CacheError> {
             self.0.set(ctx, key, value, ttl).await
         }
-        async fn add(&self, ctx: &CacheContext, key: &str, value: Vec<u8>, ttl: Duration) -> Result<(), mimir_cache::CacheError> {
+        async fn add(
+            &self,
+            ctx: &CacheContext,
+            key: &str,
+            value: Vec<u8>,
+            ttl: Duration,
+        ) -> Result<(), mimir_cache::CacheError> {
             self.0.add(ctx, key, value, ttl).await
         }
-        async fn delete(&self, ctx: &CacheContext, key: &str) -> Result<(), mimir_cache::CacheError> {
+        async fn delete(
+            &self,
+            ctx: &CacheContext,
+            key: &str,
+        ) -> Result<(), mimir_cache::CacheError> {
             self.0.delete(ctx, key).await
         }
         fn stop(&self) {}
@@ -610,10 +648,14 @@ mod tests {
         assert_eq!(first.updated_at, 123);
 
         // Remove the object: a second read can only succeed from the metadata cache.
-        bucket.delete("tenant-a/bucket-index.json.gz").await.unwrap();
-        let second = mimir_storage::tsdb_blocks::bucketindex::read_index_with_bucket(store, "tenant-a")
+        bucket
+            .delete("tenant-a/bucket-index.json.gz")
             .await
             .unwrap();
+        let second =
+            mimir_storage::tsdb_blocks::bucketindex::read_index_with_bucket(store, "tenant-a")
+                .await
+                .unwrap();
         assert_eq!(second.updated_at, 123);
 
         let requests = counter_sum(
@@ -648,7 +690,8 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let found = rt.block_on(async { handle.get_multi(&["k".to_string(), "missing".to_string()]) });
+            let found =
+                rt.block_on(async { handle.get_multi(&["k".to_string(), "missing".to_string()]) });
             let with_error = rt.block_on(async { handle.get_multi_with_error(&["k".to_string()]) });
             let _ = tx.send((found, with_error.map_err(|e| e.to_string())));
         });
@@ -658,6 +701,9 @@ mod tests {
         worker.join().unwrap();
         assert_eq!(found.get("k").map(Vec::as_slice), Some(&b"v"[..]));
         assert!(!found.contains_key("missing"));
-        assert_eq!(with_error.unwrap().get("k").map(Vec::as_slice), Some(&b"v"[..]));
+        assert_eq!(
+            with_error.unwrap().get("k").map(Vec::as_slice),
+            Some(&b"v"[..])
+        );
     }
 }

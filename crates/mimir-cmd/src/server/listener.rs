@@ -101,7 +101,11 @@ fn somaxconn() -> i32 {
         .unwrap_or(128)
 }
 
-fn bind_socket(addr: SocketAddr, dual_stack: bool, v6_only: bool) -> io::Result<std::net::TcpListener> {
+fn bind_socket(
+    addr: SocketAddr,
+    dual_stack: bool,
+    v6_only: bool,
+) -> io::Result<std::net::TcpListener> {
     mimir_common::netutil::retry_addr_in_use(|| bind_socket_once(addr, dual_stack, v6_only))
 }
 
@@ -110,7 +114,11 @@ fn bind_socket_once(
     dual_stack: bool,
     v6_only: bool,
 ) -> io::Result<std::net::TcpListener> {
-    let domain = if addr.is_ipv6() { Domain::IPV6 } else { Domain::IPV4 };
+    let domain = if addr.is_ipv6() {
+        Domain::IPV6
+    } else {
+        Domain::IPV4
+    };
     let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
     if addr.is_ipv6() {
         socket.set_only_v6(v6_only || !dual_stack)?;
@@ -296,7 +304,10 @@ fn is_transient_accept_error(e: &io::Error) -> bool {
             | io::ErrorKind::ConnectionReset
             | io::ErrorKind::Interrupted
             | io::ErrorKind::WouldBlock
-    ) || matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM))
+    ) || matches!(
+        e.raw_os_error(),
+        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)
+    )
 }
 
 /// Completes per-connection setup that must not block the accept loop (PROXY header).
@@ -500,7 +511,10 @@ mod tests {
 
     #[test]
     fn unknown_network_rejected() {
-        assert!(listen("udp", "", 0).unwrap_err().to_string().contains("unknown network udp"));
+        assert!(listen("udp", "", 0)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown network udp"));
     }
 
     #[tokio::test]
@@ -509,7 +523,9 @@ mod tests {
         let addr = l.local_addr().unwrap();
         let client = tokio::spawn(async move {
             let mut s = TcpStream::connect(addr).await.unwrap();
-            s.write_all(b"PROXY TCP4 10.1.2.3 10.0.0.1 5555 80\r\nGET").await.unwrap();
+            s.write_all(b"PROXY TCP4 10.1.2.3 10.0.0.1 5555 80\r\nGET")
+                .await
+                .unwrap();
             let mut s2 = TcpStream::connect(addr).await.unwrap();
             s2.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
             (s, s2)
@@ -532,7 +548,9 @@ mod tests {
         tokio::spawn(async move {
             let mut s = TcpStream::connect(addr).await.unwrap();
             let mut h = V2_SIG.to_vec();
-            h.extend_from_slice(&[0x21, 0x11, 0, 12, 192, 168, 1, 7, 10, 0, 0, 1, 0x1f, 0x90, 0, 80]);
+            h.extend_from_slice(&[
+                0x21, 0x11, 0, 12, 192, 168, 1, 7, 10, 0, 0, 1, 0x1f, 0x90, 0, 80,
+            ]);
             s.write_all(&h).await.unwrap();
             tokio::time::sleep(Duration::from_millis(200)).await;
         });

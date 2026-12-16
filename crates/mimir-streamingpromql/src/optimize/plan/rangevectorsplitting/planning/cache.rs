@@ -9,7 +9,9 @@ use mimir_proto::streamingpromqlpb::rangevectorsplittingcache::CachedSeries;
 use mimir_proto::streamingpromqlpb::types::EncodedOperatorEvaluationStats;
 use prost::Message;
 
-use crate::caching::{static_prefix_generator, versioning_and_item_type_prefix_generator, CacheKeyGenerator};
+use crate::caching::{
+    static_prefix_generator, versioning_and_item_type_prefix_generator, CacheKeyGenerator,
+};
 use crate::operators::functions::Function;
 use crate::optimize::plan::rangevectorsplitting::cache::CacheBackend;
 use crate::optimize::plan::splitandcache::planning::CachePrefixGenerator;
@@ -23,7 +25,10 @@ pub const CACHE_ITEM_TYPE_PREFIX: &str = "MQERVSIR";
 /// Go `rangevectorsplitting.limitsProvider` and `cache.TTLProvider`, both satisfied by the
 /// engine's `QueryLimitsProvider`.
 pub trait LimitsProvider: Send + Sync {
-    fn get_max_out_of_order_time_window(&self, ctx: Option<&QueryContext>) -> Result<Duration, String>;
+    fn get_max_out_of_order_time_window(
+        &self,
+        ctx: Option<&QueryContext>,
+    ) -> Result<Duration, String>;
     fn get_min_results_cache_ttl(&self, ctx: Option<&QueryContext>) -> Result<Duration, String>;
 }
 
@@ -64,7 +69,9 @@ impl CacheMetrics {
             registry
                 .register(Box::new(requests.clone()))
                 .map_err(|e| e.to_string())?;
-            registry.register(Box::new(hits.clone())).map_err(|e| e.to_string())?;
+            registry
+                .register(Box::new(hits.clone()))
+                .map_err(|e| e.to_string())?;
         }
         Ok(Self {
             cache_requests: requests,
@@ -203,7 +210,10 @@ impl<T> Cache<T> {
         if ranges.is_empty() {
             return Ok(Vec::new());
         }
-        self.factory.metrics.cache_requests.inc_by(ranges.len() as f64);
+        self.factory
+            .metrics
+            .cache_requests
+            .inc_by(ranges.len() as f64);
 
         let mut cache_keys = Vec::with_capacity(ranges.len());
         let mut hashed_keys = Vec::with_capacity(ranges.len());
@@ -347,7 +357,12 @@ impl CacheStats {
         self.add_entry(series_count, size);
     }
 
-    pub fn add_write_entry_stat(&mut self, series_count: usize, total_series_count: usize, size: usize) {
+    pub fn add_write_entry_stat(
+        &mut self,
+        series_count: usize,
+        total_series_count: usize,
+        size: usize,
+    ) {
         self.written_entries += 1;
         self.filtered_out_series += total_series_count.saturating_sub(series_count);
         self.add_entry(series_count, size);

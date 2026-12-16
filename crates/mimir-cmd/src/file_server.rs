@@ -162,7 +162,9 @@ fn dir_list(children: &[(&'static str, Node)]) -> Response {
         .map(|(n, node)| (n.to_string(), matches!(node, Node::Dir(_))))
         .collect();
     entries.sort();
-    let mut body = String::from("<!doctype html>\n<meta name=\"viewport\" content=\"width=device-width\">\n<pre>\n");
+    let mut body = String::from(
+        "<!doctype html>\n<meta name=\"viewport\" content=\"width=device-width\">\n<pre>\n",
+    );
     for (name, is_dir) in entries {
         let name = if is_dir { format!("{name}/") } else { name };
         body.push_str(&format!("<a href=\"{name}\">{name}</a>\n"));
@@ -357,7 +359,11 @@ fn random_boundary() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn serve_content(req: &FileRequest<'_>, content_type: &'static str, content: &'static [u8]) -> Response {
+fn serve_content(
+    req: &FileRequest<'_>,
+    content_type: &'static str,
+    content: &'static [u8],
+) -> Response {
     let headers = req.headers;
     let get_or_head = req.method == Method::GET || req.method == Method::HEAD;
 
@@ -425,9 +431,7 @@ fn serve_content(req: &FileRequest<'_>, content_type: &'static str, content: &'s
                     )
                     .as_bytes(),
                 );
-                out.extend_from_slice(
-                    &content[ra.start as usize..(ra.start + ra.length) as usize],
-                );
+                out.extend_from_slice(&content[ra.start as usize..(ra.start + ra.length) as usize]);
             }
             out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
             ctype = format!("multipart/byteranges; boundary={boundary}");
@@ -546,8 +550,13 @@ mod tests {
     async fn multiple_ranges_are_multipart() {
         let resp = get("/static/a.png", &[("range", "bytes=0-1,4-5")]);
         assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
-        let ct = resp.headers()["content-type"].to_str().expect("ct").to_string();
-        let boundary = ct.strip_prefix("multipart/byteranges; boundary=").expect("boundary");
+        let ct = resp.headers()["content-type"]
+            .to_str()
+            .expect("ct")
+            .to_string();
+        let boundary = ct
+            .strip_prefix("multipart/byteranges; boundary=")
+            .expect("boundary");
         assert_eq!(boundary.len(), 60);
         let expected = format!(
             "--{b}\r\nContent-Range: bytes 0-1/20\r\nContent-Type: image/png\r\n\r\n01\r\n--{b}\r\nContent-Range: bytes 4-5/20\r\nContent-Type: image/png\r\n\r\n45\r\n--{b}--\r\n",
@@ -571,7 +580,10 @@ mod tests {
             get("/static/a.png", &[("if-none-match", "\"x\"")]).status(),
             StatusCode::OK
         );
-        let resp = get("/static/a.png", &[("range", "bytes=0-1"), ("if-range", "\"x\"")]);
+        let resp = get(
+            "/static/a.png",
+            &[("range", "bytes=0-1"), ("if-range", "\"x\"")],
+        );
         assert_eq!(resp.status(), StatusCode::OK);
     }
 

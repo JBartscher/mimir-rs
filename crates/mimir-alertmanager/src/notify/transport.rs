@@ -118,7 +118,11 @@ impl reqwest::dns::Resolve for ServerNameResolver {
         if let Some(firewall) = &self.firewall {
             return match host.parse::<reqwest::dns::Name>() {
                 Ok(name) => firewall.resolve(name),
-                Err(e) => Box::pin(async move { Err(Box::new(e) as Box<dyn std::error::Error + Send + Sync>) }),
+                Err(e) => {
+                    Box::pin(
+                        async move { Err(Box::new(e) as Box<dyn std::error::Error + Send + Sync>) },
+                    )
+                }
             };
         }
         Box::pin(async move {
@@ -208,9 +212,9 @@ impl BaseClient {
         let mut out = Vec::new();
         for file in self.tls_files() {
             out.push(
-                tokio::fs::read(file)
-                    .await
-                    .map_err(|e| client_build_error(&format!("unable to read TLS file {file}"), e))?,
+                tokio::fs::read(file).await.map_err(|e| {
+                    client_build_error(&format!("unable to read TLS file {file}"), e)
+                })?,
             );
         }
         Ok(out)
@@ -336,7 +340,10 @@ impl BaseClient {
     }
 }
 
-fn apply_tls(mut builder: reqwest::ClientBuilder, tls: &TlsConfig) -> Result<reqwest::ClientBuilder> {
+fn apply_tls(
+    mut builder: reqwest::ClientBuilder,
+    tls: &TlsConfig,
+) -> Result<reqwest::ClientBuilder> {
     if tls.insecure_skip_verify {
         builder = builder.danger_accept_invalid_certs(true);
     }
@@ -344,7 +351,9 @@ fn apply_tls(mut builder: reqwest::ClientBuilder, tls: &TlsConfig) -> Result<req
         let certs = reqwest::Certificate::from_pem_bundle(&pem)
             .map_err(|e| client_build_error("unable to use specified CA cert", e))?;
         if certs.is_empty() {
-            return Err(NotifyError::Failed("unable to use specified CA cert".into()));
+            return Err(NotifyError::Failed(
+                "unable to use specified CA cert".into(),
+            ));
         }
         builder = builder.tls_built_in_root_certs(false);
         for cert in certs {
@@ -466,7 +475,9 @@ pub(super) fn smtp_client_config(tls: &TlsConfig) -> Result<rustls::ClientConfig
                 added += 1;
             }
             if added == 0 {
-                return Err(NotifyError::Failed("unable to use specified CA cert".into()));
+                return Err(NotifyError::Failed(
+                    "unable to use specified CA cert".into(),
+                ));
             }
         } else {
             for cert in rustls_native_certs::load_native_certs().certs {

@@ -25,12 +25,11 @@ use mimir_ring::kv::memberlist::security::{
 use mimir_ring::kv::memberlist::stream::{remove_label_header_from_stream, StreamFirstByte};
 use mimir_ring::kv::memberlist::tcp_transport::TcpTransport;
 use mimir_ring::kv::memberlist::wire::{
-    add_label_header, compress_payload_raw, decode_ack_resp, decode_alive,
-    decode_compound_message, decode_ping, decode_push_pull, encode_ack_resp, encode_alive,
-    encode_indirect_ping, encode_ping, encode_push_pull, ensure_port, get_push_pull_buffer,
-    has_port, label_overhead, make_compound_message, make_compound_messages,
-    release_push_pull_buffer, remove_label_header, unwrap_crc32, AckResp, Alive,
-    IndirectPingReq, MessageType, NodeStateType, Ping, PushNodeState,
+    add_label_header, compress_payload_raw, decode_ack_resp, decode_alive, decode_compound_message,
+    decode_ping, decode_push_pull, encode_ack_resp, encode_alive, encode_indirect_ping,
+    encode_ping, encode_push_pull, ensure_port, get_push_pull_buffer, has_port, label_overhead,
+    make_compound_message, make_compound_messages, release_push_pull_buffer, remove_label_header,
+    unwrap_crc32, AckResp, Alive, IndirectPingReq, MessageType, NodeStateType, Ping, PushNodeState,
     COMPOUND_HEADER_OVERHEAD, COMPOUND_OVERHEAD, MAX_POOLED_PUSH_PULL_BUF_CAP,
 };
 use mimir_ring::kv::memberlist::{KvOptions, MemberlistKv, NodeState};
@@ -66,7 +65,12 @@ async fn start_ml(addr: &str, name: &str, opts: KvOptions, compression: bool) ->
     .unwrap()
 }
 
-async fn raw_transport(addr: &str) -> (Arc<TcpTransport>, tokio::sync::mpsc::Receiver<mimir_ring::kv::memberlist::tcp_transport::ReceivedPacket>) {
+async fn raw_transport(
+    addr: &str,
+) -> (
+    Arc<TcpTransport>,
+    tokio::sync::mpsc::Receiver<mimir_ring::kv::memberlist::tcp_transport::ReceivedPacket>,
+) {
     let cfg = cfg_at(addr, addr, false);
     let (tr, pkt_rx, _stream_rx) = TcpTransport::new(&cfg, "", None).await.unwrap();
     (tr, pkt_rx)
@@ -95,7 +99,8 @@ async fn test_handle_compound_ping() {
     };
     let buf = encode_ping(&p);
     let compound = make_compound_message(&[&buf, &buf, &buf]);
-    tr.write_to(compound, format!("127.0.11.1:{}", m.listening_port())).await;
+    tr.write_to(compound, format!("127.0.11.1:{}", m.listening_port()))
+        .await;
     for _ in 0..3 {
         let pkt = tokio::time::timeout(Duration::from_secs(2), pkt_rx.recv())
             .await
@@ -122,7 +127,8 @@ async fn test_handle_ping() {
         source_port: tr.auto_bind_port(),
         source_node: "test".to_string(),
     });
-    tr.write_to(buf, format!("127.0.11.3:{}", m.listening_port())).await;
+    tr.write_to(buf, format!("127.0.11.3:{}", m.listening_port()))
+        .await;
     let pkt = tokio::time::timeout(Duration::from_secs(2), pkt_rx.recv())
         .await
         .unwrap()
@@ -146,7 +152,8 @@ async fn test_handle_ping_wrong_node() {
         source_port: tr.auto_bind_port(),
         source_node: "test".to_string(),
     });
-    tr.write_to(buf, format!("127.0.11.5:{}", m.listening_port())).await;
+    tr.write_to(buf, format!("127.0.11.5:{}", m.listening_port()))
+        .await;
     let res = tokio::time::timeout(Duration::from_millis(60), pkt_rx.recv()).await;
     assert!(res.is_err(), "expected timeout for wrong node ping");
     tr.shutdown_and_wait().await;
@@ -168,7 +175,8 @@ async fn test_handle_indirect_ping() {
         source_port: tr.auto_bind_port(),
         source_node: "test".to_string(),
     });
-    tr.write_to(buf, format!("127.0.11.7:{}", m.listening_port())).await;
+    tr.write_to(buf, format!("127.0.11.7:{}", m.listening_port()))
+        .await;
     let pkt = tokio::time::timeout(Duration::from_secs(2), pkt_rx.recv())
         .await
         .unwrap()
@@ -214,34 +222,57 @@ async fn test_tcp_ping() {
             let p_in = decode_ping(&b[2..n]).unwrap();
             assert_eq!(p_in.seq_no, 23);
             assert_eq!(p_in.node, "mongo");
-            sock.write_all(&encode_ack_resp(&AckResp { seq_no: p_in.seq_no, payload: None })).await.unwrap();
+            sock.write_all(&encode_ack_resp(&AckResp {
+                seq_no: p_in.seq_no,
+                payload: None,
+            }))
+            .await
+            .unwrap();
             sock.flush().await.unwrap();
 
             // 2. mismatched seq_no
             let (mut sock2, _) = ln1.accept().await.unwrap();
             let n = sock2.read(&mut b).await.unwrap();
             let p_in = decode_ping(&b[2..n]).unwrap();
-            sock2.write_all(&encode_ack_resp(&AckResp { seq_no: p_in.seq_no + 1, payload: None })).await.unwrap();
+            sock2
+                .write_all(&encode_ack_resp(&AckResp {
+                    seq_no: p_in.seq_no + 1,
+                    payload: None,
+                }))
+                .await
+                .unwrap();
             sock2.flush().await.unwrap();
 
             // 3. bogus msg type
             let (mut sock3, _) = ln1.accept().await.unwrap();
             let _ = sock3.read(&mut b).await.unwrap();
-            sock3.write_all(&encode_indirect_ping(&IndirectPingReq::default())).await.unwrap();
+            sock3
+                .write_all(&encode_indirect_ping(&IndirectPingReq::default()))
+                .await
+                .unwrap();
             sock3.flush().await.unwrap();
             ln1
         }
     });
 
     let dl = Instant::now() + Duration::from_millis(150);
-    assert!(m.send_ping_and_wait_for_ack(&tcp_addr, "test", ping_out.clone(), dl).await.unwrap());
+    assert!(m
+        .send_ping_and_wait_for_ack(&tcp_addr, "test", ping_out.clone(), dl)
+        .await
+        .unwrap());
 
     let dl = Instant::now() + Duration::from_millis(150);
-    let err = m.send_ping_and_wait_for_ack(&tcp_addr, "test", ping_out.clone(), dl).await.unwrap_err();
+    let err = m
+        .send_ping_and_wait_for_ack(&tcp_addr, "test", ping_out.clone(), dl)
+        .await
+        .unwrap_err();
     assert!(err.contains("sequence number"), "{err}");
 
     let dl = Instant::now() + Duration::from_millis(150);
-    let err = m.send_ping_and_wait_for_ack(&tcp_addr, "test", ping_out.clone(), dl).await.unwrap_err();
+    let err = m
+        .send_ping_and_wait_for_ack(&tcp_addr, "test", ping_out.clone(), dl)
+        .await
+        .unwrap_err();
     assert!(err.contains("unexpected msgType"), "{err}");
 
     let ln = accept_task.await.unwrap();
@@ -249,7 +280,10 @@ async fn test_tcp_ping() {
 
     let start = Instant::now();
     let dl = start + Duration::from_millis(150);
-    let ok = m.send_ping_and_wait_for_ack(&tcp_addr, "test", ping_out, dl).await.unwrap();
+    let ok = m
+        .send_ping_and_wait_for_ack(&tcp_addr, "test", ping_out, dl)
+        .await
+        .unwrap();
     assert!(!ok);
     assert!(start.elapsed() <= Duration::from_millis(180));
     m.shutdown().await;
@@ -334,7 +368,9 @@ async fn test_tcp_push_pull() {
     conn.read_to_end(&mut resp).await.unwrap();
     assert_eq!(resp[0], MessageType::PushPull as u8);
     let (_join, remote_nodes, _) = decode_push_pull(&resp[1..]).unwrap();
-    assert!(remote_nodes.iter().any(|n| n.name == "Test 0" && n.addr == ip && n.state == NodeStateType::Suspect));
+    assert!(remote_nodes
+        .iter()
+        .any(|n| n.name == "Test 0" && n.addr == ip && n.state == NodeStateType::Suspect));
     m.shutdown().await;
 }
 
@@ -359,7 +395,8 @@ async fn test_send_msg_piggyback() {
         source_port: tr.auto_bind_port(),
         source_node: "test".to_string(),
     });
-    tr.write_to(ping, format!("127.0.11.11:{}", m.listening_port())).await;
+    tr.write_to(ping, format!("127.0.11.11:{}", m.listening_port()))
+        .await;
     let pkt = tokio::time::timeout(Duration::from_secs(2), pkt_rx.recv())
         .await
         .unwrap()
@@ -408,8 +445,13 @@ async fn test_raw_send_udp_crc() {
     let addr = format!("127.0.11.15:{}", tr.auto_bind_port());
     let payload = vec![3u8, 3, 3, 3];
 
-    m.raw_send_msg_packet_for_test(&addr, None, payload.clone()).await.unwrap();
-    let pkt = tokio::time::timeout(Duration::from_secs(2), pkt_rx.recv()).await.unwrap().unwrap();
+    m.raw_send_msg_packet_for_test(&addr, None, payload.clone())
+        .await
+        .unwrap();
+    let pkt = tokio::time::timeout(Duration::from_secs(2), pkt_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(pkt.buf.len(), 4);
 
     let pmax5_node = NodeState {
@@ -422,8 +464,13 @@ async fn test_raw_send_udp_crc() {
         state_change: SystemTime::now(),
         vsn: vec![1, 5, 2, 0, 0, 0],
     };
-    m.raw_send_msg_packet_for_test(&addr, Some(&pmax5_node), payload.clone()).await.unwrap();
-    let pkt = tokio::time::timeout(Duration::from_secs(2), pkt_rx.recv()).await.unwrap().unwrap();
+    m.raw_send_msg_packet_for_test(&addr, Some(&pmax5_node), payload.clone())
+        .await
+        .unwrap();
+    let pkt = tokio::time::timeout(Duration::from_secs(2), pkt_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(pkt.buf.len(), 9);
 
     m.alive_node_for_test(
@@ -437,8 +484,13 @@ async fn test_raw_send_udp_crc() {
         },
         false,
     );
-    m.raw_send_msg_packet_for_test(&addr, None, payload).await.unwrap();
-    let pkt = tokio::time::timeout(Duration::from_secs(2), pkt_rx.recv()).await.unwrap().unwrap();
+    m.raw_send_msg_packet_for_test(&addr, None, payload)
+        .await
+        .unwrap();
+    let pkt = tokio::time::timeout(Duration::from_secs(2), pkt_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(pkt.buf.len(), 9);
     tr.shutdown_and_wait().await;
     m.shutdown().await;
@@ -470,8 +522,14 @@ async fn test_ingest_packet_crc() {
         state_change: SystemTime::now(),
         vsn: vec![1, 5, 2, 0, 0, 0],
     };
-    m.raw_send_msg_packet_for_test(&addr, Some(&n), vec![3, 3, 3, 3]).await.unwrap();
-    let mut pkt = tokio::time::timeout(Duration::from_secs(2), pkt_rx.recv()).await.unwrap().unwrap().buf;
+    m.raw_send_msg_packet_for_test(&addr, Some(&n), vec![3, 3, 3, 3])
+        .await
+        .unwrap();
+    let mut pkt = tokio::time::timeout(Duration::from_secs(2), pkt_rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .buf;
     assert_eq!(pkt.len(), 9);
     pkt[1] <<= 1;
     let err = unwrap_crc32(&pkt).unwrap_err();
@@ -485,7 +543,9 @@ async fn test_ingest_packet_crc() {
 #[tokio::test]
 async fn test_ingest_packet_exported_func_empty_message() {
     let m = start_ml("127.0.11.18", "empty", KvOptions::default(), false).await;
-    let mut s = TcpStream::connect(format!("127.0.11.18:{}", m.listening_port())).await.unwrap();
+    let mut s = TcpStream::connect(format!("127.0.11.18:{}", m.listening_port()))
+        .await
+        .unwrap();
     // Send packet byte (1) and close immediately (EOF / packet too short)
     s.write_all(&[1u8]).await.unwrap();
     drop(s);
@@ -494,7 +554,12 @@ async fn test_ingest_packet_exported_func_empty_message() {
     m.shutdown().await;
 }
 
-async fn create_ml(addr: &str, name: &str, opts: KvOptions, compression: bool) -> Arc<MemberlistKv> {
+async fn create_ml(
+    addr: &str,
+    name: &str,
+    opts: KvOptions,
+    compression: bool,
+) -> Arc<MemberlistKv> {
     MemberlistKv::start_with_options(
         cfg_at(addr, name, compression),
         vec![],
@@ -622,23 +687,35 @@ async fn test_transport_send() {
     .await;
     let m2 = create_ml("127.0.11.25", "node2", KvOptions::default(), true).await;
     let m1_addr = format!("127.0.11.24:{}", m1.listening_port());
-    let num = m2.join_members(&[format!("node1/{m1_addr}")]).await.unwrap();
+    let num = m2
+        .join_members(&[format!("node1/{m1_addr}")])
+        .await
+        .unwrap();
     assert_eq!(num, 1);
     m2.send_to_address(&m1_addr, "", b"SendTo").await.unwrap();
-    let n1 = m2.members().into_iter().find(|n| n.name == "node1").unwrap();
+    let n1 = m2
+        .members()
+        .into_iter()
+        .find(|n| n.name == "node1")
+        .unwrap();
     m2.send_best_effort(&n1, b"SendBestEffort").await.unwrap();
     m2.send_reliable(&n1, b"SendReliable").await.unwrap();
     m2.send_best_effort(&n1, b"SendToUDP").await.unwrap();
     m2.send_reliable(&n1, b"SendToTCP").await.unwrap();
     tokio::time::sleep(Duration::from_millis(120)).await;
-    let mut got: Vec<String> = d1
-        .0
-        .lock()
-        .iter()
-        .map(|b| String::from_utf8_lossy(b).to_string())
-        .collect();
+    let mut got: Vec<String> =
+        d1.0.lock()
+            .iter()
+            .map(|b| String::from_utf8_lossy(b).to_string())
+            .collect();
     got.sort();
-    let mut expected = vec!["SendTo", "SendToUDP", "SendToTCP", "SendBestEffort", "SendReliable"];
+    let mut expected = vec![
+        "SendTo",
+        "SendToUDP",
+        "SendToTCP",
+        "SendBestEffort",
+        "SendReliable",
+    ];
     expected.sort();
     assert_eq!(got, expected);
     m2.shutdown().await;
@@ -658,7 +735,10 @@ async fn test_transport_tcp_listen_backoff() {
         .await
         .expect("timed out waiting for transport shutdown");
     let calls = tr.accept_errors_for_test();
-    assert!(calls > 8 && calls < 14, "expected 9..13 backoff loops, got {calls}");
+    assert!(
+        calls > 8 && calls < 14,
+        "expected 9..13 backoff loops, got {calls}"
+    );
 }
 
 // --- security_test.go (3 tests) ---
@@ -730,10 +810,18 @@ fn test_remove_label_header_from_packet() {
     assert_eq!(remove_label_header(&e).unwrap(), (&e[..], ""));
     let v = [MAX_ENCRYPTION_VERSION, b'b', b'l', b'a', b'h'];
     assert_eq!(remove_label_header(&v).unwrap(), (&v[..], ""));
-    assert!(remove_label_header(&[MessageType::HasLabel as u8, b'x']).unwrap_err().contains("truncated"));
-    assert!(remove_label_header(&[MessageType::HasLabel as u8]).unwrap_err().contains("truncated"));
-    assert!(remove_label_header(&[MessageType::HasLabel as u8, 0, b'x']).unwrap_err().contains("empty"));
-    assert!(remove_label_header(&[MessageType::HasLabel as u8, 2, b'x']).unwrap_err().contains("truncated"));
+    assert!(remove_label_header(&[MessageType::HasLabel as u8, b'x'])
+        .unwrap_err()
+        .contains("truncated"));
+    assert!(remove_label_header(&[MessageType::HasLabel as u8])
+        .unwrap_err()
+        .contains("truncated"));
+    assert!(remove_label_header(&[MessageType::HasLabel as u8, 0, b'x'])
+        .unwrap_err()
+        .contains("empty"));
+    assert!(remove_label_header(&[MessageType::HasLabel as u8, 2, b'x'])
+        .unwrap_err()
+        .contains("truncated"));
     let mut labeled = vec![MessageType::HasLabel as u8, 3, b'a', b'b', b'c'];
     labeled.extend_from_slice(&p);
     assert_eq!(remove_label_header(&labeled).unwrap(), (&p[..], "abc"));
@@ -746,7 +834,10 @@ async fn test_add_label_header_to_stream() {
     assert!(add_label_header(&[], &(long_label.clone() + "x")).is_err());
     for (label, prefix) in [
         ("", vec![]),
-        ("foo", vec![MessageType::HasLabel as u8, 3, b'f', b'o', b'o']),
+        (
+            "foo",
+            vec![MessageType::HasLabel as u8, 3, b'f', b'o', b'o'],
+        ),
         (long_label.as_str(), {
             let mut v = vec![MessageType::HasLabel as u8, 255];
             v.extend_from_slice(long_label.as_bytes());
@@ -817,9 +908,21 @@ fn test_util_port_functions() {
     let cases = [
         ("1.2.3.4", false, "1.2.3.4:8301"),
         ("1.2.3.4:1234", true, "1.2.3.4:1234"),
-        ("2600:1f14:e22:1501:f9a:2e0c:a167:67e8", false, "[2600:1f14:e22:1501:f9a:2e0c:a167:67e8]:8301"),
-        ("[2600:1f14:e22:1501:f9a:2e0c:a167:67e8]", false, "[2600:1f14:e22:1501:f9a:2e0c:a167:67e8]:8301"),
-        ("[2600:1f14:e22:1501:f9a:2e0c:a167:67e8]:1234", true, "[2600:1f14:e22:1501:f9a:2e0c:a167:67e8]:1234"),
+        (
+            "2600:1f14:e22:1501:f9a:2e0c:a167:67e8",
+            false,
+            "[2600:1f14:e22:1501:f9a:2e0c:a167:67e8]:8301",
+        ),
+        (
+            "[2600:1f14:e22:1501:f9a:2e0c:a167:67e8]",
+            false,
+            "[2600:1f14:e22:1501:f9a:2e0c:a167:67e8]:8301",
+        ),
+        (
+            "[2600:1f14:e22:1501:f9a:2e0c:a167:67e8]:1234",
+            true,
+            "[2600:1f14:e22:1501:f9a:2e0c:a167:67e8]:1234",
+        ),
         ("localhost", false, "localhost:8301"),
         ("localhost:1234", true, "localhost:1234"),
         ("hashicorp.com", false, "hashicorp.com:8301"),
@@ -834,7 +937,10 @@ fn test_util_port_functions() {
 // Upstream: github.com/hashicorp/memberlist/util_test.go::TestEncodeDecode
 #[test]
 fn test_encode_decode() {
-    let msg = Ping { seq_no: 100, ..Default::default() };
+    let msg = Ping {
+        seq_no: 100,
+        ..Default::default()
+    };
     let buf = encode_ping(&msg);
     let out = decode_ping(&buf[1..]).unwrap();
     assert_eq!(out.seq_no, msg.seq_no);
@@ -844,7 +950,11 @@ fn test_encode_decode() {
 #[test]
 fn test_encode_round_trip() {
     for i in 0..32u32 {
-        let buf = encode_ping(&Ping { seq_no: i, node: "n".to_string(), ..Default::default() });
+        let buf = encode_ping(&Ping {
+            seq_no: i,
+            node: "n".to_string(),
+            ..Default::default()
+        });
         let p = decode_ping(&buf[1..]).unwrap();
         assert_eq!(p.seq_no, i);
     }
@@ -879,7 +989,10 @@ fn test_suspicion_timeout() {
         (1000, ms(3000)),
     ];
     for (n, expected) in cases {
-        assert_eq!(suspicion_timeout(3, n, Duration::from_secs(1)) / 3, expected);
+        assert_eq!(
+            suspicion_timeout(3, n, Duration::from_secs(1)) / 3,
+            expected
+        );
     }
 }
 
@@ -967,7 +1080,14 @@ fn test_move_dead_nodes() {
 // Upstream: github.com/hashicorp/memberlist/util_test.go::TestKRandomNodes
 #[test]
 fn test_k_random_nodes() {
-    let kv = MemberlistKv::new(cfg_at("127.0.0.1", "test0", false), vec![], "", None, KvOptions::default()).unwrap();
+    let kv = MemberlistKv::new(
+        cfg_at("127.0.0.1", "test0", false),
+        vec![],
+        "",
+        None,
+        KvOptions::default(),
+    )
+    .unwrap();
     for i in 0..90 {
         kv.alive_node_for_test(
             &Alive {
@@ -988,9 +1108,21 @@ fn test_k_random_nodes() {
         kv.change_node_state_for_test(&format!("test{i}"), |n| n.state = st);
     }
     let excl = |n: &NodeState| n.name == "test0" || n.state != NodeStateType::Alive;
-    let s1: Vec<String> = kv.k_random_nodes_for_test(3, false, excl).into_iter().map(|n| n.name).collect();
-    let s2: Vec<String> = kv.k_random_nodes_for_test(3, false, excl).into_iter().map(|n| n.name).collect();
-    let s3: Vec<String> = kv.k_random_nodes_for_test(3, false, excl).into_iter().map(|n| n.name).collect();
+    let s1: Vec<String> = kv
+        .k_random_nodes_for_test(3, false, excl)
+        .into_iter()
+        .map(|n| n.name)
+        .collect();
+    let s2: Vec<String> = kv
+        .k_random_nodes_for_test(3, false, excl)
+        .into_iter()
+        .map(|n| n.name)
+        .collect();
+    let s3: Vec<String> = kv
+        .k_random_nodes_for_test(3, false, excl)
+        .into_iter()
+        .map(|n| n.name)
+        .collect();
     assert_ne!(s1, s2);
     assert_ne!(s1, s3);
     assert_ne!(s2, s3);
@@ -1094,7 +1226,10 @@ fn test_k_random_nodes_with_delegate() {
 // Upstream: github.com/hashicorp/memberlist/util_test.go::TestMakeCompoundMessage
 #[test]
 fn test_make_compound_message() {
-    let buf = encode_ping(&Ping { seq_no: 100, ..Default::default() });
+    let buf = encode_ping(&Ping {
+        seq_no: 100,
+        ..Default::default()
+    });
     let compound = make_compound_message(&[&buf, &buf, &buf]);
     assert_eq!(
         compound.len(),
@@ -1105,7 +1240,10 @@ fn test_make_compound_message() {
 // Upstream: github.com/hashicorp/memberlist/util_test.go::TestDecodeCompoundMessage
 #[test]
 fn test_decode_compound_message() {
-    let buf = encode_ping(&Ping { seq_no: 100, ..Default::default() });
+    let buf = encode_ping(&Ping {
+        seq_no: 100,
+        ..Default::default()
+    });
     let compound = make_compound_message(&[&buf, &buf, &buf]);
     let (trunc, parts) = decode_compound_message(&compound[1..]).unwrap();
     assert_eq!(trunc, 0);
@@ -1125,7 +1263,10 @@ fn test_decode_compound_message_number_of_parts_overflow() {
 // Upstream: github.com/hashicorp/memberlist/util_test.go::TestDecodeCompoundMessage_Trunc
 #[test]
 fn test_decode_compound_message_trunc() {
-    let buf = encode_ping(&Ping { seq_no: 100, ..Default::default() });
+    let buf = encode_ping(&Ping {
+        seq_no: 100,
+        ..Default::default()
+    });
     let compound = make_compound_message(&[&buf, &buf, &buf]);
     let (trunc, parts) = decode_compound_message(&compound[1..38]).unwrap();
     assert_eq!(trunc, 1);
@@ -1136,13 +1277,21 @@ fn test_decode_compound_message_trunc() {
 #[test]
 fn test_make_compound_messages() {
     let small: Vec<Vec<u8>> = (0..300)
-        .map(|i| encode_ack_resp(&AckResp { seq_no: 1, payload: Some(vec![i as u8]) }))
+        .map(|i| {
+            encode_ack_resp(&AckResp {
+                seq_no: 1,
+                payload: Some(vec![i as u8]),
+            })
+        })
         .collect();
     let big: Vec<Vec<u8>> = (0..3)
         .map(|i| {
             let mut p = vec![0u8; 70_000];
             p[69_999] = i as u8;
-            encode_ack_resp(&AckResp { seq_no: 2, payload: Some(p) })
+            encode_ack_resp(&AckResp {
+                seq_no: 2,
+                payload: Some(p),
+            })
         })
         .collect();
     assert!(make_compound_messages(&[]).is_empty());

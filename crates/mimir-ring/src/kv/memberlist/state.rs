@@ -268,24 +268,36 @@ impl MemberlistKv {
     }
 
     fn next_seq_no(&self) -> u32 {
-        self.sequence_num.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+        self.sequence_num
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
     }
 
     fn next_incarnation(&self) -> u32 {
-        self.incarnation.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+        self.incarnation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
     }
 
     fn skip_incarnation(&self, offset: u32) -> u32 {
-        self.incarnation.fetch_add(offset, Ordering::AcqRel).wrapping_add(offset)
+        self.incarnation
+            .fetch_add(offset, Ordering::AcqRel)
+            .wrapping_add(offset)
     }
 
     /// Go `encodeBroadcastNotify` / `queueBroadcast`.
-    pub(crate) fn queue_ml_broadcast(&self, node: &str, msg: Vec<u8>, notify: Option<mpsc::Sender<()>>) {
-        self.ml_broadcasts.queue_broadcast(Arc::new(MemberlistBroadcast {
-            node: node.to_string(),
-            msg,
-            notify,
-        }));
+    pub(crate) fn queue_ml_broadcast(
+        &self,
+        node: &str,
+        msg: Vec<u8>,
+        notify: Option<mpsc::Sender<()>>,
+    ) {
+        self.ml_broadcasts
+            .queue_broadcast(Arc::new(MemberlistBroadcast {
+                node: node.to_string(),
+                msg,
+                notify,
+            }));
     }
 
     /// Go `kRandomNodes` (with the optional node selection delegate).
@@ -302,7 +314,9 @@ impl MemberlistKv {
             let selection = if let Some(sel) = &self.node_selection_delegate {
                 Some(sel.select_nodes(&nodes))
             } else {
-                self.zone_select.as_ref().map(|sel| sel.select_nodes(&nodes))
+                self.zone_select
+                    .as_ref()
+                    .map(|sel| sel.select_nodes(&nodes))
             };
             if let Some((selected, preferred)) = selection {
                 if let Some(p) = preferred {
@@ -475,12 +489,7 @@ impl MemberlistKv {
     }
 
     /// Go `setAckHandler`.
-    pub(crate) fn set_ack_handler_public(
-        &self,
-        seq_no: u32,
-        ack: AckCallback,
-        timeout: Duration,
-    ) {
+    pub(crate) fn set_ack_handler_public(&self, seq_no: u32, ack: AckCallback, timeout: Duration) {
         self.ack_handlers
             .lock()
             .insert(seq_no, AckHandler { ack, nack: None });
@@ -600,7 +609,9 @@ impl MemberlistKv {
                 source_port: self_port,
                 source_node: self.node_name.clone(),
             };
-            let _ = self.send_msg(&peer.address(), encode_indirect_ping(&ind)).await;
+            let _ = self
+                .send_msg(&peer.address(), encode_indirect_ping(&ind))
+                .await;
         }
 
         let disable_tcp = self.disable_tcp_pings
@@ -616,7 +627,12 @@ impl MemberlistKv {
                 let ping_clone = ping.clone();
                 tokio::spawn(async move {
                     let ok = kv
-                        .send_ping_and_wait_for_ack(&target_addr, &target_name, ping_clone, deadline)
+                        .send_ping_and_wait_for_ack(
+                            &target_addr,
+                            &target_name,
+                            ping_clone,
+                            deadline,
+                        )
                         .await
                         .unwrap_or(false);
                     let _ = ftx.send(ok);
@@ -632,7 +648,8 @@ impl MemberlistKv {
         if let Some(v) = ack_rx.recv().await {
             if v.complete {
                 self.awareness.apply_delta(awareness_delta);
-                self.go_metrics.measure_since(&["memberlist", "probeNode"], started, &[]);
+                self.go_metrics
+                    .measure_since(&["memberlist", "probeNode"], started, &[]);
                 return;
             }
         }
@@ -641,7 +658,8 @@ impl MemberlistKv {
             if let Ok(true) = frx.await {
                 warn!(node = %node.name, "memberlist: Was able to connect over TCP but UDP probes failed");
                 self.awareness.apply_delta(awareness_delta);
-                self.go_metrics.measure_since(&["memberlist", "probeNode"], started, &[]);
+                self.go_metrics
+                    .measure_since(&["memberlist", "probeNode"], started, &[]);
                 return;
             }
         }
@@ -666,7 +684,8 @@ impl MemberlistKv {
             node: node.name.clone(),
             from: self.node_name.clone(),
         });
-        self.go_metrics.measure_since(&["memberlist", "probeNode"], started, &[]);
+        self.go_metrics
+            .measure_since(&["memberlist", "probeNode"], started, &[]);
     }
 
     /// Go `resetNodes`: reap dead nodes past GossipToTheDeadTime and shuffle the probe order.
@@ -689,7 +708,8 @@ impl MemberlistKv {
             table.map.remove(name);
         }
         table.order.retain(|n| !reap.contains(n));
-        self.num_nodes.store(table.order.len() as u32, Ordering::Release);
+        self.num_nodes
+            .store(table.order.len() as u32, Ordering::Release);
         table.order.shuffle(&mut rand::thread_rng());
     }
 
@@ -706,7 +726,9 @@ impl MemberlistKv {
             }
             match n.state {
                 NodeStateType::Alive | NodeStateType::Suspect => false,
-                NodeStateType::Dead => now.duration_since(n.state_change).unwrap_or(Duration::ZERO) > gtd,
+                NodeStateType::Dead => {
+                    now.duration_since(n.state_change).unwrap_or(Duration::ZERO) > gtd
+                }
                 NodeStateType::Left => true,
             }
         });
@@ -737,7 +759,8 @@ impl MemberlistKv {
                 }
             }
         }
-        self.go_metrics.measure_since(&["memberlist", "gossip"], started, &[]);
+        self.go_metrics
+            .measure_since(&["memberlist", "gossip"], started, &[]);
     }
 
     /// Go `pushPull`.
@@ -819,7 +842,10 @@ impl MemberlistKv {
                     acked_cb.1.notify_waiters();
                     if let Some(kv) = me.upgrade() {
                         tokio::spawn(async move {
-                            let ack = AckResp { seq_no: seq, payload: None };
+                            let ack = AckResp {
+                                seq_no: seq,
+                                payload: None,
+                            };
                             if let Err(err) = kv.send_msg(&ind_addr, encode_ack_resp(&ack)).await {
                                 error!(%err, "memberlist: Failed to forward ack");
                             }
@@ -946,11 +972,19 @@ impl MemberlistKv {
                     incarnation: 0,
                     state: NodeStateType::Dead,
                     state_change: SystemTime::now(),
-                    vsn: if a.vsn.len() > 5 { a.vsn.clone() } else { vec![0; 6] },
+                    vsn: if a.vsn.len() > 5 {
+                        a.vsn.clone()
+                    } else {
+                        vec![0; 6]
+                    },
                 };
                 table.map.insert(a.node.clone(), state);
                 let n = table.order.len();
-                let offset = if n == 0 { 0 } else { rand::thread_rng().gen_range(0..n as u32) as usize };
+                let offset = if n == 0 {
+                    0
+                } else {
+                    rand::thread_rng().gen_range(0..n as u32) as usize
+                };
                 table.order.push(a.node.clone());
                 table.order.swap(offset, n);
                 self.num_nodes.fetch_add(1, Ordering::AcqRel);
@@ -994,7 +1028,11 @@ impl MemberlistKv {
                             incarnation: a.incarnation,
                             state: NodeStateType::Alive,
                             state_change: SystemTime::now(),
-                            vsn: if a.vsn.len() > 5 { a.vsn.clone() } else { vec![0; 6] },
+                            vsn: if a.vsn.len() > 5 {
+                                a.vsn.clone()
+                            } else {
+                                vec![0; 6]
+                            },
                         };
                         drop(table);
                         if let Some(cd) = &self.conflict_delegate {
@@ -1022,7 +1060,8 @@ impl MemberlistKv {
             let old_meta = state.meta.clone();
             if !bootstrap && is_local {
                 if a.incarnation == state.incarnation
-                    && a.meta.as_deref().unwrap_or_default() == state.meta.as_deref().unwrap_or_default()
+                    && a.meta.as_deref().unwrap_or_default()
+                        == state.meta.as_deref().unwrap_or_default()
                     && a.vsn == state.vsn
                 {
                     return;
@@ -1119,7 +1158,9 @@ impl MemberlistKv {
             let d = {
                 let table = kv.nodes.read();
                 match table.map.get(&node_name) {
-                    Some(st) if st.state == NodeStateType::Suspect && st.state_change == change_time => {
+                    Some(st)
+                        if st.state == NodeStateType::Suspect && st.state_change == change_time =>
+                    {
                         Some(Dead {
                             incarnation: st.incarnation,
                             node: st.name.clone(),
@@ -1170,7 +1211,8 @@ impl MemberlistKv {
         } else {
             self.queue_ml_broadcast(&d.node, encode_dead(d), None);
         }
-        self.go_metrics.incr_counter(&["memberlist", "msg", "dead"], 1.0, &[]);
+        self.go_metrics
+            .incr_counter(&["memberlist", "msg", "dead"], 1.0, &[]);
         state.incarnation = d.incarnation;
         state.state = if d.node == d.from {
             NodeStateType::Left
@@ -1288,7 +1330,12 @@ impl MemberlistKv {
     /// Go `sendLocalState` node-instance gauges.
     pub(crate) fn record_node_instances(&self, nodes: &[PushNodeState]) {
         let mut counts: HashMap<&'static str, usize> = HashMap::new();
-        for s in [NodeStateType::Alive, NodeStateType::Left, NodeStateType::Dead, NodeStateType::Suspect] {
+        for s in [
+            NodeStateType::Alive,
+            NodeStateType::Left,
+            NodeStateType::Dead,
+            NodeStateType::Suspect,
+        ] {
             counts.insert(state_metrics_string(s), 0);
         }
         for n in nodes {

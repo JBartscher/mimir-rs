@@ -223,32 +223,33 @@ pub fn append_legacy_message_set(
         }
         !crc
     }
-    let encode_one = |out: &mut Vec<u8>, offset: i64, attrs: i8, ts: i64, k: Option<&[u8]>, v: Option<&[u8]>| {
-        let mut body = Vec::new();
-        body.push(magic as u8);
-        body.push(attrs as u8);
-        if magic == 1 {
-            body.extend_from_slice(&ts.to_be_bytes());
-        }
-        match k {
-            None => body.extend_from_slice(&(-1i32).to_be_bytes()),
-            Some(kb) => {
-                body.extend_from_slice(&(kb.len() as i32).to_be_bytes());
-                body.extend_from_slice(kb);
+    let encode_one =
+        |out: &mut Vec<u8>, offset: i64, attrs: i8, ts: i64, k: Option<&[u8]>, v: Option<&[u8]>| {
+            let mut body = Vec::new();
+            body.push(magic as u8);
+            body.push(attrs as u8);
+            if magic == 1 {
+                body.extend_from_slice(&ts.to_be_bytes());
             }
-        }
-        match v {
-            None => body.extend_from_slice(&(-1i32).to_be_bytes()),
-            Some(vb) => {
-                body.extend_from_slice(&(vb.len() as i32).to_be_bytes());
-                body.extend_from_slice(vb);
+            match k {
+                None => body.extend_from_slice(&(-1i32).to_be_bytes()),
+                Some(kb) => {
+                    body.extend_from_slice(&(kb.len() as i32).to_be_bytes());
+                    body.extend_from_slice(kb);
+                }
             }
-        }
-        out.extend_from_slice(&offset.to_be_bytes());
-        out.extend_from_slice(&((4 + body.len()) as i32).to_be_bytes());
-        out.extend_from_slice(&crc32_ieee(&body).to_be_bytes());
-        out.extend_from_slice(&body);
-    };
+            match v {
+                None => body.extend_from_slice(&(-1i32).to_be_bytes()),
+                Some(vb) => {
+                    body.extend_from_slice(&(vb.len() as i32).to_be_bytes());
+                    body.extend_from_slice(vb);
+                }
+            }
+            out.extend_from_slice(&offset.to_be_bytes());
+            out.extend_from_slice(&((4 + body.len()) as i32).to_be_bytes());
+            out.extend_from_slice(&crc32_ieee(&body).to_be_bytes());
+            out.extend_from_slice(&body);
+        };
 
     if !gzip {
         for (i, &(k, v, ts)) in recs.iter().enumerate() {
@@ -264,7 +265,14 @@ pub fn append_legacy_message_set(
         gz.write_all(&inner).unwrap();
         let compressed = gz.finish().unwrap();
         let wrapper_ts = recs.last().map_or(0, |r| r.2);
-        encode_one(dst, (recs.len() as i64) - 1, 0x01, wrapper_ts, None, Some(&compressed));
+        encode_one(
+            dst,
+            (recs.len() as i64) - 1,
+            0x01,
+            wrapper_ts,
+            None,
+            Some(&compressed),
+        );
     }
 }
 

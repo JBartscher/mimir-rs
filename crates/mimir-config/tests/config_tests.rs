@@ -111,7 +111,10 @@ fn test_config_sha256_computed_before_env_expansion() {
         "-config.expand-env".to_string(),
     ];
     let loaded = parse_cli_and_load_config("mimir", &args).unwrap();
-    assert_eq!(loaded.config_hash_sha256.as_deref(), Some(expected_hash.as_str()));
+    assert_eq!(
+        loaded.config_hash_sha256.as_deref(),
+        Some(expected_hash.as_str())
+    );
     assert_eq!(loaded.config.target.0, vec!["ingester"]);
 }
 
@@ -172,7 +175,13 @@ ingester_client:
         "my-blocks"
     );
     // Explicit empty label in YAML overrides common.client_cluster_validation
-    assert_eq!(cfg.ingester_client.grpc_client_config.cluster_validation.label, "");
+    assert_eq!(
+        cfg.ingester_client
+            .grpc_client_config
+            .cluster_validation
+            .label,
+        ""
+    );
     // Other targets inherit common.client_cluster_validation
     assert_eq!(
         cfg.runtime_config.http_client_cluster_validation.label,
@@ -202,7 +211,13 @@ fn test_common_cli_flag_inheritance() {
         cfg.blocks_storage.bucket.backend_cfg.s3.region,
         "blocks-storage-region"
     );
-    assert_eq!(cfg.ingester_client.grpc_client_config.cluster_validation.label, "");
+    assert_eq!(
+        cfg.ingester_client
+            .grpc_client_config
+            .cluster_validation
+            .label,
+        ""
+    );
     assert_eq!(
         cfg.runtime_config.http_client_cluster_validation.label,
         "cli-cluster"
@@ -363,12 +378,12 @@ fn test_validation_errors() {
 fn test_durations_comprehensive() {
     assert_eq!(parse_go_duration("1h30m10s").unwrap(), 5410 * 1_000_000_000);
     assert_eq!(parse_go_duration("0").unwrap(), 0);
-    assert_eq!(parse_model_duration("2w3d").unwrap(), 17 * 86400 * 1_000_000_000);
-    assert_eq!(parse_duration("7d").unwrap(), 7 * 86400 * 1_000_000_000);
     assert_eq!(
-        GoDuration::from_secs(65).to_string(),
-        "1m5s"
+        parse_model_duration("2w3d").unwrap(),
+        17 * 86400 * 1_000_000_000
     );
+    assert_eq!(parse_duration("7d").unwrap(), 7 * 86400 * 1_000_000_000);
+    assert_eq!(GoDuration::from_secs(65).to_string(), "1m5s");
     assert_eq!(ModelDuration::from_days(1).to_string(), "1d");
 }
 
@@ -409,12 +424,9 @@ overrides:
     assert!(err.to_string().contains("multiple documents"));
 
     // Empty file allowed & ingester_limits stays None
-    let empty = parse_runtime_config_yaml(
-        b"# empty\n",
-        &default_limits,
-        &InstanceLimits::default(),
-    )
-    .unwrap();
+    let empty =
+        parse_runtime_config_yaml(b"# empty\n", &default_limits, &InstanceLimits::default())
+            .unwrap();
     assert!(empty.overrides.is_empty());
     assert!(empty.ingester_limits.is_none());
 
@@ -431,8 +443,7 @@ overrides:
     rt_cfg.file.0 = vec![rt_path.to_string_lossy().to_string()];
     rt_cfg.period = GoDuration::from_millis(50);
 
-    let mgr =
-        RuntimeConfigManager::new(rt_cfg, default_limits, InstanceLimits::default()).unwrap();
+    let mgr = RuntimeConfigManager::new(rt_cfg, default_limits, InstanceLimits::default()).unwrap();
     let overrides = mgr.overrides();
 
     assert_eq!(overrides.max_global_series_per_user("tenant-a"), 42000);
@@ -540,7 +551,9 @@ fn instance_interface_names_default_and_help() {
         "distributor.ring.instance-interface-names",
         "store-gateway.sharding-ring.instance-interface-names",
     ] {
-        let mut lines = usage.lines().skip_while(|l| *l != format!("  -{flag} string"));
+        let mut lines = usage
+            .lines()
+            .skip_while(|l| *l != format!("  -{flag} string"));
         assert!(lines.next().is_some(), "-{flag} string missing from usage");
         let help = lines.next().unwrap();
         assert!(
@@ -573,8 +586,7 @@ fn vault_enabled_is_rejected_explicitly() {
 
     // Flag overriding YAML disables it again.
     let loaded =
-        parse_cli_and_load_config("mimir", &[cfg_arg, "-vault.enabled=false".to_string()])
-            .unwrap();
+        parse_cli_and_load_config("mimir", &[cfg_arg, "-vault.enabled=false".to_string()]).unwrap();
     assert!(!loaded.config.vault_enabled().unwrap());
 
     // Flags only (bool flag without value) with a config passing `vault.Config.Validate`.
@@ -653,8 +665,12 @@ overrides:
         regex: null
       - target_label: foo
 "#;
-    let rt = parse_runtime_config_yaml(rt_yaml, &LimitsConfig::default(), &InstanceLimits::default())
-        .unwrap();
+    let rt = parse_runtime_config_yaml(
+        rt_yaml,
+        &LimitsConfig::default(),
+        &InstanceLimits::default(),
+    )
+    .unwrap();
     let ta = rt.overrides["tenant-a"].as_ref().unwrap();
     assert_eq!(
         ta.metric_relabel_configs,
@@ -720,16 +736,37 @@ limits:
     let mut val = serde_yaml::to_value(&cfg2.limits).unwrap();
     yaml_v3::order_like_go_type("validation.Limits", &mut val).unwrap();
     let rendered = yaml_v3_emit::marshal_struct(&val).unwrap();
-    assert!(rendered.contains("source_labels: [__name__]"), "rendered:\n{rendered}");
-    assert!(rendered.contains("source_labels: [__name__, job]"), "rendered:\n{rendered}");
+    assert!(
+        rendered.contains("source_labels: [__name__]"),
+        "rendered:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("source_labels: [__name__, job]"),
+        "rendered:\n{rendered}"
+    );
     assert!(rendered.contains("separator: ;"), "rendered:\n{rendered}");
-    assert!(rendered.contains("replacement: $1"), "rendered:\n{rendered}");
-    assert!(rendered.contains("action: replace"), "rendered:\n{rendered}");
+    assert!(
+        rendered.contains("replacement: $1"),
+        "rendered:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("action: replace"),
+        "rendered:\n{rendered}"
+    );
     assert!(rendered.contains("action: keep"), "rendered:\n{rendered}");
     assert!(rendered.contains("regex: \"\""), "rendered:\n{rendered}");
-    assert!(!rendered.contains("(.*)"), "default regex must be omitted:\n{rendered}");
-    assert!(!rendered.contains("separator: null"), "rendered:\n{rendered}");
-    assert!(!rendered.contains("replacement: null"), "rendered:\n{rendered}");
+    assert!(
+        !rendered.contains("(.*)"),
+        "default regex must be omitted:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("separator: null"),
+        "rendered:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("replacement: null"),
+        "rendered:\n{rendered}"
+    );
 }
 
 #[test]

@@ -197,7 +197,9 @@ impl<'de> Deserialize<'de> for ModelDuration {
             }
 
             fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                parse_model_duration(v).map(ModelDuration).map_err(E::custom)
+                parse_model_duration(v)
+                    .map(ModelDuration)
+                    .map_err(E::custom)
             }
 
             fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
@@ -258,7 +260,8 @@ pub fn parse_go_duration(s: &str) -> Result<i64, ConfigError> {
             return Err(err("invalid duration"));
         }
 
-        let (v, f, scale, after_num) = parse_leading_number(rest).ok_or_else(|| err("invalid duration"))?;
+        let (v, f, scale, after_num) =
+            parse_leading_number(rest).ok_or_else(|| err("invalid duration"))?;
         rest = after_num;
 
         // Consume unit (up to next digit or '.').

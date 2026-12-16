@@ -155,7 +155,10 @@ fn queue_dimensions_use_decoded_request_bounds() {
         ("/api/v1/series?match%5B%5D=up", vec![]),
     ] {
         assert_eq!(
-            dimensions(HttpRequest { url: url.into(), ..http_request() }),
+            dimensions(HttpRequest {
+                url: url.into(),
+                ..http_request()
+            }),
             expected,
             "{url}"
         );
@@ -185,7 +188,10 @@ async fn cancellation_at_worker_handoff() {
             assert!(enqueue.await.unwrap().same_channel(&cancel));
         } else {
             assert_eq!(enqueue.await.unwrap_err(), FrontendError::StreamClosed);
-            assert!(queue.try_recv().is_none(), "a resumed worker saw the cancelled request");
+            assert!(
+                queue.try_recv().is_none(),
+                "a resumed worker saw the cancelled request"
+            );
         }
     }
 }
@@ -198,14 +204,20 @@ async fn protobuf_stream_backpressures_and_close_releases_rpc() {
     let (request, stream_ctx, _) = frontend.create_new_request(&ctx).unwrap();
     let mut request = request.clone_request_shell();
     let stream = Arc::new(ProtobufResponseStream::new(
-        ctx.clone(), stream_ctx, request.query_id, USER.into(), frontend.clone(),
+        ctx.clone(),
+        stream_ctx,
+        request.query_id,
+        USER.into(),
+        frontend.clone(),
     ));
     request.protobuf_response_stream = Some(stream.clone());
     let request = Arc::new(request);
     let first = remoteexec::new_string_message("first");
     let second = remoteexec::new_string_message("second");
     let mut rpc = Box::pin(frontend.receive_result_for_protobuf_request_async(
-        &request, first.clone(), futures::stream::pending(),
+        &request,
+        first.clone(),
+        futures::stream::pending(),
     ));
     assert!(futures::poll!(&mut rpc).is_pending());
     let mut write = Box::pin(stream.write(Some(second.clone()), None));
@@ -217,7 +229,10 @@ async fn protobuf_stream_backpressures_and_close_releases_rpc() {
     stream.close();
     assert_eq!(blocked.await.unwrap_err(), FrontendError::StreamClosed);
     assert_eq!(rpc.await.unwrap_err(), FrontendError::StreamClosed);
-    assert_eq!(stream.write(Some(second), None).await.unwrap_err(), FrontendError::StreamClosed);
+    assert_eq!(
+        stream.write(Some(second), None).await.unwrap_err(),
+        FrontendError::StreamClosed
+    );
 }
 
 // Upstream: pkg/frontend/v2/frontend_test.go::TestFrontend_HTTPGRPC_HappyPath
@@ -540,7 +555,10 @@ async fn test_protobuf_should_not_cancel_request_after_success() {
                 "first message"
             );
             if exhaust {
-                assert!(matches!(stream.next_message(&ctx), Err(FrontendError::EndOfStream)));
+                assert!(matches!(
+                    stream.next_message(&ctx),
+                    Err(FrontendError::EndOfStream)
+                ));
             }
             stream.close();
         }
@@ -569,7 +587,9 @@ async fn protobuf_cancel_after_stalled_querier_started_response_still_notifies_s
     let reply: Arc<ReplyFn> = Arc::new(move |frontend, msg| {
         let frontend = frontend.clone();
         let query_id = msg.query_id;
-        let stall_rx = Arc::new(parking_lot::Mutex::new(stall_rx.lock().take().expect("single request")));
+        let stall_rx = Arc::new(parking_lot::Mutex::new(
+            stall_rx.lock().take().expect("single request"),
+        ));
         tokio::spawn(async move {
             let ctx = context_with_user(&RequestContext::background(), USER);
             let first = with_query_id(remoteexec::new_string_message("first"), query_id);
@@ -605,7 +625,10 @@ async fn protobuf_cancel_after_stalled_querier_started_response_still_notifies_s
         )
         .await
         .expect("do protobuf");
-    assert_eq!(first_string(&stream.next_message(&ctx).expect("first")), "first");
+    assert_eq!(
+        first_string(&stream.next_message(&ctx).expect("first")),
+        "first"
+    );
     caller.cancel(FrontendError::Canceled("context canceled".into()));
     wait_for({
         let state = tf.states[0].clone();
@@ -664,8 +687,14 @@ async fn test_protobuf_querier_response_received_before_scheduler_response() {
         )
         .await
         .expect("do protobuf");
-    assert_eq!(first_string(&stream.next_message(&ctx).expect("first")), "first");
-    assert_eq!(first_string(&stream.next_message(&ctx).expect("second")), "second");
+    assert_eq!(
+        first_string(&stream.next_message(&ctx).expect("first")),
+        "first"
+    );
+    assert_eq!(
+        first_string(&stream.next_message(&ctx).expect("second")),
+        "second"
+    );
     assert_eq!(
         stream.next_message(&ctx).expect_err("end"),
         FrontendError::EndOfStream
@@ -704,7 +733,10 @@ async fn test_protobuf_response_closed_before_stream_exhausted() {
         )
         .await
         .expect("do protobuf");
-    assert_eq!(first_string(&stream.next_message(&ctx).expect("first")), "one");
+    assert_eq!(
+        first_string(&stream.next_message(&ctx).expect("first")),
+        "one"
+    );
     stream.close();
     assert_eq!(
         stream.next_message(&ctx).expect_err("closed"),

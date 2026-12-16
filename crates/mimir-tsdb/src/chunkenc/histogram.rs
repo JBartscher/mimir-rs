@@ -187,7 +187,10 @@ impl HistogramChunk {
         h: &Histogram,
     ) -> Result<AppendHistogramOutcome, ChunkError> {
         let app = match state.take() {
-            Some(s) => HistogramAppender { chunk: self, state: s },
+            Some(s) => HistogramAppender {
+                chunk: self,
+                state: s,
+            },
             None => self.appender()?,
         };
         let (out, next_state) = app.append_histogram_with_state(prev, st, t, h, false)?;
@@ -484,7 +487,12 @@ impl<'a> HistogramAppender<'a> {
         positive_spans: &[HistogramSpan],
         negative_spans: &[HistogramSpan],
     ) -> Result<(), ChunkError> {
-        self.recode_in_place(positive_inserts, negative_inserts, positive_spans, negative_spans)
+        self.recode_in_place(
+            positive_inserts,
+            negative_inserts,
+            positive_spans,
+            negative_spans,
+        )
     }
 
     #[inline]
@@ -587,13 +595,7 @@ impl<'a> HistogramAppender<'a> {
             put_varbit_int(b, cnt_dod);
             put_varbit_int(b, z_cnt_dod);
 
-            xor_write(
-                b,
-                h.sum,
-                state.sum,
-                &mut state.leading,
-                &mut state.trailing,
-            );
+            xor_write(b, h.sum, state.sum, &mut state.leading, &mut state.trailing);
 
             for (i, &bkt) in h.positive_buckets.iter().enumerate() {
                 let delta = bkt.wrapping_sub(state.p_buckets[i]);
@@ -764,10 +766,8 @@ impl<'a> HistogramAppender<'a> {
                     h_owned.positive_spans = self.state.p_spans.clone();
                     h_owned.negative_spans = self.state.n_spans.clone();
                 } else {
-                    h_owned.positive_spans =
-                        adjust_for_inserts(&h_owned.positive_spans, &p_bwd);
-                    h_owned.negative_spans =
-                        adjust_for_inserts(&h_owned.negative_spans, &n_bwd);
+                    h_owned.positive_spans = adjust_for_inserts(&h_owned.positive_spans, &p_bwd);
+                    h_owned.negative_spans = adjust_for_inserts(&h_owned.negative_spans, &n_bwd);
                 }
                 Self::recode_histogram(&mut h_owned, &p_bwd, &n_bwd);
                 h_ref = &h_owned;
@@ -1347,7 +1347,11 @@ fn reduce_int_side(
         cur_abs = cur_abs.wrapping_add(d);
         // Prometheus targetIdx: ((idx - 1) >> shift) + 1
         let shifted = if shift >= 64 {
-            if orig_idx <= 0 { -1 } else { 0 }
+            if orig_idx <= 0 {
+                -1
+            } else {
+                0
+            }
         } else {
             (orig_idx - 1) >> shift
         };
@@ -1508,7 +1512,10 @@ mod tests {
             schema: 0,
             count: 2,
             sum: 3.0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![2],
             ..Default::default()
         };
@@ -1516,7 +1523,10 @@ mod tests {
             schema: 0,
             count: 5,
             sum: 7.0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![5],
             ..Default::default()
         };
@@ -1542,7 +1552,10 @@ mod tests {
         let mut bs = BitStream::with_header(HISTOGRAM_HEADER_SIZE, 32);
         let mut st = HistogramAppenderState::empty();
         let corrupt_huge = Histogram {
-            positive_spans: vec![HistogramSpan { offset: 0, length: u32::MAX }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: u32::MAX,
+            }],
             positive_buckets: vec![],
             ..Default::default()
         };
@@ -1551,7 +1564,10 @@ mod tests {
             Err(ChunkError::InvalidChunk)
         ));
         let corrupt_mismatch = Histogram {
-            positive_spans: vec![HistogramSpan { offset: 0, length: 5 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 5,
+            }],
             positive_buckets: vec![1, 2],
             ..Default::default()
         };
@@ -1561,7 +1577,10 @@ mod tests {
         ));
 
         // C-5: expand_int_spans_and_buckets wraps i64::MAX deltas cleanly.
-        let spans = [HistogramSpan { offset: 0, length: 2 }];
+        let spans = [HistogramSpan {
+            offset: 0,
+            length: 2,
+        }];
         let expanded = expand_int_spans_and_buckets(&spans, &spans, &[i64::MAX, 1], &[i64::MAX, 1]);
         assert!(expanded.is_some());
 

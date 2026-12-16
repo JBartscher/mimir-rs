@@ -174,7 +174,11 @@ fn add_histogram_series(
     }
 }
 
-fn add_exemplars_at(req: &mut cortexpb::WriteRequest, idx: usize, exemplars: &[cortexpb::Exemplar]) {
+fn add_exemplars_at(
+    req: &mut cortexpb::WriteRequest,
+    idx: usize,
+    exemplars: &[cortexpb::Exemplar],
+) {
     req.timeseries[idx].exemplars.extend_from_slice(exemplars);
 }
 
@@ -212,7 +216,10 @@ fn test_increment_decrement_idle_compaction_concurrent() {
 
     let families = reg.gather();
     assert_eq!(
-        metric_value(&families, "cortex_ingester_tsdb_forced_compactions_in_progress"),
+        metric_value(
+            &families,
+            "cortex_ingester_tsdb_forced_compactions_in_progress"
+        ),
         Some(0.0)
     );
 
@@ -233,7 +240,10 @@ fn test_increment_decrement_idle_compaction_concurrent() {
     assert_eq!(metrics.forced_compactions_count(), 0);
     let families = reg.gather();
     assert_eq!(
-        metric_value(&families, "cortex_ingester_tsdb_forced_compactions_in_progress"),
+        metric_value(
+            &families,
+            "cortex_ingester_tsdb_forced_compactions_in_progress"
+        ),
         Some(0.0)
     );
 }
@@ -462,7 +472,8 @@ async fn test_ingester_start_push_request() {
             expected_err: None,
         },
         Case {
-            name: "do not fail and return the same context if it already contains a pushRequestState",
+            name:
+                "do not fail and return the same context if it already contains a pushRequestState",
             failing_ingester: false,
             cb_open: false,
             cb_initial_delay: Duration::ZERO,
@@ -498,13 +509,8 @@ async fn test_ingester_start_push_request() {
         };
 
         let limits = default_limits_test_config();
-        let ing = prepare_ingester_with_blocks_storage_and_limits(
-            cfg,
-            blocks_cfg,
-            limits,
-            None,
-        )
-        .await;
+        let ing =
+            prepare_ingester_with_blocks_storage_and_limits(cfg, blocks_cfg, limits, None).await;
 
         let instance_limits = if tc.instance_limit_reached {
             InstanceLimits {
@@ -547,7 +553,9 @@ async fn test_ingester_start_push_request() {
             None
         };
 
-        let res = ing.start_push_request_with_state(existing_opt, REQ_SIZE).await;
+        let res = ing
+            .start_push_request_with_state(existing_opt, REQ_SIZE)
+            .await;
         match res {
             Ok((permit_opt, should_finish)) => {
                 assert!(
@@ -772,32 +780,30 @@ async fn test_ingester_start_read_request() {
                 );
                 assert_eq!(read_cb.recorded_failures(), 0, "{}", tc.name);
             }
-            Err(err) => {
-                match tc.expected_err {
-                    Some(ExpectedErr::Unavailable) => {
-                        assert!(
-                            matches!(err, IngesterError::Unavailable { .. }),
-                            "{}: got {err:?}",
-                            tc.name
-                        );
-                    }
-                    Some(ExpectedErr::TooBusy) => {
-                        assert!(
-                            matches!(err, IngesterError::TooBusy),
-                            "{}: got {err:?}",
-                            tc.name
-                        );
-                    }
-                    Some(ExpectedErr::CircuitBreakerOpen) => {
-                        assert!(
-                            matches!(err, IngesterError::CircuitBreakerOpen { .. }),
-                            "{}: got {err:?}",
-                            tc.name
-                        );
-                    }
-                    None => panic!("{}: unexpected err {err:?}", tc.name),
+            Err(err) => match tc.expected_err {
+                Some(ExpectedErr::Unavailable) => {
+                    assert!(
+                        matches!(err, IngesterError::Unavailable { .. }),
+                        "{}: got {err:?}",
+                        tc.name
+                    );
                 }
-            }
+                Some(ExpectedErr::TooBusy) => {
+                    assert!(
+                        matches!(err, IngesterError::TooBusy),
+                        "{}: got {err:?}",
+                        tc.name
+                    );
+                }
+                Some(ExpectedErr::CircuitBreakerOpen) => {
+                    assert!(
+                        matches!(err, IngesterError::CircuitBreakerOpen { .. }),
+                        "{}: got {err:?}",
+                        tc.name
+                    );
+                }
+                None => panic!("{}: unexpected err {err:?}", tc.name),
+            },
         }
 
         let _ = ing.stop().await;
@@ -917,7 +923,9 @@ fn decode_wire_chunk(wire_enc: i32, data: &[u8]) -> EncodedChunk {
     EncodedChunk::from_bytes(enc, data.to_vec()).expect("decode chunk")
 }
 
-fn decode_querystream_responses(responses: &[ingesterpb::QueryStreamResponse]) -> Vec<ExpectedStream> {
+fn decode_querystream_responses(
+    responses: &[ingesterpb::QueryStreamResponse],
+) -> Vec<ExpectedStream> {
     let mut series_labels: Vec<BTreeMap<String, String>> = Vec::new();
     let mut series_order: Vec<BTreeMap<String, String>> = Vec::new();
     let mut by_series: HashMap<usize, SeriesSamplesAndHistograms> = HashMap::new();
@@ -958,11 +966,13 @@ fn decode_querystream_responses(responses: &[ingesterpb::QueryStreamResponse]) -
         .into_iter()
         .enumerate()
         .filter_map(|(idx, metric)| {
-            by_series.remove(&idx).map(|(values, histograms)| ExpectedStream {
-                metric,
-                values,
-                histograms,
-            })
+            by_series
+                .remove(&idx)
+                .map(|(values, histograms)| ExpectedStream {
+                    metric,
+                    values,
+                    histograms,
+                })
         })
         .collect()
 }
@@ -1114,7 +1124,10 @@ fn gather_and_compare(
                     "{ctx_name}: sample count mismatch for {metric_name}: actual={act_samples:?}, expected={exp_samples:?}"
                 );
                 for (a, e) in act_samples.iter().zip(exp_samples.iter()) {
-                    assert_eq!(a.labels, e.labels, "{ctx_name}: labels mismatch for {metric_name}");
+                    assert_eq!(
+                        a.labels, e.labels,
+                        "{ctx_name}: labels mismatch for {metric_name}"
+                    );
                     assert!(
                         (a.value - e.value).abs() < 1e-9,
                         "{ctx_name}: value mismatch for {metric_name} {:?}: actual={}, expected={}",
@@ -1145,19 +1158,16 @@ async fn run_push_test_case(tc: &PushTestCase, mode: PushWireMode) {
     limits.past_grace_period = ModelDuration(tc.past_grace_period.as_nanos() as i64);
 
     let ooo_time_window_secs = if tc.allow_ooo {
-        limits.out_of_order_time_window = ModelDuration(Duration::from_secs(3600).as_nanos() as i64);
+        limits.out_of_order_time_window =
+            ModelDuration(Duration::from_secs(3600).as_nanos() as i64);
         3600i64
     } else {
         0i64
     };
 
-    let ing = prepare_ingester_with_blocks_storage_and_limits(
-        cfg,
-        blocks_cfg,
-        limits,
-        Some(&registry),
-    )
-    .await;
+    let ing =
+        prepare_ingester_with_blocks_storage_and_limits(cfg, blocks_cfg, limits, Some(&registry))
+            .await;
 
     let appended_samples_before = ing.appended_samples.load(Ordering::Relaxed);
     let appended_exemplars_before = ing.appended_exemplars.load(Ordering::Relaxed);
@@ -1168,8 +1178,7 @@ async fn run_push_test_case(tc: &PushTestCase, mode: PushWireMode) {
             PushWireMode::Rw1 => ing.push_grpc(USER_ID, req).await,
             PushWireMode::Rw2 => {
                 let mut rw2_buf = Vec::new();
-                encode_write_request_rw2_bytes(req, 0, None, &mut rw2_buf)
-                    .expect("encode rw2");
+                encode_write_request_rw2_bytes(req, 0, None, &mut rw2_buf).expect("encode rw2");
                 let mut scratch = WriteRequestScratch::new();
                 let borrowed = decode_write_request(&rw2_buf, DecodeOptions::rw2(), &mut scratch)
                     .expect("decode rw2");
@@ -1178,22 +1187,35 @@ async fn run_push_test_case(tc: &PushTestCase, mode: PushWireMode) {
         };
 
         if idx < tc.reqs.len() - 1 {
-            assert!(res.is_ok(), "{ctx_name}: req[{idx}] unexpected err: {res:?}");
+            assert!(
+                res.is_ok(),
+                "{ctx_name}: req[{idx}] unexpected err: {res:?}"
+            );
         } else if let Some(ref exp_err) = tc.expected_err {
             let err = res.expect_err(&format!("{ctx_name}: expected error on final req"));
             let status = err.map_push_error_to_status();
             assert_eq!(status.code(), exp_err.code, "{ctx_name}: status code");
             let details = mimir_proto::grpcutilpb::extract_cortex_error_details(&status)
                 .expect("cortex ErrorDetails");
-            assert_eq!(details.cause, exp_err.cause as i32, "{ctx_name}: ErrorDetails.cause");
+            assert_eq!(
+                details.cause, exp_err.cause as i32,
+                "{ctx_name}: ErrorDetails.cause"
+            );
             assert_eq!(details.soft, exp_err.soft, "{ctx_name}: ErrorDetails.soft");
             assert_eq!(
                 details.rejected_samples, exp_err.rejected_samples,
                 "{ctx_name}: ErrorDetails.rejected_samples"
             );
-            assert_eq!(status.message(), exp_err.message, "{ctx_name}: error message");
+            assert_eq!(
+                status.message(),
+                exp_err.message,
+                "{ctx_name}: error message"
+            );
         } else {
-            assert!(res.is_ok(), "{ctx_name}: unexpected err on final req: {res:?}");
+            assert!(
+                res.is_ok(),
+                "{ctx_name}: unexpected err on final req: {res:?}"
+            );
         }
     }
 
@@ -1217,7 +1239,10 @@ async fn run_push_test_case(tc: &PushTestCase, mode: PushWireMode) {
         .await
         .expect("query_stream");
     let got_streams = decode_querystream_responses(&stream_res);
-    assert_eq!(got_streams, tc.expected_ingested, "{ctx_name}: ingested samples");
+    assert_eq!(
+        got_streams, tc.expected_ingested,
+        "{ctx_name}: ingested samples"
+    );
 
     // Read back exemplars to see what has been really ingested
     let exemplar_res = ing
@@ -1328,7 +1353,11 @@ async fn run_push_test_case(tc: &PushTestCase, mode: PushWireMode) {
     gather_and_compare(&families, tc.expected_metrics, &checked_names, &ctx_name);
 
     // Check anonymous usage stats
-    let expected_tenants_count = if tc.expected_ingested.is_empty() { 0 } else { 1 };
+    let expected_tenants_count = if tc.expected_ingested.is_empty() {
+        0
+    } else {
+        1
+    };
     let mut expected_samples_count = 0i64;
     for stream in &tc.expected_ingested {
         expected_samples_count += (stream.values.len() + stream.histograms.len()) as i64;

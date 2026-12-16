@@ -9,13 +9,13 @@ use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use mimir_cmd::http::{build_http_router, AppHttpState};
 use mimir_cmd::modules::{ModuleStates, StateCell};
-use mimir_common::services::State;
 use mimir_cmd::server::http_middleware::{
     dskit_http_middleware, HttpClusterValidation, HttpMiddlewareConfig,
 };
 use mimir_cmd::server::http_server::ServedOverHttp;
 use mimir_cmd::server::metrics::ServerMetrics;
 use mimir_common::logging::{LogLevel, Logger};
+use mimir_common::services::State;
 use mimir_common::tracing::{init_otel_or_jaeger_from_env, ExportedSpan};
 use mimir_config::{MimirConfig, Overrides};
 use parking_lot::Mutex;
@@ -235,9 +235,9 @@ async fn w24_f8_f9_compartments_partition_ring_post_and_prefixed_root_head_405()
     cfg.blocks_storage.tsdb.dir = tmp.path().to_string_lossy().into_owned();
     let cfg_arc = Arc::new(cfg);
 
-    let kv: Arc<dyn KvClient> = Arc::new(InMemoryKv::new(Arc::new(
-        ProtoSnappyCodec::<mimir_proto::ringpb::PartitionRingDesc>::new("partitionRingDesc"),
-    )));
+    let kv: Arc<dyn KvClient> = Arc::new(InMemoryKv::new(Arc::new(ProtoSnappyCodec::<
+        mimir_proto::ringpb::PartitionRingDesc,
+    >::new("partitionRingDesc"))));
     let watcher = PartitionRingWatcher::new(
         "ingester-partitions-rc-0",
         "ingester-partitions-rc-0",
@@ -355,7 +355,10 @@ async fn w24_f8_f9_compartments_partition_ring_post_and_prefixed_root_head_405()
         Some("nosniff")
     );
     let body_f9 = resp_f9.into_body().collect().await.unwrap().to_bytes();
-    assert!(body_f9.is_empty(), "HEAD /mimir/ body must be empty, got {body_f9:?}");
+    assert!(
+        body_f9.is_empty(),
+        "HEAD /mimir/ body must be empty, got {body_f9:?}"
+    );
 
     let exported = spans.lock().clone();
     let s_f8 = exported
@@ -381,7 +384,12 @@ async fn w24_f8_f9_compartments_partition_ring_post_and_prefixed_root_head_405()
                     .find(|l| l.get_name() == "route")
                     .map(|l| l.get_value())
                     .unwrap_or("");
-                assert_eq!(route, "other", "unexpected route label in {}", mf.get_name());
+                assert_eq!(
+                    route,
+                    "other",
+                    "unexpected route label in {}",
+                    mf.get_name()
+                );
             }
         }
     }

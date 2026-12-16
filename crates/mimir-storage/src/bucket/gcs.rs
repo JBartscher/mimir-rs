@@ -139,15 +139,15 @@ fn credential_source(
         return match credential_kind(&cfg.service_account)
             .map_err(|e| format!("failed to create credentials from JSON: {e}"))?
         {
-            CredentialKind::ServiceAccount => {
-                Ok(CredentialSource::ServiceAccountKey(cfg.service_account.clone()))
-            }
-            CredentialKind::AuthorizedUser => {
-                Ok(CredentialSource::AuthorizedUserJson(cfg.service_account.clone()))
-            }
-            CredentialKind::ExternalAccount => {
-                Ok(CredentialSource::ExternalAccountJson(cfg.service_account.clone()))
-            }
+            CredentialKind::ServiceAccount => Ok(CredentialSource::ServiceAccountKey(
+                cfg.service_account.clone(),
+            )),
+            CredentialKind::AuthorizedUser => Ok(CredentialSource::AuthorizedUserJson(
+                cfg.service_account.clone(),
+            )),
+            CredentialKind::ExternalAccount => Ok(CredentialSource::ExternalAccountJson(
+                cfg.service_account.clone(),
+            )),
             CredentialKind::ImpersonatedServiceAccount => Ok(
                 CredentialSource::ImpersonatedServiceAccountJson(cfg.service_account.clone()),
             ),
@@ -333,17 +333,16 @@ impl ServiceAccountJwtProvider {
         );
         let key = self.key_pair()?;
         let mut sig = vec![0u8; key.public().modulus_len()];
-        key
-            .sign(
-                &ring::signature::RSA_PKCS1_SHA256,
-                &ring::rand::SystemRandom::new(),
-                signing_input.as_bytes(),
-                &mut sig,
-            )
-            .map_err(|e| object_store::Error::Generic {
-                store: STORE,
-                source: format!("JWT sign failed: {e:?}").into(),
-            })?;
+        key.sign(
+            &ring::signature::RSA_PKCS1_SHA256,
+            &ring::rand::SystemRandom::new(),
+            signing_input.as_bytes(),
+            &mut sig,
+        )
+        .map_err(|e| object_store::Error::Generic {
+            store: STORE,
+            source: format!("JWT sign failed: {e:?}").into(),
+        })?;
         Ok(format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(sig)))
     }
 }
@@ -434,9 +433,8 @@ impl GceMetadataProvider {
     }
 
     async fn fetch_from_host(&self, host: &str) -> Result<(String, Duration), String> {
-        let url = format!(
-            "http://{host}/computeMetadata/v1/instance/service-accounts/default/token"
-        );
+        let url =
+            format!("http://{host}/computeMetadata/v1/instance/service-accounts/default/token");
         let mut last_err = String::new();
         for attempt in 0..=3usize {
             match self
@@ -452,10 +450,12 @@ impl GceMetadataProvider {
                     let headers = resp.headers().clone();
                     let body = resp.text().await.map_err(|e| e.to_string())?;
                     if status.is_success() {
-                        let tok: TokenResponse = serde_json::from_str(&body)
-                            .map_err(|e| format!("oauth2/google: invalid token JSON from metadata: {e}"))?;
+                        let tok: TokenResponse = serde_json::from_str(&body).map_err(|e| {
+                            format!("oauth2/google: invalid token JSON from metadata: {e}")
+                        })?;
                         if tok.access_token.is_empty() || tok.expires_in.unwrap_or(0) == 0 {
-                            return Err("oauth2/google: incomplete token received from metadata".to_string());
+                            return Err("oauth2/google: incomplete token received from metadata"
+                                .to_string());
                         }
                         let ttl = Duration::from_secs(tok.expires_in.unwrap_or(3600));
                         return Ok((tok.access_token, ttl));
@@ -508,12 +508,14 @@ impl GcpAuth for GceMetadataProvider {
 
         let (tok, ttl) = match self.fetch_from_host(&host).await {
             Ok(v) => v,
-            Err(_) => self.fetch_from_host(&ip).await.map_err(|e| {
-                object_store::Error::Generic {
-                    store: STORE,
-                    source: format!("metadata token request failed: {e}").into(),
-                }
-            })?,
+            Err(_) => {
+                self.fetch_from_host(&ip)
+                    .await
+                    .map_err(|e| object_store::Error::Generic {
+                        store: STORE,
+                        source: format!("metadata token request failed: {e}").into(),
+                    })?
+            }
         };
         *cache = Some((tok.clone(), Instant::now() + ttl));
         Ok(tok)
@@ -763,7 +765,10 @@ impl GcpAuth for ImpersonatedServiceAccountProvider {
             store: STORE,
             source: format!("oauth2/google: {e}").into(),
         };
-        let lifetime = format!("{}s", self.lifetime_seconds.filter(|&s| s > 0).unwrap_or(3600));
+        let lifetime = format!(
+            "{}s",
+            self.lifetime_seconds.filter(|&s| s > 0).unwrap_or(3600)
+        );
         let req_body = GenerateAccessTokenReq {
             delegates: &self.delegates,
             lifetime,
@@ -949,7 +954,9 @@ fn extract_subject_token(
     match format.kind.as_str() {
         "json" => {
             let v: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| {
-                format!("oauth2/google/externalaccount: failed to unmarshal subject token file: {e}")
+                format!(
+                    "oauth2/google/externalaccount: failed to unmarshal subject token file: {e}"
+                )
             })?;
             let field = v.get(&format.subject_token_field_name).ok_or_else(|| {
                 "oauth2/google/externalaccount: provided subject_token_field_name not found in credentials".to_string()
@@ -1258,8 +1265,9 @@ impl ExternalStsTokenProvider {
                 cmd.env("GOOGLE_EXTERNAL_ACCOUNT_TOKEN_TYPE", subject_token_type);
                 cmd.env("GOOGLE_EXTERNAL_ACCOUNT_INTERACTIVE", "0");
                 if !impersonation_url.is_empty() {
-                    if let Some(rest) =
-                        impersonation_url.split("/v1/projects/-/serviceAccounts/").nth(1)
+                    if let Some(rest) = impersonation_url
+                        .split("/v1/projects/-/serviceAccounts/")
+                        .nth(1)
                     {
                         if let Some(email) = rest.strip_suffix(":generateAccessToken") {
                             cmd.env("GOOGLE_EXTERNAL_ACCOUNT_IMPERSONATED_EMAIL", email);
@@ -1304,9 +1312,17 @@ impl ExternalStsTokenProvider {
         let env_region = std::env::var("AWS_REGION")
             .ok()
             .filter(|s| !s.is_empty())
-            .or_else(|| std::env::var("AWS_DEFAULT_REGION").ok().filter(|s| !s.is_empty()));
-        let env_ak = std::env::var("AWS_ACCESS_KEY_ID").ok().filter(|s| !s.is_empty());
-        let env_sk = std::env::var("AWS_SECRET_ACCESS_KEY").ok().filter(|s| !s.is_empty());
+            .or_else(|| {
+                std::env::var("AWS_DEFAULT_REGION")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+            });
+        let env_ak = std::env::var("AWS_ACCESS_KEY_ID")
+            .ok()
+            .filter(|s| !s.is_empty());
+        let env_sk = std::env::var("AWS_SECRET_ACCESS_KEY")
+            .ok()
+            .filter(|s| !s.is_empty());
         let env_st = std::env::var("AWS_SESSION_TOKEN").ok().unwrap_or_default();
 
         let use_imds = env_region.is_none() || env_ak.is_none() || env_sk.is_none();
@@ -1545,15 +1561,13 @@ impl GcpAuth for ExternalStsTokenProvider {
             ("subject_token", subject_token),
             ("scope", self.scopes.clone()),
         ];
-        let options_json =
-            if !self.workforce_pool_user_project.is_empty() && self.client_id.is_empty() {
-                Some(
-                    serde_json::json!({ "userProject": self.workforce_pool_user_project })
-                        .to_string(),
-                )
-            } else {
-                None
-            };
+        let options_json = if !self.workforce_pool_user_project.is_empty()
+            && self.client_id.is_empty()
+        {
+            Some(serde_json::json!({ "userProject": self.workforce_pool_user_project }).to_string())
+        } else {
+            None
+        };
         if let Some(opts) = options_json {
             params.push(("options", opts));
         }
@@ -1598,9 +1612,8 @@ impl GcpAuth for ExternalStsTokenProvider {
                     return Err(generic(last_err));
                 }
                 Err(e) => {
-                    last_err = format!(
-                        "oauth2/google: invalid response from Secure Token Server: {e}"
-                    );
+                    last_err =
+                        format!("oauth2/google: invalid response from Secure Token Server: {e}");
                     if attempt < 3 {
                         tokio::time::sleep(Duration::from_millis(200 << attempt)).await;
                         continue;
@@ -1617,7 +1630,9 @@ impl GcpAuth for ExternalStsTokenProvider {
     }
 }
 
-fn external_account_auth_from_json(json: &str) -> Result<(Arc<dyn GcpAuth>, Option<String>), String> {
+fn external_account_auth_from_json(
+    json: &str,
+) -> Result<(Arc<dyn GcpAuth>, Option<String>), String> {
     let j: ExternalAccountJson = serde_json::from_str(json).map_err(|e| e.to_string())?;
     if j.audience.is_empty() {
         return Err("oauth2/google/externalaccount: Audience must be set".to_string());
@@ -1767,7 +1782,9 @@ fn parse_storage_emulator_url(raw: &str) -> Result<String, String> {
     let parsed = reqwest::Url::parse(&candidate)
         .map_err(|e| format!("invalid STORAGE_EMULATOR_HOST {trimmed:?}: {e}"))?;
     if parsed.host_str().is_none() {
-        return Err(format!("invalid STORAGE_EMULATOR_HOST {trimmed:?}: missing host"));
+        return Err(format!(
+            "invalid STORAGE_EMULATOR_HOST {trimmed:?}: missing host"
+        ));
     }
     Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
@@ -1916,10 +1933,7 @@ struct GcsClient {
 impl GcsClient {
     fn object_url(&self, path: &Path) -> String {
         let encoded = exthttp::percent_encode_non_alnum(path.as_ref());
-        format!(
-            "{}/{}/{}",
-            self.base_url, self.bucket_name_encoded, encoded
-        )
+        format!("{}/{}/{}", self.base_url, self.bucket_name_encoded, encoded)
     }
 
     fn bucket_url(&self) -> String {
@@ -2017,10 +2031,13 @@ impl GcsClient {
                 .send_with_retry(retry, path_label, true, &mut build_req)
                 .await?;
             let headers = resp.headers().clone();
-            let bytes = resp.bytes().await.map_err(|e| object_store::Error::Generic {
-                store: STORE,
-                source: Box::new(e),
-            })?;
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| object_store::Error::Generic {
+                    store: STORE,
+                    source: Box::new(e),
+                })?;
             let text = String::from_utf8_lossy(&bytes);
             let is_err_body = text.contains("InternalError")
                 || text.contains("SlowDown")
@@ -2235,7 +2252,11 @@ struct GcsMultipartUpload {
 
 impl Drop for GcsMultipartUpload {
     fn drop(&mut self) {
-        if !self.state.finished.load(std::sync::atomic::Ordering::SeqCst) {
+        if !self
+            .state
+            .finished
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 let state = Arc::clone(&self.state);
                 handle.spawn(async move {
@@ -2299,12 +2320,9 @@ impl MultipartUpload for GcsMultipartUpload {
             let resp = self
                 .state
                 .client
-                .send_with_retry(
-                    &self.state.retry,
-                    self.state.path.as_ref(),
-                    true,
-                    |c| Ok(c.put(&url).header(CONTENT_LENGTH, 0)),
-                )
+                .send_with_retry(&self.state.retry, self.state.path.as_ref(), true, |c| {
+                    Ok(c.put(&url).header(CONTENT_LENGTH, 0))
+                })
                 .await?;
             let e_tag = resp
                 .headers()
@@ -2332,16 +2350,12 @@ impl MultipartUpload for GcsMultipartUpload {
         let (headers, bytes) = self
             .state
             .client
-            .send_bytes_checking_error_body(
-                &self.state.retry,
-                self.state.path.as_ref(),
-                |c| {
-                    Ok(c.post(&url)
-                        .query(&[("uploadId", self.state.upload_id.as_str())])
-                        .header(CONTENT_LENGTH, xml.len())
-                        .body(xml.clone()))
-                },
-            )
+            .send_bytes_checking_error_body(&self.state.retry, self.state.path.as_ref(), |c| {
+                Ok(c.post(&url)
+                    .query(&[("uploadId", self.state.upload_id.as_str())])
+                    .header(CONTENT_LENGTH, xml.len())
+                    .body(xml.clone()))
+            })
             .await?;
         self.state
             .finished
@@ -2361,17 +2375,12 @@ impl MultipartUpload for GcsMultipartUpload {
         let url = self.state.client.object_url(&self.state.path);
         self.state
             .client
-            .send_with_retry(
-                &self.state.retry,
-                self.state.path.as_ref(),
-                true,
-                |c| {
-                    Ok(c.delete(&url)
-                        .header(CONTENT_TYPE, "application/octet-stream")
-                        .header(CONTENT_LENGTH, "0")
-                        .query(&[("uploadId", self.state.upload_id.as_str())]))
-                },
-            )
+            .send_with_retry(&self.state.retry, self.state.path.as_ref(), true, |c| {
+                Ok(c.delete(&url)
+                    .header(CONTENT_TYPE, "application/octet-stream")
+                    .header(CONTENT_LENGTH, "0")
+                    .query(&[("uploadId", self.state.upload_id.as_str())]))
+            })
             .await?;
         Ok(())
     }
@@ -2411,10 +2420,13 @@ impl ObjectStore for GcsStore {
                     }
                     PutMode::Create => rb.header(VERSION_MATCH, "0"),
                     PutMode::Update(v) => {
-                        let ver = v.version.as_ref().ok_or_else(|| object_store::Error::Generic {
-                            store: STORE,
-                            source: "Version required for conditional update".into(),
-                        })?;
+                        let ver =
+                            v.version
+                                .as_ref()
+                                .ok_or_else(|| object_store::Error::Generic {
+                                    store: STORE,
+                                    source: "Version required for conditional update".into(),
+                                })?;
                         rb.header(VERSION_MATCH, ver)
                     }
                 };
@@ -2458,10 +2470,13 @@ impl ObjectStore for GcsStore {
                 apply_gcs_attributes(rb, &opts.attributes)
             })
             .await?;
-        let bytes = resp.bytes().await.map_err(|e| object_store::Error::Generic {
-            store: STORE,
-            source: Box::new(e),
-        })?;
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| object_store::Error::Generic {
+                store: STORE,
+                source: Box::new(e),
+            })?;
         let upload_id =
             xml_text_tag(&bytes, "UploadId").ok_or_else(|| object_store::Error::Generic {
                 store: STORE,
@@ -2490,7 +2505,11 @@ impl ObjectStore for GcsStore {
         }
         let range_opt = options.range.clone();
         let url = self.client.object_url(location);
-        let method = if options.head { Method::HEAD } else { Method::GET };
+        let method = if options.head {
+            Method::HEAD
+        } else {
+            Method::GET
+        };
         let resp = self
             .client
             .send_with_retry(&self.retry, location.as_ref(), true, |c| {
@@ -2551,9 +2570,12 @@ impl ObjectStore for GcsStore {
     async fn delete(&self, location: &Path) -> object_store::Result<()> {
         let url = self.client.object_url(location);
         self.client
-            .send_with_retry(&self.retry, location.as_ref(), false, |c| {
-                Ok(c.delete(&url))
-            })
+            .send_with_retry(
+                &self.retry,
+                location.as_ref(),
+                false,
+                |c| Ok(c.delete(&url)),
+            )
             .await?;
         Ok(())
     }
@@ -2627,14 +2649,15 @@ impl GcsStore {
         }
         let resp = self
             .client
-            .send_with_retry(&self.retry, "", true, |c| {
-                Ok(c.get(&url).query(&query))
-            })
+            .send_with_retry(&self.retry, "", true, |c| Ok(c.get(&url).query(&query)))
             .await?;
-        let bytes = resp.bytes().await.map_err(|e| object_store::Error::Generic {
-            store: STORE,
-            source: Box::new(e),
-        })?;
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| object_store::Error::Generic {
+                store: STORE,
+                source: Box::new(e),
+            })?;
         parse_gcs_list_xml(&bytes)
     }
 
@@ -2937,9 +2960,14 @@ mod tests {
         let files = files_of(&[("/adc.json", au)]);
         assert_eq!(
             credential_source(&cfg, &env, &files),
-            Ok(CredentialSource::ApplicationCredentialsFile("/adc.json".into()))
+            Ok(CredentialSource::ApplicationCredentialsFile(
+                "/adc.json".into()
+            ))
         );
-        let env = env_of(&[("GOOGLE_SERVICE_ACCOUNT", "/other.json"), ("HOME", "/home/u")]);
+        let env = env_of(&[
+            ("GOOGLE_SERVICE_ACCOUNT", "/other.json"),
+            ("HOME", "/home/u"),
+        ]);
         let files = files_of(&[(
             "/home/u/.config/gcloud/application_default_credentials.json",
             au,
@@ -3060,19 +3088,27 @@ mod tests {
                 service_account: format!(r#"{{"type":"{supported}"}}"#),
                 ..ok.clone()
             };
-            assert!(cfg.validate_mimir_rs_support().is_ok(), "{supported} must be accepted");
+            assert!(
+                cfg.validate_mimir_rs_support().is_ok(),
+                "{supported} must be accepted"
+            );
         }
         let bad = GCSConfig {
             service_account: r#"{"type":"gdch_service_account"}"#.into(),
             ..ok.clone()
         };
         let err = bad.validate_mimir_rs_support().unwrap_err().to_string();
-        assert!(err.contains("\"gdch_service_account\" is not supported by mimir-rs"), "{err}");
+        assert!(
+            err.contains("\"gdch_service_account\" is not supported by mimir-rs"),
+            "{err}"
+        );
         let mut bad = ok.clone();
         bad.http.tls_server_name = "x".into();
         let err = bad.validate_mimir_rs_support().unwrap_err().to_string();
         assert!(
-            err.contains("gcs.http.tls_server_name is not supported by mimir-rs for the gcs backend"),
+            err.contains(
+                "gcs.http.tls_server_name is not supported by mimir-rs for the gcs backend"
+            ),
             "{err}"
         );
     }
@@ -3153,10 +3189,15 @@ mod tests {
         let req = server.await.unwrap();
         let first_line = req.lines().next().unwrap_or("");
         assert!(
-            first_line.starts_with("GET /computeMetadata/v1/instance/service-accounts/default/token?scopes="),
+            first_line.starts_with(
+                "GET /computeMetadata/v1/instance/service-accounts/default/token?scopes="
+            ),
             "expected ?scopes= query param, got: {first_line}"
         );
-        assert!(first_line.contains("devstorage.full_control"), "{first_line}");
+        assert!(
+            first_line.contains("devstorage.full_control"),
+            "{first_line}"
+        );
         assert!(!first_line.contains("audience="), "{first_line}");
     }
 
@@ -3327,11 +3368,15 @@ mod tests {
         let reg = prometheus::Registry::new();
         let mut bkt = crate::bucket::BucketClient::from_object_store(store, "missing-bkt", "GCS");
         bkt.metrics = Some(Arc::new(
-            crate::bucket::metrics::BucketMetrics::register(&reg, "ingester", "missing-bkt").unwrap(),
+            crate::bucket::metrics::BucketMetrics::register(&reg, "ingester", "missing-bkt")
+                .unwrap(),
         ));
 
         let dl_err = bkt.download("obj.bin").await.unwrap_err();
-        assert!(!dl_err.is_not_found(), "NoSuchBucket must not be NotFound: {dl_err:?}");
+        assert!(
+            !dl_err.is_not_found(),
+            "NoSuchBucket must not be NotFound: {dl_err:?}"
+        );
         assert!(bkt.iter_dir("").await.is_err());
         assert!(bkt.list_all("").await.is_err());
 
@@ -3411,7 +3456,13 @@ mod tests {
         })
         .unwrap();
 
-        let data = store.get(&Path::from("k1")).await.unwrap().bytes().await.unwrap();
+        let data = store
+            .get(&Path::from("k1"))
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
         assert_eq!(data.as_ref(), b"hello");
         assert_eq!(*seen_auth.lock().unwrap(), vec![false]);
 

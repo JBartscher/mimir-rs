@@ -423,7 +423,10 @@ impl MultitenantAlertmanager {
     }
 
     fn untrack_tenant_metrics(&self, user: &str) {
-        let _ = self.metrics.last_reload_successful.remove_label_values(&[user]);
+        let _ = self
+            .metrics
+            .last_reload_successful
+            .remove_label_values(&[user]);
         let _ = self
             .metrics
             .last_reload_successful_timestamp
@@ -627,7 +630,12 @@ impl MultitenantAlertmanager {
             let removed = {
                 let _tenants = self.tenants_mu.lock();
                 if let Some(seq) = listing_seq {
-                    if self.tenant_created.lock().get(user).is_some_and(|c| *c > seq) {
+                    if self
+                        .tenant_created
+                        .lock()
+                        .get(user)
+                        .is_some_and(|c| *c > seq)
+                    {
                         return None;
                     }
                 }
@@ -987,7 +995,11 @@ impl MultitenantAlertmanager {
         );
     }
 
-    fn sync_configs_listed_at(&self, configs: &BTreeMap<String, AlertConfigDesc>, listing_seq: u64) {
+    fn sync_configs_listed_at(
+        &self,
+        configs: &BTreeMap<String, AlertConfigDesc>,
+        listing_seq: u64,
+    ) {
         let mut skipped = BTreeSet::new();
         for (user, cfg) in configs {
             if !self.should_start_am(cfg) {
@@ -1022,7 +1034,10 @@ impl MultitenantAlertmanager {
             .lock()
             .entry(reason.to_string())
             .or_insert(0) += 1;
-        self.metrics.sync_configs_total.with_label_values(&[reason]).inc();
+        self.metrics
+            .sync_configs_total
+            .with_label_values(&[reason])
+            .inc();
         let listing_seq = self.creation_seq.load(std::sync::atomic::Ordering::SeqCst);
         let (all_users, configs) = match self.load_alertmanager_configs().await {
             Ok(v) => v,
@@ -1048,11 +1063,7 @@ impl MultitenantAlertmanager {
         Ok(())
     }
 
-    fn replace_configs_cache(
-        &self,
-        configs: &BTreeMap<String, AlertConfigDesc>,
-        listing_seq: u64,
-    ) {
+    fn replace_configs_cache(&self, configs: &BTreeMap<String, AlertConfigDesc>, listing_seq: u64) {
         let created = self.tenant_created.lock().clone();
         let mut cache = self.configs_cache.write();
         let kept: Vec<_> = cache
@@ -1451,7 +1462,11 @@ fn tenant_http_request(
     let prefix = am_external_path(am);
     if !prefix.is_empty() && prefix != "/" {
         if let Some(rest) = path.strip_prefix(&prefix) {
-            path = if rest.is_empty() { "/".into() } else { rest.to_string() };
+            path = if rest.is_empty() {
+                "/".into()
+            } else {
+                rest.to_string()
+            };
         }
     }
     let method = if request.method.is_empty() {
@@ -1459,9 +1474,7 @@ fn tenant_http_request(
     } else {
         request.method.as_str()
     };
-    let mut builder = axum::http::Request::builder()
-        .method(method)
-        .uri(path);
+    let mut builder = axum::http::Request::builder().method(method).uri(path);
     for h in &request.headers {
         for value in &h.values {
             builder = builder.header(h.key.as_str(), value);
@@ -1513,7 +1526,11 @@ async fn route_tenant_request(
         .await
         .map(|b| b.to_vec())
         .unwrap_or_default();
-    HttpResponse { code, headers, body }
+    HttpResponse {
+        code,
+        headers,
+        body,
+    }
 }
 
 async fn serve_alertmanager_async(am: &Alertmanager, request: &HttpRequest) -> HttpResponse {
@@ -1680,10 +1697,9 @@ impl MultitenantReplicator {
     }
 
     fn pool(&self) -> Result<Arc<dyn crate::alertmanager_client::ClientsPool>, ReplicateError> {
-        self.clients_pool
-            .read()
-            .clone()
-            .ok_or_else(|| ReplicateError::Message("alertmanager clients pool not configured".into()))
+        self.clients_pool.read().clone().ok_or_else(|| {
+            ReplicateError::Message("alertmanager clients pool not configured".into())
+        })
     }
 
     fn peers_of(&self, user_id: &str) -> Result<(Vec<RingInstance>, bool), ReplicateError> {

@@ -544,7 +544,11 @@ mod tests {
             assert_eq!(reader.offset(), 12);
 
             let reqs = bkt.requests();
-            assert_eq!(reqs.len(), 2, "should stop immediately at physical EOF: {reqs:?}");
+            assert_eq!(
+                reqs.len(),
+                2,
+                "should stop immediately at physical EOF: {reqs:?}"
+            );
             assert_eq!(reqs[0], (0, DISCARD_CHUNK_SIZE as u64));
             assert_eq!(reqs[1], (12, DISCARD_CHUNK_SIZE as u64));
         }

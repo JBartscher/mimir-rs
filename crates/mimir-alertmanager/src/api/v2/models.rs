@@ -611,7 +611,10 @@ mod tests {
     #[test]
     fn strfmt_datetime_exact_layouts_and_colonless_offset_boundaries() {
         // F42/F43: match go-openapi/strfmt.DateTimeFormats exactly.
-        assert_eq!(parse_strfmt_datetime("").unwrap(), DateTime::<Utc>::UNIX_EPOCH);
+        assert_eq!(
+            parse_strfmt_datetime("").unwrap(),
+            DateTime::<Utc>::UNIX_EPOCH
+        );
         assert_eq!(
             parse_strfmt_datetime("2030-05-01").unwrap(),
             Utc.with_ymd_and_hms(2030, 5, 1, 0, 0, 0).unwrap()
@@ -682,14 +685,12 @@ mod tests {
         // Colonless offset accepted ONLY for exact 3-digit millis and 6-digit micros
         assert_eq!(
             parse_strfmt_datetime("2030-05-01T10:20:30.123+0230").unwrap(),
-            Utc.with_ymd_and_hms(2030, 5, 1, 7, 50, 30)
-                .unwrap()
+            Utc.with_ymd_and_hms(2030, 5, 1, 7, 50, 30).unwrap()
                 + chrono::Duration::milliseconds(123)
         );
         assert_eq!(
             parse_strfmt_datetime("2030-05-01T10:20:30.123456-0100").unwrap(),
-            Utc.with_ymd_and_hms(2030, 5, 1, 11, 20, 30)
-                .unwrap()
+            Utc.with_ymd_and_hms(2030, 5, 1, 11, 20, 30).unwrap()
                 + chrono::Duration::microseconds(123456)
         );
         // Colonless offset REJECTED when no fraction or non-3/6 fraction digits

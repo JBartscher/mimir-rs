@@ -204,26 +204,10 @@ fn test_trim_entry_size() {
         ("hello world", 10, "hello worl"),
         ("hello world", 5, "hello"),
         ("\u{1f389}\u{1f384}\u{1f385}", 5, "\u{1f389}"),
-        (
-            "\u{1f389}\u{1f384}\u{1f385}",
-            8,
-            "\u{1f389}\u{1f384}",
-        ),
-        (
-            "\u{1f389}\u{1f384}\u{1f385}",
-            9,
-            "\u{1f389}\u{1f384}",
-        ),
-        (
-            "\u{1f389}\u{1f384}\u{1f385}",
-            10,
-            "\u{1f389}\u{1f384}",
-        ),
-        (
-            "\u{1f389}\u{1f384}\u{1f385}",
-            11,
-            "\u{1f389}\u{1f384}",
-        ),
+        ("\u{1f389}\u{1f384}\u{1f385}", 8, "\u{1f389}\u{1f384}"),
+        ("\u{1f389}\u{1f384}\u{1f385}", 9, "\u{1f389}\u{1f384}"),
+        ("\u{1f389}\u{1f384}\u{1f385}", 10, "\u{1f389}\u{1f384}"),
+        ("\u{1f389}\u{1f384}\u{1f385}", 11, "\u{1f389}\u{1f384}"),
         (
             "\u{1f389}\u{1f384}\u{1f385}",
             12,
@@ -392,18 +376,14 @@ fn test_wrap_context_error() {
                 Ok(orig) => Box::new(orig),
                 Err(ews) => Box::new(ews),
             },
-            OrigErr::Wrapped(ws) => {
-                match wrap_grpc_error_with_context_error(tc.ctx_err, ws) {
-                    Ok(orig) => Box::new(orig),
-                    Err(ews) => Box::new(ews),
-                }
-            }
-            OrigErr::WithStatus(ews) => {
-                match wrap_grpc_error_with_context_error(tc.ctx_err, ews) {
-                    Ok(orig) => Box::new(orig),
-                    Err(ews) => Box::new(ews),
-                }
-            }
+            OrigErr::Wrapped(ws) => match wrap_grpc_error_with_context_error(tc.ctx_err, ws) {
+                Ok(orig) => Box::new(orig),
+                Err(ews) => Box::new(ews),
+            },
+            OrigErr::WithStatus(ews) => match wrap_grpc_error_with_context_error(tc.ctx_err, ews) {
+                Ok(orig) => Box::new(orig),
+                Err(ews) => Box::new(ews),
+            },
         };
 
         if let Some(expected_ctx) = tc.expected_ctx_err {
@@ -455,7 +435,10 @@ fn test_wrap_context_error() {
 fn check_error_with_status_details(status: &Status, expected: Option<ErrorDetails>) {
     let extracted = extract_cortex_error_details(status);
     match expected {
-        None => assert!(extracted.is_none(), "expected no details, got {extracted:?}"),
+        None => assert!(
+            extracted.is_none(),
+            "expected no details, got {extracted:?}"
+        ),
         Some(exp) => {
             let det = extracted.expect("expected cortexpb.ErrorDetails");
             assert_eq!(det.cause, exp.cause as i32);
@@ -1092,8 +1075,8 @@ fn test_nil_sampler() {
 // Upstream: pkg/util/log/slogadapter_test.go::TestSlogFromGoKit
 #[test]
 fn test_slog_from_gokit() {
-    use std::sync::Arc;
     use mimir_common::logging::{slog_from_gokit, LevelFilterLogger, LogLevel};
+    use std::sync::Arc;
 
     let levels = [
         LogLevel::Debug,
@@ -1115,7 +1098,11 @@ fn test_slog_from_gokit() {
                 assert!(!slogger.enabled(sl), "expected {sl:?} disabled for {lvl:?}");
             }
         }
-        assert_eq!(m_logger.count(), 0, "probe should be intercepted by LevelFilterLogger");
+        assert_eq!(
+            m_logger.count(),
+            0,
+            "probe should be intercepted by LevelFilterLogger"
+        );
     }
 
     // enabled for the right slog levels when go-kit level not configured
@@ -1166,8 +1153,7 @@ async fn test_memory_consumption_tracker_negative_memory_consumption_panic_with_
     use mimir_common::tracing::{current_trace_id, parse_traceparent, with_trace_context};
     use mimir_proto::client::streaming::{MemoryConsumptionSource, MemoryConsumptionTracker};
 
-    let ctx = parse_traceparent("00-00000000000000010000000000000002-0000000000000003-01")
-        .unwrap();
+    let ctx = parse_traceparent("00-00000000000000010000000000000002-0000000000000003-01").unwrap();
 
     with_trace_context(ctx, async {
         let trace_id = current_trace_id();
@@ -1259,8 +1245,8 @@ fn test_usagestats_build_report() {
 // Upstream: pkg/usagestats/reporter_test.go::TestGetNextReportAt
 #[test]
 fn test_usagestats_get_next_report_at() {
-    use std::time::UNIX_EPOCH;
     use mimir_common::usagestats::get_next_report_at;
+    use std::time::UNIX_EPOCH;
 
     let at = |ns: u64| UNIX_EPOCH + Duration::from_nanos(ns);
     const H: u64 = 3_600_000_000_000;
@@ -1278,4 +1264,3 @@ fn test_usagestats_get_next_report_at() {
         at(2 * H + 18 * M + 20 * MS)
     );
 }
-

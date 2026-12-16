@@ -48,7 +48,9 @@ pub(crate) struct KvMetrics {
 
 impl KvMetrics {
     pub fn new(ns: &str) -> Self {
-        let c = |name: &str, help: &str| Counter::with_opts(Opts::new(fq(ns, name), help)).expect("valid");
+        let c = |name: &str, help: &str| {
+            Counter::with_opts(Opts::new(fq(ns, name), help)).expect("valid")
+        };
         let cv = |name: &str, help: &str, l: &str| {
             CounterVec::new(Opts::new(fq(ns, name), help), &[l]).expect("valid")
         };
@@ -166,17 +168,36 @@ impl FuncCollector {
                 fq(ns, name),
                 help.to_string(),
                 vec![],
-                labels.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+                labels
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
             )
             .expect("valid desc")
         };
         Self {
             kv,
-            queue: d("messages_in_broadcast_queue", "Number of user messages in the broadcast queue", vec![("queue", "local")]),
-            queue_gossip: d("messages_in_broadcast_queue", "Number of user messages in the broadcast queue", vec![("queue", "gossip")]),
+            queue: d(
+                "messages_in_broadcast_queue",
+                "Number of user messages in the broadcast queue",
+                vec![("queue", "local")],
+            ),
+            queue_gossip: d(
+                "messages_in_broadcast_queue",
+                "Number of user messages in the broadcast queue",
+                vec![("queue", "gossip")],
+            ),
             store_count: d("kv_store_count", "Number of values in KV Store", vec![]),
-            members: d("cluster_members_count", "Number of members in memberlist cluster", vec![]),
-            health: d("cluster_node_health_score", "Health score of this cluster. Lower value is better. 0 = healthy", vec![]),
+            members: d(
+                "cluster_members_count",
+                "Number of members in memberlist cluster",
+                vec![],
+            ),
+            health: d(
+                "cluster_node_health_score",
+                "Health score of this cluster. Lower value is better. 0 = healthy",
+                vec![],
+            ),
         }
     }
 }
@@ -208,7 +229,13 @@ fn gauge_family(desc: &Desc, values: Vec<(Vec<(String, String)>, f64)>) -> Metri
 
 impl Collector for FuncCollector {
     fn desc(&self) -> Vec<&Desc> {
-        vec![&self.queue, &self.queue_gossip, &self.store_count, &self.members, &self.health]
+        vec![
+            &self.queue,
+            &self.queue_gossip,
+            &self.store_count,
+            &self.members,
+            &self.health,
+        ]
     }
 
     fn collect(&self) -> Vec<MetricFamily> {

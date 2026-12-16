@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use crate::modules::ModuleStates;
 use axum::body::Body;
 use axum::Router;
 use bytes::Bytes;
 use futures::Future;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request as HttpRequestMsg, Uri};
-use crate::modules::ModuleStates;
 use mimir_common::grpc_log::{GrpcErrorLog, GrpcErrorLogEntry};
 use mimir_proto::grpcutilpb::{extract_http_response, status_with_http_response};
 use mimir_proto::httpgrpcpb;
@@ -190,9 +190,7 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for HealthService {
                     >;
 
                     fn call(&mut self, _request: Request<HealthCheckRequest>) -> Self::Future {
-                        Box::pin(async {
-                            Err(Status::unimplemented("Watching is not supported"))
-                        })
+                        Box::pin(async { Err(Status::unimplemented("Watching is not supported")) })
                     }
                 }
                 Box::pin(async move {
@@ -216,9 +214,7 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for HealthService {
                         let check_resp = self.0.check_response();
                         let mut statuses = HashMap::new();
                         statuses.insert("server".to_string(), check_resp);
-                        Box::pin(async move {
-                            Ok(Response::new(HealthListResponse { statuses }))
-                        })
+                        Box::pin(async move { Ok(Response::new(HealthListResponse { statuses })) })
                     }
                 }
                 Box::pin(async move {
@@ -481,9 +477,7 @@ impl Http for HttpGrpcBridge {
             .body(Body::from(req.body))
             .map_err(|e| Status::internal(format!("failed to construct HTTP request: {e}")))?;
         *http_req.headers_mut() = req_headers;
-        http_req
-            .extensions_mut()
-            .insert(HandledByHttpgrpcServer);
+        http_req.extensions_mut().insert(HandledByHttpgrpcServer);
         if let Some(query) = long_query {
             http_req.extensions_mut().insert(query);
         }
@@ -522,23 +516,24 @@ impl Http for HttpGrpcBridge {
             }
         };
         if let Some(ref loc) = pending_redirect {
-            if resp.extensions().get::<crate::http::CleanPathHandled>().is_none() {
+            if resp
+                .extensions()
+                .get::<crate::http::CleanPathHandled>()
+                .is_none()
+            {
                 resp = crate::http::clean_path_redirect_response(loc);
             }
         }
         let route_name = if pending_redirect.is_some() {
             String::new()
         } else {
-            matched_route_cell
-                .lock()
-                .take()
-                .unwrap_or_else(|| {
-                    if resp.status() == http::StatusCode::NOT_FOUND {
-                        "notfound".to_string()
-                    } else {
-                        String::new()
-                    }
-                })
+            matched_route_cell.lock().take().unwrap_or_else(|| {
+                if resp.status() == http::StatusCode::NOT_FOUND {
+                    "notfound".to_string()
+                } else {
+                    String::new()
+                }
+            })
         };
         let http_span_attrs = vec![
             mimir_common::tracing::SpanAttribute {
@@ -654,7 +649,8 @@ impl Http for HttpGrpcBridge {
                     mimir_proto::grpcutilpb::http_code_to_grpc_code(http_resp.code),
                     msg,
                 );
-                if let Ok(val) = tonic::metadata::MetadataValue::try_from(http_resp.code.to_string())
+                if let Ok(val) =
+                    tonic::metadata::MetadataValue::try_from(http_resp.code.to_string())
                 {
                     st.metadata_mut().insert("x-mimir-httpgrpc-raw-code", val);
                 }
@@ -858,7 +854,10 @@ fn parse_go_url_to_http_uri(raw: &str) -> Result<(Uri, Option<HttpGrpcRawQuery>)
     let encode_ascii_unsafe = |s: &str, out: &mut String| {
         for &b in s.as_bytes() {
             let ok = b.is_ascii_graphic()
-                && !matches!(b, b'{' | b'}' | b'[' | b']' | b'"' | b'|' | b'^' | b'`' | b'<' | b'>' | b'\\');
+                && !matches!(
+                    b,
+                    b'{' | b'}' | b'[' | b']' | b'"' | b'|' | b'^' | b'`' | b'<' | b'>' | b'\\'
+                );
             if ok {
                 out.push(b as char);
             } else {
@@ -898,7 +897,10 @@ fn parse_go_url_to_http_uri(raw: &str) -> Result<(Uri, Option<HttpGrpcRawQuery>)
         encoded.push('/');
     }
     let Some(q) = query_part else {
-        return encoded.parse::<Uri>().map(|uri| (uri, None)).map_err(|e| e.to_string());
+        return encoded
+            .parse::<Uri>()
+            .map(|uri| (uri, None))
+            .map_err(|e| e.to_string());
     };
     let mut query = String::with_capacity(q.len());
     encode_ascii_unsafe(q, &mut query);
@@ -909,7 +911,10 @@ fn parse_go_url_to_http_uri(raw: &str) -> Result<(Uri, Option<HttpGrpcRawQuery>)
     }
     encoded.push('?');
     encoded.push_str(&query);
-    encoded.parse::<Uri>().map(|uri| (uri, None)).map_err(|e| e.to_string())
+    encoded
+        .parse::<Uri>()
+        .map(|uri| (uri, None))
+        .map_err(|e| e.to_string())
 }
 
 /// Longest URI `http::Uri` parses.
@@ -944,8 +949,8 @@ pub fn raw_query(parts: &http::request::Parts) -> Option<&str> {
 
 pub use mimir_common::grpc_compression::{
     compress_grpc_payload_into, drive_bounded_grpc_decompress_for_test, BoundedDecompressAlgo,
-    BoundedGrpcDecompressBody, CompressGrpcBody, CustomCompressionChannel,
-    GrpcCompressionChannel, GrpcCompressionEchoService, GrpcCompressionHandled,
+    BoundedGrpcDecompressBody, CompressGrpcBody, CustomCompressionChannel, GrpcCompressionChannel,
+    GrpcCompressionEchoService, GrpcCompressionHandled,
 };
 
 /// Canonicalizes an HTTP header key matching Go's `http.CanonicalHeaderKey`
@@ -1116,9 +1121,8 @@ where
         Box::pin(async move {
             let mut resp = fut.await?;
             rewrite_httpgrpc_status_header(resp.headers_mut());
-            let resp = resp.map(|body| {
-                tonic::body::BoxBody::new(RewriteGrpcStatusBody { inner: body })
-            });
+            let resp =
+                resp.map(|body| tonic::body::BoxBody::new(RewriteGrpcStatusBody { inner: body }));
             Ok(resp)
         })
     }
@@ -1156,22 +1160,37 @@ mod tests {
             ("/ready/.", Some("/ready")),
             ("/ready/..", Some("/")),
             ("/ingester/../ready?x=1", Some("/ready?x=1")),
-            ("/ingester//ring?tokens=true", Some("/ingester/ring?tokens=true")),
+            (
+                "/ingester//ring?tokens=true",
+                Some("/ingester/ring?tokens=true"),
+            ),
             ("/a//b%20c", Some("/a/b%2520c")),
             ("/a//b c", Some("/a/b%2520c")),
             ("//foo(bar)?q=(1)", Some("//foo(bar)/?q=(1)")),
             ("/a//b%2Fc?x=%2F", Some("/a/b%252Fc?x=%2F")),
-            ("http://example.com//a%20b", Some("http://example.com/a%2520b")),
+            (
+                "http://example.com//a%20b",
+                Some("http://example.com/a%2520b"),
+            ),
             ("//host//a%41", Some("//host/a%2541")),
             ("/a//b{c}", Some("/a/b%257Bc%257D")),
             ("x//y%2e", Some("/x/y%252e")),
             ("/%2e%2e//ready", Some("/%252e%252e/ready")),
             ("", Some("/")),
-            ("http://example.com//ready?q=1", Some("http://example.com/ready?q=1")),
+            (
+                "http://example.com//ready?q=1",
+                Some("http://example.com/ready?q=1"),
+            ),
             ("http://example.com", Some("http://example.com/")),
             ("http://example.com/", None),
-            ("HTTP://Example.com/a/../b#f", Some("http://Example.com/b#f")),
-            ("http://user:pw@example.com//x", Some("http://user:pw@example.com/x")),
+            (
+                "HTTP://Example.com/a/../b#f",
+                Some("http://Example.com/b#f"),
+            ),
+            (
+                "http://user:pw@example.com//x",
+                Some("http://user:pw@example.com/x"),
+            ),
             ("http:/x//y", Some("http:/x/y")),
             ("http:///x//y", Some("http:///x/y")),
             ("mailto:foo@bar", Some("mailto:foo@bar")),
@@ -1190,7 +1209,10 @@ mod tests {
             ("/ready?a=b?c", None),
             ("/ready??", None),
             (r#"/config?match[]={job="foo"}&mode=diff"#, None),
-            (r#"//config?match[]={job="foo"}"#, Some(r#"//config/?match[]={job="foo"}"#)),
+            (
+                r#"//config?match[]={job="foo"}"#,
+                Some(r#"//config/?match[]={job="foo"}"#),
+            ),
         ];
         for (input, want) in cases {
             let got = split_go_url_clean_redirect(input);
@@ -1202,7 +1224,10 @@ mod tests {
         assert_eq!(routed.path, "/ready");
         assert_eq!(routed.route_url.as_deref(), Some("/ready?x=1"));
         assert_eq!(split_go_url_clean_redirect("/ready?x=1").route_url, None);
-        assert_eq!(split_go_url_clean_redirect("http://h/ready").route_url, None);
+        assert_eq!(
+            split_go_url_clean_redirect("http://h/ready").route_url,
+            None
+        );
     }
 
     #[test]
@@ -1278,9 +1303,9 @@ mod tests {
             .method(Method::POST)
             .uri("/httpgrpc.HTTP/Handle")
             .header(http::header::CONTENT_TYPE, "application/grpc")
-            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(Bytes::from(
-                framed,
-            )))))
+            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                Bytes::from(framed),
+            ))))
             .unwrap();
 
         let resp = svc.oneshot(http_req).await.unwrap();
@@ -1316,7 +1341,12 @@ mod tests {
             "expected internal and server-added headers stripped: {:?}",
             http_resp.headers
         );
-        assert_eq!(http_resp.headers.len(), 1, "expected exact Content-Type only: {:?}", http_resp.headers);
+        assert_eq!(
+            http_resp.headers.len(),
+            1,
+            "expected exact Content-Type only: {:?}",
+            http_resp.headers
+        );
     }
 
     async fn call_bridge(
@@ -1330,7 +1360,8 @@ mod tests {
             HttpServer::new(HttpGrpcBridge::new(router)),
             4 << 20,
         ));
-        let framed = mimir_proto::snappy::encode_grpc_frame(&rpc_req.encode_to_vec(), snappy).unwrap();
+        let framed =
+            mimir_proto::snappy::encode_grpc_frame(&rpc_req.encode_to_vec(), snappy).unwrap();
         let mut b = http::Request::builder()
             .method(Method::POST)
             .uri("/httpgrpc.HTTP/Handle")
@@ -1347,7 +1378,9 @@ mod tests {
         svc.oneshot(req).await.unwrap()
     }
 
-    async fn decode_http_response(resp: http::Response<tonic::body::BoxBody>) -> httpgrpcpb::HttpResponse {
+    async fn decode_http_response(
+        resp: http::Response<tonic::body::BoxBody>,
+    ) -> httpgrpcpb::HttpResponse {
         use http_body_util::BodyExt;
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         assert!(body.len() >= 5, "no response message");
@@ -1387,12 +1420,17 @@ mod tests {
                     "{} {} {}",
                     parts.uri,
                     raw_query(&parts).map_or(0, str::len),
-                    raw_query(&parts).unwrap_or_default().starts_with("query=count%28up%7Bjob%21%3D%22xx")
+                    raw_query(&parts)
+                        .unwrap_or_default()
+                        .starts_with("query=count%28up%7Bjob%21%3D%22xx")
                 )
             }),
         );
         for len in [1_000, 65_000, 70_000, 3_000_000] {
-            let query = format!("query=count%28up%7Bjob%21%3D%22{}%22%7D%29&time=10", "x".repeat(len));
+            let query = format!(
+                "query=count%28up%7Bjob%21%3D%22{}%22%7D%29&time=10",
+                "x".repeat(len)
+            );
             let resp = call_bridge(
                 router.clone(),
                 httpgrpcpb::HttpRequest {
@@ -1414,7 +1452,11 @@ mod tests {
             } else {
                 "/prometheus/api/v1/query".to_string()
             };
-            assert_eq!(body, format!("{want_uri} {} true", query.len()), "len={len}");
+            assert_eq!(
+                body,
+                format!("{want_uri} {} true", query.len()),
+                "len={len}"
+            );
         }
     }
 
@@ -1423,9 +1465,18 @@ mod tests {
         let router = Router::new()
             .route(
                 "/quiet",
-                get(|| async { (StatusCode::SERVICE_UNAVAILABLE, [("x-donotlogerror", "true")], "busy") }),
+                get(|| async {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [("x-donotlogerror", "true")],
+                        "busy",
+                    )
+                }),
             )
-            .route("/loud", get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "busy") }));
+            .route(
+                "/loud",
+                get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "busy") }),
+            );
         let get_req = |url: &str| httpgrpcpb::HttpRequest {
             method: "GET".to_string(),
             url: url.to_string(),
@@ -1441,7 +1492,10 @@ mod tests {
 
         let log = GrpcErrorLog::default();
         let _ = call_bridge(router, get_req("/loud"), false, Some(log.clone())).await;
-        assert!(log.take().is_none(), "plain errors are logged by the interceptor");
+        assert!(
+            log.take().is_none(),
+            "plain errors are logged by the interceptor"
+        );
     }
 
     async fn call_health(
@@ -1555,7 +1609,8 @@ mod tests {
             );
 
             // Watch -> Unimplemented("Watching is not supported"), NOT unsupported compression.
-            let resp = call_health(svc.clone(), "/grpc.health.v1.Health/Watch", req_bytes, enc).await;
+            let resp =
+                call_health(svc.clone(), "/grpc.health.v1.Health/Watch", req_bytes, enc).await;
             let st = tonic::Status::from_header_map(resp.headers()).expect("watch status");
             assert_eq!(st.code(), tonic::Code::Unimplemented, "enc={enc:?}");
             assert_eq!(st.message(), "Watching is not supported", "enc={enc:?}");
@@ -1662,13 +1717,17 @@ mod tests {
                     builder = builder.header("grpc-accept-encoding", acc);
                 }
                 let http_req = builder
-                    .body(tonic::body::BoxBody::new(SingleChunkBody(Some(Bytes::from(
-                        framed,
-                    )))))
+                    .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                        Bytes::from(framed),
+                    ))))
                     .unwrap();
 
                 let resp = svc.clone().oneshot(http_req).await.unwrap();
-                assert_eq!(resp.status(), StatusCode::OK, "enc={enc} accept={accept_hdr:?}");
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::OK,
+                    "enc={enc} accept={accept_hdr:?}"
+                );
                 let resp_enc = resp
                     .headers()
                     .get("grpc-encoding")
@@ -1680,7 +1739,10 @@ mod tests {
                 }
 
                 let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-                assert!(bytes.len() >= 5, "enc={enc} accept={accept_hdr:?}: empty body");
+                assert!(
+                    bytes.len() >= 5,
+                    "enc={enc} accept={accept_hdr:?}: empty body"
+                );
                 let mut pos = 0usize;
                 let mut total_series = 0usize;
                 while pos < bytes.len() {
@@ -1814,8 +1876,7 @@ mod tests {
 
         // Combined size across members exceeding max_recv must still fail with ResourceExhausted.
         let bomb_body = tonic::body::BoxBody::new(SingleChunkBody(Some(Bytes::from(frame))));
-        let bomb_dec =
-            BoundedGrpcDecompressBody::new(bomb_body, BoundedDecompressAlgo::Gzip, 10);
+        let bomb_dec = BoundedGrpcDecompressBody::new(bomb_body, BoundedDecompressAlgo::Gzip, 10);
         let err = bomb_dec.collect().await.unwrap_err();
         assert_eq!(err.code(), tonic::Code::ResourceExhausted);
     }
@@ -1924,7 +1985,9 @@ mod tests {
             .method("POST")
             .uri("/httpgrpc.HTTP/Handle")
             .header("content-type", "application/grpc")
-            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(Bytes::from(frame)))))
+            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                Bytes::from(frame),
+            ))))
             .unwrap();
         let resp = svc.clone().oneshot(http_req).await.unwrap();
         let mut merged_headers = resp.headers().clone();
@@ -1961,7 +2024,9 @@ mod tests {
             .method("POST")
             .uri("/httpgrpc.HTTP/Handle")
             .header("content-type", "application/grpc")
-            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(Bytes::from(pct_frame)))))
+            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                Bytes::from(pct_frame),
+            ))))
             .unwrap();
         let pct_resp = svc.clone().oneshot(pct_http_req).await.unwrap();
         let mut pct_headers = pct_resp.headers().clone();

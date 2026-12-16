@@ -105,8 +105,17 @@ fn http_client() -> reqwest::Client {
 
 fn assert_exit_ok(proc: &mut Proc, timeout: Duration) {
     match proc.wait_exit(timeout) {
-        Some(s) => assert!(s.success(), "{} exited with {s}:\n{}", proc.name, proc.log()),
-        None => panic!("{} did not exit within {timeout:?}:\n{}", proc.name, proc.log()),
+        Some(s) => assert!(
+            s.success(),
+            "{} exited with {s}:\n{}",
+            proc.name,
+            proc.log()
+        ),
+        None => panic!(
+            "{} did not exit within {timeout:?}:\n{}",
+            proc.name,
+            proc.log()
+        ),
     }
 }
 
@@ -141,10 +150,26 @@ fn lc5_sanity_check_unwritable_tsdb_dir_fails_startup() {
             let status = proc
                 .wait_exit(Duration::from_secs(30))
                 .unwrap_or_else(|| panic!("{} still running:\n{}", proc.name, proc.log()));
-            assert!(!status.success(), "{} exited successfully:\n{}", proc.name, proc.log());
+            assert!(
+                !status.success(),
+                "{} exited successfully:\n{}",
+                proc.name,
+                proc.log()
+            );
             let log = proc.log();
-            assert!(log.contains("Unable to access directory"), "{}:\n{log}", proc.name);
-            assert!(log.contains(&format!("failed to access directory {}", ro.join("tsdb").display())), "{}:\n{log}", proc.name);
+            assert!(
+                log.contains("Unable to access directory"),
+                "{}:\n{log}",
+                proc.name
+            );
+            assert!(
+                log.contains(&format!(
+                    "failed to access directory {}",
+                    ro.join("tsdb").display()
+                )),
+                "{}:\n{log}",
+                proc.name
+            );
             assert!(http_get(&client, p.http, "/ready", false).await.is_err());
         }
     });
@@ -166,7 +191,8 @@ fn lc5_sanity_check_reads_object_storage_before_serving() {
             wait_ready(&client, &mut proc, p.http, Duration::from_secs(60)).await;
             let reqs = s3.requests();
             assert!(
-                reqs.iter().any(|r| r.method == "GET" && r.path == "/blocks/sanity-check-at-startup"),
+                reqs.iter()
+                    .any(|r| r.method == "GET" && r.path == "/blocks/sanity-check-at-startup"),
                 "{}: sanity check GET missing: {reqs:?}",
                 proc.name
             );
@@ -190,15 +216,31 @@ fn lc5_sanity_check_unreachable_object_storage_blocks_serving() {
             let dead = free_tcp_ports(1)[0];
             let p = ports();
             let dir = tmp.path().join(which.name());
-            let yaml = ingester_yaml(&p, &dir, "ingester-1", &s3_backend(&format!("127.0.0.1:{dead}")), "", "");
+            let yaml = ingester_yaml(
+                &p,
+                &dir,
+                "ingester-1",
+                &s3_backend(&format!("127.0.0.1:{dead}")),
+                "",
+                "",
+            );
             procs.push((start_mimir(which, "s3-dead", &dir, &yaml, &[]), p));
         }
         let deadline = Instant::now() + Duration::from_secs(8);
         while Instant::now() < deadline {
             for (proc, p) in procs.iter_mut() {
-                assert!(proc.try_wait().is_none(), "{} exited early:\n{}", proc.name, proc.log());
+                assert!(
+                    proc.try_wait().is_none(),
+                    "{} exited early:\n{}",
+                    proc.name,
+                    proc.log()
+                );
                 if let Ok((code, _, _)) = http_get(&client, p.http, "/ready", false).await {
-                    panic!("{} served /ready ({code}) during the sanity check:\n{}", proc.name, proc.log());
+                    panic!(
+                        "{} served /ready ({code}) during the sanity check:\n{}",
+                        proc.name,
+                        proc.log()
+                    );
                 }
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -206,7 +248,9 @@ fn lc5_sanity_check_unreachable_object_storage_blocks_serving() {
         for (proc, _) in procs.iter_mut() {
             let log = proc.log();
             assert!(
-                log.contains("Unable to successfully connect to configured object storage (will retry)"),
+                log.contains(
+                    "Unable to successfully connect to configured object storage (will retry)"
+                ),
                 "{}:\n{log}",
                 proc.name
             );
@@ -235,7 +279,10 @@ fn lc13_services_ready_and_grpc_health_follow_module_states() {
             // `usage-stats` module is part of the service map. Nothing is sent within the test:
             // the first report is due 4h after the cluster seed is created.
             let yaml = ingester_yaml(&p, &dir, "ingester-1", &filesystem_backend(&dir), "", "")
-                .replace("usage_stats:\n  enabled: false\n", "usage_stats:\n  installation_mode: helm\n");
+                .replace(
+                    "usage_stats:\n  enabled: false\n",
+                    "usage_stats:\n  installation_mode: helm\n",
+                );
             let mut proc = start_mimir(which, "services", &dir, &yaml, &[]);
             wait_ready(&client, &mut proc, p.http, Duration::from_secs(60)).await;
             running.push((which, proc, p));
@@ -243,7 +290,10 @@ fn lc13_services_ready_and_grpc_health_follow_module_states() {
 
         let snapshot = |label: &'static str| {
             let client = client.clone();
-            let ports: Vec<(Impl, u16, u16)> = running.iter().map(|(w, _, p)| (*w, p.http, p.grpc)).collect();
+            let ports: Vec<(Impl, u16, u16)> = running
+                .iter()
+                .map(|(w, _, p)| (*w, p.http, p.grpc))
+                .collect();
             async move {
                 let mut out = Vec::new();
                 for (which, http, grpc) in ports {
@@ -278,8 +328,14 @@ fn lc13_services_ready_and_grpc_health_follow_module_states() {
         let (label, out) = snapshot("after /ingester/shutdown").await;
         let (_, go_svcs, go_ready, go_health) = &out[0];
         let (_, rs_svcs, rs_ready, rs_health) = &out[1];
-        assert_eq!(go_svcs.get("ingester-service").map(String::as_str), Some("Terminated"));
-        assert_eq!(go_svcs.get("usage-stats").map(String::as_str), Some("Running"));
+        assert_eq!(
+            go_svcs.get("ingester-service").map(String::as_str),
+            Some("Terminated")
+        );
+        assert_eq!(
+            go_svcs.get("usage-stats").map(String::as_str),
+            Some("Running")
+        );
         assert_eq!(go_svcs, rs_svcs, "{label}: /services");
         assert_eq!(go_ready.0, 503);
         // Go lists not-Running modules in map order: compare the set of lines.
@@ -289,7 +345,11 @@ fn lc13_services_ready_and_grpc_health_follow_module_states() {
             v
         };
         assert_eq!(go_ready.0, rs_ready.0, "{label}: /ready status");
-        assert_eq!(lines(&go_ready.1), lines(&rs_ready.1), "{label}: /ready body");
+        assert_eq!(
+            lines(&go_ready.1),
+            lines(&rs_ready.1),
+            "{label}: /ready body"
+        );
         assert_eq!(go_health, rs_health, "{label}: gRPC health");
         assert_eq!(*go_health, 1, "{label}: still SERVING");
 
@@ -315,7 +375,14 @@ fn lc14_shutdown_delay_reports_not_ready_and_closes_connections() {
         for which in BOTH {
             let p = ports();
             let dir = tmp.path().join(which.name());
-            let yaml = ingester_yaml(&p, &dir, "ingester-1", &filesystem_backend(&dir), "", "shutdown_delay: 5s\n");
+            let yaml = ingester_yaml(
+                &p,
+                &dir,
+                "ingester-1",
+                &filesystem_backend(&dir),
+                "",
+                "shutdown_delay: 5s\n",
+            );
             let mut proc = start_mimir(which, "shutdown-delay", &dir, &yaml, &[]);
             wait_ready(&client, &mut proc, p.http, Duration::from_secs(60)).await;
             running.push((proc, p));
@@ -326,7 +393,11 @@ fn lc14_shutdown_delay_reports_not_ready_and_closes_connections() {
         tokio::time::sleep(Duration::from_millis(1000)).await;
         let mut seen = Vec::new();
         for (proc, p) in running.iter_mut() {
-            assert!(proc.try_wait().is_none(), "{} exited during -shutdown-delay", proc.name);
+            assert!(
+                proc.try_wait().is_none(),
+                "{} exited during -shutdown-delay",
+                proc.name
+            );
             let (code, headers, body) = http_get(&client, p.http, "/ready", false).await.unwrap();
             let conn = headers
                 .get("connection")
@@ -372,11 +443,16 @@ fn lc4_flush_on_shutdown_ships_blocks_while_leaving() {
                         }
                         let state = ingester_ring(&client, http)
                             .await
-                            .map(|r| r.get("ingester-1").map(|(s, _)| s.clone()).unwrap_or_else(|| "ABSENT".into()))
+                            .map(|r| {
+                                r.get("ingester-1")
+                                    .map(|(s, _)| s.clone())
+                                    .unwrap_or_else(|| "ABSENT".into())
+                            })
                             .unwrap_or_else(|e| format!("ERROR {e}"));
                         *observed.lock().unwrap() = Some(state);
                     }) as futures::future::BoxFuture<'static, ()>
-                }) as Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>
+                })
+                    as Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>
             };
             let s3 = FakeS3::start(free_tcp_ports(1)[0], Some(hook)).await;
             let dir = tmp.path().join(which.name());
@@ -391,26 +467,51 @@ fn lc4_flush_on_shutdown_ships_blocks_while_leaving() {
             let mut proc = start_mimir(which, "flush", &dir, &yaml, &[]);
             wait_ready(&client, &mut proc, p.http, Duration::from_secs(60)).await;
 
-            let mut ing = IngesterClient::connect(format!("http://127.0.0.1:{}", p.grpc)).await.unwrap();
-            let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+            let mut ing = IngesterClient::connect(format!("http://127.0.0.1:{}", p.grpc))
+                .await
+                .unwrap();
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64;
             let mut req = tonic::Request::new(cortexpb::WriteRequest {
                 source: cortexpb::write_request::SourceEnum::Api as i32,
                 timeseries: vec![cortexpb::TimeSeries {
-                    labels: vec![cortexpb::LabelPair::from_static("__name__", "lc4_flush_test")],
-                    samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: ts }],
+                    labels: vec![cortexpb::LabelPair::from_static(
+                        "__name__",
+                        "lc4_flush_test",
+                    )],
+                    samples: vec![cortexpb::Sample {
+                        value: 1.0,
+                        timestamp_ms: ts,
+                    }],
                     ..Default::default()
                 }],
                 ..Default::default()
             });
-            req.metadata_mut().insert(LOWER_ORG_ID_HEADER_NAME, MetadataValue::from_static("lc4"));
+            req.metadata_mut()
+                .insert(LOWER_ORG_ID_HEADER_NAME, MetadataValue::from_static("lc4"));
             ing.push(req).await.unwrap();
             drop(ing);
 
             proc.sigterm();
             assert_exit_ok(&mut proc, Duration::from_secs(60));
-            let puts: Vec<_> = s3.requests().into_iter().filter(|r| r.method == "PUT").collect();
-            assert!(!puts.is_empty(), "{}: no block shipped on shutdown flush:\n{}", proc.name, proc.log());
-            assert!(puts.iter().any(|r| r.path.starts_with("/blocks/lc4/")), "{}: {puts:?}", proc.name);
+            let puts: Vec<_> = s3
+                .requests()
+                .into_iter()
+                .filter(|r| r.method == "PUT")
+                .collect();
+            assert!(
+                !puts.is_empty(),
+                "{}: no block shipped on shutdown flush:\n{}",
+                proc.name,
+                proc.log()
+            );
+            assert!(
+                puts.iter().any(|r| r.path.starts_with("/blocks/lc4/")),
+                "{}: {puts:?}",
+                proc.name
+            );
             assert_eq!(
                 observed.lock().unwrap().as_deref(),
                 Some("LEAVING"),
@@ -458,6 +559,9 @@ fn lc8_ring_lifecycler_and_kv_metrics_match() {
             only_go.is_empty() && only_rs.is_empty(),
             "ring/lifecycler/kv metric series differ\nonly in {go_name}: {only_go:#?}\nonly in {rs_name}: {only_rs:#?}"
         );
-        assert!(go.iter().any(|s| s.starts_with("cortex_ring_members{")), "{go:#?}");
+        assert!(
+            go.iter().any(|s| s.starts_with("cortex_ring_members{")),
+            "{go:#?}"
+        );
     });
 }

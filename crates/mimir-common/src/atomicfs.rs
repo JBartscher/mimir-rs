@@ -173,9 +173,15 @@ mod tests {
 
     #[test]
     fn clean_path_preserves_leading_parent_dirs_and_clamps_root() {
-        assert_eq!(temp_path(Path::new("../../foo")), Path::new("../../foo.tmp"));
+        assert_eq!(
+            temp_path(Path::new("../../foo")),
+            Path::new("../../foo.tmp")
+        );
         assert_eq!(temp_path(Path::new("/../foo")), Path::new("/foo.tmp"));
-        assert_eq!(temp_path(Path::new("/a/b/../c/file.txt")), Path::new("/a/c/file.txt.tmp"));
+        assert_eq!(
+            temp_path(Path::new("/a/b/../c/file.txt")),
+            Path::new("/a/c/file.txt.tmp")
+        );
         assert_eq!(temp_path(Path::new("a/../b")), Path::new("b.tmp"));
     }
 }

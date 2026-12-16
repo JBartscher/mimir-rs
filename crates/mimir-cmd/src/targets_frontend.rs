@@ -26,9 +26,15 @@ use mimir_common::tenant;
 use mimir_config::{MimirConfig, ModelDuration, Overrides};
 use mimir_frontend::labelaccess::tripperware::{extract_policy_to_extensions, LbacTripperware};
 use mimir_frontend::mimir_cache::{Cache, CreateClientOptions};
+use mimir_frontend::querymiddleware::read_consistency::{
+    MultiClusterReadConsistencyOffsetsReader, ReadConsistencyOffsetsReader,
+    SingleClusterReadConsistencyOffsetsReader,
+};
 use mimir_frontend::querymiddleware::request_blocker::{
     BlockedRequest as FrontendBlockedRequest, BlockedRequestQueryParam,
 };
+use mimir_frontend::querymiddleware::request_metrics::QueryMiddlewareMetrics;
+use mimir_frontend::querymiddleware::roundtrip::Cancellation;
 use mimir_frontend::querymiddleware::tripperware::{
     CacheKeyGenerator as TripperwareCacheKeyGenerator, TripperwareBuilder,
 };
@@ -40,6 +46,10 @@ use mimir_frontend::transport::{
 };
 use mimir_frontend::v2::frontend::{context_with_user, RequestContext};
 use mimir_frontend::v2::{Frontend, FrontendConfig, Limits as FrontendLimits};
+use mimir_proto::client::streaming::{
+    InflightMemoryConsumptionTracker, QueryMetrics as EngineQueryMetrics,
+    REJECT_REASON_MAX_ESTIMATED_QUERY_MEMORY_CONSUMPTION,
+};
 use mimir_proto::frontendv2pb::frontend_for_querier_server::{
     FrontendForQuerier, FrontendForQuerierServer,
 };
@@ -48,16 +58,6 @@ use mimir_proto::frontendv2pb::{
     QueryResultStreamRequest,
 };
 use mimir_proto::httpgrpcpb::{Header, HttpRequest};
-use mimir_frontend::querymiddleware::read_consistency::{
-    MultiClusterReadConsistencyOffsetsReader, ReadConsistencyOffsetsReader,
-    SingleClusterReadConsistencyOffsetsReader,
-};
-use mimir_frontend::querymiddleware::request_metrics::QueryMiddlewareMetrics;
-use mimir_frontend::querymiddleware::roundtrip::Cancellation;
-use mimir_proto::client::streaming::{
-    InflightMemoryConsumptionTracker, QueryMetrics as EngineQueryMetrics,
-    REJECT_REASON_MAX_ESTIMATED_QUERY_MEMORY_CONSUMPTION,
-};
 use mimir_ring::kv::memberlist::MemberlistKv;
 use mimir_ring::partition_ring::{PartitionRingWatcher, PartitionRingWatchers};
 use mimir_ring::ring::Ring;
@@ -312,9 +312,7 @@ fn frontend_config(cfg: &MimirConfig) -> Result<FrontendConfig> {
         "query-scheduler.max-used-instances",
         0,
     );
-    if c.query_scheduler_discovery.mode
-        == mimir_frontend::v2::frontend::QUERY_SCHEDULER_MODE_RING
-    {
+    if c.query_scheduler_discovery.mode == mimir_frontend::v2::frontend::QUERY_SCHEDULER_MODE_RING {
         let mut ring = mimir_scheduler::schedulerdiscovery::RingConfig::default();
         ring.kvstore = crate::targets::kv_store_config(cfg, "query_scheduler", &["ring"])?;
         ring.heartbeat_period = mimir_config::GoDuration::from_nanos(
@@ -472,11 +470,7 @@ fn frontend_config(cfg: &MimirConfig) -> Result<FrontendConfig> {
     );
     c.grpc_client_config.tls_insecure_skip_verify = extra_bool(
         cfg,
-        &[
-            "frontend",
-            "grpc_client_config",
-            "tls_insecure_skip_verify",
-        ],
+        &["frontend", "grpc_client_config", "tls_insecure_skip_verify"],
         "query-frontend.grpc-client-config.tls-insecure-skip-verify",
         false,
     );
@@ -641,9 +635,13 @@ fn combined_config(cfg: &MimirConfig) -> Result<mimir_frontend::CombinedFrontend
         "query-frontend.subquery-spin-off-simple-subqueries",
         false,
     );
-    c.query_middleware.subquery_spin_off_with_excess_downstream_queries = extra_bool(
+    c.query_middleware
+        .subquery_spin_off_with_excess_downstream_queries = extra_bool(
         cfg,
-        &["frontend", "subquery_spin_off_with_excess_downstream_queries"],
+        &[
+            "frontend",
+            "subquery_spin_off_with_excess_downstream_queries",
+        ],
         "query-frontend.subquery-spin-off-with-excess-downstream-queries",
         false,
     );
@@ -785,7 +783,10 @@ pub(crate) fn frontend_cache_configs(cfg: &MimirConfig) -> Result<FrontendCacheC
 }
 
 fn request_tenants(request: &http::Request<Vec<u8>>) -> Result<Vec<String>, MiddlewareError> {
-    if let Some(tenants) = request.extensions().get::<mimir_frontend::transport::TenantIds>() {
+    if let Some(tenants) = request
+        .extensions()
+        .get::<mimir_frontend::transport::TenantIds>()
+    {
         if !tenants.0.is_empty() {
             return Ok(tenants.0.clone());
         }
@@ -836,9 +837,7 @@ fn request_context(request: &http::Request<Vec<u8>>) -> Result<RequestContext, M
         });
     if let Some(trace) = trace_ctx {
         let prop_ctx = match explicit_propagators {
-            Some(props) => {
-                mimir_frontend::v2::propagation_context_with_propagators(trace, props)
-            }
+            Some(props) => mimir_frontend::v2::propagation_context_with_propagators(trace, props),
             None => mimir_frontend::v2::propagation_context_from_trace_context(trace),
         };
         ctx = ctx.with_propagation_context(prop_ctx);
@@ -886,7 +885,8 @@ pub(crate) fn register_thanos_cache_registry(registry: &Registry, thanos: Regist
         if let Some(metric) = family.get_metric().first() {
             for label in metric.get_label() {
                 if label.get_name() == "component" {
-                    const_labels.insert(label.get_name().to_string(), label.get_value().to_string());
+                    const_labels
+                        .insert(label.get_name().to_string(), label.get_value().to_string());
                 } else {
                     variable_labels.push(label.get_name().to_string());
                 }
@@ -906,7 +906,10 @@ pub(crate) fn register_thanos_cache_registry(registry: &Registry, thanos: Regist
         return Ok(());
     }
     registry
-        .register(Box::new(PrefixedRegistryCollector { registry: thanos, descs }))
+        .register(Box::new(PrefixedRegistryCollector {
+            registry: thanos,
+            descs,
+        }))
         .map_err(|err| anyhow!("cache client metrics: {err}"))
 }
 
@@ -921,7 +924,8 @@ fn build_results_cache(
     let compression = mimir_frontend::mimir_cache::CompressionConfig {
         compression: caches.results_compression.clone(),
     };
-    if middleware.cache_results || middleware.cache_errors || middleware.target_series_per_shard > 0 {
+    if middleware.cache_results || middleware.cache_errors || middleware.target_series_per_shard > 0
+    {
         caches.results.validate().map_err(|err| match err {
             mimir_frontend::mimir_cache::CacheError::UnsupportedBackend(backend) => anyhow!(
                 "invalid query-frontend results cache config: unsupported cache backend: {backend:?}, supported values: [memcached]"
@@ -931,7 +935,9 @@ fn build_results_cache(
             ),
         })?;
         compression.validate().map_err(|err| {
-            anyhow!("invalid query-frontend results cache config: query-frontend results cache: {err}")
+            anyhow!(
+                "invalid query-frontend results cache config: query-frontend results cache: {err}"
+            )
         })?;
     }
     if !middleware.cache_results && middleware.target_series_per_shard == 0 {
@@ -952,11 +958,13 @@ fn build_results_cache(
             caches.results.backend
         ));
     };
-    Ok(Some(mimir_frontend::mimir_cache::compression::new_compression(
-        &compression,
-        client,
-        Some(logger),
-    )))
+    Ok(Some(
+        mimir_frontend::mimir_cache::compression::new_compression(
+            &compression,
+            client,
+            Some(logger),
+        ),
+    ))
 }
 
 /// Go `initQueryFrontendCacheClient` + `NewCardinalityEstimationCache`
@@ -1107,20 +1115,25 @@ fn query_frontend_engine<L: querymiddleware::Limits + 'static>(
     // runs before the remote execution pass.
     if split_enabled || cache_enabled {
         use mimir_streamingpromql::optimize::plan::splitandcache::planning as splitandcache;
-        let attempted = splitandcache::new_query_result_cache_attempted_counter(Some(engine_registry))
-            .map_err(|e| init_err(e.to_string()))?;
+        let attempted =
+            splitandcache::new_query_result_cache_attempted_counter(Some(engine_registry))
+                .map_err(|e| init_err(e.to_string()))?;
         let skipped = splitandcache::new_query_result_cache_skipped_counter(Some(engine_registry))
             .map_err(|e| init_err(e.to_string()))?;
-        planner.register_query_plan_optimization_pass(Arc::new(splitandcache::OptimizationPass::new(
-            split_enabled,
-            middleware.split_queries_by_interval,
-            cache_enabled,
-            Arc::new(querymiddleware::mqe_splitandcache::TenantResultsCacheLimits::new(
-                limits.clone() as Arc<dyn querymiddleware::Limits>,
-            )),
-            Some(attempted),
-            Some(skipped),
-        )));
+        planner.register_query_plan_optimization_pass(Arc::new(
+            splitandcache::OptimizationPass::new(
+                split_enabled,
+                middleware.split_queries_by_interval,
+                cache_enabled,
+                Arc::new(
+                    querymiddleware::mqe_splitandcache::TenantResultsCacheLimits::new(
+                        limits.clone() as Arc<dyn querymiddleware::Limits>,
+                    ),
+                ),
+                Some(attempted),
+                Some(skipped),
+            ),
+        ));
     }
     if middleware.enable_remote_execution {
         planner.register_query_plan_optimization_pass(Arc::new(
@@ -1129,10 +1142,9 @@ fn query_frontend_engine<L: querymiddleware::Limits + 'static>(
     }
     // Subquery spin-off runs before sharding so each spun-off subquery is sharded on its own.
     if middleware.use_mqe_for_splitting_and_caching_results {
-        let metrics =
-            mimir_frontend::querymiddleware::subqueryspinoff::metrics::Metrics::new(Some(
-                engine_registry,
-            ));
+        let metrics = mimir_frontend::querymiddleware::subqueryspinoff::metrics::Metrics::new(
+            Some(engine_registry),
+        );
         planner.register_ast_optimization_pass(Arc::new(
             querymiddleware::mqe_subqueryspinoff::SubquerySpinOffOptimizationPass::new(
                 limits.clone(),
@@ -1253,7 +1265,9 @@ fn query_frontend_engine<L: querymiddleware::Limits + 'static>(
                     .map_err(|e| anyhow!("failed to init range vector splitting cache, err: {e}"))?;
                 engine
                     .set_range_vector_splitting_cache(factory, None)
-                    .map_err(|e| anyhow!("failed to init range vector splitting cache, err: {e}"))?;
+                    .map_err(|e| {
+                        anyhow!("failed to init range vector splitting cache, err: {e}")
+                    })?;
             }
             Ok(QueryFrontendEngine {
                 memory_tracker_factory: factory,
@@ -1289,7 +1303,9 @@ fn topic_offsets_reader_client(
     drop(client);
     let client = Arc::try_unwrap(inner)
         .map(|client| Arc::new(client.into_inner()))
-        .map_err(|_| anyhow!("creating Kafka client: failed to take ownership of Kafka reader client"))?;
+        .map_err(|_| {
+            anyhow!("creating Kafka client: failed to take ownership of Kafka reader client")
+        })?;
     Ok(PartitionOffsetClient::new(client, Some(registry)))
 }
 
@@ -1388,9 +1404,10 @@ fn build_topic_offsets_reader(
             },
         );
         return Ok(Some(QueryFrontendOffsetsReader {
-            reader: Arc::new(MultiClusterReadConsistencyOffsetsReader::new(topics, move || {
-                block_on(fetch.wait_next_fetch_last_produced_offset())
-            })),
+            reader: Arc::new(MultiClusterReadConsistencyOffsetsReader::new(
+                topics,
+                move || block_on(fetch.wait_next_fetch_last_produced_offset()),
+            )),
             service,
         }));
     }
@@ -1510,7 +1527,10 @@ fn build_tripperware(
 ) -> Result<Option<querymiddleware::tripperware::Tripperware>> {
     let codec = Codec::new(
         combined.frontend_v2.look_back_delta,
-        combined.query_middleware.query_result_response_format.clone(),
+        combined
+            .query_middleware
+            .query_result_response_format
+            .clone(),
         &combined.query_middleware.extra_propagate_headers,
     );
     let caches = frontend_cache_configs(mimir_cfg)?;
@@ -1593,7 +1613,10 @@ fn build_tripperware(
         )
         .map_err(|err| anyhow!("query-frontend init: {err}"))?;
     }
-    let engine_handler = match (&frontend_engine.engine, combined.query_middleware.enable_remote_execution) {
+    let engine_handler = match (
+        &frontend_engine.engine,
+        combined.query_middleware.enable_remote_execution,
+    ) {
         (Some(engine), true) => {
             let frontend = hooks.frontend.clone().ok_or_else(|| {
                 anyhow!("query-frontend init: remote execution needs the query-frontend")
@@ -1603,7 +1626,9 @@ fn build_tripperware(
             })?;
             mimir_frontend::v2::remoteexec::register_remote_execution_materializers(
                 engine,
-                Arc::new(mimir_frontend::v2::remoteexec::FrontendProtobufClient(frontend)),
+                Arc::new(mimir_frontend::v2::remoteexec::FrontendProtobufClient(
+                    frontend,
+                )),
                 combined.frontend_v2.clone(),
                 runtime.clone(),
             )
@@ -1624,86 +1649,83 @@ fn build_tripperware(
         limits,
         codec,
     )
-        .with_request_metrics(hooks.request_metrics)
-        .with_split_memory_tracker_factory(frontend_engine.memory_tracker_factory)
-        .with_rejection_metrics(registry)?
-        .with_middleware_metrics_registry(registry)?
-        .with_cache_metrics_registry(registry)
-        .map_err(|err| anyhow!("query-frontend init: {err}"))?
-        .with_cache(cache)
-        .with_cardinality_cache(cardinality_cache)
-        .with_logger(Arc::clone(&logger))
-        .with_blocked_queries(Arc::new({
-            let overrides = overrides.clone();
-            move |tenant| {
-                overrides
-                    .blocked_queries(tenant)
-                    .into_iter()
-                    .map(|query| querymiddleware::query_blocker::BlockedQuery {
-                        pattern: query.pattern,
-                        regex: query.regex,
-                        reason: query.reason,
-                        unaligned_range_queries: query.unaligned_range_queries,
-                        time_range_longer_than: query
-                            .time_range_longer_than
-                            .as_std()
-                            .unwrap_or(Duration::ZERO),
-                        step_size_shorter_than: query
-                            .step_size_shorter_than
-                            .as_std()
-                            .unwrap_or(Duration::ZERO),
-                        id: query.id,
-                        note: query.note,
-                        created_by: query.created_by,
-                        expires_at_ms: timestamp_ms(query.expires_at),
-                    })
-                    .collect()
-            }
-        }))
-        .with_blocked_requests(Arc::new({
-            let overrides = overrides.clone();
-            move |tenant| {
-                overrides
-                    .blocked_requests(tenant)
-                    .into_iter()
-                    .map(|request| FrontendBlockedRequest {
-                        path: request.path,
-                        method: request.method,
-                        query_params: request
-                            .query_params
-                            .into_iter()
-                            .map(|(key, value)| {
-                                (
-                                    key,
-                                    BlockedRequestQueryParam {
-                                        value: value.value,
-                                        is_regexp: value.is_regexp,
-                                    },
-                                )
-                            })
-                            .collect(),
-                    })
-                    .collect()
-            }
-        }))
-        .with_limited_queries(Arc::new({
-            let overrides = overrides.clone();
-            move |tenant| {
-                overrides
-                    .limited_queries(tenant)
-                    .into_iter()
-                    .map(|query| querymiddleware::query_limiter::LimitedQuery {
-                        query: query.query,
-                        allowed_frequency: query
-                            .allowed_frequency
-                            .as_std()
-                            .unwrap_or(Duration::ZERO),
-                        reason: query.reason,
-                        id: query.id,
-                    })
-                    .collect()
-            }
-        }));
+    .with_request_metrics(hooks.request_metrics)
+    .with_split_memory_tracker_factory(frontend_engine.memory_tracker_factory)
+    .with_rejection_metrics(registry)?
+    .with_middleware_metrics_registry(registry)?
+    .with_cache_metrics_registry(registry)
+    .map_err(|err| anyhow!("query-frontend init: {err}"))?
+    .with_cache(cache)
+    .with_cardinality_cache(cardinality_cache)
+    .with_logger(Arc::clone(&logger))
+    .with_blocked_queries(Arc::new({
+        let overrides = overrides.clone();
+        move |tenant| {
+            overrides
+                .blocked_queries(tenant)
+                .into_iter()
+                .map(|query| querymiddleware::query_blocker::BlockedQuery {
+                    pattern: query.pattern,
+                    regex: query.regex,
+                    reason: query.reason,
+                    unaligned_range_queries: query.unaligned_range_queries,
+                    time_range_longer_than: query
+                        .time_range_longer_than
+                        .as_std()
+                        .unwrap_or(Duration::ZERO),
+                    step_size_shorter_than: query
+                        .step_size_shorter_than
+                        .as_std()
+                        .unwrap_or(Duration::ZERO),
+                    id: query.id,
+                    note: query.note,
+                    created_by: query.created_by,
+                    expires_at_ms: timestamp_ms(query.expires_at),
+                })
+                .collect()
+        }
+    }))
+    .with_blocked_requests(Arc::new({
+        let overrides = overrides.clone();
+        move |tenant| {
+            overrides
+                .blocked_requests(tenant)
+                .into_iter()
+                .map(|request| FrontendBlockedRequest {
+                    path: request.path,
+                    method: request.method,
+                    query_params: request
+                        .query_params
+                        .into_iter()
+                        .map(|(key, value)| {
+                            (
+                                key,
+                                BlockedRequestQueryParam {
+                                    value: value.value,
+                                    is_regexp: value.is_regexp,
+                                },
+                            )
+                        })
+                        .collect(),
+                })
+                .collect()
+        }
+    }))
+    .with_limited_queries(Arc::new({
+        let overrides = overrides.clone();
+        move |tenant| {
+            overrides
+                .limited_queries(tenant)
+                .into_iter()
+                .map(|query| querymiddleware::query_limiter::LimitedQuery {
+                    query: query.query,
+                    allowed_frequency: query.allowed_frequency.as_std().unwrap_or(Duration::ZERO),
+                    reason: query.reason,
+                    id: query.id,
+                })
+                .collect()
+        }
+    }));
     if let Some(reader) = hooks.offsets_reader {
         builder = builder.with_read_consistency_offsets_reader(reader, Some(registry));
     }
@@ -1715,7 +1737,10 @@ fn build_tripperware(
             querymiddleware::tripperware::DefaultTripperwareCacheKeyGenerator::new(
                 Codec::new(
                     combined.frontend_v2.look_back_delta,
-                    combined.query_middleware.query_result_response_format.clone(),
+                    combined
+                        .query_middleware
+                        .query_result_response_format
+                        .clone(),
                     &combined.query_middleware.extra_propagate_headers,
                 ),
                 combined.query_middleware.split_queries_by_interval,
@@ -1990,7 +2015,9 @@ impl TransportRoundTripper for TransportAdapter {
             .inner
             .round_trip(&request)
             .map_err(|err| Box::new(err) as BoxError)?;
-        Ok(mimir_frontend::transport::handler_response_from_http(response))
+        Ok(mimir_frontend::transport::handler_response_from_http(
+            response,
+        ))
     }
 }
 
@@ -2007,7 +2034,11 @@ impl GatedRoundTripper {
     /// module is Stopping and in-flight requests drain; it only stops after the handler is done.
     fn frontend_state(&self, service: &Arc<dyn Service>) -> State {
         match service.state() {
-            State::Stopping if !self.frontend_stopped.load(std::sync::atomic::Ordering::Acquire) => {
+            State::Stopping
+                if !self
+                    .frontend_stopped
+                    .load(std::sync::atomic::Ordering::Acquire) =>
+            {
                 State::Running
             }
             State::Stopping => State::Terminated,
@@ -2096,7 +2127,9 @@ fn build_service(
             let frontend_stopped = Arc::clone(&frontend_stopped);
             Box::pin(async move {
                 if let Some(handler) = handler.upgrade() {
-                    handler.stop_async_with_timeout(graceful_shutdown_timeout).await;
+                    handler
+                        .stop_async_with_timeout(graceful_shutdown_timeout)
+                        .await;
                 }
                 frontend_stopped.store(true, std::sync::atomic::Ordering::Release);
                 frontend.stop_and_await_terminated().await;
@@ -2162,7 +2195,11 @@ pub(crate) fn init(
     let cluster_validation = if cluster_label.is_empty() {
         None
     } else {
-        Some(ClusterValidation::new(cluster_label, registry, Arc::clone(&logger))?)
+        Some(ClusterValidation::new(
+            cluster_label,
+            registry,
+            Arc::clone(&logger),
+        )?)
     };
     let downstream: Arc<dyn QueryRoundTripper> = Arc::new(FrontendRoundTripper {
         frontend: Arc::clone(&frontend),
@@ -2211,7 +2248,10 @@ pub(crate) fn init(
     let service = build_service(
         Arc::clone(&frontend),
         Arc::clone(&handler),
-        cfg.server.graceful_shutdown_timeout.as_std().unwrap_or_default(),
+        cfg.server
+            .graceful_shutdown_timeout
+            .as_std()
+            .unwrap_or_default(),
         frontend_stopped,
     );
     service_slot
@@ -2266,10 +2306,7 @@ pub(crate) async fn stop(module: &QueryFrontendModule, logger: &dyn Logger) {
     }
 }
 
-pub(crate) fn router(
-    module: &QueryFrontendModule,
-    ingester_http_serves_ring: bool,
-) -> Router {
+pub(crate) fn router(module: &QueryFrontendModule, ingester_http_serves_ring: bool) -> Router {
     let router = targets_frontend_rings::router(&module.rings, ingester_http_serves_ring);
     router.merge(frontend_router(
         module.handler.clone(),
@@ -2341,9 +2378,7 @@ pub(crate) fn frontend_router(
         });
         let method_router: MethodRouter = match methods {
             QueryMethods::Get => on(MethodFilter::GET, handler),
-            QueryMethods::GetPost => {
-                on(MethodFilter::GET.or(MethodFilter::POST), handler)
-            }
+            QueryMethods::GetPost => on(MethodFilter::GET.or(MethodFilter::POST), handler),
             QueryMethods::GetPostDelete => on(
                 MethodFilter::GET
                     .or(MethodFilter::POST)
@@ -2478,7 +2513,9 @@ async fn serve_http(state: FrontendHttpState, request: Request) -> AxumResponse 
     if !state.auth_required {
         let normalized_org = tenant::join_tenant_ids(&effective_tenants);
         if let Ok(value) = axum::http::HeaderValue::from_str(&normalized_org) {
-            request.headers_mut().insert(tenant::ORG_ID_HEADER_NAME, value);
+            request
+                .headers_mut()
+                .insert(tenant::ORG_ID_HEADER_NAME, value);
         }
         request
             .extensions_mut()
@@ -2509,11 +2546,10 @@ async fn serve_http(state: FrontendHttpState, request: Request) -> AxumResponse 
     let mut out = AxumResponse::new(Body::from(body));
     *out.status_mut() = parts.status;
     *out.headers_mut() = parts.headers;
-    let has_vary_accept_encoding = out
-        .headers()
-        .get_all(header::VARY)
-        .iter()
-        .any(|v| v.to_str().is_ok_and(|s| s.eq_ignore_ascii_case("Accept-Encoding")));
+    let has_vary_accept_encoding = out.headers().get_all(header::VARY).iter().any(|v| {
+        v.to_str()
+            .is_ok_and(|s| s.eq_ignore_ascii_case("Accept-Encoding"))
+    });
     if !has_vary_accept_encoding {
         out.headers_mut().append(
             header::VARY,
@@ -2728,14 +2764,19 @@ mod tests {
     fn cfg_from_args(args: &[&str]) -> MimirConfig {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         let outcome = crate::cli::parse_cli_for_run("mimir", &args);
-        outcome.config.unwrap_or_else(|| panic!("{}", outcome.stderr))
+        outcome
+            .config
+            .unwrap_or_else(|| panic!("{}", outcome.stderr))
     }
 
     #[test]
     fn subquery_spin_off_flags_reach_middleware_config() {
         let c = combined_config(&cfg_from_args(&["-target=query-frontend"])).unwrap();
         assert!(!c.query_middleware.subquery_spin_off_simple_subqueries);
-        assert!(!c.query_middleware.subquery_spin_off_with_excess_downstream_queries);
+        assert!(
+            !c.query_middleware
+                .subquery_spin_off_with_excess_downstream_queries
+        );
         let cfg = cfg_from_args(&[
             "-target=query-frontend",
             "-query-frontend.subquery-spin-off-simple-subqueries=true",
@@ -2743,7 +2784,10 @@ mod tests {
         ]);
         let c = combined_config(&cfg).unwrap();
         assert!(c.query_middleware.subquery_spin_off_simple_subqueries);
-        assert!(c.query_middleware.subquery_spin_off_with_excess_downstream_queries);
+        assert!(
+            c.query_middleware
+                .subquery_spin_off_with_excess_downstream_queries
+        );
     }
 
     #[test]
@@ -2780,11 +2824,8 @@ mod tests {
         assert_eq!(c.addr, "10.0.0.1");
 
         let mut cfg = MimirConfig::default();
-        cfg.load_config_from_bytes(
-            b"frontend:\n  instance_interface_names: [lo]\n",
-            false,
-        )
-        .unwrap();
+        cfg.load_config_from_bytes(b"frontend:\n  instance_interface_names: [lo]\n", false)
+            .unwrap();
         let err = frontend_config(&cfg).unwrap_err().to_string();
         assert!(err.ends_with("interfaces [lo]"), "{err}");
 
@@ -2818,15 +2859,24 @@ mod tests {
             combined.query_middleware.extra_propagate_headers,
             vec!["X-Demo-Trace", "X-Other"]
         );
-        assert_eq!(combined.handler.log_query_request_headers, vec!["X-Request-Tag"]);
+        assert_eq!(
+            combined.handler.log_query_request_headers,
+            vec!["X-Request-Tag"]
+        );
         assert_eq!(combined.query_middleware.results_cache.backend, "memcached");
         assert_eq!(
             combined.query_middleware.results_cache.memcached_addresses,
             vec!["dns+memcached:11211", "m2:11211"]
         );
-        assert_eq!(combined.query_middleware.results_cache.compression, "snappy");
         assert_eq!(
-            combined.query_middleware.cardinality_estimation_cache.memcached_addresses,
+            combined.query_middleware.results_cache.compression,
+            "snappy"
+        );
+        assert_eq!(
+            combined
+                .query_middleware
+                .cardinality_estimation_cache
+                .memcached_addresses,
             vec!["card:11211"]
         );
         let caches = frontend_cache_configs(&cfg).unwrap();
@@ -2852,7 +2902,10 @@ mod tests {
         .err()
         .unwrap()
         .to_string();
-        assert_eq!(err, "unsupported cache backend: \"\", supported values: [memcached]");
+        assert_eq!(
+            err,
+            "unsupported cache backend: \"\", supported values: [memcached]"
+        );
 
         let cfg = cfg_from_args(&[
             "-target=query-frontend",
@@ -2890,7 +2943,8 @@ mod tests {
             Ok(Some(_)) => {}
             Ok(None) => panic!("configured results cache was not opened"),
             Err(err) => assert!(
-                err.to_string().starts_with("query-frontend results cache: "),
+                err.to_string()
+                    .starts_with("query-frontend results cache: "),
                 "{err}"
             ),
         }
@@ -2923,8 +2977,16 @@ mod tests {
             .iter()
             .map(|family| family.get_name().to_string())
             .collect();
-        assert!(names.iter().any(|name| name == "thanos_cache_requests_total"), "{names:?}");
-        assert!(names.iter().all(|name| name.starts_with("thanos_")), "{names:?}");
+        assert!(
+            names
+                .iter()
+                .any(|name| name == "thanos_cache_requests_total"),
+            "{names:?}"
+        );
+        assert!(
+            names.iter().all(|name| name.starts_with("thanos_")),
+            "{names:?}"
+        );
         let requests = registry
             .gather()
             .into_iter()
@@ -2949,7 +3011,9 @@ mod tests {
             .insert("X-Scope-OrgID", "tenant-1".parse().unwrap());
         request
             .extensions_mut()
-            .insert(mimir_frontend::transport::RootQueryId("root-123".to_string()));
+            .insert(mimir_frontend::transport::RootQueryId(
+                "root-123".to_string(),
+            ));
         request
             .extensions_mut()
             .insert(mimir_proto::statspb::SafeStats::default());
@@ -2972,7 +3036,8 @@ mod tests {
     #[test]
     fn frontend_cluster_validation_round_tripper() {
         let registry = Registry::new();
-        let cv = ClusterValidation::new("blue".to_string(), &registry, Arc::new(TestLogger)).unwrap();
+        let cv =
+            ClusterValidation::new("blue".to_string(), &registry, Arc::new(TestLogger)).unwrap();
         let mut req = HttpRequest {
             method: "GET".to_string(),
             url: "/prometheus/api/v1/query".to_string(),
@@ -2983,7 +3048,11 @@ mod tests {
             body: Default::default(),
         };
         cv.put_into_request(&mut req);
-        let cluster: Vec<_> = req.headers.iter().filter(|h| h.key == "X-Cluster").collect();
+        let cluster: Vec<_> = req
+            .headers
+            .iter()
+            .filter(|h| h.key == "X-Cluster")
+            .collect();
         assert_eq!(cluster.len(), 1);
         assert_eq!(cluster[0].values, vec!["blue"]);
 
@@ -3002,7 +3071,9 @@ mod tests {
         let families = registry.gather();
         let fam = families
             .iter()
-            .find(|f| f.get_name() == "cortex_client_invalid_cluster_validation_label_requests_total")
+            .find(|f| {
+                f.get_name() == "cortex_client_invalid_cluster_validation_label_requests_total"
+            })
             .unwrap();
         assert_eq!(fam.get_metric()[0].get_counter().get_value(), 1.0);
     }
@@ -3014,11 +3085,10 @@ mod tests {
     }
 
     fn test_handler() -> Arc<Handler> {
-        let round_tripper: Arc<dyn TransportRoundTripper> = Arc::new(
-            |_request: http::Request<Vec<u8>>| {
+        let round_tripper: Arc<dyn TransportRoundTripper> =
+            Arc::new(|_request: http::Request<Vec<u8>>| {
                 Ok(HandlerResponse::new(StatusCode::OK, b"{}".to_vec()))
-            },
-        );
+            });
         Arc::new(Handler::new(
             mimir_frontend::transport::HandlerConfig::default(),
             round_tripper,
@@ -3125,10 +3195,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
-    fn gather_family(
-        registry: &Registry,
-        name: &str,
-    ) -> Option<prometheus::proto::MetricFamily> {
+    fn gather_family(registry: &Registry, name: &str) -> Option<prometheus::proto::MetricFamily> {
         registry.gather().into_iter().find(|f| f.get_name() == name)
     }
 
@@ -3165,18 +3232,19 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        let downstream: Arc<dyn QueryRoundTripper> =
-            Arc::new(|_: &http::Request<Vec<u8>>| {
-                Ok(http::Response::builder()
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(
-                        br#"{"status":"success","data":{"resultType":"vector","result":[]}}"#
-                            .to_vec(),
-                    )
-                    .unwrap())
-            });
+        let downstream: Arc<dyn QueryRoundTripper> = Arc::new(|_: &http::Request<Vec<u8>>| {
+            Ok(http::Response::builder()
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(
+                    br#"{"status":"success","data":{"resultType":"vector","result":[]}}"#.to_vec(),
+                )
+                .unwrap())
+        });
         let service = mimir_common::services::idle_service(None, None);
-        service.start_async(ServiceContext::background()).await.unwrap();
+        service
+            .start_async(ServiceContext::background())
+            .await
+            .unwrap();
         service.await_running().await.unwrap();
         let slot: Arc<std::sync::OnceLock<Arc<dyn Service>>> = Arc::new(std::sync::OnceLock::new());
         let _ = slot.set(service);
@@ -3248,8 +3316,14 @@ mod tests {
         )
         .unwrap();
         for (name, labels) in [
-            ("cortex_query_frontend_rejected_requests_total", vec!["user"]),
-            ("cortex_query_frontend_rejected_queries_total", vec!["user", "reason"]),
+            (
+                "cortex_query_frontend_rejected_requests_total",
+                vec!["user"],
+            ),
+            (
+                "cortex_query_frontend_rejected_queries_total",
+                vec!["user", "reason"],
+            ),
         ] {
             let help = if name.ends_with("requests_total") {
                 "Number of HTTP requests that were rejected by the cluster administrator."
@@ -3258,10 +3332,13 @@ mod tests {
             };
             let counter =
                 prometheus::IntCounterVec::new(prometheus::Opts::new(name, help), &labels).unwrap();
-            assert!(matches!(
-                registry.register(Box::new(counter)),
-                Err(prometheus::Error::AlreadyReg)
-            ), "{name} not registered");
+            assert!(
+                matches!(
+                    registry.register(Box::new(counter)),
+                    Err(prometheus::Error::AlreadyReg)
+                ),
+                "{name} not registered"
+            );
         }
     }
 
@@ -3288,8 +3365,11 @@ mod tests {
         let tracker = mimir.new_memory_consumption_tracker(1024, "up", None);
         assert_eq!(tracker.max_estimated_memory_consumption_bytes(), 1024);
         drop(tracker);
-        let names: std::collections::BTreeSet<String> =
-            registry.gather().iter().map(|mf| mf.get_name().to_string()).collect();
+        let names: std::collections::BTreeSet<String> = registry
+            .gather()
+            .iter()
+            .map(|mf| mf.get_name().to_string())
+            .collect();
         for name in [
             "cortex_querier_inflight_query_max_estimated_memory_consumption_limit_bytes",
             "cortex_querier_queries_rejected_total",
@@ -3327,16 +3407,22 @@ mod tests {
                 .max_estimated_memory_consumption_bytes(),
             0
         );
-        let names: std::collections::BTreeSet<String> =
-            registry.gather().iter().map(|mf| mf.get_name().to_string()).collect();
+        let names: std::collections::BTreeSet<String> = registry
+            .gather()
+            .iter()
+            .map(|mf| mf.get_name().to_string())
+            .collect();
         assert!(names.contains("prometheus_engine_queries"));
-        assert!(!names.contains("cortex_mimir_query_engine_estimated_query_peak_memory_consumption"));
+        assert!(
+            !names.contains("cortex_mimir_query_engine_estimated_query_peak_memory_consumption")
+        );
         assert!(!names.contains("cortex_querier_queries_rejected_total"));
 
         combined.query_engine = "bogus".to_string();
         let registry = Registry::new();
         assert!(
-            query_frontend_engine(&combined, &registry, &registry, limits, None, None, false).is_err()
+            query_frontend_engine(&combined, &registry, &registry, limits, None, None, false)
+                .is_err()
         );
     }
 
@@ -3378,7 +3464,9 @@ mod tests {
         let mut combined = combined_config(&cfg).unwrap();
         combined.query_middleware.enable_remote_execution = false;
         combined.query_middleware.target_series_per_shard = 1000;
-        combined.query_middleware.use_mqe_for_splitting_and_caching_results = true;
+        combined
+            .query_middleware
+            .use_mqe_for_splitting_and_caching_results = true;
         let limits = Arc::new(FrontendLimitsWrapper {
             overrides: Overrides::new(cfg.limits.clone()),
         });
@@ -3418,7 +3506,10 @@ mod tests {
             mimir_frontend::querymiddleware::querydetails::context_with_empty_details(&mut request);
         let ctx = request_context(&request).unwrap();
         ctx.stats().unwrap().add_fetched_series(7);
-        assert_eq!(details.read().unwrap().querier_stats.load_fetched_series(), 7);
+        assert_eq!(
+            details.read().unwrap().querier_stats.load_fetched_series(),
+            7
+        );
     }
 
     #[test]
@@ -3541,9 +3632,9 @@ mod tests {
         );
         request
             .extensions_mut()
-            .insert(mimir_frontend::transport::TenantIds(vec![
-                state.no_auth_tenant.clone(),
-            ]));
+            .insert(mimir_frontend::transport::TenantIds(vec![state
+                .no_auth_tenant
+                .clone()]));
         assert_eq!(
             request_tenants(&request).expect("tenants"),
             vec!["no-auth".to_string()]
@@ -3606,7 +3697,10 @@ mod tests {
             })
         });
         let service = mimir_common::services::idle_service(None, Some(down));
-        service.start_async(ServiceContext::background()).await.unwrap();
+        service
+            .start_async(ServiceContext::background())
+            .await
+            .unwrap();
         service.await_running().await.unwrap();
         service.stop_async();
         while service.state() != State::Stopping {
@@ -3662,7 +3756,10 @@ mod tests {
             .header("traceparent", traceparent)
             .header("tracestate", "congo=t61rcWkgMzE")
             .header("baggage", "region=west")
-            .header("uber-trace-id", "4bf92f3577b34da6a3ce929d0e0e4736:00f067aa0ba902b7:0:1")
+            .header(
+                "uber-trace-id",
+                "4bf92f3577b34da6a3ce929d0e0e4736:00f067aa0ba902b7:0:1",
+            )
             .body(Vec::new())
             .unwrap();
         let grpc = to_grpc_request(&req);
@@ -3791,8 +3888,14 @@ mod tests {
                 go_carrier_get(&out.headers, "traceparent").as_deref(),
                 Some(active_trace.to_traceparent().as_str())
             );
-            assert_eq!(go_carrier_get(&out.headers, "tracestate").as_deref(), Some("k=v"));
-            assert_eq!(go_carrier_get(&out.headers, "baggage").as_deref(), Some("region=west"));
+            assert_eq!(
+                go_carrier_get(&out.headers, "tracestate").as_deref(),
+                Some("k=v")
+            );
+            assert_eq!(
+                go_carrier_get(&out.headers, "baggage").as_deref(),
+                Some("region=west")
+            );
             assert_eq!(
                 go_carrier_get(&out.headers, "uber-trace-id").as_deref(),
                 Some(active_trace.to_uber_trace_id().as_str())
@@ -4014,7 +4117,6 @@ mod tests {
 
     #[test]
     fn production_transport_adapter_omits_encode_time_from_server_timing_for_streamed_metrics() {
-        use std::collections::BTreeMap;
         use mimir_common::logging::{LogLevel, Logger};
         use mimir_frontend::querymiddleware::limits::MockLimits;
         use mimir_frontend::querymiddleware::tripperware::TripperwareBuilder;
@@ -4023,6 +4125,7 @@ mod tests {
             Handler as TransportHandler, HandlerConfig, TenantIds,
             RESPONSE_QUERY_STATS_HEADER_NAME, SERVICE_TIMING_HEADER_NAME,
         };
+        use std::collections::BTreeMap;
 
         struct StaticJsonRoundTripper;
         impl RoundTripper for StaticJsonRoundTripper {
@@ -4154,7 +4257,10 @@ mod tests {
         );
 
         for (uri, expected) in [
-            ("/prometheus/api/v1/query?query=up", "prometheus_api_v1_query"),
+            (
+                "/prometheus/api/v1/query?query=up",
+                "prometheus_api_v1_query",
+            ),
             (
                 "/prometheus/api/v1/query_range?query=up&start=0&end=60&step=60",
                 "prometheus_api_v1_query_range",
@@ -4168,12 +4274,7 @@ mod tests {
         ] {
             let resp = router
                 .clone()
-                .oneshot(
-                    Request::builder()
-                        .uri(uri)
-                        .body(AxumBody::empty())
-                        .unwrap(),
-                )
+                .oneshot(Request::builder().uri(uri).body(AxumBody::empty()).unwrap())
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::OK, "{uri}");
@@ -4249,17 +4350,17 @@ mod tests {
         use mimir_frontend::transport::HandlerResponse;
 
         let make_handler = || {
-            let rt: Arc<dyn mimir_frontend::transport::RoundTripper> = Arc::new(
-                |_req: http::Request<Vec<u8>>| {
+            let rt: Arc<dyn mimir_frontend::transport::RoundTripper> =
+                Arc::new(|_req: http::Request<Vec<u8>>| {
                     let mut resp = HandlerResponse::new(
                         StatusCode::OK,
                         br#"{"status":"success","data":{"resultType":"vector","result":[]}}"#
                             .to_vec(),
                     );
-                    resp.headers.append(header::VARY, header::HeaderValue::from_static("Origin"));
+                    resp.headers
+                        .append(header::VARY, header::HeaderValue::from_static("Origin"));
                     Ok(resp)
-                },
-            );
+                });
             Arc::new(Handler::new(
                 mimir_frontend::transport::HandlerConfig::default(),
                 rt,
@@ -4375,17 +4476,24 @@ mod tests {
         );
         let resp = router.clone().oneshot(bad_utf8_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        let body = String::from_utf8(to_bytes(resp.into_body(), 1024 * 1024).await.unwrap().to_vec())
-            .unwrap();
+        let body = String::from_utf8(
+            to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
         assert_eq!(
-            body,
-            "tenant ID '\u{fffd}' contains unsupported character '\u{ff}'\n",
+            body, "tenant ID '\u{fffd}' contains unsupported character '\u{ff}'\n",
             "must split on '|' before validating bytes and identify the invalid 0xff byte"
         );
 
         // Valid 3 tenants (including duplicate raw IDs that normalize to 3) -> 200 OK
         // with BOTH Vary: Origin and Vary: Accept-Encoding (each present once).
-        for org_id in ["tenant-a|tenant-b|tenant-c", "tenant-a|tenant-b|tenant-a|tenant-c"] {
+        for org_id in [
+            "tenant-a|tenant-b|tenant-c",
+            "tenant-a|tenant-b|tenant-a|tenant-c",
+        ] {
             let ok_resp = router
                 .clone()
                 .oneshot(
@@ -4591,10 +4699,10 @@ mod tests {
             ProtobufFrontend, RemoteExecutionGroupEvaluator, RemoteExecutionQueryContext,
             ResponseStream,
         };
+        use mimir_proto::client::streaming::MemoryConsumptionTracker;
         use mimir_proto::frontendv2pb::frontend_for_querier_client::FrontendForQuerierClient;
         use mimir_proto::frontendv2pb::QueryResultStreamRequest;
         use mimir_proto::querierpb::evaluate_query_response::Message as EvalRespMessage;
-        use mimir_proto::client::streaming::MemoryConsumptionTracker;
         use mimir_proto::querierpb::{
             EvaluateQueryRequest, EvaluateQueryResponse, EvaluateQueryResponseEvaluationCompleted,
             EvaluateQueryResponseScalarValue,
@@ -4651,18 +4759,19 @@ mod tests {
             (query_id, pb_stream, Arc::new(shell))
         };
 
-        let assert_stream_closed_status = |res: std::result::Result<tonic::Response<_>, tonic::Status>, label: &str| {
-            let err = res.expect_err(&format!("{label}: must fail, not return gRPC OK"));
-            assert_eq!(
-                err.code(),
-                tonic::Code::Internal,
-                "{label}: expected Internal mapped from StreamClosed, got {err:?}"
-            );
-            assert!(
-                err.message().contains("stream closed"),
-                "{label}: expected 'stream closed' status message, got {err:?}"
-            );
-        };
+        let assert_stream_closed_status =
+            |res: std::result::Result<tonic::Response<_>, tonic::Status>, label: &str| {
+                let err = res.expect_err(&format!("{label}: must fail, not return gRPC OK"));
+                assert_eq!(
+                    err.code(),
+                    tonic::Code::Internal,
+                    "{label}: expected Internal mapped from StreamClosed, got {err:?}"
+                );
+                assert!(
+                    err.message().contains("stream closed"),
+                    "{label}: expected 'stream closed' status message, got {err:?}"
+                );
+            };
 
         struct SingleStreamFrontend(Arc<ProtobufResponseStream>);
         #[async_trait::async_trait]
@@ -4728,7 +4837,8 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 None,
-            )) as mimir_streamingpromql::planning::QueryContext),
+            ))
+                as mimir_streamingpromql::planning::QueryContext),
             rt_handle.clone(),
         );
         let mut scalar1 = eval1
@@ -4791,7 +4901,8 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 None,
-            )) as mimir_streamingpromql::planning::QueryContext),
+            ))
+                as mimir_streamingpromql::planning::QueryContext),
             rt_handle.clone(),
         );
         let mut scalar1b = eval1b
@@ -5001,7 +5112,10 @@ mod tests {
             .await
             .expect("timed out waiting for case 6 receiver")
             .unwrap();
-        assert!(res6.is_ok(), "delivered frame + ready EOF must return Ok, got {res6:?}");
+        assert!(
+            res6.is_ok(),
+            "delivered frame + ready EOF must return Ok, got {res6:?}"
+        );
 
         let _ = shutdown_tx.send(());
         let _ = server_task.await;
@@ -5062,7 +5176,10 @@ mod tests {
             let max_delay = grpc_reqs[0]
                 .headers
                 .iter()
-                .find(|h| h.key.eq_ignore_ascii_case(READ_CONSISTENCY_MAX_DELAY_HEADER))
+                .find(|h| {
+                    h.key
+                        .eq_ignore_ascii_case(READ_CONSISTENCY_MAX_DELAY_HEADER)
+                })
                 .and_then(|h| h.values.first())
                 .map(String::as_str);
             assert_eq!(
@@ -5111,7 +5228,8 @@ mod tests {
                 &self,
                 _: i64,
                 _: i64,
-            ) -> std::result::Result<Box<dyn mimir_promql::engine::storage::Querier>, String> {
+            ) -> std::result::Result<Box<dyn mimir_promql::engine::storage::Querier>, String>
+            {
                 Err("unused".to_string())
             }
         }
@@ -5200,7 +5318,9 @@ mod tests {
         ] {
             let req = http::Request::builder()
                 .method("GET")
-                .uri(format!("/prometheus/api/v1/query?query={encoded_q}&time=1000"))
+                .uri(format!(
+                    "/prometheus/api/v1/query?query={encoded_q}&time=1000"
+                ))
                 .header(tenant::ORG_ID_HEADER_NAME, "tenant-a")
                 .body(Vec::new())
                 .unwrap();

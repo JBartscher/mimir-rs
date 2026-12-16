@@ -57,7 +57,10 @@ impl KvClient for FailingKv {
         Box::pin(async { Err(KvError::Other("kv list failed".to_string())) })
     }
 
-    fn get(&self, _key: &str) -> BoxFuture<'_, Result<Option<Box<dyn Any + Send + Sync>>, KvError>> {
+    fn get(
+        &self,
+        _key: &str,
+    ) -> BoxFuture<'_, Result<Option<Box<dyn Any + Send + Sync>>, KvError>> {
         Box::pin(async { Err(KvError::Other("kv get failed".to_string())) })
     }
 
@@ -70,12 +73,7 @@ impl KvClient for FailingKv {
         Box::pin(async { Err(KvError::Other("kv cas get failed".to_string())) })
     }
 
-    fn watch_key(
-        &self,
-        _key: &str,
-        _ctx: ServiceContext,
-        _f: WatchKeyFn,
-    ) -> BoxFuture<'_, ()> {
+    fn watch_key(&self, _key: &str, _ctx: ServiceContext, _f: WatchKeyFn) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
 
@@ -106,9 +104,8 @@ fn w16_apc_01_unknown_token_scheme_is_rejected_and_rendered_raw() {
             },
         );
 
-        let expected = format!(
-            "cannot resolve tokens for partition 3: unknown token scheme {raw_scheme}"
-        );
+        let expected =
+            format!("cannot resolve tokens for partition 3: unknown token scheme {raw_scheme}");
 
         let err = resolve_partition_tokens(&desc, 3, &PartitionRingOptions::default())
             .expect_err("unknown token scheme must be rejected");
@@ -120,7 +117,10 @@ fn w16_apc_01_unknown_token_scheme_is_rejected_and_rendered_raw() {
         };
         assert_eq!(ring_err.to_string(), expected);
 
-        assert_eq!(clean_token_scheme_raw_name(raw_scheme), raw_scheme.to_string());
+        assert_eq!(
+            clean_token_scheme_raw_name(raw_scheme),
+            raw_scheme.to_string()
+        );
     }
     assert_eq!(clean_token_scheme_raw_name(0), "Stored");
     assert_eq!(clean_token_scheme_raw_name(1), "Smt512");
@@ -176,7 +176,9 @@ async fn w16_apc_08_lifecycler_startup_has_no_running_race_and_errors_match_go()
 
         plc.change_partition_state(PartitionState::PartitionActive)
             .await
-            .unwrap_or_else(|e| panic!("iter {iter}: immediate change_partition_state failed: {e}"));
+            .unwrap_or_else(|e| {
+                panic!("iter {iter}: immediate change_partition_state failed: {e}")
+            });
 
         // Disallowed transition Active -> Pending must include from/to CleanName().
         let disallowed = plc
@@ -398,10 +400,12 @@ async fn w16_apc_10_consul_canceled_watch_key_and_prefix_record_500_duration() {
                 // Hold the long-poll open until client cancels.
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 let _ = sock
-                    .write_all(b"HTTP/1.1 200 OK
+                    .write_all(
+                        b"HTTP/1.1 200 OK
 Content-Length: 2
 
-[]")
+[]",
+                    )
                     .await;
             });
         }

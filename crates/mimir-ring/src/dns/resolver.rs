@@ -280,6 +280,9 @@ mod tests {
     async fn d_dns_01_empty_dnssrv_resolves_to_empty_without_error() {
         let sd = DnsSd::new(Arc::new(godns::Resolver::new()));
         assert_eq!(sd.resolve("", &SRV).await.unwrap(), Vec::<String>::new());
-        assert_eq!(sd.resolve("", &SRV_NO_A).await.unwrap(), Vec::<String>::new());
+        assert_eq!(
+            sd.resolve("", &SRV_NO_A).await.unwrap(),
+            Vec::<String>::new()
+        );
     }
 }

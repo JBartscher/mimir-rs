@@ -158,7 +158,6 @@ impl<S: Clone> LabelAccessSeriesSet<S> {
     }
 }
 
-
 /// Storage `Queryable` wrapper (`WrapQueryable`) enforcing the label access control policies
 /// carried by the request context on `Select`, `LabelValues`, and `LabelNames`, including
 /// `skipPreviousSeries` protection when LBAC filters out series from a streaming upstream
@@ -351,7 +350,6 @@ impl LabelAccessStorageSeriesSet {
             err: None,
         }
     }
-
 }
 
 struct SkipPreviousSeries {
@@ -388,7 +386,10 @@ impl mimir_storage::series::SeriesSet for LabelAccessStorageSeriesSet {
             };
             let labels = series.labels();
             if self.selectors.is_empty()
-                || self.selectors.iter().any(|selector| selector.matches(&labels))
+                || self
+                    .selectors
+                    .iter()
+                    .any(|selector| selector.matches(&labels))
             {
                 self.current = Some(if series_to_skip.is_empty() {
                     series

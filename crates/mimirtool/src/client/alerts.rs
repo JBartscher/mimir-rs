@@ -17,11 +17,15 @@ struct ConfigCompat {
 }
 
 impl MimirClient {
-    pub fn get_alertmanager_config(&self) -> Result<(String, BTreeMap<String, String>), ClientError> {
-        let response = match self.do_request(reqwest::Method::GET, alertmanager_config_path(), None) {
+    pub fn get_alertmanager_config(
+        &self,
+    ) -> Result<(String, BTreeMap<String, String>), ClientError> {
+        let response = match self.do_request(reqwest::Method::GET, alertmanager_config_path(), None)
+        {
             Ok(response) => response,
             Err(err) => {
-                self.logger.debug("no alert config present in response", &[]);
+                self.logger
+                    .debug("no alert config present in response", &[]);
                 return Err(err);
             }
         };
@@ -57,7 +61,8 @@ impl MimirClient {
             serde_yaml::Value::String("alertmanager_config".to_string()),
             serde_yaml::Value::String(config.to_string()),
         );
-        let payload = mimir_config::yaml_v3_emit::marshal_struct(&serde_yaml::Value::Mapping(compat))?;
+        let payload =
+            mimir_config::yaml_v3_emit::marshal_struct(&serde_yaml::Value::Mapping(compat))?;
         self.do_request(
             reqwest::Method::POST,
             alertmanager_config_path(),

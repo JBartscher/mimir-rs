@@ -15,9 +15,8 @@ use std::time::{Duration, SystemTime};
 
 use mimir_cmd::server::proxyproto::{
     default_policy, set_default_policy, trust_proxy_header_from, with_buffer_size, with_policy,
-    AddressFamilyAndProtocol, ConnOption, Header, Policy,
-    ProtocolVersionAndCommand, ProxyAddr, ProxyConn, ProxyError, ProxyListener, StreamConn,
-    StreamListener,
+    AddressFamilyAndProtocol, ConnOption, Header, Policy, ProtocolVersionAndCommand, ProxyAddr,
+    ProxyConn, ProxyError, ProxyListener, StreamConn, StreamListener,
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -64,13 +63,29 @@ fn net_pipe() -> (PipeConn, PipeConn) {
         b_cv: Condvar::new(),
     });
     (
-        PipeConn { inner: Arc::clone(&inner), is_a: true, read_deadline: None, write_deadline: None, closed: false },
-        PipeConn { inner, is_a: false, read_deadline: None, write_deadline: None, closed: false },
+        PipeConn {
+            inner: Arc::clone(&inner),
+            is_a: true,
+            read_deadline: None,
+            write_deadline: None,
+            closed: false,
+        },
+        PipeConn {
+            inner,
+            is_a: false,
+            read_deadline: None,
+            write_deadline: None,
+            closed: false,
+        },
     )
 }
 impl Read for PipeConn {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let (mtx, cv) = if self.is_a { (&self.inner.b_to_a, &self.inner.b_cv) } else { (&self.inner.a_to_b, &self.inner.a_cv) };
+        let (mtx, cv) = if self.is_a {
+            (&self.inner.b_to_a, &self.inner.b_cv)
+        } else {
+            (&self.inner.a_to_b, &self.inner.a_cv)
+        };
         let mut guard = mtx.lock().unwrap();
         loop {
             if !guard.buf.is_empty() {
@@ -80,7 +95,9 @@ impl Read for PipeConn {
                 }
                 return Ok(n);
             }
-            if guard.closed || self.closed { return Ok(0); }
+            if guard.closed || self.closed {
+                return Ok(0);
+            }
             if let Some(dl) = self.read_deadline {
                 let Ok(dur) = dl.duration_since(SystemTime::now()) else {
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "i/o timeout"));
@@ -98,23 +115,45 @@ impl Read for PipeConn {
 }
 impl Write for PipeConn {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.closed { return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed pipe")); }
-        let (mtx, cv) = if self.is_a { (&self.inner.a_to_b, &self.inner.a_cv) } else { (&self.inner.b_to_a, &self.inner.b_cv) };
+        if self.closed {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed pipe"));
+        }
+        let (mtx, cv) = if self.is_a {
+            (&self.inner.a_to_b, &self.inner.a_cv)
+        } else {
+            (&self.inner.b_to_a, &self.inner.b_cv)
+        };
         let mut guard = mtx.lock().unwrap();
-        if guard.closed { return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed pipe")); }
+        if guard.closed {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed pipe"));
+        }
         guard.buf.extend(buf);
         cv.notify_all();
         Ok(buf.len())
     }
-    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 impl StreamConn for PipeConn {
-    fn local_addr(&self) -> io::Result<ProxyAddr> { Ok(ProxyAddr::other("pipe", "pipe-local")) }
-    fn remote_addr(&self) -> io::Result<ProxyAddr> { Ok(ProxyAddr::other("pipe", "pipe-remote")) }
+    fn local_addr(&self) -> io::Result<ProxyAddr> {
+        Ok(ProxyAddr::other("pipe", "pipe-local"))
+    }
+    fn remote_addr(&self) -> io::Result<ProxyAddr> {
+        Ok(ProxyAddr::other("pipe", "pipe-remote"))
+    }
     fn close(&mut self) -> io::Result<()> {
         self.closed = true;
-        { let mut g = self.inner.a_to_b.lock().unwrap(); g.closed = true; self.inner.a_cv.notify_all(); }
-        { let mut g = self.inner.b_to_a.lock().unwrap(); g.closed = true; self.inner.b_cv.notify_all(); }
+        {
+            let mut g = self.inner.a_to_b.lock().unwrap();
+            g.closed = true;
+            self.inner.a_cv.notify_all();
+        }
+        {
+            let mut g = self.inner.b_to_a.lock().unwrap();
+            g.closed = true;
+            self.inner.b_cv.notify_all();
+        }
         Ok(())
     }
     fn set_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> {
@@ -122,17 +161,25 @@ impl StreamConn for PipeConn {
         self.set_write_deadline(t)
     }
     fn set_read_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> {
-        if self.closed { return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed")); }
+        if self.closed {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"));
+        }
         self.read_deadline = t;
         Ok(())
     }
     fn set_write_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> {
-        if self.closed { return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed")); }
+        if self.closed {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"));
+        }
         self.write_deadline = t;
         Ok(())
     }
-    fn as_any(&self) -> &dyn Any { self }
-    fn as_any_mut(&mut self) -> &mut dyn Any { self }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 struct ClosableListener<L> {
@@ -142,7 +189,10 @@ struct ClosableListener<L> {
 impl ClosableListener<TcpListener> {
     fn new_tcp(l: TcpListener) -> Self {
         l.set_nonblocking(true).unwrap();
-        Self { inner: l, closed: Arc::new(AtomicBool::new(false)) }
+        Self {
+            inner: l,
+            closed: Arc::new(AtomicBool::new(false)),
+        }
     }
 }
 impl StreamListener for ClosableListener<TcpListener> {
@@ -157,7 +207,9 @@ impl StreamListener for ClosableListener<TcpListener> {
                     s.set_nonblocking(false)?;
                     return Ok(s);
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(5)),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5))
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -174,7 +226,10 @@ impl StreamListener for ClosableListener<TcpListener> {
 impl ClosableListener<UnixListener> {
     fn new_unix(l: UnixListener) -> Self {
         l.set_nonblocking(true).unwrap();
-        Self { inner: l, closed: Arc::new(AtomicBool::new(false)) }
+        Self {
+            inner: l,
+            closed: Arc::new(AtomicBool::new(false)),
+        }
     }
 }
 #[cfg(unix)]
@@ -190,7 +245,9 @@ impl StreamListener for ClosableListener<UnixListener> {
                     s.set_nonblocking(false)?;
                     return Ok(s);
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(5)),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5))
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -210,7 +267,9 @@ fn load_test_tls() -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
     let key_bytes = std::fs::read(dir.join("server.key")).unwrap();
     let ca_bytes = std::fs::read(dir.join("tls-ca-chain.pem")).unwrap();
 
-    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&cert_bytes).map(|c| c.unwrap()).collect();
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&cert_bytes)
+        .map(|c| c.unwrap())
+        .collect();
     let key = PrivateKeyDer::from_pem_slice(&key_bytes).unwrap();
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let srv_cfg = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
@@ -236,29 +295,64 @@ struct TlsStreamConn<C: StreamConn> {
     tls: rustls::StreamOwned<rustls::ServerConnection, C>,
 }
 impl<C: StreamConn> Read for TlsStreamConn<C> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { self.tls.read(buf) }
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.tls.read(buf)
+    }
 }
 impl<C: StreamConn> Write for TlsStreamConn<C> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> { self.tls.write(buf) }
-    fn flush(&mut self) -> io::Result<()> { self.tls.flush() }
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.tls.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.tls.flush()
+    }
 }
 impl<C: StreamConn + 'static> StreamConn for TlsStreamConn<C> {
-    fn local_addr(&self) -> io::Result<ProxyAddr> { self.tls.sock.local_addr() }
-    fn remote_addr(&self) -> io::Result<ProxyAddr> { self.tls.sock.remote_addr() }
-    fn close(&mut self) -> io::Result<()> { self.tls.sock.close() }
-    fn set_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> { self.tls.sock.set_deadline(t) }
-    fn set_read_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> { self.tls.sock.set_read_deadline(t) }
-    fn set_write_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> { self.tls.sock.set_write_deadline(t) }
-    fn as_any(&self) -> &dyn Any { self }
-    fn as_any_mut(&mut self) -> &mut dyn Any { self }
+    fn local_addr(&self) -> io::Result<ProxyAddr> {
+        self.tls.sock.local_addr()
+    }
+    fn remote_addr(&self) -> io::Result<ProxyAddr> {
+        self.tls.sock.remote_addr()
+    }
+    fn close(&mut self) -> io::Result<()> {
+        self.tls.sock.close()
+    }
+    fn set_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> {
+        self.tls.sock.set_deadline(t)
+    }
+    fn set_read_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> {
+        self.tls.sock.set_read_deadline(t)
+    }
+    fn set_write_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> {
+        self.tls.sock.set_write_deadline(t)
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
-fn spawn_tcp_client(addr: SocketAddr, header: Option<Header>, payload: Option<&'static [u8]>, close_after: bool) -> thread::JoinHandle<()> {
+fn spawn_tcp_client(
+    addr: SocketAddr,
+    header: Option<Header>,
+    payload: Option<&'static [u8]>,
+    close_after: bool,
+) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut conn = TcpStream::connect(addr).unwrap();
-        if let Some(h) = header { h.write_to(&mut conn).unwrap(); }
-        if let Some(p) = payload { conn.write_all(p).unwrap(); }
-        if close_after { drop(conn); } else { thread::sleep(Duration::from_millis(200)); }
+        if let Some(h) = header {
+            h.write_to(&mut conn).unwrap();
+        }
+        if let Some(p) = payload {
+            conn.write_all(p).unwrap();
+        }
+        if close_after {
+            drop(conn);
+        } else {
+            thread::sleep(Duration::from_millis(200));
+        }
     })
 }
 
@@ -346,7 +440,10 @@ fn test_local_command_uses_underlying_addrs() {
     let cli = spawn_tcp_client(addr, Some(header), Some(b"ping"), true);
     let mut pc = pl.accept().unwrap().into_proxy().unwrap();
     assert_eq!(pc.local_addr_or_proxy().unwrap(), pc.local_addr().unwrap());
-    assert_eq!(pc.remote_addr_or_proxy().unwrap(), pc.remote_addr().unwrap());
+    assert_eq!(
+        pc.remote_addr_or_proxy().unwrap(),
+        pc.remote_addr().unwrap()
+    );
     cli.join().unwrap();
 }
 
@@ -371,7 +468,9 @@ fn test_connection_casts() {
 fn test_connection_errors_when_header_validation_fails() {
     let _g = GLOBAL_RW.read().unwrap();
     let mut pl = ProxyListener::new(TcpListener::bind("127.0.0.1:0").unwrap());
-    pl.validate_header = Some(Arc::new(|_| Err(ProxyError::Custom("failed to validate".to_string()))));
+    pl.validate_header = Some(Arc::new(|_| {
+        Err(ProxyError::Custom("failed to validate".to_string()))
+    }));
     let addr = pl.listener.local_addr().unwrap();
     let cli = spawn_tcp_client(addr, Some(test_tcp_v4_header()), None, false);
     let mut pc = pl.accept().unwrap().into_proxy().unwrap();
@@ -397,7 +496,9 @@ fn test_connection_handles_invalid_upstream_error() {
         }
     }));
     let (tx, rx) = std::sync::mpsc::channel();
-    let h = thread::spawn(move || { let _ = tx.send(pl.accept().err()); });
+    let h = thread::spawn(move || {
+        let _ = tx.send(pl.accept().err());
+    });
 
     let c1 = TcpStream::connect(addr).unwrap();
     drop(c1);
@@ -425,7 +526,8 @@ fn test_tls_server_header_inside_tls() {
     let h_c = header.clone();
     let cli = thread::spawn(move || {
         let tcp = TcpStream::connect(addr).unwrap();
-        let cc = rustls::ClientConnection::new(cli_cfg, ServerName::try_from("localhost").unwrap()).unwrap();
+        let cc = rustls::ClientConnection::new(cli_cfg, ServerName::try_from("localhost").unwrap())
+            .unwrap();
         let mut tls = rustls::StreamOwned::new(cc, tcp);
         h_c.write_to(&mut tls).unwrap();
         tls.write_all(b"test").unwrap();
@@ -434,12 +536,17 @@ fn test_tls_server_header_inside_tls() {
     });
     let (tcp, _) = l.accept().unwrap();
     let sc = rustls::ServerConnection::new(srv_cfg).unwrap();
-    let tls_conn = TlsStreamConn { tls: rustls::StreamOwned::new(sc, tcp) };
+    let tls_conn = TlsStreamConn {
+        tls: rustls::StreamOwned::new(sc, tcp),
+    };
     let mut pc = ProxyConn::new(tls_conn, vec![with_policy(Policy::Require)]);
     let mut recv = [0u8; 4];
     pc.read_exact(&mut recv).unwrap();
     assert_eq!(&recv, b"test");
-    assert_eq!(pc.remote_addr_or_proxy().unwrap().to_string(), "10.1.1.1:1000");
+    assert_eq!(
+        pc.remote_addr_or_proxy().unwrap().to_string(),
+        "10.1.1.1:1000"
+    );
     cli.join().unwrap();
 }
 
@@ -455,7 +562,8 @@ fn test_tls_server_header_before_tls() {
     let cli = thread::spawn(move || {
         let mut raw = TcpStream::connect(addr).unwrap();
         header.write_to(&mut raw).unwrap();
-        let cc = rustls::ClientConnection::new(cli_cfg, ServerName::try_from("localhost").unwrap()).unwrap();
+        let cc = rustls::ClientConnection::new(cli_cfg, ServerName::try_from("localhost").unwrap())
+            .unwrap();
         let mut tls = rustls::StreamOwned::new(cc, raw);
         tls.write_all(b"test").unwrap();
         tls.flush().unwrap();
@@ -467,7 +575,10 @@ fn test_tls_server_header_before_tls() {
     let mut recv = [0u8; 4];
     tls.read_exact(&mut recv).unwrap();
     assert_eq!(&recv, b"test");
-    assert_eq!(tls.sock.remote_addr_or_proxy().unwrap().to_string(), "10.1.1.1:1000");
+    assert_eq!(
+        tls.sock.remote_addr_or_proxy().unwrap().to_string(),
+        "10.1.1.1:1000"
+    );
     cli.join().unwrap();
 }
 
@@ -487,10 +598,15 @@ fn test_misconfigured_tls_server_responds_with_underlying_error() {
     });
     let (tcp, _) = l.accept().unwrap();
     let sc = rustls::ServerConnection::new(srv_cfg).unwrap();
-    let tls_conn = TlsStreamConn { tls: rustls::StreamOwned::new(sc, tcp) };
+    let tls_conn = TlsStreamConn {
+        tls: rustls::StreamOwned::new(sc, tcp),
+    };
     let mut pc = ProxyConn::new(tls_conn, vec![with_policy(Policy::Require)]);
     let err = pc.read_conn(&mut [0u8; 1024]).unwrap_err();
-    assert!(!err.is_no_proxy_protocol(), "expected TLS handshake error, got {err:?}");
+    assert!(
+        !err.is_no_proxy_protocol(),
+        "expected TLS handshake error, got {err:?}"
+    );
     cli.join().unwrap();
 }
 
@@ -501,31 +617,53 @@ struct TestConn {
 }
 impl Read for TestConn {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.reads == 0 || buf.is_empty() { return Ok(0); }
+        if self.reads == 0 || buf.is_empty() {
+            return Ok(0);
+        }
         self.reads -= 1;
         buf[0] = 0;
         Ok(1)
     }
 }
 impl Write for TestConn {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> { Ok(buf.len()) }
-    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 impl StreamConn for TestConn {
-    fn local_addr(&self) -> io::Result<ProxyAddr> { Ok(ProxyAddr::other("dummy", "local")) }
-    fn remote_addr(&self) -> io::Result<ProxyAddr> { Ok(ProxyAddr::other("dummy", "remote")) }
-    fn close(&mut self) -> io::Result<()> { Ok(()) }
-    fn set_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> { Ok(()) }
-    fn set_read_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> { Ok(()) }
-    fn set_write_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> { Ok(()) }
+    fn local_addr(&self) -> io::Result<ProxyAddr> {
+        Ok(ProxyAddr::other("dummy", "local"))
+    }
+    fn remote_addr(&self) -> io::Result<ProxyAddr> {
+        Ok(ProxyAddr::other("dummy", "remote"))
+    }
+    fn close(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn set_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> {
+        Ok(())
+    }
+    fn set_read_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> {
+        Ok(())
+    }
+    fn set_write_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> {
+        Ok(())
+    }
     fn read_from_reader(&mut self, r: &mut dyn Read) -> Option<io::Result<u64>> {
         // Identify inner source when wrapped via ProxyConn::write_to_stream.
         *self.read_from_tag.lock().unwrap() = Some(self.tag.clone());
         let mut sink = io::sink();
         Some(io::copy(r, &mut sink))
     }
-    fn as_any(&self) -> &dyn Any { self }
-    fn as_any_mut(&mut self) -> &mut dyn Any { self }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 // Upstream: github.com/pires/go-proxyproto/protocol_test.go::TestCopyToWrappedConnection
@@ -533,9 +671,17 @@ impl StreamConn for TestConn {
 fn test_copy_to_wrapped_connection() {
     let _g = GLOBAL_RW.read().unwrap();
     let tag = Arc::new(Mutex::new(None));
-    let inner = TestConn { read_from_tag: Arc::clone(&tag), tag: "inner".to_string(), reads: 0 };
+    let inner = TestConn {
+        read_from_tag: Arc::clone(&tag),
+        tag: "inner".to_string(),
+        reads: 0,
+    };
     let mut wrapped = ProxyConn::new(inner, vec![with_policy(Policy::Use)]);
-    let mut dummy_src = TestConn { read_from_tag: Arc::new(Mutex::new(None)), tag: "src".to_string(), reads: 1 };
+    let mut dummy_src = TestConn {
+        read_from_tag: Arc::new(Mutex::new(None)),
+        tag: "src".to_string(),
+        reads: 1,
+    };
     wrapped.read_from(&mut dummy_src).unwrap();
     assert_eq!(*tag.lock().unwrap(), Some("inner".to_string()));
 }
@@ -545,9 +691,17 @@ fn test_copy_to_wrapped_connection() {
 fn test_copy_from_wrapped_connection() {
     let _g = GLOBAL_RW.read().unwrap();
     let tag = Arc::new(Mutex::new(None));
-    let inner = TestConn { read_from_tag: Arc::new(Mutex::new(None)), tag: "inner".to_string(), reads: 1 };
+    let inner = TestConn {
+        read_from_tag: Arc::new(Mutex::new(None)),
+        tag: "inner".to_string(),
+        reads: 1,
+    };
     let mut wrapped = ProxyConn::new(inner, vec![with_policy(Policy::Use)]);
-    let mut dummy_dst = TestConn { read_from_tag: Arc::clone(&tag), tag: "dst".to_string(), reads: 0 };
+    let mut dummy_dst = TestConn {
+        read_from_tag: Arc::clone(&tag),
+        tag: "dst".to_string(),
+        reads: 0,
+    };
     wrapped.write_to_stream(&mut dummy_dst).unwrap();
     assert_eq!(*tag.lock().unwrap(), Some("dst".to_string()));
 }
@@ -557,9 +711,17 @@ fn test_copy_from_wrapped_connection() {
 fn test_copy_from_wrapped_connection_to_wrapped_connection() {
     let _g = GLOBAL_RW.read().unwrap();
     let tag1 = Arc::new(Mutex::new(None));
-    let inner1 = TestConn { read_from_tag: Arc::clone(&tag1), tag: "inner1".to_string(), reads: 1 };
+    let inner1 = TestConn {
+        read_from_tag: Arc::clone(&tag1),
+        tag: "inner1".to_string(),
+        reads: 1,
+    };
     let mut wrapped1 = ProxyConn::new(inner1, vec![with_policy(Policy::Use)]);
-    let inner2 = TestConn { read_from_tag: Arc::new(Mutex::new(None)), tag: "inner2".to_string(), reads: 1 };
+    let inner2 = TestConn {
+        read_from_tag: Arc::new(Mutex::new(None)),
+        tag: "inner2".to_string(),
+        reads: 1,
+    };
     let mut wrapped2 = ProxyConn::new(inner2, vec![with_policy(Policy::Use)]);
     wrapped2.write_to_stream(&mut wrapped1).unwrap();
     assert_eq!(*tag1.lock().unwrap(), Some("inner1".to_string()));
@@ -571,17 +733,47 @@ struct DeadlineRecordConn {
     rdl: Option<SystemTime>,
     wdl: Option<SystemTime>,
 }
-impl Read for DeadlineRecordConn { fn read(&mut self, _: &mut [u8]) -> io::Result<usize> { Ok(0) } }
-impl Write for DeadlineRecordConn { fn write(&mut self, b: &[u8]) -> io::Result<usize> { Ok(b.len()) } fn flush(&mut self) -> io::Result<()> { Ok(()) } }
+impl Read for DeadlineRecordConn {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Ok(0)
+    }
+}
+impl Write for DeadlineRecordConn {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 impl StreamConn for DeadlineRecordConn {
-    fn local_addr(&self) -> io::Result<ProxyAddr> { Ok(ProxyAddr::other("d", "l")) }
-    fn remote_addr(&self) -> io::Result<ProxyAddr> { Ok(ProxyAddr::other("d", "r")) }
-    fn close(&mut self) -> io::Result<()> { Ok(()) }
-    fn set_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> { self.dl = t; Ok(()) }
-    fn set_read_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> { self.rdl = t; Ok(()) }
-    fn set_write_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> { self.wdl = t; Ok(()) }
-    fn as_any(&self) -> &dyn Any { self }
-    fn as_any_mut(&mut self) -> &mut dyn Any { self }
+    fn local_addr(&self) -> io::Result<ProxyAddr> {
+        Ok(ProxyAddr::other("d", "l"))
+    }
+    fn remote_addr(&self) -> io::Result<ProxyAddr> {
+        Ok(ProxyAddr::other("d", "r"))
+    }
+    fn close(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn set_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> {
+        self.dl = t;
+        Ok(())
+    }
+    fn set_read_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> {
+        self.rdl = t;
+        Ok(())
+    }
+    fn set_write_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> {
+        self.wdl = t;
+        Ok(())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 // Upstream: github.com/pires/go-proxyproto/protocol_test.go::TestDeadlineWrappersDelegate
@@ -603,18 +795,48 @@ fn test_deadline_wrappers_delegate() {
 }
 
 #[derive(Default)]
-struct NoReadFromConn { written: Vec<u8> }
-impl Read for NoReadFromConn { fn read(&mut self, _: &mut [u8]) -> io::Result<usize> { Ok(0) } }
-impl Write for NoReadFromConn { fn write(&mut self, b: &[u8]) -> io::Result<usize> { self.written.extend_from_slice(b); Ok(b.len()) } fn flush(&mut self) -> io::Result<()> { Ok(()) } }
+struct NoReadFromConn {
+    written: Vec<u8>,
+}
+impl Read for NoReadFromConn {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Ok(0)
+    }
+}
+impl Write for NoReadFromConn {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.written.extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 impl StreamConn for NoReadFromConn {
-    fn local_addr(&self) -> io::Result<ProxyAddr> { Ok(ProxyAddr::other("d", "l")) }
-    fn remote_addr(&self) -> io::Result<ProxyAddr> { Ok(ProxyAddr::other("d", "r")) }
-    fn close(&mut self) -> io::Result<()> { Ok(()) }
-    fn set_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> { Ok(()) }
-    fn set_read_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> { Ok(()) }
-    fn set_write_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> { Ok(()) }
-    fn as_any(&self) -> &dyn Any { self }
-    fn as_any_mut(&mut self) -> &mut dyn Any { self }
+    fn local_addr(&self) -> io::Result<ProxyAddr> {
+        Ok(ProxyAddr::other("d", "l"))
+    }
+    fn remote_addr(&self) -> io::Result<ProxyAddr> {
+        Ok(ProxyAddr::other("d", "r"))
+    }
+    fn close(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn set_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> {
+        Ok(())
+    }
+    fn set_read_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> {
+        Ok(())
+    }
+    fn set_write_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> {
+        Ok(())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 // Upstream: github.com/pires/go-proxyproto/protocol_test.go::TestReadFromFallbackCopiesToConn
@@ -670,7 +892,10 @@ fn test_write_to_with_empty_buffer_and_pending_error() {
     }
     let mut out = Vec::new();
     let err = pc.write_to(&mut out).unwrap_err();
-    assert!(err.to_string().contains("read is intentionally broken"), "{err}");
+    assert!(
+        err.to_string().contains("read is intentionally broken"),
+        "{err}"
+    );
     assert!(out.is_empty());
     cli.join().unwrap();
 }
@@ -693,18 +918,38 @@ impl Read for ChunkedPipe {
     }
 }
 impl Write for ChunkedPipe {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> { self.inner.write(buf) }
-    fn flush(&mut self) -> io::Result<()> { self.inner.flush() }
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
 }
 impl StreamConn for ChunkedPipe {
-    fn local_addr(&self) -> io::Result<ProxyAddr> { self.inner.local_addr() }
-    fn remote_addr(&self) -> io::Result<ProxyAddr> { self.inner.remote_addr() }
-    fn close(&mut self) -> io::Result<()> { self.inner.close() }
-    fn set_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> { self.inner.set_deadline(t) }
-    fn set_read_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> { self.inner.set_read_deadline(t) }
-    fn set_write_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> { self.inner.set_write_deadline(t) }
-    fn as_any(&self) -> &dyn Any { self }
-    fn as_any_mut(&mut self) -> &mut dyn Any { self }
+    fn local_addr(&self) -> io::Result<ProxyAddr> {
+        self.inner.local_addr()
+    }
+    fn remote_addr(&self) -> io::Result<ProxyAddr> {
+        self.inner.remote_addr()
+    }
+    fn close(&mut self) -> io::Result<()> {
+        self.inner.close()
+    }
+    fn set_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> {
+        self.inner.set_deadline(t)
+    }
+    fn set_read_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> {
+        self.inner.set_read_deadline(t)
+    }
+    fn set_write_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> {
+        self.inner.set_write_deadline(t)
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 // Upstream: github.com/pires/go-proxyproto/protocol_test.go::TestConnReadHandlesChunkedPayload
@@ -721,13 +966,20 @@ fn test_conn_read_handles_chunked_payload() {
         cli.write_all(&full).unwrap();
         let _ = cli.close();
     });
-    let chunked = ChunkedPipe { inner: srv, max_read: 256, read_calls: 0, bytes_read: 0 };
+    let chunked = ChunkedPipe {
+        inner: srv,
+        max_read: 256,
+        read_calls: 0,
+        bytes_read: 0,
+    };
     let mut conn = ProxyConn::new(chunked, vec![]);
     let mut read_payload = Vec::new();
     let mut buf = [0u8; 64];
     while read_payload.len() < payload_size {
         let n = conn.read(&mut buf).unwrap();
-        if n == 0 { break; }
+        if n == 0 {
+            break;
+        }
         read_payload.extend_from_slice(&buf[..n]);
     }
     assert_eq!(read_payload, payload);
@@ -789,12 +1041,24 @@ fn test_conn_write_paths_surface_header_error() {
     let _g = GLOBAL_RW.read().unwrap();
     let new_failing = || {
         let (srv, mut cli) = net_pipe();
-        thread::spawn(move || { let _ = cli.write_all(b"GET / HTTP/1.1\r\n"); thread::sleep(Duration::from_millis(200)); });
+        thread::spawn(move || {
+            let _ = cli.write_all(b"GET / HTTP/1.1\r\n");
+            thread::sleep(Duration::from_millis(200));
+        });
         ProxyConn::new(srv, vec![with_policy(Policy::Require)])
     };
-    assert!(new_failing().write_conn(b"hello").unwrap_err().is_no_proxy_protocol());
-    assert!(new_failing().read_from(&mut Cursor::new(b"hello")).unwrap_err().is_no_proxy_protocol());
-    assert!(new_failing().write_to(&mut io::sink()).unwrap_err().is_no_proxy_protocol());
+    assert!(new_failing()
+        .write_conn(b"hello")
+        .unwrap_err()
+        .is_no_proxy_protocol());
+    assert!(new_failing()
+        .read_from(&mut Cursor::new(b"hello"))
+        .unwrap_err()
+        .is_no_proxy_protocol());
+    assert!(new_failing()
+        .write_to(&mut io::sink())
+        .unwrap_err()
+        .is_no_proxy_protocol());
 }
 
 // Upstream: github.com/pires/go-proxyproto/protocol_test.go::TestAcceptSurvivesPolicyAddrError
@@ -810,7 +1074,9 @@ fn test_accept_survives_policy_addr_error() {
     let pl = Arc::new(pl);
     let pl_c = Arc::clone(&pl);
     let (tx, rx) = std::sync::mpsc::channel();
-    let accept_t = thread::spawn(move || { let _ = tx.send(pl_c.accept().err()); });
+    let accept_t = thread::spawn(move || {
+        let _ = tx.send(pl_c.accept().err());
+    });
 
     for _ in 0..2 {
         let mut c = UnixStream::connect(&sock).unwrap();
@@ -824,15 +1090,22 @@ fn test_accept_survives_policy_addr_error() {
     accept_t.join().unwrap();
 }
 
-struct LimitedFailWriter { allowed: usize, written: Vec<u8> }
+struct LimitedFailWriter {
+    allowed: usize,
+    written: Vec<u8>,
+}
 impl Write for LimitedFailWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.allowed == 0 { return Err(io::Error::other("writer failed")); }
+        if self.allowed == 0 {
+            return Err(io::Error::other("writer failed"));
+        }
         self.allowed -= 1;
         self.written.extend_from_slice(buf);
         Ok(buf.len())
     }
-    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 // Upstream: github.com/pires/go-proxyproto/protocol_test.go::TestConnWriteToPropagatesWriterErrors
@@ -840,8 +1113,13 @@ impl Write for LimitedFailWriter {
 fn test_conn_write_to_propagates_writer_errors() {
     let _g = GLOBAL_RW.read().unwrap();
     let (srv, mut cli) = net_pipe();
-    let t1 = thread::spawn(move || { let _ = cli.write_all(b"PROXY TCP4 1.2.3.4 5.6.7.8 80 443\r\nPAYLOAD"); });
-    let mut w = LimitedFailWriter { allowed: 0, written: Vec::new() };
+    let t1 = thread::spawn(move || {
+        let _ = cli.write_all(b"PROXY TCP4 1.2.3.4 5.6.7.8 80 443\r\nPAYLOAD");
+    });
+    let mut w = LimitedFailWriter {
+        allowed: 0,
+        written: Vec::new(),
+    };
     let err = ProxyConn::new(srv, vec![]).write_to(&mut w).unwrap_err();
     assert!(err.to_string().contains("writer failed"), "{err}");
     t1.join().unwrap();
@@ -853,7 +1131,10 @@ fn test_conn_write_to_propagates_writer_errors() {
         let _ = cli2.write_all(b"CD");
         let _ = cli2.close();
     });
-    let mut w2 = LimitedFailWriter { allowed: 1, written: Vec::new() };
+    let mut w2 = LimitedFailWriter {
+        allowed: 1,
+        written: Vec::new(),
+    };
     let err = ProxyConn::new(srv2, vec![]).write_to(&mut w2).unwrap_err();
     assert!(err.to_string().contains("writer failed"), "{err}");
     assert_eq!(w2.written, b"AB");
@@ -876,24 +1157,39 @@ fn test_read_header_deadline_set_error() {
 fn test_default_policy_requires_header() {
     let _g = GLOBAL_RW.write().unwrap();
     struct Reset(Policy);
-    impl Drop for Reset { fn drop(&mut self) { set_default_policy(self.0); } }
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            set_default_policy(self.0);
+        }
+    }
 
     let (srv, mut peer) = net_pipe();
-    let t = thread::spawn(move || { let _ = peer.write_all(b"GET / HTTP/1.1\r\n"); thread::sleep(Duration::from_millis(100)); });
-    assert!(ProxyConn::new(srv, vec![]).read_conn(&mut [0u8; 1]).unwrap_err().is_no_proxy_protocol());
+    let t = thread::spawn(move || {
+        let _ = peer.write_all(b"GET / HTTP/1.1\r\n");
+        thread::sleep(Duration::from_millis(100));
+    });
+    assert!(ProxyConn::new(srv, vec![])
+        .read_conn(&mut [0u8; 1])
+        .unwrap_err()
+        .is_no_proxy_protocol());
     t.join().unwrap();
 
     let pl = ProxyListener::new(TcpListener::bind("127.0.0.1:0").unwrap());
     let addr = pl.listener.local_addr().unwrap();
     let t2 = spawn_tcp_client(addr, None, Some(b"GET / HTTP/1.1\r\n"), false);
     let mut conn = pl.accept().unwrap().into_proxy().unwrap();
-    assert!(conn.read_conn(&mut [0u8; 1]).unwrap_err().is_no_proxy_protocol());
+    assert!(conn
+        .read_conn(&mut [0u8; 1])
+        .unwrap_err()
+        .is_no_proxy_protocol());
     t2.join().unwrap();
 
     let _r = Reset(default_policy());
     set_default_policy(Policy::Use);
     let (srv3, mut peer3) = net_pipe();
-    let t3 = thread::spawn(move || { let _ = peer3.write_all(b"x"); });
+    let t3 = thread::spawn(move || {
+        let _ = peer3.write_all(b"x");
+    });
     let mut buf = [0u8; 1];
     ProxyConn::new(srv3, vec![]).read_exact(&mut buf).unwrap();
     assert_eq!(&buf, b"x");
@@ -905,7 +1201,9 @@ fn test_default_policy_requires_header() {
 fn test_reject_policy_allows_headerless_connection() {
     let _g = GLOBAL_RW.read().unwrap();
     let (srv, mut peer) = net_pipe();
-    let t = thread::spawn(move || { let _ = peer.write_all(b"raw"); });
+    let t = thread::spawn(move || {
+        let _ = peer.write_all(b"raw");
+    });
     let mut pc = ProxyConn::new(srv, vec![with_policy(Policy::Reject)]);
     let mut buf = [0u8; 3];
     pc.read_exact(&mut buf).unwrap();
@@ -929,7 +1227,10 @@ fn test_new_conn_skip_policy_consumes_header_without_using() {
     pc.read_exact(&mut buf).unwrap();
     assert_eq!(&buf, b"ping");
     assert!(pc.proxy_header().is_none());
-    assert_eq!(pc.remote_addr_or_proxy().unwrap().to_string(), "pipe-remote");
+    assert_eq!(
+        pc.remote_addr_or_proxy().unwrap().to_string(),
+        "pipe-remote"
+    );
     t.join().unwrap();
 }
 
@@ -941,9 +1242,15 @@ fn test_with_buffer_size_too_small_for_v1_header() {
     let t = thread::spawn(move || {
         let _ = peer.write_all(b"PROXY TCP4 1.2.3.4 5.6.7.8 80 443\r\nping");
     });
-    let mut pc = ProxyConn::new(srv, vec![with_policy(Policy::Require), with_buffer_size(16)]);
+    let mut pc = ProxyConn::new(
+        srv,
+        vec![with_policy(Policy::Require), with_buffer_size(16)],
+    );
     let err = pc.read_conn(&mut [0u8; 4]).unwrap_err();
-    assert!(matches!(err, ProxyError::CantReadVersion1Header(_)), "got {err:?}");
+    assert!(
+        matches!(err, ProxyError::CantReadVersion1Header(_)),
+        "got {err:?}"
+    );
     t.join().unwrap();
 }
 
@@ -957,7 +1264,10 @@ fn test_trust_proxy_header_from_listener() {
         let addr = pl.listener.local_addr().unwrap();
         let cli = spawn_tcp_client(addr, None, Some(b"raw bytes, no header"), false);
         let mut conn = pl.accept().unwrap().into_proxy().unwrap();
-        assert!(conn.read_conn(&mut [0u8; 1]).unwrap_err().is_no_proxy_protocol());
+        assert!(conn
+            .read_conn(&mut [0u8; 1])
+            .unwrap_err()
+            .is_no_proxy_protocol());
         cli.join().unwrap();
     }
 
@@ -965,11 +1275,15 @@ fn test_trust_proxy_header_from_listener() {
         let raw_l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = raw_l.local_addr().unwrap();
         let mut pl = ProxyListener::new(ClosableListener::new_tcp(raw_l));
-        pl.conn_policy = Some(trust_proxy_header_from(vec!["203.0.113.9".parse().unwrap()]));
+        pl.conn_policy = Some(trust_proxy_header_from(vec!["203.0.113.9"
+            .parse()
+            .unwrap()]));
         let pl = Arc::new(pl);
         let pl_c = Arc::clone(&pl);
         let (tx, rx) = std::sync::mpsc::channel();
-        let accept_t = thread::spawn(move || { let _ = tx.send(pl_c.accept().err()); });
+        let accept_t = thread::spawn(move || {
+            let _ = tx.send(pl_c.accept().err());
+        });
 
         let mut c = TcpStream::connect(addr).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();

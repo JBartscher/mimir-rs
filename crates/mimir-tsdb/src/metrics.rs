@@ -127,8 +127,7 @@ impl Collector for Summary {
                 let val = if vals.is_empty() {
                     f64::NAN
                 } else {
-                    let idx = ((qv * (vals.len() - 1) as f64).round() as usize)
-                        .min(vals.len() - 1);
+                    let idx = ((qv * (vals.len() - 1) as f64).round() as usize).min(vals.len() - 1);
                     vals[idx]
                 };
                 q.set_value(val);
@@ -195,11 +194,7 @@ pub(crate) fn native_histogram(
     help: &str,
     buckets: Option<Vec<f64>>,
 ) -> SingleHistogram {
-    let mut opts = NativeHistogramOpts::new(name, help).native(
-        1.1,
-        100,
-        Duration::from_secs(3600),
-    );
+    let mut opts = NativeHistogramOpts::new(name, help).native(1.1, 100, Duration::from_secs(3600));
     if let Some(b) = buckets {
         opts = opts.buckets(b);
     }
@@ -225,8 +220,12 @@ impl FnGaugeCollector {
         let Some(r) = reg else {
             return;
         };
-        let Ok(desc) = Desc::new(name.to_string(), help.to_string(), Vec::new(), HashMap::new())
-        else {
+        let Ok(desc) = Desc::new(
+            name.to_string(),
+            help.to_string(),
+            Vec::new(),
+            HashMap::new(),
+        ) else {
             return;
         };
         let _ = r.register(Box::new(Self {

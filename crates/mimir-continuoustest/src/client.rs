@@ -376,7 +376,10 @@ impl Client {
 
     pub async fn metadata(&self, metric_name: &str) -> Result<Metadata, String> {
         let mut url = self.endpoint_url("api/v1/metadata");
-        let query = self.merged_query(&[("metric", metric_name.to_string()), ("limit", "1".to_string())]);
+        let query = self.merged_query(&[
+            ("metric", metric_name.to_string()),
+            ("limit", "1".to_string()),
+        ]);
         url.set_query(Some(&query));
         let value = self.get_json(url, &RequestOptions::default()).await?;
         let data = value

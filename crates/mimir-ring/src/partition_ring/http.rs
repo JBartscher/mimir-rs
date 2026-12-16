@@ -22,7 +22,9 @@ use super::lifecycler::PartitionRingEditor;
 use super::model::{clean_partition_state_name, clean_token_scheme_raw_name};
 use crate::dns::go_quote;
 use crate::kv::memberlist::gofmt::GoJson;
-use crate::ring::http::{go_format_g3, go_http_error, go_parse_query, html_escape, parse_go_form_value};
+use crate::ring::http::{
+    go_format_g3, go_http_error, go_parse_query, html_escape, parse_go_form_value,
+};
 
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
@@ -137,23 +139,21 @@ pub async fn handle_partition_ring_get(
     }
 
     for (owner_id, owner) in &desc.owners {
-        let entry = by_id
-            .entry(owner.owned_partition)
-            .or_insert_with(|| {
-                (
-                    PartitionPageData {
-                        id: owner.owned_partition,
-                        corrupted: true,
-                        state: PartitionState::PartitionUnknown as i32,
-                        state_timestamp: "0001-01-01T00:00:00Z".to_string(),
-                        state_change_locked: false,
-                        owner_ids: vec![owner_id.clone()],
-                        token_scheme: PartitionTokenScheme::PartitionTokensStored as i32,
-                        tokens: Vec::new(),
-                    },
-                    0,
-                )
-            });
+        let entry = by_id.entry(owner.owned_partition).or_insert_with(|| {
+            (
+                PartitionPageData {
+                    id: owner.owned_partition,
+                    corrupted: true,
+                    state: PartitionState::PartitionUnknown as i32,
+                    state_timestamp: "0001-01-01T00:00:00Z".to_string(),
+                    state_change_locked: false,
+                    owner_ids: vec![owner_id.clone()],
+                    token_scheme: PartitionTokenScheme::PartitionTokensStored as i32,
+                    tokens: Vec::new(),
+                },
+                0,
+            )
+        });
         if !entry.0.owner_ids.contains(owner_id) {
             entry.0.owner_ids.push(owner_id.clone());
         }
@@ -190,16 +190,30 @@ fn partition_page_data_to_go_json(p: &PartitionPageData) -> GoJson {
     let tokens = if p.corrupted || p.tokens.is_empty() {
         GoJson::Null
     } else {
-        GoJson::Array(p.tokens.iter().map(|&t| GoJson::int(i128::from(t))).collect())
+        GoJson::Array(
+            p.tokens
+                .iter()
+                .map(|&t| GoJson::int(i128::from(t)))
+                .collect(),
+        )
     };
     GoJson::Object(vec![
         ("id".to_string(), GoJson::int(i128::from(p.id))),
         ("corrupted".to_string(), GoJson::Bool(p.corrupted)),
         ("state".to_string(), GoJson::int(i128::from(p.state))),
-        ("state_timestamp".to_string(), GoJson::str(&p.state_timestamp)),
-        ("state_change_locked".to_string(), GoJson::Bool(p.state_change_locked)),
+        (
+            "state_timestamp".to_string(),
+            GoJson::str(&p.state_timestamp),
+        ),
+        (
+            "state_change_locked".to_string(),
+            GoJson::Bool(p.state_change_locked),
+        ),
         ("owner_ids".to_string(), GoJson::strings(&p.owner_ids)),
-        ("token_scheme".to_string(), GoJson::int(i128::from(p.token_scheme))),
+        (
+            "token_scheme".to_string(),
+            GoJson::int(i128::from(p.token_scheme)),
+        ),
         ("tokens".to_string(), tokens),
     ])
 }
@@ -217,10 +231,14 @@ pub async fn handle_partition_ring_post(
             let pid = match go_atoi(form.value("partition_id")) {
                 Ok(id) => id as i32,
                 Err(e) => {
-                    return go_http_error(StatusCode::BAD_REQUEST, &format!("invalid partition ID: {e}"));
+                    return go_http_error(
+                        StatusCode::BAD_REQUEST,
+                        &format!("invalid partition ID: {e}"),
+                    );
                 }
             };
-            let Some(to_state) = PartitionState::from_str_name(form.value("partition_state")) else {
+            let Some(to_state) = PartitionState::from_str_name(form.value("partition_state"))
+            else {
                 return go_http_error(StatusCode::BAD_REQUEST, "invalid partition state");
             };
             if let Err(err) = state.editor.change_partition_state(pid, to_state).await {
@@ -230,7 +248,11 @@ pub async fn handle_partition_ring_post(
                 );
             }
             if action == "change_state_and_lock" {
-                if let Err(err) = state.editor.set_partition_state_change_lock(pid, true).await {
+                if let Err(err) = state
+                    .editor
+                    .set_partition_state_change_lock(pid, true)
+                    .await
+                {
                     return go_http_error(
                         StatusCode::BAD_REQUEST,
                         &format!("failed to lock partition state change: {err}"),
@@ -242,13 +264,19 @@ pub async fn handle_partition_ring_post(
             let pid = match go_atoi(form.value("partition_id")) {
                 Ok(id) => id as i32,
                 Err(e) => {
-                    return go_http_error(StatusCode::BAD_REQUEST, &format!("invalid partition ID: {e}"));
+                    return go_http_error(
+                        StatusCode::BAD_REQUEST,
+                        &format!("invalid partition ID: {e}"),
+                    );
                 }
             };
             let locked = match go_parse_bool(form.value("locked")) {
                 Ok(b) => b,
                 Err(e) => {
-                    return go_http_error(StatusCode::BAD_REQUEST, &format!("invalid locked value: {e}"));
+                    return go_http_error(
+                        StatusCode::BAD_REQUEST,
+                        &format!("invalid locked value: {e}"),
+                    );
                 }
             };
             if let Err(err) = state
@@ -286,7 +314,10 @@ fn go_atoi(s: &str) -> Result<i64, String> {
     use std::num::IntErrorKind;
     let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("strconv.Atoi: parsing {}: invalid syntax", go_quote(s)));
+        return Err(format!(
+            "strconv.Atoi: parsing {}: invalid syntax",
+            go_quote(s)
+        ));
     }
     s.parse::<i64>().map_err(|e| match e.kind() {
         IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => {
@@ -301,7 +332,10 @@ fn go_parse_bool(s: &str) -> Result<bool, String> {
     match s {
         "1" | "t" | "T" | "true" | "TRUE" | "True" => Ok(true),
         "0" | "f" | "F" | "false" | "FALSE" | "False" => Ok(false),
-        _ => Err(format!("strconv.ParseBool: parsing {}: invalid syntax", go_quote(s))),
+        _ => Err(format!(
+            "strconv.ParseBool: parsing {}: invalid syntax",
+            go_quote(s)
+        )),
     }
 }
 
@@ -313,7 +347,10 @@ fn local_tz_abbr(unix_secs: i64) -> Option<String> {
         return None;
     }
     let cstr = unsafe { std::ffi::CStr::from_ptr(tm.tm_zone) };
-    cstr.to_str().ok().filter(|s| !s.is_empty()).map(str::to_string)
+    cstr.to_str()
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 #[cfg(not(unix))]
@@ -431,7 +468,11 @@ fn render_partition_ring_html(
                 ));
             }
             let lock_next = !p.state_change_locked;
-            let lock_verb = if p.state_change_locked { "unlock" } else { "lock" };
+            let lock_verb = if p.state_change_locked {
+                "unlock"
+            } else {
+                "lock"
+            };
             let lock_label = if p.state_change_locked {
                 "Unlock State Change"
             } else {
@@ -449,7 +490,10 @@ fn render_partition_ring_html(
     if show_tokens {
         out.push_str("    <input type=\"button\" value=\"Hide Tokens\" onclick=\"window.location.href = '?tokens=false'\"/>\n");
         for (p, _) in partitions {
-            out.push_str(&format!("    <h2>Partition: {}</h2>\n    <p>\n        Tokens:<br/>\n", p.id));
+            out.push_str(&format!(
+                "    <h2>Partition: {}</h2>\n    <p>\n        Tokens:<br/>\n",
+                p.id
+            ));
             for t in &p.tokens {
                 out.push_str(&format!("            {t}\n"));
             }
@@ -465,13 +509,13 @@ fn render_partition_ring_html(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::SystemTime;
     use crate::kv::inmemory::InMemoryKv;
     use crate::kv::KvClient;
     use crate::partition_ring::model::{partition_ring_desc_codec, PartitionRingDescExt};
     use crate::partition_ring::ring::PartitionRing;
     use axum::body::Body;
     use mimir_proto::ringpb::PartitionRingDesc;
+    use std::time::SystemTime;
 
     struct Static(Arc<PartitionRing>);
     impl PartitionRingReader for Static {
@@ -519,7 +563,9 @@ mod tests {
         )
         .await;
         let status = resp.status();
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         (status, String::from_utf8(body.to_vec()).unwrap())
     }
 
@@ -560,8 +606,13 @@ mod tests {
             "--form\r\nContent-Disposition: form-data; name=\"partition_id\"\r\n\r\n99\r\n",
             "--form\r\nContent-Disposition: form-data; name=\"locked\"\r\n\r\ntrue\r\n--form--\r\n",
         );
-        let (code, _) = post(&app, "/ingester/partition-ring?partition_id=0",
-            Some("multipart/form-data; boundary=\"form\""), body).await;
+        let (code, _) = post(
+            &app,
+            "/ingester/partition-ring?partition_id=0",
+            Some("multipart/form-data; boundary=\"form\""),
+            body,
+        )
+        .await;
         assert_eq!(code, StatusCode::FOUND);
         assert!(stored(&kv).await.partitions[&0].state_change_locked);
     }
@@ -569,9 +620,18 @@ mod tests {
     #[tokio::test]
     async fn post_errors_match_go() {
         let (app, _kv) = setup().await;
-        let (code, body) = post(&app, "/ingester/partition-ring?action=change_state&partition_id=x", None, "").await;
+        let (code, body) = post(
+            &app,
+            "/ingester/partition-ring?action=change_state&partition_id=x",
+            None,
+            "",
+        )
+        .await;
         assert_eq!(code, StatusCode::BAD_REQUEST);
-        assert_eq!(body, "invalid partition ID: strconv.Atoi: parsing \"x\": invalid syntax\n");
+        assert_eq!(
+            body,
+            "invalid partition ID: strconv.Atoi: parsing \"x\": invalid syntax\n"
+        );
 
         let (code, body) = post(
             &app,
@@ -591,7 +651,10 @@ mod tests {
         )
         .await;
         assert_eq!(code, StatusCode::BAD_REQUEST);
-        assert_eq!(body, "invalid locked value: strconv.ParseBool: parsing \"yes\": invalid syntax\n");
+        assert_eq!(
+            body,
+            "invalid locked value: strconv.ParseBool: parsing \"yes\": invalid syntax\n"
+        );
 
         let (code, body) = post(
             &app,
@@ -645,7 +708,10 @@ mod tests {
             go_atoi("99999999999999999999"),
             Err("strconv.Atoi: parsing \"99999999999999999999\": value out of range".to_string())
         );
-        assert_eq!(go_atoi(""), Err("strconv.Atoi: parsing \"\": invalid syntax".to_string()));
+        assert_eq!(
+            go_atoi(""),
+            Err("strconv.Atoi: parsing \"\": invalid syntax".to_string())
+        );
         // int32(partitionID) truncation.
         assert_eq!(go_atoi("4294967296").map(|v| v as i32), Ok(0));
         assert_eq!(go_parse_bool("1"), Ok(true));
@@ -704,14 +770,11 @@ mod tests {
 
         let mut headers = HeaderMap::new();
         headers.insert(header::ACCEPT, "application/json".parse().unwrap());
-        let resp = handle_partition_ring_get(
-            State(app),
-            headers,
-            RawQuery(None),
-        )
-        .await;
+        let resp = handle_partition_ring_get(State(app), headers, RawQuery(None)).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let parsed: PartitionRingHttpResponse = serde_json::from_slice(&body).unwrap();
         assert_eq!(parsed.partitions.len(), 2);
 
@@ -731,7 +794,9 @@ mod tests {
     #[tokio::test]
     async fn w21_aps_01_partition_ring_router_rejects_head_405() {
         let kv = Arc::new(InMemoryKv::new(partition_ring_desc_codec()));
-        let reader = Arc::new(Static(PartitionRing::new(PartitionRingDesc::default()).unwrap()));
+        let reader = Arc::new(Static(
+            PartitionRing::new(PartitionRingDesc::default()).unwrap(),
+        ));
         let editor = Arc::new(PartitionRingEditor::new(
             "ingester-partitions",
             Arc::clone(&kv) as Arc<dyn KvClient>,
@@ -740,15 +805,14 @@ mod tests {
         let client = reqwest::Client::new();
         for (app, uri) in [
             (
-                partition_ring_router(Arc::clone(&reader) as Arc<dyn PartitionRingReader>, Arc::clone(&editor)),
+                partition_ring_router(
+                    Arc::clone(&reader) as Arc<dyn PartitionRingReader>,
+                    Arc::clone(&editor),
+                ),
                 "/ingester/partition-ring",
             ),
             (
-                partition_ring_router_at(
-                    "/ingester/partition-ring/compartment-0",
-                    reader,
-                    editor,
-                ),
+                partition_ring_router_at("/ingester/partition-ring/compartment-0", reader, editor),
                 "/ingester/partition-ring/compartment-0",
             ),
         ] {

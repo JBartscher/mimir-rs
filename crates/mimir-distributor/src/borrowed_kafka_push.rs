@@ -229,13 +229,7 @@ impl Distributor {
         FAST_KEYS.with(|cell| {
             let mut keys = cell.borrow_mut();
             keys.clear();
-            let out = self.prepare_borrowed_inner(
-                user_id,
-                borrowed,
-                is_rw2,
-                state,
-                &mut keys,
-            );
+            let out = self.prepare_borrowed_inner(user_id, borrowed, is_rw2, state, &mut keys);
             if keys.capacity() > MAX_RETAINED_KEYS {
                 *keys = Vec::new();
             }
@@ -351,7 +345,8 @@ impl Distributor {
                 } else if !label_name_bytes_valid(scheme, label.name) {
                     return Fallback;
                 }
-                if label.name.len() as i64 > max_name_len || label.value.len() as i64 > max_value_len
+                if label.name.len() as i64 > max_name_len
+                    || label.value.len() as i64 > max_value_len
                 {
                     return Fallback;
                 }
@@ -643,9 +638,9 @@ impl Distributor {
                     Arc::new(MessageError(err.to_string())),
                 );
                 release(guard, state);
-                return BorrowedFastPath::EarlyReturn(Err(
-                    self.handle_push_error(wrapped.as_ref())
-                ));
+                return BorrowedFastPath::EarlyReturn(
+                    Err(self.handle_push_error(wrapped.as_ref())),
+                );
             }
         };
         let slices: SmallVec<[BorrowedPartitionSlice<'_>; 16]> = partition_keys
@@ -825,7 +820,9 @@ mod tests {
     }
 
     fn snappy(body: &[u8]) -> Vec<u8> {
-        snap::raw::Encoder::new().compress_vec(body).expect("snappy")
+        snap::raw::Encoder::new()
+            .compress_vec(body)
+            .expect("snappy")
     }
 
     fn wire(req: &WriteRequest, rw2: bool) -> Vec<u8> {
@@ -853,7 +850,8 @@ mod tests {
         let mut out = Vec::new();
         for family in registry.gather() {
             let name = family.get_name();
-            if name.contains("ingestion_rate_samples_per_second") || name.contains("instance_limits")
+            if name.contains("ingestion_rate_samples_per_second")
+                || name.contains("instance_limits")
             {
                 continue;
             }
@@ -969,12 +967,10 @@ mod tests {
             unmarshal_from_rw2: rw2,
             ..Default::default()
         };
-        let kind = match h.distributor.prepare_borrowed_kafka_push(
-            "tenant-a",
-            &borrowed,
-            rw2,
-            &mut state,
-        ) {
+        let kind = match h
+            .distributor
+            .prepare_borrowed_kafka_push("tenant-a", &borrowed, rw2, &mut state)
+        {
             BorrowedFastPath::Prepared(_) => Kind::Prepared,
             BorrowedFastPath::EarlyReturn(Ok(_)) => Kind::EarlyOk,
             BorrowedFastPath::EarlyReturn(Err(_)) => Kind::EarlyErr,
@@ -1029,7 +1025,14 @@ mod tests {
 
     #[tokio::test]
     async fn rw1_float_matches_owned_path() {
-        let out = assert_parity("rw1 float", &base_request(false, 0), false, Kind::Prepared, no_tweak).await;
+        let out = assert_parity(
+            "rw1 float",
+            &base_request(false, 0),
+            false,
+            Kind::Prepared,
+            no_tweak,
+        )
+        .await;
         assert_eq!(out.status, 200, "{out:?}");
         assert!(!out.records.is_empty());
     }
@@ -1048,19 +1051,36 @@ mod tests {
 
             let h = harness(true, no_tweak);
             let want = push(&h, &wire(&plain, rw2), rw2).await;
-            assert_eq!(got.records, want.records, "rw2={rw2}: records must not carry skip flags");
+            assert_eq!(
+                got.records, want.records,
+                "rw2={rw2}: records must not carry skip flags"
+            );
         }
     }
 
     #[tokio::test]
     async fn rw1_float_with_metadata_matches_owned_path() {
-        let out = assert_parity("rw1 metadata", &base_request(false, 3), false, Kind::Prepared, no_tweak).await;
+        let out = assert_parity(
+            "rw1 metadata",
+            &base_request(false, 3),
+            false,
+            Kind::Prepared,
+            no_tweak,
+        )
+        .await;
         assert_eq!(out.status, 200, "{out:?}");
     }
 
     #[tokio::test]
     async fn rw2_float_with_metadata_stays_on_fast_path() {
-        let out = assert_parity("rw2 float", &base_request(false, 3), true, Kind::Prepared, no_tweak).await;
+        let out = assert_parity(
+            "rw2 float",
+            &base_request(false, 3),
+            true,
+            Kind::Prepared,
+            no_tweak,
+        )
+        .await;
         assert_eq!(out.status, 200, "{out:?}");
         let header = |name: &str| {
             out.headers
@@ -1068,9 +1088,18 @@ mod tests {
                 .find(|(k, _)| k == name)
                 .map(|(_, v)| v.clone())
         };
-        assert_eq!(header(crate::push::RW20_WRITTEN_SAMPLES_HEADER).as_deref(), Some("12"));
-        assert_eq!(header(crate::push::RW20_WRITTEN_HISTOGRAMS_HEADER).as_deref(), Some("0"));
-        assert_eq!(header(crate::push::RW20_WRITTEN_EXEMPLARS_HEADER).as_deref(), Some("0"));
+        assert_eq!(
+            header(crate::push::RW20_WRITTEN_SAMPLES_HEADER).as_deref(),
+            Some("12")
+        );
+        assert_eq!(
+            header(crate::push::RW20_WRITTEN_HISTOGRAMS_HEADER).as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            header(crate::push::RW20_WRITTEN_EXEMPLARS_HEADER).as_deref(),
+            Some("0")
+        );
     }
 
     #[tokio::test]
@@ -1106,12 +1135,16 @@ mod tests {
             assert_parity("unsorted", &unsorted, rw2, Kind::Fallback, no_tweak).await;
 
             let mut invalid = base_request(false, 0);
-            invalid.timeseries[1].labels.push(LabelPair::from_strs("zz-bad", "v"));
+            invalid.timeseries[1]
+                .labels
+                .push(LabelPair::from_strs("zz-bad", "v"));
             let out = assert_parity("invalid label", &invalid, rw2, Kind::Fallback, no_tweak).await;
             assert_eq!(out.status, 400, "{out:?}");
 
             let mut empty_value = base_request(false, 0);
-            empty_value.timeseries[2].labels.push(LabelPair::from_strs("zzz", ""));
+            empty_value.timeseries[2]
+                .labels
+                .push(LabelPair::from_strs("zzz", ""));
             assert_parity("empty value", &empty_value, rw2, Kind::Fallback, no_tweak).await;
 
             let mut duplicate = base_request(false, 0);
@@ -1120,10 +1153,11 @@ mod tests {
             assert_parity("duplicate", &duplicate, rw2, Kind::Fallback, no_tweak).await;
 
             let mut exemplar = base_request(false, 0);
-            exemplar.timeseries[0].exemplars = make_write_request(NOW_MS - 1000, 1, 0, false, true, "e")
-                .timeseries
-                .remove(0)
-                .exemplars;
+            exemplar.timeseries[0].exemplars =
+                make_write_request(NOW_MS - 1000, 1, 0, false, true, "e")
+                    .timeseries
+                    .remove(0)
+                    .exemplars;
             assert_parity("exemplar", &exemplar, rw2, Kind::Fallback, no_tweak).await;
 
             let mut future = base_request(false, 0);
@@ -1132,10 +1166,23 @@ mod tests {
 
             let mut unsorted_samples = base_request(false, 0);
             unsorted_samples.timeseries[0].samples = vec![
-                mimir_proto::cortexpb::Sample { value: 1.0, timestamp_ms: NOW_MS - 10 },
-                mimir_proto::cortexpb::Sample { value: 2.0, timestamp_ms: NOW_MS - 20 },
+                mimir_proto::cortexpb::Sample {
+                    value: 1.0,
+                    timestamp_ms: NOW_MS - 10,
+                },
+                mimir_proto::cortexpb::Sample {
+                    value: 2.0,
+                    timestamp_ms: NOW_MS - 20,
+                },
             ];
-            assert_parity("ooo samples", &unsorted_samples, rw2, Kind::Fallback, no_tweak).await;
+            assert_parity(
+                "ooo samples",
+                &unsorted_samples,
+                rw2,
+                Kind::Fallback,
+                no_tweak,
+            )
+            .await;
 
             let too_many = base_request(false, 0);
             assert_parity("too many labels", &too_many, rw2, Kind::Fallback, |l| {
@@ -1148,11 +1195,21 @@ mod tests {
     #[tokio::test]
     async fn tenant_policies_fall_back() {
         let req = base_request(false, 0);
-        assert_parity("merge", &req, false, Kind::Fallback, |l| l.merge_duplicate_timeseries = true).await;
-        assert_parity("drop labels", &req, false, Kind::Fallback, |l| l.drop_labels = vec!["bar".into()]).await;
-        assert_parity("histograms disabled", &base_request(true, 0), false, Kind::Fallback, |l| {
-            l.native_histograms_ingestion_enabled = false
+        assert_parity("merge", &req, false, Kind::Fallback, |l| {
+            l.merge_duplicate_timeseries = true
         })
+        .await;
+        assert_parity("drop labels", &req, false, Kind::Fallback, |l| {
+            l.drop_labels = vec!["bar".into()]
+        })
+        .await;
+        assert_parity(
+            "histograms disabled",
+            &base_request(true, 0),
+            false,
+            Kind::Fallback,
+            |l| l.native_histograms_ingestion_enabled = false,
+        )
         .await;
     }
 
@@ -1188,7 +1245,14 @@ mod tests {
     #[tokio::test]
     async fn empty_request_returns_early_and_matches() {
         for rw2 in [false, true] {
-            let out = assert_parity("empty", &WriteRequest::default(), rw2, Kind::EarlyOk, no_tweak).await;
+            let out = assert_parity(
+                "empty",
+                &WriteRequest::default(),
+                rw2,
+                Kind::EarlyOk,
+                no_tweak,
+            )
+            .await;
             assert_eq!(out.status, 200);
             let mut no_samples = base_request(false, 0);
             for ts in &mut no_samples.timeseries {
@@ -1212,8 +1276,14 @@ mod tests {
             count: Some(histogram::Count::CountInt(0)),
             zero_count: Some(histogram::ZeroCount::ZeroCountFloat(0.0)),
             positive_spans: vec![
-                BucketSpan { offset: -3, length: 0 },
-                BucketSpan { offset: 0, length: 300 },
+                BucketSpan {
+                    offset: -3,
+                    length: 0,
+                },
+                BucketSpan {
+                    offset: 0,
+                    length: 300,
+                },
             ],
             positive_deltas: vec![-1, 1 << 40, 0, -(1 << 33)],
             timestamp: NOW_MS - 1,
@@ -1231,7 +1301,11 @@ mod tests {
             &[("__name__", "h_info"), ("l", "v")],
             &[],
             &[],
-            &[hist_custom, hist_zero, generate_test_histogram(NOW_MS, 1, true)],
+            &[
+                hist_custom,
+                hist_zero,
+                generate_test_histogram(NOW_MS, 1, true),
+            ],
         ));
         req.timeseries.push(make_timeseries(
             &[("__name__", "big"), ("long", &"x".repeat(200))],
@@ -1259,11 +1333,17 @@ mod tests {
         ];
         req.source = 2;
         for rw2 in [false, true] {
-            for (skip_name, skip_count) in [(false, false), (true, false), (false, true), (true, true)] {
+            for (skip_name, skip_count) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
                 let h = harness(true, no_tweak);
                 let raw = wire(&req, rw2);
                 let (kind, state, owned) = classify(&h, &raw, rw2, skip_name, skip_count);
-                assert_eq!(kind, Kind::Prepared, "rw2={rw2} skip={skip_name}/{skip_count}");
+                assert_eq!(
+                    kind,
+                    Kind::Prepared,
+                    "rw2={rw2} skip={skip_name}/{skip_count}"
+                );
                 assert_eq!(
                     state.write_request_size,
                     owned.encoded_len() as i64,
@@ -1277,7 +1357,13 @@ mod tests {
     fn fnv1_add_bytes_matches_hash_add_32() {
         let data: Vec<u8> = (0..64u32).map(|i| (i * 37 + 11) as u8).collect();
         for len in 0..=64 {
-            for seed in [0u32, 1, mimir_proto::sharding::FNV_OFFSET_32, u32::MAX, 0xdead_beef] {
+            for seed in [
+                0u32,
+                1,
+                mimir_proto::sharding::FNV_OFFSET_32,
+                u32::MAX,
+                0xdead_beef,
+            ] {
                 assert_eq!(
                     fnv1_add_bytes(seed, &data[..len]),
                     mimir_proto::sharding::hash_add_32(seed, &data[..len]),
@@ -1289,7 +1375,18 @@ mod tests {
 
     #[test]
     fn varint_len_matches_prost() {
-        for v in [0u64, 1, 127, 128, 16383, 16384, u32::MAX as u64, 1 << 35, 1 << 56, u64::MAX] {
+        for v in [
+            0u64,
+            1,
+            127,
+            128,
+            16383,
+            16384,
+            u32::MAX as u64,
+            1 << 35,
+            1 << 56,
+            u64::MAX,
+        ] {
             assert_eq!(varint_len(v), prost::encoding::encoded_len_varint(v), "{v}");
         }
     }
@@ -1300,8 +1397,14 @@ mod tests {
         let metrics = DistributorMetrics::new(Some(&registry));
         let first = metrics.per_tenant_metrics("u1");
         assert!(Arc::ptr_eq(&first, &metrics.per_tenant_metrics("u1")));
-        first.incoming_samples(&metrics).expect("counter").inc_by(5.0);
-        first.incoming_requests(&metrics, true).expect("counter").inc();
+        first
+            .incoming_samples(&metrics)
+            .expect("counter")
+            .inc_by(5.0);
+        first
+            .incoming_requests(&metrics, true)
+            .expect("counter")
+            .inc();
         let count = || {
             metrics_snapshot(&registry)
                 .iter()
@@ -1313,7 +1416,10 @@ mod tests {
         assert_eq!(count(), 0);
         let second = metrics.per_tenant_metrics("u1");
         assert!(!Arc::ptr_eq(&first, &second));
-        assert_eq!(second.incoming_samples(&metrics).expect("counter").get(), 0.0);
+        assert_eq!(
+            second.incoming_samples(&metrics).expect("counter").get(),
+            0.0
+        );
         assert_eq!(count(), 1);
     }
 }

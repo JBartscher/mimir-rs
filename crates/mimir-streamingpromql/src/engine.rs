@@ -60,56 +60,56 @@ pub struct QueryPlanner {
 impl QueryPlanner {
     pub fn new(options: EngineOptions) -> Self {
         let const_labels = options.metrics_const_labels.clone();
-        let (metrics_tracker, plan_stage_latency, generated_plans) =
-            if let Some(registry) = options.metrics_registry.as_ref() {
-                let passes = crate::planning::metrics::OptimizationPassMetrics::new(
-                    registry,
-                    &const_labels,
-                    crate::planning::metrics::EnabledOptimizationPasses {
-                        reduce_matchers: options.enable_reduce_matchers,
-                        eliminate_deduplicate_and_merge: options
-                            .enable_eliminate_deduplicate_and_merge,
-                        remove_statically_empty_expressions: options
-                            .enable_remove_statically_empty_expressions,
-                        common_subexpression_elimination: options
-                            .enable_common_subexpression_elimination,
-                        multi_aggregation: options.enable_multi_aggregation
-                            && options.enable_common_subexpression_elimination,
-                    },
-                );
-                let tracker = crate::planning::metrics::new_metrics_tracker_with_const_labels(
-                    registry,
-                    const_labels.clone(),
+        let (metrics_tracker, plan_stage_latency, generated_plans) = if let Some(registry) =
+            options.metrics_registry.as_ref()
+        {
+            let passes = crate::planning::metrics::OptimizationPassMetrics::new(
+                registry,
+                &const_labels,
+                crate::planning::metrics::EnabledOptimizationPasses {
+                    reduce_matchers: options.enable_reduce_matchers,
+                    eliminate_deduplicate_and_merge: options.enable_eliminate_deduplicate_and_merge,
+                    remove_statically_empty_expressions: options
+                        .enable_remove_statically_empty_expressions,
+                    common_subexpression_elimination: options
+                        .enable_common_subexpression_elimination,
+                    multi_aggregation: options.enable_multi_aggregation
+                        && options.enable_common_subexpression_elimination,
+                },
+            );
+            let tracker = crate::planning::metrics::new_metrics_tracker_with_const_labels(
+                registry,
+                const_labels.clone(),
+            )
+            .with_optimization_passes(passes);
+            let stage_latency = prometheus::HistogramVec::new(
+                prometheus::HistogramOpts::new(
+                    "cortex_mimir_query_engine_plan_stage_latency_seconds",
+                    "Latency of each stage of the query planning process.",
                 )
-                .with_optimization_passes(passes);
-                let stage_latency = prometheus::HistogramVec::new(
-                    prometheus::HistogramOpts::new(
-                        "cortex_mimir_query_engine_plan_stage_latency_seconds",
-                        "Latency of each stage of the query planning process.",
-                    )
-                    .const_labels(const_labels.clone()),
-                    &["stage_type", "stage"],
+                .const_labels(const_labels.clone()),
+                &["stage_type", "stage"],
+            )
+            .ok()
+            .inspect(|m| {
+                let _ = registry.register(Box::new(m.clone()));
+            });
+            let plans = prometheus::CounterVec::new(
+                prometheus::Opts::new(
+                    "cortex_mimir_query_engine_plans_generated_total",
+                    "Total number of query plans generated.",
                 )
-                .ok()
-                .inspect(|m| {
-                    let _ = registry.register(Box::new(m.clone()));
-                });
-                let plans = prometheus::CounterVec::new(
-                    prometheus::Opts::new(
-                        "cortex_mimir_query_engine_plans_generated_total",
-                        "Total number of query plans generated.",
-                    )
-                    .const_labels(const_labels),
-                    &["version"],
-                )
-                .ok()
-                .inspect(|m| {
-                    let _ = registry.register(Box::new(m.clone()));
-                });
-                (Some(tracker), stage_latency, plans)
-            } else {
-                (None, None, None)
-            };
+                .const_labels(const_labels),
+                &["version"],
+            )
+            .ok()
+            .inspect(|m| {
+                let _ = registry.register(Box::new(m.clone()));
+            });
+            (Some(tracker), stage_latency, plans)
+        } else {
+            (None, None, None)
+        };
         let mut extensions = crate::planning::PlannerExtensions::default();
         if options.range_vector_splitting.enabled {
             match crate::optimize::plan::rangevectorsplitting::planning::OptimizationPass::new(
@@ -189,7 +189,9 @@ impl QueryPlanner {
             return Err("cannot enable range query range vector common subexpression elimination without common subexpression elimination".into());
         }
         if o.enable_multi_aggregation && !o.enable_common_subexpression_elimination {
-            return Err("cannot enable multi-aggregation without common subexpression elimination".into());
+            return Err(
+                "cannot enable multi-aggregation without common subexpression elimination".into(),
+            );
         }
         Ok(())
     }
@@ -248,9 +250,7 @@ impl QueryPlanner {
         self.active_query_tracker.delete(tracking_id);
         if let Ok(plan) = &result {
             if let Some(metric) = &self.generated_plans {
-                metric
-                    .with_label_values(&[&plan.version.to_string()])
-                    .inc();
+                metric.with_label_values(&[&plan.version.to_string()]).inc();
             }
         }
         result
@@ -365,9 +365,15 @@ impl EngineMetrics {
             &["reason"],
         )
         .map_err(|e| e.to_string())?;
-        registry.register(Box::new(peak.clone())).map_err(|e| e.to_string())?;
-        registry.register(Box::new(split.clone())).map_err(|e| e.to_string())?;
-        registry.register(Box::new(unsplit.clone())).map_err(|e| e.to_string())?;
+        registry
+            .register(Box::new(peak.clone()))
+            .map_err(|e| e.to_string())?;
+        registry
+            .register(Box::new(split.clone()))
+            .map_err(|e| e.to_string())?;
+        registry
+            .register(Box::new(unsplit.clone()))
+            .map_err(|e| e.to_string())?;
         Ok(Self {
             estimated_peak_memory_consumption: Some(peak),
             range_vector_splitting_nodes_materialized_split: Some(split),
@@ -516,8 +522,12 @@ impl Engine {
             options.range_vector_splitting.enable_subquery_splitting,
             time_now,
             cache,
-            metrics.range_vector_splitting_nodes_materialized_split.clone(),
-            metrics.range_vector_splitting_nodes_materialized_unsplit.clone(),
+            metrics
+                .range_vector_splitting_nodes_materialized_split
+                .clone(),
+            metrics
+                .range_vector_splitting_nodes_materialized_unsplit
+                .clone(),
         )
     }
 
@@ -528,12 +538,19 @@ impl Engine {
         cache: crate::optimize::plan::rangevectorsplitting::planning::CacheFactory,
         time_now: Option<crate::optimize::plan::rangevectorsplitting::planning::TimeNow>,
     ) -> Result<(), String> {
-        let materializer =
-            Self::range_vector_splitting_materializer(&self.options, &self.metrics, Some(cache), time_now);
+        let materializer = Self::range_vector_splitting_materializer(
+            &self.options,
+            &self.metrics,
+            Some(cache),
+            time_now,
+        );
         self.materializers
             .lock()
             .map_err(|_| "node materializer registry lock poisoned".to_string())?
-            .insert(NodeType::SplitFunctionOverRangeVector, Arc::new(materializer));
+            .insert(
+                NodeType::SplitFunctionOverRangeVector,
+                Arc::new(materializer),
+            );
         Ok(())
     }
 
@@ -595,8 +612,7 @@ impl Engine {
         end_ms: i64,
         interval_ms: i64,
     ) -> Result<Query, crate::compat::EngineError> {
-        validate_range(start_ms, end_ms, interval_ms)
-            .map_err(crate::compat::EngineError::Other)?;
+        validate_range(start_ms, end_ms, interval_ms).map_err(crate::compat::EngineError::Other)?;
         self.new_query_from_planner_typed(
             storage.into_storage(),
             expression,
@@ -634,8 +650,7 @@ impl Engine {
         query_opts: Option<&MimirQueryOpts>,
         ctx: crate::planning::QueryContext,
     ) -> Result<Query, crate::compat::EngineError> {
-        validate_range(start_ms, end_ms, interval_ms)
-            .map_err(crate::compat::EngineError::Other)?;
+        validate_range(start_ms, end_ms, interval_ms).map_err(crate::compat::EngineError::Other)?;
         self.new_query_from_planner_typed(
             storage,
             expression,
@@ -747,8 +762,14 @@ impl Engine {
         query_opts: Option<&MimirQueryOpts>,
         query_context: Option<crate::planning::QueryContext>,
     ) -> Result<Query, String> {
-        self.new_query_from_planner_typed(storage, expression, time_range, query_opts, query_context)
-            .map_err(|error| error.to_string())
+        self.new_query_from_planner_typed(
+            storage,
+            expression,
+            time_range,
+            query_opts,
+            query_context,
+        )
+        .map_err(|error| error.to_string())
     }
 
     fn new_query_from_planner_typed(
@@ -774,15 +795,17 @@ impl Engine {
                 }
             }
         }
-        let plan = self.planner.new_query_plan_with_context(
-            expression,
-            time_range,
-            lookback_delta_ms,
-            enable_delayed_name_removal,
-            explain,
-            query_context.as_ref(),
-        )
-        .map_err(classify_planner_error)?;
+        let plan = self
+            .planner
+            .new_query_plan_with_context(
+                expression,
+                time_range,
+                lookback_delta_ms,
+                enable_delayed_name_removal,
+                explain,
+                query_context.as_ref(),
+            )
+            .map_err(classify_planner_error)?;
         let parameters = plan
             .parameters
             .clone()
@@ -803,10 +826,10 @@ impl Engine {
             }
         }
 
-        let materialization_query_id =
-            self.active_query_tracker
-                .insert(expression, "materialization", time_range)
-                .map_err(EngineError::Other)?;
+        let materialization_query_id = self
+            .active_query_tracker
+            .insert(expression, "materialization", time_range)
+            .map_err(EngineError::Other)?;
         let memory_tracker = self.memory_tracker_factory.new_memory_consumption_tracker(
             self.limits.max_estimated_memory_consumption_per_query,
             expression,
@@ -842,11 +865,11 @@ impl Engine {
             }
         };
         self.active_query_tracker.delete(materialization_query_id);
-        let mut evaluator =
-            Evaluator::new(vec![request], expression)
+        let mut evaluator = Evaluator::new(vec![request], expression)
             .map_err(|error| EngineError::Other(error.to_string()))?;
         evaluator.set_deadline(self.timeout.map(|duration| Instant::now() + duration));
-        let statement_expr = crate::expression::parse_expression(expression).map_err(EngineError::Other)?;
+        let statement_expr =
+            crate::expression::parse_expression(expression).map_err(EngineError::Other)?;
         let mut query = Query::new(
             evaluator,
             statement_expr,
@@ -875,7 +898,10 @@ impl Engine {
     /// Go `compat.NewEngineWithFallback(preferred, fallback, reg, logger)`: registers
     /// `cortex_mimir_query_engine_{supported,unsupported}_queries_total`; every query this engine
     /// accepts counts as supported.
-    pub fn with_fallback_metrics(mut self, registry: &prometheus::Registry) -> Result<Self, String> {
+    pub fn with_fallback_metrics(
+        mut self,
+        registry: &prometheus::Registry,
+    ) -> Result<Self, String> {
         let supported = prometheus::Counter::with_opts(
             prometheus::Opts::new(
                 "cortex_mimir_query_engine_supported_queries_total",
@@ -893,8 +919,12 @@ impl Engine {
             &["reason"],
         )
         .map_err(|e| e.to_string())?;
-        registry.register(Box::new(supported.clone())).map_err(|e| e.to_string())?;
-        registry.register(Box::new(unsupported.clone())).map_err(|e| e.to_string())?;
+        registry
+            .register(Box::new(supported.clone()))
+            .map_err(|e| e.to_string())?;
+        registry
+            .register(Box::new(unsupported.clone()))
+            .map_err(|e| e.to_string())?;
         self.metrics.supported_queries = Some(supported);
         self.metrics.unsupported_queries = Some(unsupported);
         Ok(self)

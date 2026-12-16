@@ -7,15 +7,17 @@ use std::time::Duration;
 use mimir_proto::storepb::series_response::Result as SeriesResult;
 use mimir_proto::storepb::{label_matcher, LabelMatcher, SeriesRequest};
 use mimir_storage::shipper::{BlockMeta as ShipperBlockMeta, SourceType};
-use mimir_storage::tsdb_blocks::bucketcache::{CachingBucket, CachingBucketConfig, MockRemoteCache};
+use mimir_storage::tsdb_blocks::bucketcache::{
+    CachingBucket, CachingBucketConfig, MockRemoteCache,
+};
 use mimir_storage::tsdb_blocks::bucketindex::{write_index, Updater};
 use mimir_storage::BucketClient;
 use mimir_storegateway::bucket_stores::BucketStores;
 use mimir_tsdb::block::BlockMetaCompaction;
 use mimir_tsdb::chunkenc::EncodedChunk;
 use mimir_tsdb::compact::{
-    decode_chunk_samples, encode_samples_into_chunks, write_block_from_series, CompactionSeries, DecodedSample,
-    SampleValue,
+    decode_chunk_samples, encode_samples_into_chunks, write_block_from_series, CompactionSeries,
+    DecodedSample, SampleValue,
 };
 use mimir_tsdb::labels::Labels;
 
@@ -26,8 +28,13 @@ async fn bucket_with_one_block() -> BucketClient {
     let bucket = BucketClient::new_in_memory("test");
     let user_bucket = bucket.for_user(TENANT);
     let stage = tempfile::tempdir().unwrap();
-    let samples: Vec<DecodedSample> =
-        (0..10).map(|i| DecodedSample { st: 0, t: 1_000 * i, value: SampleValue::Float(i as f64) }).collect();
+    let samples: Vec<DecodedSample> = (0..10)
+        .map(|i| DecodedSample {
+            st: 0,
+            t: 1_000 * i,
+            value: SampleValue::Float(i as f64),
+        })
+        .collect();
     let series = CompactionSeries {
         labels: Labels::from_pairs([("__name__", "metric"), ("job", "api")]),
         chunks: encode_samples_into_chunks(&samples, 120).unwrap(),
@@ -38,7 +45,10 @@ async fn bucket_with_one_block() -> BucketClient {
         0,
         10_000,
         vec![series],
-        BlockMetaCompaction { level: 1, ..Default::default() },
+        BlockMetaCompaction {
+            level: 1,
+            ..Default::default()
+        },
         false,
         0,
     )
@@ -48,8 +58,13 @@ async fn bucket_with_one_block() -> BucketClient {
     let mut shipped = ShipperBlockMeta::read_from_dir(&dir).unwrap();
     shipped.compaction.sources = vec![meta.ulid];
     shipped.thanos.source = SourceType::Receive;
-    mimir_storage::shipper::upload_block(&user_bucket, &dir, Some(shipped)).await.unwrap();
-    let (idx, partials) = Updater::new(&user_bucket, "", 1, 1).update_index(None).await.unwrap();
+    mimir_storage::shipper::upload_block(&user_bucket, &dir, Some(shipped))
+        .await
+        .unwrap();
+    let (idx, partials) = Updater::new(&user_bucket, "", 1, 1)
+        .update_index(None)
+        .await
+        .unwrap();
     assert!(partials.is_empty());
     assert_eq!(idx.blocks.len(), 1);
     write_index(&user_bucket, "", &idx).await.unwrap();
@@ -76,11 +91,17 @@ fn sample_count(responses: Vec<mimir_proto::storepb::SeriesResponse>) -> usize {
         if let Some(SeriesResult::StreamingChunks(batch)) = r.result {
             for series in batch.series {
                 for chunk in series.chunks {
-                    let encoding = match mimir_proto::storepb::chunk::Encoding::try_from(chunk.raw.r#type).unwrap() {
-                        mimir_proto::storepb::chunk::Encoding::Chunk_XOR => mimir_tsdb::chunkenc::Encoding::Xor,
-                        other => panic!("unexpected chunk encoding {other:?}"),
-                    };
-                    let chunk = EncodedChunk::from_bytes(encoding, chunk.raw.data.to_vec()).unwrap();
+                    let encoding =
+                        match mimir_proto::storepb::chunk::Encoding::try_from(chunk.raw.r#type)
+                            .unwrap()
+                        {
+                            mimir_proto::storepb::chunk::Encoding::Chunk_XOR => {
+                                mimir_tsdb::chunkenc::Encoding::Xor
+                            }
+                            other => panic!("unexpected chunk encoding {other:?}"),
+                        };
+                    let chunk =
+                        EncodedChunk::from_bytes(encoding, chunk.raw.data.to_vec()).unwrap();
                     samples += decode_chunk_samples(&chunk).unwrap().len();
                 }
             }
@@ -138,7 +159,14 @@ fn bucket_index_is_read_through_the_metadata_cache() {
         Duration::ZERO,
         Duration::ZERO,
     );
-    let caching = CachingBucket::new("store-gateway", "test", bucket.clone(), caching_cfg, &prometheus::Registry::new()).unwrap();
+    let caching = CachingBucket::new(
+        "store-gateway",
+        "test",
+        bucket.clone(),
+        caching_cfg,
+        &prometheus::Registry::new(),
+    )
+    .unwrap();
 
     let sync_dir = tempfile::tempdir().unwrap();
     let mut stores = BucketStores::new(bucket.clone())
@@ -149,19 +177,25 @@ fn bucket_index_is_read_through_the_metadata_cache() {
     stores.initial_sync().unwrap();
 
     assert!(
-        mock.get_items().keys().any(|k| k.contains(":content:") && k.contains("bucket-index") && !k.ends_with(":lock")),
+        mock.get_items().keys().any(|k| k.contains(":content:")
+            && k.contains("bucket-index")
+            && !k.ends_with(":lock")),
         "bucket index content was not cached: {:?}",
         mock.get_items().keys().collect::<Vec<_>>()
     );
     // Cache keys are tenant specific: another tenant's bucket index must never be served from them.
     assert!(
-        mock.get_items().keys().all(|k| !k.contains("bucket-index") || k.contains(TENANT)),
+        mock.get_items()
+            .keys()
+            .all(|k| !k.contains("bucket-index") || k.contains(TENANT)),
         "bucket index cache key without the tenant: {:?}",
         mock.get_items().keys().collect::<Vec<_>>()
     );
 
     // The cached content keeps serving while the object is gone, as it does with Go's metadata cache.
-    setup.block_on(bucket.for_user(TENANT).delete("bucket-index.json.gz")).unwrap();
+    setup
+        .block_on(bucket.for_user(TENANT).delete("bucket-index.json.gz"))
+        .unwrap();
     stores.sync_blocks().unwrap();
     let samples = sample_count(stores.series(TENANT, &all_series_request()).unwrap());
     assert_eq!(samples, 10);
@@ -188,7 +222,14 @@ fn block_index_attributes_are_read_through_the_metadata_cache() {
         Duration::from_secs(300),
     );
     let registry = prometheus::Registry::new();
-    let caching = CachingBucket::new("store-gateway", "test", bucket.clone(), caching_cfg, &registry).unwrap();
+    let caching = CachingBucket::new(
+        "store-gateway",
+        "test",
+        bucket.clone(),
+        caching_cfg,
+        &registry,
+    )
+    .unwrap();
 
     let sync_dir = tempfile::tempdir().unwrap();
     let mut stores = BucketStores::new(bucket.clone())
@@ -300,11 +341,20 @@ fn chunks_iter_cache_is_used_when_segment_files_is_empty() {
         Arc::new(SnappyIterCodec::default()),
     );
     let reg_cold = prometheus::Registry::new();
-    let caching_cold =
-        CachingBucket::new("store-gateway", "test", bucket.clone(), caching_cfg_cold, &reg_cold)
-            .unwrap();
+    let caching_cold = CachingBucket::new(
+        "store-gateway",
+        "test",
+        bucket.clone(),
+        caching_cfg_cold,
+        &reg_cold,
+    )
+    .unwrap();
     let cached_list = setup
-        .block_on(caching_cold.for_user(TENANT).iter_dir(&format!("{ulid}/chunks")))
+        .block_on(
+            caching_cold
+                .for_user(TENANT)
+                .iter_dir(&format!("{ulid}/chunks")),
+        )
         .unwrap();
     assert_eq!(cached_list, uncached_list);
 
@@ -316,7 +366,11 @@ fn chunks_iter_cache_is_used_when_segment_files_is_empty() {
         .with_sync_dir(uncached_sync_dir.path().to_string_lossy().into_owned());
     uncached_stores.initial_sync().unwrap();
     assert_eq!(
-        sample_count(uncached_stores.series(TENANT, &all_series_request()).unwrap()),
+        sample_count(
+            uncached_stores
+                .series(TENANT, &all_series_request())
+                .unwrap()
+        ),
         10
     );
 
@@ -352,9 +406,14 @@ fn chunks_iter_cache_is_used_when_segment_files_is_empty() {
         Arc::new(SnappyIterCodec::default()),
     );
     let registry = prometheus::Registry::new();
-    let caching =
-        CachingBucket::new("store-gateway", "test", bucket.clone(), caching_cfg_warm, &registry)
-            .unwrap();
+    let caching = CachingBucket::new(
+        "store-gateway",
+        "test",
+        bucket.clone(),
+        caching_cfg_warm,
+        &registry,
+    )
+    .unwrap();
 
     let sync_dir = tempfile::tempdir().unwrap();
     let mut stores = BucketStores::new(bucket.clone())

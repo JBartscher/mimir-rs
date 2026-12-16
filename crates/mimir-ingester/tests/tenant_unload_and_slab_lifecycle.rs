@@ -93,8 +93,11 @@ async fn ephemeral_tenants_unload_breaks_arc_cycle_unmaps_mmaps_and_removes_dirs
     ing.set_cost_attribution_manager(Some(Arc::clone(&cost_mgr)));
 
     let two_hours_ms = 2 * 3600 * 1000i64;
-    let mut weak_users: Vec<(String, Weak<mimir_ingester::user_tsdb::UserTsdb>, Weak<Tsdb>)> =
-        Vec::with_capacity(100);
+    let mut weak_users: Vec<(
+        String,
+        Weak<mimir_ingester::user_tsdb::UserTsdb>,
+        Weak<Tsdb>,
+    )> = Vec::with_capacity(100);
 
     for i in 0..100 {
         let user_id = format!("ephemeral-{i:03}");
@@ -239,7 +242,10 @@ async fn concurrent_push_vs_idle_close_never_unlinks_live_wal() {
                             }
                             _ => false,
                         };
-                        assert!(is_unavail, "unexpected push error during close race: {err:?}");
+                        assert!(
+                            is_unavail,
+                            "unexpected push error during close race: {err:?}"
+                        );
                     }
                 }
                 tokio::task::yield_now().await;
@@ -293,9 +299,7 @@ async fn concurrent_push_vs_idle_close_never_unlinks_live_wal() {
 
     // Ensure the tenant remains cleanly usable after the race finishes (no half-deleted WAL dir).
     if let Some(existing) = ing.get_tsdb(tenant) {
-        existing
-            .deletion_mark_found
-            .store(false, Ordering::Release);
+        existing.deletion_mark_found.store(false, Ordering::Release);
         assert!(
             tsdb_root.join(tenant).join("wal").exists(),
             "live TSDB must never have its wal directory unlinked"

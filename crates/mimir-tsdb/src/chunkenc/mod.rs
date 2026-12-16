@@ -25,14 +25,11 @@ pub use float_histogram::{
 pub use float_histogram_st::{
     FloatHistogramStAppender, FloatHistogramStChunk, FloatHistogramStIterator,
 };
-pub use histogram::{
-    HistogramAppender, HistogramAppenderState, HistogramChunk, HistogramIterator,
-};
+pub use histogram::{HistogramAppender, HistogramAppenderState, HistogramChunk, HistogramIterator};
 pub use histogram_model::{
     CounterResetHeader, CounterResetHint, FloatHistogram, Histogram, HistogramErrorKind,
-    HistogramSpan, HistogramValidationError,
-    CUSTOM_BUCKETS_SCHEMA, EXPONENTIAL_SCHEMA_MAX, EXPONENTIAL_SCHEMA_MAX_RESERVED,
-    EXPONENTIAL_SCHEMA_MIN, EXPONENTIAL_SCHEMA_MIN_RESERVED,
+    HistogramSpan, HistogramValidationError, CUSTOM_BUCKETS_SCHEMA, EXPONENTIAL_SCHEMA_MAX,
+    EXPONENTIAL_SCHEMA_MAX_RESERVED, EXPONENTIAL_SCHEMA_MIN, EXPONENTIAL_SCHEMA_MIN_RESERVED,
 };
 pub use histogram_st::{HistogramStAppender, HistogramStChunk, HistogramStIterator};
 pub use ooo::{OooChunk, OooSample, OooSampleValue};
@@ -399,32 +396,56 @@ impl Pool {
     pub fn get(&self, encoding: Encoding, b: Vec<u8>) -> Result<EncodedChunk, ChunkError> {
         match encoding {
             Encoding::Xor => {
-                let mut c = self.xor.lock().pop().unwrap_or_else(|| XorChunk::from_bytes(Vec::new()));
+                let mut c = self
+                    .xor
+                    .lock()
+                    .pop()
+                    .unwrap_or_else(|| XorChunk::from_bytes(Vec::new()));
                 c.reset(b);
                 Ok(EncodedChunk::Xor(c))
             }
             Encoding::Xor2 => {
-                let mut c = self.xor2.lock().pop().unwrap_or_else(|| Xor2Chunk::from_bytes(Vec::new()));
+                let mut c = self
+                    .xor2
+                    .lock()
+                    .pop()
+                    .unwrap_or_else(|| Xor2Chunk::from_bytes(Vec::new()));
                 c.reset(b);
                 Ok(EncodedChunk::Xor2(c))
             }
             Encoding::Histogram => {
-                let mut c = self.histogram.lock().pop().unwrap_or_else(|| HistogramChunk::from_bytes(Vec::new()));
+                let mut c = self
+                    .histogram
+                    .lock()
+                    .pop()
+                    .unwrap_or_else(|| HistogramChunk::from_bytes(Vec::new()));
                 c.reset(b);
                 Ok(EncodedChunk::Histogram(c))
             }
             Encoding::HistogramSt => {
-                let mut c = self.histogram_st.lock().pop().unwrap_or_else(|| HistogramStChunk::from_bytes(Vec::new()));
+                let mut c = self
+                    .histogram_st
+                    .lock()
+                    .pop()
+                    .unwrap_or_else(|| HistogramStChunk::from_bytes(Vec::new()));
                 c.reset(b);
                 Ok(EncodedChunk::HistogramSt(c))
             }
             Encoding::FloatHistogram => {
-                let mut c = self.float_histogram.lock().pop().unwrap_or_else(|| FloatHistogramChunk::from_bytes(Vec::new()));
+                let mut c = self
+                    .float_histogram
+                    .lock()
+                    .pop()
+                    .unwrap_or_else(|| FloatHistogramChunk::from_bytes(Vec::new()));
                 c.reset(b);
                 Ok(EncodedChunk::FloatHistogram(c))
             }
             Encoding::FloatHistogramSt => {
-                let mut c = self.float_histogram_st.lock().pop().unwrap_or_else(|| FloatHistogramStChunk::from_bytes(Vec::new()));
+                let mut c = self
+                    .float_histogram_st
+                    .lock()
+                    .pop()
+                    .unwrap_or_else(|| FloatHistogramStChunk::from_bytes(Vec::new()));
                 c.reset(b);
                 Ok(EncodedChunk::FloatHistogramSt(c))
             }
@@ -437,10 +458,20 @@ impl Pool {
         match c {
             EncodedChunk::Xor(_) => push_capped(&self.xor, XorChunk::from_bytes(Vec::new())),
             EncodedChunk::Xor2(_) => push_capped(&self.xor2, Xor2Chunk::from_bytes(Vec::new())),
-            EncodedChunk::Histogram(_) => push_capped(&self.histogram, HistogramChunk::from_bytes(Vec::new())),
-            EncodedChunk::HistogramSt(_) => push_capped(&self.histogram_st, HistogramStChunk::from_bytes(Vec::new())),
-            EncodedChunk::FloatHistogram(_) => push_capped(&self.float_histogram, FloatHistogramChunk::from_bytes(Vec::new())),
-            EncodedChunk::FloatHistogramSt(_) => push_capped(&self.float_histogram_st, FloatHistogramStChunk::from_bytes(Vec::new())),
+            EncodedChunk::Histogram(_) => {
+                push_capped(&self.histogram, HistogramChunk::from_bytes(Vec::new()))
+            }
+            EncodedChunk::HistogramSt(_) => {
+                push_capped(&self.histogram_st, HistogramStChunk::from_bytes(Vec::new()))
+            }
+            EncodedChunk::FloatHistogram(_) => push_capped(
+                &self.float_histogram,
+                FloatHistogramChunk::from_bytes(Vec::new()),
+            ),
+            EncodedChunk::FloatHistogramSt(_) => push_capped(
+                &self.float_histogram_st,
+                FloatHistogramStChunk::from_bytes(Vec::new()),
+            ),
         }
         Ok(())
     }

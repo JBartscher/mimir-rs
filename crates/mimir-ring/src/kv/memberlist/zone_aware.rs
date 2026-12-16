@@ -91,7 +91,9 @@ impl ZoneAwareNodeSelection {
             let remote_role = meta.role();
             if !remote_zone.is_empty() {
                 if remote_role == NodeRole::Bridge {
-                    if node.state == NodeStateType::Alive && !zones_with_alive_bridges.contains(&remote_zone) {
+                    if node.state == NodeStateType::Alive
+                        && !zones_with_alive_bridges.contains(&remote_zone)
+                    {
                         zones_with_alive_bridges.push(remote_zone);
                         zones_with_alive_bridges.sort();
                     }
@@ -113,7 +115,10 @@ impl ZoneAwareNodeSelection {
         }
         for zone in &zones_with_members {
             if !zones_with_alive_bridges.contains(zone) {
-                warn!(zone, "memberlist zone-aware routing is skipped because a zone has no alive bridge");
+                warn!(
+                    zone,
+                    "memberlist zone-aware routing is skipped because a zone has no alive bridge"
+                );
                 return self.skip(nodes.len());
             }
         }

@@ -395,7 +395,12 @@ impl<'a> XorIterator<'a> {
                     // Control bits `10`: reuse leading/trailing.
                     if let Some(bits) = self.br.peek_bits_fast(2 + mbits) {
                         self.br.consume_bits_unchecked(2 + mbits);
-                        let masked = bits & if mbits >= 64 { u64::MAX } else { (1u64 << mbits) - 1 };
+                        let masked = bits
+                            & if mbits >= 64 {
+                                u64::MAX
+                            } else {
+                                (1u64 << mbits) - 1
+                            };
                         let vbits = self.val.to_bits() ^ (masked << self.trailing);
                         self.val = f64::from_bits(vbits);
                         self.num_read += 1;
@@ -448,7 +453,10 @@ pub(crate) fn xor_write(
 
     if *leading != 0xff && new_leading >= *leading && new_trailing >= *trailing {
         b.write_bit(false);
-        b.write_bits(delta >> *trailing, 64 - (*leading as usize) - (*trailing as usize));
+        b.write_bits(
+            delta >> *trailing,
+            64 - (*leading as usize) - (*trailing as usize),
+        );
         return;
     }
 
@@ -517,10 +525,10 @@ mod tests {
             let step = match i % 7 {
                 0 => 15_000,
                 1 => 15_000,
-                2 => 15_123,       // 14-bit dod
-                3 => 45_000,       // 17-bit dod
-                4 => 300_000,      // 20-bit dod
-                5 => 10_000_000,   // 64-bit dod
+                2 => 15_123,     // 14-bit dod
+                3 => 45_000,     // 17-bit dod
+                4 => 300_000,    // 20-bit dod
+                5 => 10_000_000, // 64-bit dod
                 _ => 15_000,
             };
             t += step;
@@ -568,7 +576,9 @@ mod tests {
         let mut pt = 0;
         let mut pv = 0.0;
         for &(ts, val) in &samples[150..] {
-            c_cold2.append_with_state(&mut cold_state, pt, pv, ts, val).unwrap();
+            c_cold2
+                .append_with_state(&mut cold_state, pt, pv, ts, val)
+                .unwrap();
             assert!(cold_state.valid);
             pt = ts;
             pv = val;

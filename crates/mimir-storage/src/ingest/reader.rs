@@ -13,13 +13,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::future::{join_all, try_join_all};
-use mimir_config::{KafkaConfig, OrderedConsumptionConfig};
-use parking_lot::Mutex as SyncMutex;
 use mimir_common::native_histogram::{
     HistogramOpts as NativeHistogramOpts, HistogramVec as NativeHistogramVec, SingleHistogram,
     DEF_BUCKETS,
 };
-use prometheus::{Counter, CounterVec, GaugeVec, Histogram, HistogramOpts, Opts, PullingGauge, Registry};
+use mimir_config::{KafkaConfig, OrderedConsumptionConfig};
+use parking_lot::Mutex as SyncMutex;
+use prometheus::{
+    Counter, CounterVec, GaugeVec, Histogram, HistogramOpts, Opts, PullingGauge, Registry,
+};
 use thiserror::Error;
 use tokio::sync::{oneshot, watch, Mutex};
 use tokio::task::JoinHandle;
@@ -34,11 +36,11 @@ use super::fetcher::{
     ConcurrentFetchers, FetchResult, FetcherMetrics, OffsetRange, RangeErrorPolicy,
 };
 use super::heap_merger::{HeapMerger, HeapMergerMetrics};
-use super::kprom::KpromMetrics;
-use super::labeled_registry::register_labeled_child;
 use super::kafka_client::{
     FetchedRecord, KafkaClient, KafkaClientError, KAFKA_OFFSET_END, KAFKA_OFFSET_START,
 };
+use super::kprom::KpromMetrics;
+use super::labeled_registry::register_labeled_child;
 use super::offset_catalogue::PartitionOffsets;
 use super::offset_file::OffsetFile;
 use super::partition_offset_client::PartitionOffsetClient;
@@ -393,7 +395,11 @@ impl ReaderMetrics {
         )
         .expect("valid metric");
 
-        let topics_arr = if topic.is_empty() { vec![] } else { vec![topic] };
+        let topics_arr = if topic.is_empty() {
+            vec![]
+        } else {
+            vec![topic]
+        };
         let strong_consistency =
             StrongReadConsistencyMetrics::new(registry, "partition-reader", &topics_arr);
         let fetcher = FetcherMetrics::new(registry);
@@ -843,7 +849,11 @@ impl PartitionCommitter {
 
         self.last_committed_offset
             .store(committed_at, Ordering::SeqCst);
-        debug!(partition = self.partition_id, offset = committed_at, "last consumed offset committed to Kafka and file");
+        debug!(
+            partition = self.partition_id,
+            offset = committed_at,
+            "last consumed offset committed to Kafka and file"
+        );
         Ok(())
     }
 }
@@ -988,14 +998,21 @@ impl SingleClusterPartitionReader {
         let offset_file = offset_file_path.map(|p| Arc::new(OffsetFile::new(p, partition_id)));
         let offset_watcher = Arc::new(PartitionOffsetWatcher::new());
         // kprom hooks of the reader client (`NewKafkaReaderClientMetrics`).
-        client.set_kprom(KpromMetrics::new(READER_METRICS_PREFIX, "partition-reader", registry));
+        client.set_kprom(KpromMetrics::new(
+            READER_METRICS_PREFIX,
+            "partition-reader",
+            registry,
+        ));
         let offset_client = PartitionOffsetClient::new(Arc::clone(&client), registry);
         let offset_reader = Arc::new(SingleClusterPartitionOffsetReader::new(
             offset_client.clone(),
             kafka_cfg.topic.clone(),
             partition_id,
             Duration::from_nanos(
-                kafka_cfg.last_produced_offset_poll_interval.as_nanos().max(0) as u64,
+                kafka_cfg
+                    .last_produced_offset_poll_interval
+                    .as_nanos()
+                    .max(0) as u64,
             ),
         ));
 
@@ -1058,7 +1075,8 @@ impl SingleClusterPartitionReader {
     }
 
     pub fn with_pre_commit_notifier(mut self, notifier: Arc<dyn PreCommitNotifier>) -> Self {
-        self.committer.set_pre_commit_notifier(Arc::clone(&notifier));
+        self.committer
+            .set_pre_commit_notifier(Arc::clone(&notifier));
         self.notifier = notifier;
         self
     }
@@ -1122,12 +1140,20 @@ impl SingleClusterPartitionReader {
 
     /// `BufferedRecords`: records fetched but not yet consumed (0 before starting).
     pub fn buffered_records(&self) -> i64 {
-        self.metrics.source.read().as_ref().map_or(0, |f| f.buffered_records())
+        self.metrics
+            .source
+            .read()
+            .as_ref()
+            .map_or(0, |f| f.buffered_records())
     }
 
     /// `BufferedBytes`: bytes fetched or requested but not yet consumed (0 before starting).
     pub fn buffered_bytes(&self) -> i64 {
-        self.metrics.source.read().as_ref().map_or(0, |f| f.buffered_bytes())
+        self.metrics
+            .source
+            .read()
+            .as_ref()
+            .map_or(0, |f| f.buffered_bytes())
     }
 
     /// `EstimatedBytesPerRecord` (0 unless concurrent fetching is used).
@@ -1170,7 +1196,11 @@ impl SingleClusterPartitionReader {
     pub async fn fetch_last_committed_offset(&self) -> Result<Option<i64>, ReaderError> {
         Ok(self
             .client
-            .fetch_committed_offset(&self.consumer_group, &self.kafka_cfg.topic, self.partition_id)
+            .fetch_committed_offset(
+                &self.consumer_group,
+                &self.kafka_cfg.topic,
+                self.partition_id,
+            )
             .await?)
     }
 
@@ -1202,9 +1232,9 @@ impl SingleClusterPartitionReader {
                     Ok(Some((listed.offset, listed.timestamp >= 0)))
                 }
             }
-            Err(KafkaClientError::Broker(kafka_protocol::error::ResponseError::UnknownTopicOrPartition)) => {
-                Ok(None)
-            }
+            Err(KafkaClientError::Broker(
+                kafka_protocol::error::ResponseError::UnknownTopicOrPartition,
+            )) => Ok(None),
             Err(e) => Err(ReaderError::Kafka(e)),
         }
     }
@@ -1376,7 +1406,8 @@ impl SingleClusterPartitionReader {
         let fetch_loop = match self.start_inner().await {
             Ok(l) => l,
             Err(e) => {
-                self.state.store(ReaderState::Failed as u8, Ordering::SeqCst);
+                self.state
+                    .store(ReaderState::Failed as u8, Ordering::SeqCst);
                 // Stop dependencies if the start fails.
                 self.stop_dependencies().await;
                 return Err(e);
@@ -1720,7 +1751,12 @@ impl SingleClusterPartitionReader {
 
             // Ensure there are some records to consume (e.g. all records deleted by retention).
             if partition_start > last_produced {
-                info!(partition = self.partition_id, partition_start_offset = partition_start, last_produced_offset = last_produced, "partition reader found no records to consume because partition is empty");
+                info!(
+                    partition = self.partition_id,
+                    partition_start_offset = partition_start,
+                    last_produced_offset = last_produced,
+                    "partition reader found no records to consume because partition is empty"
+                );
                 return Ok(Duration::ZERO);
             }
 
@@ -1874,7 +1910,9 @@ impl SingleClusterPartitionReader {
         target_offset: i64,
         timeout: Duration,
     ) -> Result<(), OffsetWatcherError> {
-        self.offset_watcher.wait_for_offset(target_offset, timeout).await
+        self.offset_watcher
+            .wait_for_offset(target_offset, timeout)
+            .await
     }
 
     /// Waits until all data up until the offset of Kafka cluster 0 has been consumed.
@@ -2041,7 +2079,9 @@ impl SingleClusterPartitionReader {
         if max_delay.is_zero() {
             return Ok(());
         }
-        let ts_ms = self.highest_consumed_ts_before_end_ms.load(Ordering::SeqCst);
+        let ts_ms = self
+            .highest_consumed_ts_before_end_ms
+            .load(Ordering::SeqCst);
         if ts_ms == UNSET_TS_MS {
             return Ok(());
         }
@@ -2058,14 +2098,13 @@ impl SingleClusterPartitionReader {
     }
 }
 
-
 const UNSET_TS_MS: i64 = i64::MIN;
 
 /// Computes `now.Sub(ts).Seconds()` matching Go `time.Time.Sub`, clamping to `[i64::MIN, i64::MAX]` ns.
 #[inline]
 fn elapsed_secs_from_ms(now_ms: i64, ts_ms: i64) -> f64 {
-    let ns = ((now_ms as i128 - ts_ms as i128) * 1_000_000)
-        .clamp(i64::MIN as i128, i64::MAX as i128);
+    let ns =
+        ((now_ms as i128 - ts_ms as i128) * 1_000_000).clamp(i64::MIN as i128, i64::MAX as i128);
     (ns as f64) / 1e9
 }
 
@@ -2152,7 +2191,8 @@ struct RuntimeFailureCtx {
 
 impl RuntimeFailureCtx {
     async fn fail_and_stop(self, err_msg: String) {
-        self.state.store(ReaderState::Failed as u8, Ordering::SeqCst);
+        self.state
+            .store(ReaderState::Failed as u8, Ordering::SeqCst);
         self.offset_watcher.stop();
         let _ = self.stop_tx.send(true);
         self.committer.stop().await;
@@ -2387,11 +2427,7 @@ impl FetchLoop {
     }
 
     /// `enqueueCommit`.
-    fn enqueue_commit_spans(
-        &self,
-        spans: &[(i32, i64, usize, usize)],
-        records: &[FetchedRecord],
-    ) {
+    fn enqueue_commit_spans(&self, spans: &[(i32, i64, usize, usize)], records: &[FetchedRecord]) {
         let mut last = None;
         for &(partition, _hwm, start, end) in spans {
             let slice = &records[start..end];
@@ -2399,7 +2435,11 @@ impl FetchLoop {
                 continue;
             }
             if partition != self.partition_id {
-                error!(partition = partition, expected_partition = self.partition_id, "asked to commit wrong partition");
+                error!(
+                    partition = partition,
+                    expected_partition = self.partition_id,
+                    "asked to commit wrong partition"
+                );
                 continue;
             }
             last = slice.last().map(|r| r.offset);
@@ -2432,7 +2472,10 @@ impl FetchLoop {
 }
 
 /// `findGapsInRecords` over the records of all fetches.
-fn find_gaps_in_record_refs(records: &[&FetchedRecord], mut last_seen_offset: i64) -> Vec<OffsetRange> {
+fn find_gaps_in_record_refs(
+    records: &[&FetchedRecord],
+    mut last_seen_offset: i64,
+) -> Vec<OffsetRange> {
     let mut gaps = Vec::new();
     if last_seen_offset < 0 {
         if let Some(first) = records.first() {
@@ -2589,10 +2632,8 @@ impl MultiClusterPartitionReader {
         let shared_merger = merger_opt.take().map(Arc::new);
 
         let build_res: Result<(), ReaderError> = (|| {
-            for (cluster_id, (cfg, off_path)) in cluster_configs
-                .iter()
-                .zip(offset_file_paths)
-                .enumerate()
+            for (cluster_id, (cfg, off_path)) in
+                cluster_configs.iter().zip(offset_file_paths).enumerate()
             {
                 // Go: `prometheus.WrapRegistererWith({write_compartment: <id>}, reg)`.
                 let cluster_registry = registry.map(|_| Registry::new());
@@ -2867,7 +2908,8 @@ impl MultiClusterPartitionReader {
             async move {
                 wrap_write_compartment(
                     cid,
-                    r.wait_read_consistency_until_offsets(&target, timeout).await,
+                    r.wait_read_consistency_until_offsets(&target, timeout)
+                        .await,
                 )
             }
         });
@@ -2882,7 +2924,8 @@ impl MultiClusterPartitionReader {
         let futs = self.readers.iter().enumerate().map(|(cid, r)| async move {
             wrap_write_compartment(
                 cid,
-                r.wait_read_consistency_until_last_produced_offset(timeout).await,
+                r.wait_read_consistency_until_last_produced_offset(timeout)
+                    .await,
             )
         });
         try_join_all(futs).await?;
@@ -3120,12 +3163,24 @@ mod tests {
         let fails: f64 = mfs
             .iter()
             .find(|m| m.get_name() == "cortex_ingest_storage_strong_consistency_failures_total")
-            .map(|mf| mf.get_metric().iter().map(|m| m.get_counter().get_value()).sum())
+            .map(|mf| {
+                mf.get_metric()
+                    .iter()
+                    .map(|m| m.get_counter().get_value())
+                    .sum()
+            })
             .unwrap_or(0.0);
         let lat_count: u64 = mfs
             .iter()
-            .find(|m| m.get_name() == "cortex_ingest_storage_strong_consistency_wait_duration_seconds")
-            .map(|mf| mf.get_metric().iter().map(|m| m.get_histogram().get_sample_count()).sum())
+            .find(|m| {
+                m.get_name() == "cortex_ingest_storage_strong_consistency_wait_duration_seconds"
+            })
+            .map(|mf| {
+                mf.get_metric()
+                    .iter()
+                    .map(|m| m.get_histogram().get_sample_count())
+                    .sum()
+            })
             .unwrap_or(0);
         assert_eq!(reqs, 1.0);
         assert_eq!(fails, 0.0, "canceled wait must not record failure");
@@ -3133,7 +3188,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn multi_cluster_wait_read_consistency_does_not_blame_healthy_sibling_and_formats_caller_deadline() {
+    async fn multi_cluster_wait_read_consistency_does_not_blame_healthy_sibling_and_formats_caller_deadline(
+    ) {
         struct NoOpConsumer;
         impl RecordBatchConsumer for NoOpConsumer {
             fn consume(
@@ -3200,8 +3256,16 @@ mod tests {
                 .map(|m| m.get_counter().get_value())
                 .sum()
         };
-        assert_eq!(fail_for("1"), 1.0, "failing compartment 1 must record failure");
-        assert_eq!(fail_for("0"), 0.0, "healthy sibling compartment 0 must not record failure");
+        assert_eq!(
+            fail_for("1"),
+            1.0,
+            "failing compartment 1 must record failure"
+        );
+        assert_eq!(
+            fail_for("0"),
+            0.0,
+            "healthy sibling compartment 0 must not record failure"
+        );
 
         // Now mark cluster 1 Running too and test caller timeout error formatting.
         multi.readers[1]
@@ -3432,9 +3496,7 @@ mod tests {
     #[tokio::test]
     async fn w22_deep_06_lag_catchup_honors_deadline_and_stop_on_stalled_broker() {
         use bytes::{BufMut, Bytes, BytesMut};
-        use kafka_protocol::messages::api_versions_response::{
-            ApiVersion, ApiVersionsResponse,
-        };
+        use kafka_protocol::messages::api_versions_response::{ApiVersion, ApiVersionsResponse};
         use kafka_protocol::messages::list_offsets_response::{
             ListOffsetsPartitionResponse, ListOffsetsResponse, ListOffsetsTopicResponse,
         };
@@ -3669,7 +3731,9 @@ mod tests {
 
         struct CountingNotifier(AtomicUsize);
         impl PreCommitNotifier for CountingNotifier {
-            fn notify_pre_commit(&self) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+            fn notify_pre_commit(
+                &self,
+            ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
                 self.0.fetch_add(1, Ordering::SeqCst);
                 Box::pin(async { Ok(()) })
             }
@@ -3736,24 +3800,24 @@ mod tests {
 
     #[tokio::test]
     async fn d1_7_runtime_failure_stops_fetcher_and_start_offset_reader() {
+        use bytes::BufMut;
+        use kafka_protocol::messages::api_versions_response::ApiVersion;
         use kafka_protocol::messages::fetch_response::{FetchableTopicResponse, PartitionData};
         use kafka_protocol::messages::list_offsets_response::{
             ListOffsetsPartitionResponse, ListOffsetsTopicResponse,
         };
+        use kafka_protocol::messages::metadata_response::{
+            MetadataResponseBroker, MetadataResponsePartition, MetadataResponseTopic,
+        };
+        use kafka_protocol::messages::{ApiKey, BrokerId, TopicName};
         use kafka_protocol::messages::{
             ApiVersionsRequest, ApiVersionsResponse, FetchRequest, FetchResponse,
             ListOffsetsRequest, ListOffsetsResponse, MetadataRequest, MetadataResponse,
             RequestHeader, ResponseHeader,
         };
-        use kafka_protocol::messages::api_versions_response::ApiVersion;
-        use kafka_protocol::messages::metadata_response::{
-            MetadataResponseBroker, MetadataResponsePartition, MetadataResponseTopic,
-        };
-        use std::sync::atomic::AtomicUsize;
-        use kafka_protocol::messages::{ApiKey, BrokerId, TopicName};
         use kafka_protocol::protocol::{Decodable, Encodable, HeaderVersion, StrBytes};
+        use std::sync::atomic::AtomicUsize;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use bytes::BufMut;
         use tokio::net::TcpListener;
 
         struct FailOnRecordConsumer;
@@ -3796,19 +3860,21 @@ mod tests {
                             break;
                         }
                         let mut buf = bytes::Bytes::from(payload);
-                        let req_hdr_ver = if i16::from_be_bytes([buf[0], buf[1]]) == ApiKey::ApiVersions as i16 {
-                            let ver = i16::from_be_bytes([buf[2], buf[3]]);
-                            ApiVersionsRequest::header_version(ver)
-                        } else {
-                            let key = ApiKey::try_from(i16::from_be_bytes([buf[0], buf[1]])).unwrap();
-                            let ver = i16::from_be_bytes([buf[2], buf[3]]);
-                            match key {
-                                ApiKey::Metadata => MetadataRequest::header_version(ver),
-                                ApiKey::ListOffsets => ListOffsetsRequest::header_version(ver),
-                                ApiKey::Fetch => FetchRequest::header_version(ver),
-                                _ => 1,
-                            }
-                        };
+                        let req_hdr_ver =
+                            if i16::from_be_bytes([buf[0], buf[1]]) == ApiKey::ApiVersions as i16 {
+                                let ver = i16::from_be_bytes([buf[2], buf[3]]);
+                                ApiVersionsRequest::header_version(ver)
+                            } else {
+                                let key =
+                                    ApiKey::try_from(i16::from_be_bytes([buf[0], buf[1]])).unwrap();
+                                let ver = i16::from_be_bytes([buf[2], buf[3]]);
+                                match key {
+                                    ApiKey::Metadata => MetadataRequest::header_version(ver),
+                                    ApiKey::ListOffsets => ListOffsetsRequest::header_version(ver),
+                                    ApiKey::Fetch => FetchRequest::header_version(ver),
+                                    _ => 1,
+                                }
+                            };
                         let req_hdr = RequestHeader::decode(&mut buf, req_hdr_ver).unwrap();
                         let api_key = ApiKey::try_from(req_hdr.request_api_key).unwrap();
                         let ver = req_hdr.request_api_version;
@@ -3880,7 +3946,9 @@ mod tests {
                                 ft.topic = TopicName(StrBytes::from_static_str("fail-clean"));
                                 let mut pd = PartitionData::default();
                                 pd.partition_index = 0;
-                                pd.error_code = kafka_protocol::error::ResponseError::TopicAuthorizationFailed.code();
+                                pd.error_code =
+                                    kafka_protocol::error::ResponseError::TopicAuthorizationFailed
+                                        .code();
                                 ft.partitions.push(pd);
                                 resp.responses.push(ft);
                                 resp.encode(&mut out, ver).unwrap();
@@ -3928,7 +3996,10 @@ mod tests {
         // Wait until fetcher has issued at least one Fetch while Running.
         let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while fetch_calls.load(Ordering::SeqCst) == 0 {
-            assert!(tokio::time::Instant::now() < wait_deadline, "fetcher never issued Fetch");
+            assert!(
+                tokio::time::Instant::now() < wait_deadline,
+                "fetcher never issued Fetch"
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
 
@@ -3969,7 +4040,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn w35_stor01_stop_interrupts_unreachable_get_start_offset_and_create_topics_and_closes_client() {
+    async fn w35_stor01_stop_interrupts_unreachable_get_start_offset_and_create_topics_and_closes_client(
+    ) {
         use std::sync::atomic::AtomicUsize;
         use tokio::io::AsyncReadExt;
         use tokio::net::TcpListener;
@@ -4041,7 +4113,10 @@ mod tests {
         // Wait until get_start_offset() has dialed the blackhole broker and is waiting for response.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while accepted_a.load(Ordering::SeqCst) == 0 {
-            assert!(tokio::time::Instant::now() < deadline, "reader never dialed broker");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "reader never dialed broker"
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
 
@@ -4128,7 +4203,10 @@ mod tests {
         let rx_b = reader_b.start_async_with_result().await;
         let deadline_b = tokio::time::Instant::now() + Duration::from_secs(2);
         while accepted_b.load(Ordering::SeqCst) == 0 {
-            assert!(tokio::time::Instant::now() < deadline_b, "create_topics never dialed broker");
+            assert!(
+                tokio::time::Instant::now() < deadline_b,
+                "create_topics never dialed broker"
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
 
@@ -4161,6 +4239,10 @@ mod tests {
     async fn w35_stor02_stop_dependencies_and_fail_and_stop_close_client_with_live_reader_arc() {
         use bytes::BufMut;
         use kafka_protocol::messages::api_versions_response::ApiVersion;
+        use kafka_protocol::messages::fetch_response::{FetchableTopicResponse, PartitionData};
+        use kafka_protocol::messages::list_offsets_response::{
+            ListOffsetsPartitionResponse, ListOffsetsTopicResponse,
+        };
         use kafka_protocol::messages::metadata_response::{
             MetadataResponseBroker, MetadataResponsePartition, MetadataResponseTopic,
         };
@@ -4168,10 +4250,6 @@ mod tests {
             ApiKey, ApiVersionsRequest, ApiVersionsResponse, BrokerId, FetchRequest, FetchResponse,
             ListOffsetsRequest, ListOffsetsResponse, MetadataRequest, MetadataResponse,
             RequestHeader, ResponseHeader, TopicName,
-        };
-        use kafka_protocol::messages::fetch_response::{FetchableTopicResponse, PartitionData};
-        use kafka_protocol::messages::list_offsets_response::{
-            ListOffsetsPartitionResponse, ListOffsetsTopicResponse,
         };
         use kafka_protocol::protocol::{Decodable, Encodable, HeaderVersion, StrBytes};
         use std::sync::atomic::AtomicUsize;
@@ -4220,19 +4298,21 @@ mod tests {
                             break;
                         }
                         let mut buf = bytes::Bytes::from(payload);
-                        let req_hdr_ver = if i16::from_be_bytes([buf[0], buf[1]]) == ApiKey::ApiVersions as i16 {
-                            let ver = i16::from_be_bytes([buf[2], buf[3]]);
-                            ApiVersionsRequest::header_version(ver)
-                        } else {
-                            let key = ApiKey::try_from(i16::from_be_bytes([buf[0], buf[1]])).unwrap();
-                            let ver = i16::from_be_bytes([buf[2], buf[3]]);
-                            match key {
-                                ApiKey::Metadata => MetadataRequest::header_version(ver),
-                                ApiKey::ListOffsets => ListOffsetsRequest::header_version(ver),
-                                ApiKey::Fetch => FetchRequest::header_version(ver),
-                                _ => 1,
-                            }
-                        };
+                        let req_hdr_ver =
+                            if i16::from_be_bytes([buf[0], buf[1]]) == ApiKey::ApiVersions as i16 {
+                                let ver = i16::from_be_bytes([buf[2], buf[3]]);
+                                ApiVersionsRequest::header_version(ver)
+                            } else {
+                                let key =
+                                    ApiKey::try_from(i16::from_be_bytes([buf[0], buf[1]])).unwrap();
+                                let ver = i16::from_be_bytes([buf[2], buf[3]]);
+                                match key {
+                                    ApiKey::Metadata => MetadataRequest::header_version(ver),
+                                    ApiKey::ListOffsets => ListOffsetsRequest::header_version(ver),
+                                    ApiKey::Fetch => FetchRequest::header_version(ver),
+                                    _ => 1,
+                                }
+                            };
                         let req_hdr = RequestHeader::decode(&mut buf, req_hdr_ver).unwrap();
                         let api_key = ApiKey::try_from(req_hdr.request_api_key).unwrap();
                         let ver = req_hdr.request_api_version;
@@ -4361,7 +4441,10 @@ mod tests {
         assert_eq!(client1.active_conn_count().await, 0);
         let deadline1 = tokio::time::Instant::now() + Duration::from_secs(1);
         while active_conns.load(Ordering::SeqCst) > 0 {
-            assert!(tokio::time::Instant::now() < deadline1, "TCP connections leaked after stop_dependencies()");
+            assert!(
+                tokio::time::Instant::now() < deadline1,
+                "TCP connections leaked after stop_dependencies()"
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         drop(reader1_keepalive);
@@ -4401,7 +4484,10 @@ mod tests {
         assert_eq!(client2.active_conn_count().await, 0);
         let deadline2 = tokio::time::Instant::now() + Duration::from_secs(1);
         while active_conns.load(Ordering::SeqCst) > 0 {
-            assert!(tokio::time::Instant::now() < deadline2, "TCP connections leaked after fail_and_stop()");
+            assert!(
+                tokio::time::Instant::now() < deadline2,
+                "TCP connections leaked after fail_and_stop()"
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         drop(reader2_keepalive);
@@ -4440,14 +4526,20 @@ mod tests {
         let limit = Duration::from_micros(10);
 
         // Unset timestamp (at partition end) always succeeds.
-        assert!(reader.enforce_read_max_delay_at(limit, ts + Duration::from_micros(900)).is_ok());
+        assert!(reader
+            .enforce_read_max_delay_at(limit, ts + Duration::from_micros(900))
+            .is_ok());
 
         reader.set_highest_consumed_timestamp_before_partition_end_ms_for_test(ts_ms);
 
         // Within the same single millisecond as ts_ms:
         // 5us <= 10us passes; 10us == 10us passes; 11us and 900us > 10us fail.
-        assert!(reader.enforce_read_max_delay_at(limit, ts + Duration::from_micros(5)).is_ok());
-        assert!(reader.enforce_read_max_delay_at(limit, ts + Duration::from_micros(10)).is_ok());
+        assert!(reader
+            .enforce_read_max_delay_at(limit, ts + Duration::from_micros(5))
+            .is_ok());
+        assert!(reader
+            .enforce_read_max_delay_at(limit, ts + Duration::from_micros(10))
+            .is_ok());
         assert!(matches!(
             reader.enforce_read_max_delay_at(limit, ts + Duration::from_micros(11)),
             Err(ReaderError::MaxDelayExceeded)
@@ -4458,7 +4550,11 @@ mod tests {
         ));
 
         // Zero max_delay disables enforcement; future record timestamps pass.
-        assert!(reader.enforce_read_max_delay_at(Duration::ZERO, ts + Duration::from_secs(60)).is_ok());
-        assert!(reader.enforce_read_max_delay_at(limit, ts - Duration::from_micros(5)).is_ok());
+        assert!(reader
+            .enforce_read_max_delay_at(Duration::ZERO, ts + Duration::from_secs(60))
+            .is_ok());
+        assert!(reader
+            .enforce_read_max_delay_at(limit, ts - Duration::from_micros(5))
+            .is_ok());
     }
 }

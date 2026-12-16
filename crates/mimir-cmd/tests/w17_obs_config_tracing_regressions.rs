@@ -85,10 +85,7 @@ fn parse_config_from_yaml(yaml: &str) -> MimirConfig {
     let dir = tempdir().unwrap();
     let path = dir.path().join("mimir.yaml");
     fs::write(&path, yaml).unwrap();
-    let outcome = parse_cli_for_run(
-        "mimir",
-        &[format!("-config.file={}", path.display())],
-    );
+    let outcome = parse_cli_for_run("mimir", &[format!("-config.file={}", path.display())]);
     outcome.config.expect("parsed MimirConfig")
 }
 
@@ -148,10 +145,23 @@ usage_tracker:
     ));
 
     let dumped = dump_yaml(&cfg);
-    assert!(!dumped.contains(access_key), "dump_yaml leaked access_key:\n{dumped}");
-    assert!(!dumped.contains(secret_key), "dump_yaml leaked secret_key:\n{dumped}");
-    assert!(!dumped.contains(session_tok), "dump_yaml leaked session_token:\n{dumped}");
-    assert_eq!(dumped.matches("********").count(), 12, "expected 12 masked MSK secrets:\n{dumped}");
+    assert!(
+        !dumped.contains(access_key),
+        "dump_yaml leaked access_key:\n{dumped}"
+    );
+    assert!(
+        !dumped.contains(secret_key),
+        "dump_yaml leaked secret_key:\n{dumped}"
+    );
+    assert!(
+        !dumped.contains(session_tok),
+        "dump_yaml leaked session_token:\n{dumped}"
+    );
+    assert_eq!(
+        dumped.matches("********").count(),
+        12,
+        "expected 12 masked MSK secrets:\n{dumped}"
+    );
 
     let router = build_http_router(build_state(cfg, None, None));
     for uri in ["/config", "/config?mode=diff"] {
@@ -163,13 +173,30 @@ usage_tracker:
         let resp = router.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let body = String::from_utf8(
-            resp.into_body().collect().await.unwrap().to_bytes().to_vec(),
+            resp.into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
         )
         .unwrap();
-        assert!(!body.contains(access_key), "{uri} leaked access_key:\n{body}");
-        assert!(!body.contains(secret_key), "{uri} leaked secret_key:\n{body}");
-        assert!(!body.contains(session_tok), "{uri} leaked session_token:\n{body}");
-        assert!(body.contains("********"), "{uri} missing secret mask:\n{body}");
+        assert!(
+            !body.contains(access_key),
+            "{uri} leaked access_key:\n{body}"
+        );
+        assert!(
+            !body.contains(secret_key),
+            "{uri} leaked secret_key:\n{body}"
+        );
+        assert!(
+            !body.contains(session_tok),
+            "{uri} leaked session_token:\n{body}"
+        );
+        assert!(
+            body.contains("********"),
+            "{uri} missing secret mask:\n{body}"
+        );
     }
 }
 
@@ -259,10 +286,19 @@ runtime_config:
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let cfg_diff =
-        String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    let cfg_diff = String::from_utf8(
+        resp.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
     assert!(
-        !cfg_diff.contains("modulus:") && !cfg_diff.contains("source_labels:") && !cfg_diff.contains("target_label:"),
+        !cfg_diff.contains("modulus:")
+            && !cfg_diff.contains("source_labels:")
+            && !cfg_diff.contains("target_label:"),
         "MetricRelabelConfig zero omitempty fields leaked into /config?mode=diff:\n{cfg_diff}"
     );
     assert!(
@@ -286,8 +322,15 @@ runtime_config:
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let rt_diff =
-        String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    let rt_diff = String::from_utf8(
+        resp.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
     assert!(
         rt_diff.contains("ingestion_rate: 5000"),
         "expected ingestion_rate override in /runtime_config?mode=diff:\n{rt_diff}"
@@ -310,17 +353,36 @@ fn w17_obs_04_ingest_storage_trace_and_error_log_parity() {
     // 1. SampledOnlyPropagator preserves tracestate & 0x02/0x03 flags and rejects 0x04/0xff/uppercase.
     let prop = SampledOnlyPropagator;
     let tc = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03").unwrap();
-    assert_eq!(tc.to_traceparent(), "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03");
+    assert_eq!(
+        tc.to_traceparent(),
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03"
+    );
     let mut tc_with_state = tc.clone();
     tc_with_state.tracestate = Some("rojo=00f067aa0ba902b7".to_string());
     let mut headers = Vec::new();
     prop.inject_trace_context(Some(&tc_with_state), &mut headers);
     let extracted = prop.extract_trace_context(&headers).unwrap();
-    assert_eq!(extracted.tracestate.as_deref(), Some("rojo=00f067aa0ba902b7"));
+    assert_eq!(
+        extracted.tracestate.as_deref(),
+        Some("rojo=00f067aa0ba902b7")
+    );
     assert_eq!(extracted.trace_flags, 0x03);
-    assert!(prop.extract(&[("traceparent".into(), Bytes::from_static(b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-ff"))]).is_none());
-    assert!(prop.extract(&[("traceparent".into(), Bytes::from_static(b"00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01"))]).is_none());
-    let sc = TraceSpanContext::from_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").unwrap();
+    assert!(prop
+        .extract(&[(
+            "traceparent".into(),
+            Bytes::from_static(b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-ff")
+        )])
+        .is_none());
+    assert!(prop
+        .extract(&[(
+            "traceparent".into(),
+            Bytes::from_static(b"00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01")
+        )])
+        .is_none());
+    let sc = TraceSpanContext::from_traceparent(
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    )
+    .unwrap();
     assert!(sc.sampled);
 
     // 1b. OTel SDK `tracer.newSpan` derives the child flags from the parent
@@ -402,8 +464,12 @@ fn w17_obs_04_ingest_storage_trace_and_error_log_parity() {
     };
 
     let ser = RecordSerializer::new(RecordVersion::V2);
-    let (r1, _) = ser.to_records("t", 0, "123456:product=k6", &req1, 16 << 20).unwrap();
-    let (r2, _) = ser.to_records("t", 0, "123456:product=k6", &req2, 16 << 20).unwrap();
+    let (r1, _) = ser
+        .to_records("t", 0, "123456:product=k6", &req1, 16 << 20)
+        .unwrap();
+    let (r2, _) = ser
+        .to_records("t", 0, "123456:product=k6", &req2, 16 << 20)
+        .unwrap();
 
     let rec1 = FetchedRecord {
         key: r1[0].key.clone(),
@@ -448,25 +514,45 @@ fn w17_obs_04_ingest_storage_trace_and_error_log_parity() {
         .and_then(|mf| mf.get_metric().first().map(|m| m.get_counter().get_value()))
         .unwrap_or(-1.0);
     let logs = log_sink.lock();
-    assert_eq!(logs.len(), 1, "expected 1 client error log (client_err_requests={client_errs}), got: {logs:?}");
+    assert_eq!(
+        logs.len(),
+        1,
+        "expected 1 client error log (client_err_requests={client_errs}), got: {logs:?}"
+    );
     let line = &logs[0];
-    assert!(line.contains("user=123456 "), "expected canonical tenant_id in log: {line}");
-    assert!(!line.contains("123456:product=k6"), "raw tenant_key leaked into log: {line}");
+    assert!(
+        line.contains("user=123456 "),
+        "expected canonical tenant_id in log: {line}"
+    );
+    assert!(
+        !line.contains("123456:product=k6"),
+        "raw tenant_key leaked into log: {line}"
+    );
     assert!(
         line.contains(&format!("trace_id={trace_id} ")),
         "missing sampled trace_id in series-only client error log: {line}"
     );
     drop(logs);
     let recv = receive_spans(_spans);
-    assert_eq!(recv.len(), 1, "expected exactly 1 receive span for the sampled record");
     assert_eq!(
-        recv[0].trace_id.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        recv.len(),
+        1,
+        "expected exactly 1 receive span for the sampled record"
+    );
+    assert_eq!(
+        recv[0]
+            .trace_id
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
         trace_id
     );
 
     // 3. Go `batchingQueue` overwrites the batch context on every append: a batch whose LAST
     //    record is untraced logs no trace_id, even when an earlier record in it was sampled.
-    let (r3, _) = ser.to_records("t", 0, "123456:product=k6", &req2, 16 << 20).unwrap();
+    let (r3, _) = ser
+        .to_records("t", 0, "123456:product=k6", &req2, 16 << 20)
+        .unwrap();
     let mut headers3 = r3[0].headers.clone();
     headers3.push((
         "traceparent".to_string(),
@@ -489,9 +575,15 @@ fn w17_obs_04_ingest_storage_trace_and_error_log_parity() {
     log_sink.lock().clear();
     consumer.consume_records_sync(&[rec3, rec4]).unwrap();
     let logs = log_sink.lock();
-    assert!(!logs.is_empty(), "expected client error logs for the out-of-bounds batch");
+    assert!(
+        !logs.is_empty(),
+        "expected client error logs for the out-of-bounds batch"
+    );
     let last = logs.last().unwrap();
-    assert!(last.contains("user=123456 "), "expected canonical tenant_id in log: {last}");
+    assert!(
+        last.contains("user=123456 "),
+        "expected canonical tenant_id in log: {last}"
+    );
     assert!(
         !last.contains("trace_id="),
         "flush ending with an untraced record must not log a trace_id: {last}"
@@ -591,10 +683,20 @@ activity_tracker:
         .text()
         .await
         .unwrap();
-    assert!(cfg_body.contains("http_listen_port: 0
-"), "expected http_listen_port: 0 in /config:\n{cfg_body}");
-    assert!(cfg_body.contains("grpc_listen_port: 0
-"), "expected grpc_listen_port: 0 in /config:\n{cfg_body}");
+    assert!(
+        cfg_body.contains(
+            "http_listen_port: 0
+"
+        ),
+        "expected http_listen_port: 0 in /config:\n{cfg_body}"
+    );
+    assert!(
+        cfg_body.contains(
+            "grpc_listen_port: 0
+"
+        ),
+        "expected grpc_listen_port: 0 in /config:\n{cfg_body}"
+    );
 
     let diff_body = client
         .get(format!("http://127.0.0.1:{http_port}/config?mode=diff"))
@@ -604,10 +706,20 @@ activity_tracker:
         .text()
         .await
         .unwrap();
-    assert!(diff_body.contains("http_listen_port: 0
-"), "expected http_listen_port: 0 in /config?mode=diff:\n{diff_body}");
-    assert!(diff_body.contains("grpc_listen_port: 0
-"), "expected grpc_listen_port: 0 in /config?mode=diff:\n{diff_body}");
+    assert!(
+        diff_body.contains(
+            "http_listen_port: 0
+"
+        ),
+        "expected http_listen_port: 0 in /config?mode=diff:\n{diff_body}"
+    );
+    assert!(
+        diff_body.contains(
+            "grpc_listen_port: 0
+"
+        ),
+        "expected grpc_listen_port: 0 in /config?mode=diff:\n{diff_body}"
+    );
 
     drop(client);
     #[cfg(unix)]
@@ -632,8 +744,12 @@ activity_tracker:
 fn w17_obs_06_hidden_cli_flags_registered_validated_and_hidden_from_help() {
     let dir = tempdir().unwrap();
     let cfg_path = dir.path().join("mimir.yaml");
-    fs::write(&cfg_path, "target: ingester
-").unwrap();
+    fs::write(
+        &cfg_path,
+        "target: ingester
+",
+    )
+    .unwrap();
     let cfg_arg = format!("-config.file={}", cfg_path.display());
 
     let ok = run_cli_test_mode(
@@ -661,7 +777,11 @@ fn w17_obs_06_hidden_cli_flags_registered_validated_and_hidden_from_help() {
         "-block-builder.scheduler.grpc-client-config.backoff-retries=notanint",
     ] {
         let bad = run_cli_test_mode("mimir", &[cfg_arg.clone(), bad_flag.to_string()]);
-        assert_eq!(bad.exit_code, 2, "expected exit 2 for {bad_flag}, stderr: {}", bad.stderr);
+        assert_eq!(
+            bad.exit_code, 2,
+            "expected exit 2 for {bad_flag}, stderr: {}",
+            bad.stderr
+        );
         assert!(
             bad.stderr.contains("parse error"),
             "expected Go parse error for {bad_flag}, got: {}",
@@ -707,13 +827,18 @@ fn w17_obs_06_hidden_cli_flags_registered_validated_and_hidden_from_help() {
         &[
             cfg_arg.clone(),
             "-usage-tracker.events-storage.writer.sasl-mechanism=SCRAM-SHA-512".to_string(),
-            "-usage-tracker.events-storage.writer.sasl-oauthbearer-extensions={\"a\":\"b\"}".to_string(),
+            "-usage-tracker.events-storage.writer.sasl-oauthbearer-extensions={\"a\":\"b\"}"
+                .to_string(),
             "-usage-tracker.events-storage.writer.sasl-oauthbearer-extensions=null".to_string(),
             "-usage-tracker.snapshots-storage.s3.bucket-lookup-type=virtual-hosted".to_string(),
             "-print.config".to_string(),
         ],
     );
-    assert_eq!(ok_values.exit_code, 0, "expected exit 0, stderr:\n{}", ok_values.stderr);
+    assert_eq!(
+        ok_values.exit_code, 0,
+        "expected exit 0, stderr:\n{}",
+        ok_values.stderr
+    );
 
     let help_all = run_cli_test_mode("mimir", &["-help-all".to_string()]);
     assert_eq!(help_all.exit_code, 2);
@@ -734,9 +859,13 @@ async fn w17_obs_07_traceparent_httpgrpc_and_otel_jaeger_parity() {
     // 1. parse_traceparent reserved v0 flags & FlagsRandom (0x02) preservation.
     assert!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-04").is_none());
     assert!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-ff").is_none());
-    let tc02 = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-02").unwrap();
+    let tc02 =
+        parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-02").unwrap();
     assert!(!tc02.is_sampled());
-    assert_eq!(tc02.to_traceparent(), "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-02");
+    assert_eq!(
+        tc02.to_traceparent(),
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-02"
+    );
 
     // 2. HttpGrpcBridge child-span parent_span_id, span name, and HTTP attributes.
     let router = build_http_router(build_state(MimirConfig::default(), None, None));
@@ -833,9 +962,9 @@ async fn w17_obs_07_traceparent_httpgrpc_and_otel_jaeger_parity() {
     );
     assert_eq!(s0.name, "HTTP GET - ready");
     let has_attr = |span: &ExportedSpan, k: &str, v: &str| {
-        span.attributes.iter().any(|a| {
-            a.key == k && matches!(&a.value, SpanAttrValue::String(s) if s == v)
-        })
+        span.attributes
+            .iter()
+            .any(|a| a.key == k && matches!(&a.value, SpanAttrValue::String(s) if s == v))
     };
     assert!(has_attr(s0, "http.request.method", "GET"));
     assert!(has_attr(s0, "http.route", "ready"));
@@ -874,8 +1003,12 @@ async fn w17_obs_07_traceparent_httpgrpc_and_otel_jaeger_parity() {
     let res_attrs = otlp["resourceSpans"][0]["resource"]["attributes"]
         .as_array()
         .unwrap();
-    assert!(res_attrs.iter().any(|a| a["key"] == "cluster" && a["value"]["stringValue"] == "prod"));
-    assert!(res_attrs.iter().any(|a| a["key"] == "region" && a["value"]["stringValue"] == "eu"));
+    assert!(res_attrs
+        .iter()
+        .any(|a| a["key"] == "cluster" && a["value"]["stringValue"] == "prod"));
+    assert!(res_attrs
+        .iter()
+        .any(|a| a["key"] == "region" && a["value"]["stringValue"] == "eu"));
 
     std::env::remove_var("JAEGER_ENDPOINT");
     std::env::remove_var("JAEGER_TAGS");
@@ -944,9 +1077,21 @@ async fn w17_obs_08_admin_index_orders_partition_ring_before_ingester_tenants() 
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let html = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    let p_part = html.find("Partition ring status").expect("Partition ring status link");
-    let p_tenants = html.find("Ingester Tenants").expect("Ingester Tenants link");
+    let html = String::from_utf8(
+        resp.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    let p_part = html
+        .find("Partition ring status")
+        .expect("Partition ring status link");
+    let p_tenants = html
+        .find("Ingester Tenants")
+        .expect("Ingester Tenants link");
     assert!(
         p_part < p_tenants,
         "expected Partition ring status before Ingester Tenants in GET /:\n{html}"

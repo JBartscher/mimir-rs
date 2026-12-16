@@ -22,8 +22,8 @@ use bytes::Bytes;
 use http_body_util::BodyExt as _;
 use mimir_cmd::grpc::httpgrpc_error;
 use mimir_cmd::grpc_call_check::{
-    is_method_name_valid, DskitGrpcMethodLimiter, FinishFn, GrpcInflightLimitCheck,
-    TestableTimer, TimeAfterFuncMock, UNPROCESSED_REQUEST_CHECK_TIMEOUT,
+    is_method_name_valid, DskitGrpcMethodLimiter, FinishFn, GrpcInflightLimitCheck, TestableTimer,
+    TimeAfterFuncMock, UNPROCESSED_REQUEST_CHECK_TIMEOUT,
 };
 use mimir_cmd::http::{build_http_router, AppHttpState};
 use mimir_cmd::modules::ModuleStates;
@@ -72,15 +72,17 @@ impl CaptureLogger {
                 Ok(())
             }
         }
-        let sink = LogSink::new(LogFormat::Logfmt, level, Box::new(BufWriter(Arc::clone(&buf))));
+        let sink = LogSink::new(
+            LogFormat::Logfmt,
+            level,
+            Box::new(BufWriter(Arc::clone(&buf))),
+        );
         Self { buf, sink }
     }
 
     fn text(&self) -> String {
         String::from_utf8_lossy(&self.buf.lock()).into_owned()
     }
-
-
 }
 
 impl Logger for CaptureLogger {
@@ -137,35 +139,94 @@ fn gen_ca_and_certs(dir: &Path, serial: u32) -> (PathBuf, PathBuf, PathBuf, Path
 
     let ser_hex = format!("0x{serial:02x}");
     run(&[
-        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-        "-nodes", "-keyout", ca_key.to_str().unwrap(), "-out", ca_crt.to_str().unwrap(),
-        "-days", "2", "-subj", &format!("/CN=test-ca-{serial}"),
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        ca_key.to_str().unwrap(),
+        "-out",
+        ca_crt.to_str().unwrap(),
+        "-days",
+        "2",
+        "-subj",
+        &format!("/CN=test-ca-{serial}"),
     ]);
     run(&[
-        "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
-        "-keyout", srv_key.to_str().unwrap(), "-out", srv_csr.to_str().unwrap(),
-        "-subj", "/CN=localhost",
+        "req",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        srv_key.to_str().unwrap(),
+        "-out",
+        srv_csr.to_str().unwrap(),
+        "-subj",
+        "/CN=localhost",
     ]);
     run(&[
-        "x509", "-req", "-in", srv_csr.to_str().unwrap(), "-CA", ca_crt.to_str().unwrap(),
-        "-CAkey", ca_key.to_str().unwrap(), "-set_serial", &ser_hex,
-        "-out", srv_crt.to_str().unwrap(), "-days", "2", "-extfile", ext.to_str().unwrap(),
+        "x509",
+        "-req",
+        "-in",
+        srv_csr.to_str().unwrap(),
+        "-CA",
+        ca_crt.to_str().unwrap(),
+        "-CAkey",
+        ca_key.to_str().unwrap(),
+        "-set_serial",
+        &ser_hex,
+        "-out",
+        srv_crt.to_str().unwrap(),
+        "-days",
+        "2",
+        "-extfile",
+        ext.to_str().unwrap(),
     ]);
     run(&[
-        "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
-        "-keyout", cli_key.to_str().unwrap(), "-out", cli_csr.to_str().unwrap(),
-        "-subj", &format!("/CN=client-{serial}"),
+        "req",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        cli_key.to_str().unwrap(),
+        "-out",
+        cli_csr.to_str().unwrap(),
+        "-subj",
+        &format!("/CN=client-{serial}"),
     ]);
     run(&[
-        "x509", "-req", "-in", cli_csr.to_str().unwrap(), "-CA", ca_crt.to_str().unwrap(),
-        "-CAkey", ca_key.to_str().unwrap(), "-set_serial", &ser_hex,
-        "-out", cli_crt.to_str().unwrap(), "-days", "2", "-extfile", ext.to_str().unwrap(),
+        "x509",
+        "-req",
+        "-in",
+        cli_csr.to_str().unwrap(),
+        "-CA",
+        ca_crt.to_str().unwrap(),
+        "-CAkey",
+        ca_key.to_str().unwrap(),
+        "-set_serial",
+        &ser_hex,
+        "-out",
+        cli_crt.to_str().unwrap(),
+        "-days",
+        "2",
+        "-extfile",
+        ext.to_str().unwrap(),
     ]);
     (ca_crt, srv_crt, srv_key, cli_crt, cli_key)
 }
 
 fn et_testdata_dir() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testdata/exporter_toolkit_web"))
+    PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/testdata/exporter_toolkit_web"
+    ))
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) {
@@ -281,10 +342,13 @@ impl<L: DskitGrpcMethodLimiter> tonic::server::NamedService for LimitSvc<L> {
     const NAME: &'static str = "server.FakeServer";
 }
 
-impl<L: DskitGrpcMethodLimiter> tower::Service<http::Request<tonic::body::BoxBody>> for LimitSvc<L> {
+impl<L: DskitGrpcMethodLimiter> tower::Service<http::Request<tonic::body::BoxBody>>
+    for LimitSvc<L>
+{
     type Response = http::Response<tonic::body::BoxBody>;
     type Error = std::convert::Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>;
+    type Future =
+        Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>;
     fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
     }
@@ -331,13 +395,23 @@ impl<L: DskitGrpcMethodLimiter> tower::Service<http::Request<tonic::body::BoxBod
                 struct Svc(tokio::sync::mpsc::Receiver<Result<(), Status>>);
                 impl tonic::server::ServerStreamingService<()> for Svc {
                     type Response = ();
-                    type ResponseStream = tokio_stream::wrappers::ReceiverStream<Result<(), Status>>;
-                    type Future = Pin<Box<dyn Future<Output = Result<tonic::Response<Self::ResponseStream>, Status>> + Send + 'static>>;
+                    type ResponseStream =
+                        tokio_stream::wrappers::ReceiverStream<Result<(), Status>>;
+                    type Future = Pin<
+                        Box<
+                            dyn Future<
+                                    Output = Result<tonic::Response<Self::ResponseStream>, Status>,
+                                > + Send
+                                + 'static,
+                        >,
+                    >;
                     fn call(&mut self, _: tonic::Request<()>) -> Self::Future {
                         let (_, dummy_rx) = tokio::sync::mpsc::channel(1);
                         let rx = std::mem::replace(&mut self.0, dummy_rx);
                         Box::pin(async move {
-                            Ok(tonic::Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
+                            Ok(tonic::Response::new(
+                                tokio_stream::wrappers::ReceiverStream::new(rx),
+                            ))
                         })
                     }
                 }
@@ -353,7 +427,13 @@ impl<L: DskitGrpcMethodLimiter> tower::Service<http::Request<tonic::body::BoxBod
                 struct OkUnary;
                 impl tonic::server::UnaryService<()> for OkUnary {
                     type Response = ();
-                    type Future = Pin<Box<dyn Future<Output = Result<tonic::Response<()>, Status>> + Send + 'static>>;
+                    type Future = Pin<
+                        Box<
+                            dyn Future<Output = Result<tonic::Response<()>, Status>>
+                                + Send
+                                + 'static,
+                        >,
+                    >;
                     fn call(&mut self, _: tonic::Request<()>) -> Self::Future {
                         Box::pin(async { Ok(tonic::Response::new(())) })
                     }
@@ -385,12 +465,17 @@ async fn start_limit_server<L: DskitGrpcMethodLimiter>(
 }
 
 #[allow(clippy::result_large_err)]
-async fn invoke_unary(ch: &tonic::transport::Channel, path: &str, abort: bool) -> Result<(), Status> {
+async fn invoke_unary(
+    ch: &tonic::transport::Channel,
+    path: &str,
+    abort: bool,
+) -> Result<(), Status> {
     let mut client = tonic::client::Grpc::new(ch.clone());
     client.ready().await.unwrap();
     let mut req = tonic::Request::new(());
     if abort {
-        req.metadata_mut().insert("abort-request", "true".parse().unwrap());
+        req.metadata_mut()
+            .insert("abort-request", "true".parse().unwrap());
     }
     let p: http::uri::PathAndQuery = path.parse().unwrap();
     let codec = tonic::codec::ProstCodec::<(), ()>::default();
@@ -398,12 +483,17 @@ async fn invoke_unary(ch: &tonic::transport::Channel, path: &str, abort: bool) -
 }
 
 #[allow(clippy::result_large_err)]
-async fn invoke_stream(ch: &tonic::transport::Channel, expected: usize, abort: bool) -> Result<(), Status> {
+async fn invoke_stream(
+    ch: &tonic::transport::Channel,
+    expected: usize,
+    abort: bool,
+) -> Result<(), Status> {
     let mut client = tonic::client::Grpc::new(ch.clone());
     client.ready().await.unwrap();
     let mut req = tonic::Request::new(());
     if abort {
-        req.metadata_mut().insert("abort-request", "true".parse().unwrap());
+        req.metadata_mut()
+            .insert("abort-request", "true".parse().unwrap());
     }
     let p: http::uri::PathAndQuery = "/server.FakeServer/StreamSleep".parse().unwrap();
     let codec = tonic::codec::ProstCodec::<(), ()>::default();
@@ -440,7 +530,11 @@ async fn test_grpc_limit_check_malformed_method_name() {
     let resp = tower::Service::call(&mut svc, req).await.unwrap();
     let st = Status::from_header_map(resp.headers()).unwrap();
     assert_eq!(st.code(), Code::Unimplemented);
-    assert!(st.message().contains("malformed method name"), "{}", st.message());
+    assert!(
+        st.message().contains("malformed method name"),
+        "{}",
+        st.message()
+    );
     assert_eq!(ml.all_inflight.load(Ordering::SeqCst), 0);
     assert_eq!(ml.protected_inflight.load(Ordering::SeqCst), 0);
 }
@@ -487,7 +581,10 @@ async fn test_grpc_limit_check_unary() {
                 .await
                 .unwrap_err();
             assert_eq!(err.code(), Code::ResourceExhausted);
-            assert_eq!(err.message(), "too many requests to /server.FakeServer/Succeed");
+            assert_eq!(
+                err.message(),
+                "too many requests to /server.FakeServer/Succeed"
+            );
         }
 
         let abort_err = invoke_unary(&ch, "/server.FakeServer/Sleep", true)
@@ -565,7 +662,10 @@ async fn test_grpc_limit_check_streaming() {
     }
     let err = invoke_stream(&ch, 5, false).await.unwrap_err();
     assert_eq!(err.code(), Code::ResourceExhausted);
-    assert_eq!(err.message(), "too many requests to /server.FakeServer/StreamSleep");
+    assert_eq!(
+        err.message(),
+        "too many requests to /server.FakeServer/StreamSleep"
+    );
 
     unblocked.store(true, Ordering::Release);
     unblock.notify_waiters();
@@ -621,7 +721,8 @@ fn test_grpc_limit_check_with_context_deadline_expired_right_after_tap_handle_ch
 
 // Upstream: github.com/grafana/dskit/server/limits_test.go::TestGrpcLimitCheckTimerFiresButRequestIsBeingProcessedCallsRPCCallFinishedOnlyOnce
 #[test]
-fn test_grpc_limit_check_timer_fires_but_request_is_being_processed_calls_rpc_call_finished_only_once() {
+fn test_grpc_limit_check_timer_fires_but_request_is_being_processed_calls_rpc_call_finished_only_once(
+) {
     let finished_count = Arc::new(AtomicI64::new(0));
     let fc = Arc::clone(&finished_count);
     let ctx_done = Arc::new(AtomicBool::new(false));
@@ -677,7 +778,11 @@ fn test_grpc_limit_check_successful_request_cancels_the_timer() {
     });
     let check = GrpcInflightLimitCheck::new(ml).with_time_after_mock(mock);
     let state = check
-        .tap_handle("/server.FakeServer/Succeed", &MetadataMap::new(), Arc::new(|| false))
+        .tap_handle(
+            "/server.FakeServer/Succeed",
+            &MetadataMap::new(),
+            Arc::new(|| false),
+        )
         .unwrap()
         .unwrap();
     check.handle_rpc_in_header(&state);
@@ -705,24 +810,49 @@ async fn test_metrics_cache_duration() {
 
         let scrape = |r: Router| async move {
             let resp = r
-                .oneshot(HttpRequest::builder().uri("/test/metrics").body(Body::empty()).unwrap())
+                .oneshot(
+                    HttpRequest::builder()
+                        .uri("/test/metrics")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::OK);
-            String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+            String::from_utf8(
+                resp.into_body()
+                    .collect()
+                    .await
+                    .unwrap()
+                    .to_bytes()
+                    .to_vec(),
+            )
+            .unwrap()
         };
 
         g.set(1.0);
-        assert!(scrape(router.clone()).await.contains("test_cache_value 1
-"));
+        assert!(scrape(router.clone()).await.contains(
+            "test_cache_value 1
+"
+        ));
         g.set(2.0);
         let second = scrape(router).await;
         if dur > GoDuration::ZERO {
-            assert!(second.contains("test_cache_value 1
-"), "{second}");
+            assert!(
+                second.contains(
+                    "test_cache_value 1
+"
+                ),
+                "{second}"
+            );
         } else {
-            assert!(second.contains("test_cache_value 2
-"), "{second}");
+            assert!(
+                second.contains(
+                    "test_cache_value 2
+"
+                ),
+                "{second}"
+            );
         }
     }
 
@@ -744,13 +874,19 @@ async fn test_metrics_cache_duration() {
 fn test_string_to_cipher_suites() {
     assert!(string_to_cipher_suites("").unwrap().is_none());
     assert!(string_to_cipher_suites("not-a-cipher").is_err());
-    assert!(string_to_cipher_suites("TLS_AES_256_GCM_SHA384").unwrap().is_some());
-    assert!(string_to_cipher_suites("TLS_AES_256_GCM_SHA384,TLS_CHACHA20_POLY1305_SHA256")
+    assert!(string_to_cipher_suites("TLS_AES_256_GCM_SHA384")
         .unwrap()
         .is_some());
-    assert!(string_to_cipher_suites("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
-        .unwrap()
-        .is_some());
+    assert!(
+        string_to_cipher_suites("TLS_AES_256_GCM_SHA384,TLS_CHACHA20_POLY1305_SHA256")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        string_to_cipher_suites("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
+            .unwrap()
+            .is_some()
+    );
 }
 
 // Upstream: github.com/grafana/dskit/server/tls_config_test.go::Test_stringToCurvePreferences
@@ -759,7 +895,13 @@ fn test_string_to_curve_preferences() {
     assert!(string_to_curve_preferences("").unwrap().is_none());
     assert!(string_to_curve_preferences("not-a-curve").is_err());
     assert!(string_to_curve_preferences("CurveP256,").is_err());
-    assert_eq!(string_to_curve_preferences("X25519").unwrap().unwrap().len(), 1);
+    assert_eq!(
+        string_to_curve_preferences("X25519")
+            .unwrap()
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(
         string_to_curve_preferences("CurveP256,CurveP384")
             .unwrap()
@@ -809,7 +951,8 @@ impl tonic::server::NamedService for FakeGrpcSvc {
 impl tower::Service<http::Request<tonic::body::BoxBody>> for FakeGrpcSvc {
     type Response = http::Response<tonic::body::BoxBody>;
     type Error = std::convert::Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>;
+    type Future =
+        Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>;
     fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
     }
@@ -830,29 +973,40 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for FakeGrpcSvc {
                 Fut: Future<Output = Result<tonic::Response<()>, Status>> + Send + 'static,
             {
                 type Response = ();
-                type Future = Pin<Box<dyn Future<Output = Result<tonic::Response<()>, Status>> + Send + 'static>>;
+                type Future = Pin<
+                    Box<dyn Future<Output = Result<tonic::Response<()>, Status>> + Send + 'static>,
+                >;
                 fn call(&mut self, _: tonic::Request<()>) -> Self::Future {
                     Box::pin((self.0)())
                 }
             }
             match path.as_str() {
-                "/server.FakeServer/Succeed" => Ok(grpc.unary(UnaryFn(|| async { Ok(tonic::Response::new(())) }), req).await),
+                "/server.FakeServer/Succeed" => Ok(grpc
+                    .unary(UnaryFn(|| async { Ok(tonic::Response::new(())) }), req)
+                    .await),
                 "/server.FakeServer/FailWithError" => Ok(Status::unknown("test error").into_http()),
-                "/server.FakeServer/FailWithHTTPError" => Ok(httpgrpc_error(402, "402").into_http()),
+                "/server.FakeServer/FailWithHTTPError" => {
+                    Ok(httpgrpc_error(402, "402").into_http())
+                }
                 "/server.FakeServer/Sleep" => {
                     tokio::time::sleep(Duration::from_secs(10)).await;
-                    Ok(grpc.unary(UnaryFn(|| async { Ok(tonic::Response::new(())) }), req).await)
+                    Ok(grpc
+                        .unary(UnaryFn(|| async { Ok(tonic::Response::new(())) }), req)
+                        .await)
                 }
-                "/server.FakeServer/ReturnProxyProtoCallerIP" => {
-                    Ok(grpc.unary(UnaryFn(move || {
-                        let ip = peer_ip.clone();
-                        async move {
-                            let mut r = tonic::Response::new(());
-                            r.metadata_mut().insert("x-caller-ip", ip.parse().unwrap());
-                            Ok(r)
-                        }
-                    }), req).await)
-                }
+                "/server.FakeServer/ReturnProxyProtoCallerIP" => Ok(grpc
+                    .unary(
+                        UnaryFn(move || {
+                            let ip = peer_ip.clone();
+                            async move {
+                                let mut r = tonic::Response::new(());
+                                r.metadata_mut().insert("x-caller-ip", ip.parse().unwrap());
+                                Ok(r)
+                            }
+                        }),
+                        req,
+                    )
+                    .await),
                 _ => Ok(Status::unimplemented("unknown").into_http()),
             }
         })
@@ -882,7 +1036,14 @@ async fn test_default_addresses() {
     let http_addr = srv.http_addr().unwrap();
     let grpc_addr = srv.grpc_addr().unwrap();
     let router = Router::new().route("/test", get(|| async { StatusCode::NO_CONTENT }));
-    let running = srv.start(router, tonic::service::Routes::new(mimir_cmd::grpc::HttpGrpcStatusFixService::new(FakeGrpcSvc))).unwrap();
+    let running = srv
+        .start(
+            router,
+            tonic::service::Routes::new(mimir_cmd::grpc::HttpGrpcStatusFixService::new(
+                FakeGrpcSvc,
+            )),
+        )
+        .unwrap();
 
     let ch = tonic::transport::Endpoint::from_shared(format!("http://{grpc_addr}"))
         .unwrap()
@@ -892,7 +1053,9 @@ async fn test_default_addresses() {
     invoke_unary(&ch, "/server.FakeServer/Succeed", false)
         .await
         .unwrap();
-    let resp = reqwest::get(format!("http://{http_addr}/test")).await.unwrap();
+    let resp = reqwest::get(format!("http://{http_addr}/test"))
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
     running.shutdown().await;
 }
@@ -907,15 +1070,27 @@ async fn test_error_instrumentation_middleware() {
     let grpc_addr = srv.grpc_addr().unwrap();
     let router = Router::new()
         .route("/succeed", get(|| async { StatusCode::OK }))
-        .route("/error500", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }));
-    let running = srv.start(router, tonic::service::Routes::new(mimir_cmd::grpc::HttpGrpcStatusFixService::new(FakeGrpcSvc))).unwrap();
+        .route(
+            "/error500",
+            get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        );
+    let running = srv
+        .start(
+            router,
+            tonic::service::Routes::new(mimir_cmd::grpc::HttpGrpcStatusFixService::new(
+                FakeGrpcSvc,
+            )),
+        )
+        .unwrap();
 
     let ch = tonic::transport::Endpoint::from_shared(format!("http://{grpc_addr}"))
         .unwrap()
         .connect()
         .await
         .unwrap();
-    invoke_unary(&ch, "/server.FakeServer/Succeed", false).await.unwrap();
+    invoke_unary(&ch, "/server.FakeServer/Succeed", false)
+        .await
+        .unwrap();
     let err = invoke_unary(&ch, "/server.FakeServer/FailWithError", false)
         .await
         .unwrap_err();
@@ -924,20 +1099,31 @@ async fn test_error_instrumentation_middleware() {
         .await
         .unwrap_err();
     assert_eq!(
-        mimir_proto::grpcutilpb::extract_http_response(&err).unwrap().code,
+        mimir_proto::grpcutilpb::extract_http_response(&err)
+            .unwrap()
+            .code,
         402
     );
 
     assert_eq!(
-        reqwest::get(format!("http://{http_addr}/succeed")).await.unwrap().status(),
+        reqwest::get(format!("http://{http_addr}/succeed"))
+            .await
+            .unwrap()
+            .status(),
         StatusCode::OK
     );
     assert_eq!(
-        reqwest::get(format!("http://{http_addr}/error500")).await.unwrap().status(),
+        reqwest::get(format!("http://{http_addr}/error500"))
+            .await
+            .unwrap()
+            .status(),
         StatusCode::INTERNAL_SERVER_ERROR
     );
     assert_eq!(
-        reqwest::get(format!("http://{http_addr}/missing")).await.unwrap().status(),
+        reqwest::get(format!("http://{http_addr}/missing"))
+            .await
+            .unwrap()
+            .status(),
         StatusCode::NOT_FOUND
     );
     drop(ch);
@@ -962,9 +1148,24 @@ async fn test_error_instrumentation_middleware() {
             }
         }
     }
-    assert_eq!(statuses.get("/server.FakeServer/Succeed").map(String::as_str), Some("OK"));
-    assert_eq!(statuses.get("/server.FakeServer/FailWithError").map(String::as_str), Some("Unknown"));
-    assert_eq!(statuses.get("/server.FakeServer/FailWithHTTPError").map(String::as_str), Some("402"));
+    assert_eq!(
+        statuses
+            .get("/server.FakeServer/Succeed")
+            .map(String::as_str),
+        Some("OK")
+    );
+    assert_eq!(
+        statuses
+            .get("/server.FakeServer/FailWithError")
+            .map(String::as_str),
+        Some("Unknown")
+    );
+    assert_eq!(
+        statuses
+            .get("/server.FakeServer/FailWithHTTPError")
+            .map(String::as_str),
+        Some("402")
+    );
     assert_eq!(statuses.get("succeed").map(String::as_str), Some("200"));
     assert_eq!(statuses.get("error500").map(String::as_str), Some("500"));
     assert_eq!(statuses.get("other").map(String::as_str), Some("404"));
@@ -979,17 +1180,49 @@ async fn test_http_instrumentation_metrics() {
     let http_addr = srv.http_addr().unwrap();
     let router = Router::new()
         .route("/succeed", get(|| async { "OK" }))
-        .route("/error500", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
-        .route("/post", axum::routing::post(|body: Bytes| async move { let _ = body; StatusCode::OK }));
-    let running = srv.start(router, tonic::service::Routes::new(mimir_cmd::grpc::HttpGrpcStatusFixService::new(FakeGrpcSvc))).unwrap();
+        .route(
+            "/error500",
+            get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        )
+        .route(
+            "/post",
+            axum::routing::post(|body: Bytes| async move {
+                let _ = body;
+                StatusCode::OK
+            }),
+        );
+    let running = srv
+        .start(
+            router,
+            tonic::service::Routes::new(mimir_cmd::grpc::HttpGrpcStatusFixService::new(
+                FakeGrpcSvc,
+            )),
+        )
+        .unwrap();
 
     let client = reqwest::Client::new();
     assert_eq!(
-        client.get(format!("http://{http_addr}/succeed")).send().await.unwrap().text().await.unwrap(),
+        client
+            .get(format!("http://{http_addr}/succeed"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
         "OK"
     );
-    let _ = client.get(format!("http://{http_addr}/error500")).send().await.unwrap();
-    let _ = client.post(format!("http://{http_addr}/post")).body("Body").send().await.unwrap();
+    let _ = client
+        .get(format!("http://{http_addr}/error500"))
+        .send()
+        .await
+        .unwrap();
+    let _ = client
+        .post(format!("http://{http_addr}/post"))
+        .body("Body")
+        .send()
+        .await
+        .unwrap();
     drop(client);
     running.shutdown().await;
 
@@ -998,7 +1231,10 @@ async fn test_http_instrumentation_metrics() {
     for mf in reg.gather() {
         if mf.get_name() == "cortex_request_message_bytes" {
             for m in mf.get_metric() {
-                if m.get_label().iter().any(|l| l.get_name() == "route" && l.get_value() == "post") {
+                if m.get_label()
+                    .iter()
+                    .any(|l| l.get_name() == "route" && l.get_value() == "post")
+                {
                     assert_eq!(m.get_histogram().get_sample_sum(), 4.0);
                     found_req_bytes = true;
                 }
@@ -1006,7 +1242,10 @@ async fn test_http_instrumentation_metrics() {
         }
         if mf.get_name() == "cortex_response_message_bytes" {
             for m in mf.get_metric() {
-                if m.get_label().iter().any(|l| l.get_name() == "route" && l.get_value() == "succeed") {
+                if m.get_label()
+                    .iter()
+                    .any(|l| l.get_name() == "route" && l.get_value() == "succeed")
+                {
                     assert_eq!(m.get_histogram().get_sample_sum(), 2.0);
                     found_resp_bytes = true;
                 }
@@ -1031,7 +1270,12 @@ fn test_run_returns_error() {
             grpc_listen_port: 0,
             ..Default::default()
         };
-        assert!(Server::new(&cfg, &Registry::new(), Arc::new(CaptureLogger::new(LogLevel::Info))).is_err());
+        assert!(Server::new(
+            &cfg,
+            &Registry::new(),
+            Arc::new(CaptureLogger::new(LogLevel::Info))
+        )
+        .is_err());
 
         let cfg2 = ServerConfig {
             http_listen_network: net.to_string(),
@@ -1042,7 +1286,12 @@ fn test_run_returns_error() {
             grpc_listen_port: port,
             ..Default::default()
         };
-        assert!(Server::new(&cfg2, &Registry::new(), Arc::new(CaptureLogger::new(LogLevel::Info))).is_err());
+        assert!(Server::new(
+            &cfg2,
+            &Registry::new(),
+            Arc::new(CaptureLogger::new(LogLevel::Info))
+        )
+        .is_err());
     }
 }
 
@@ -1055,12 +1304,28 @@ async fn test_middleware_logging() {
     let reg = Registry::new();
     let srv = Server::new(&cfg, &reg, Arc::clone(&logger) as Arc<dyn Logger>).unwrap();
     let http_addr = srv.http_addr().unwrap();
-    let router = Router::new().route("/error500", get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }));
-    let running = srv.start(router, tonic::service::Routes::new(mimir_cmd::grpc::HttpGrpcStatusFixService::new(FakeGrpcSvc))).unwrap();
-    let resp = reqwest::get(format!("http://{http_addr}/error500")).await.unwrap();
+    let router = Router::new().route(
+        "/error500",
+        get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
+    );
+    let running = srv
+        .start(
+            router,
+            tonic::service::Routes::new(mimir_cmd::grpc::HttpGrpcStatusFixService::new(
+                FakeGrpcSvc,
+            )),
+        )
+        .unwrap();
+    let resp = reqwest::get(format!("http://{http_addr}/error500"))
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     running.shutdown().await;
-    assert!(logger.text().contains("GET /error500 (500)"), "{}", logger.text());
+    assert!(
+        logger.text().contains("GET /error500 (500)"),
+        "{}",
+        logger.text()
+    );
 }
 
 // Upstream: github.com/grafana/dskit/server/server_test.go::TestTLSServer
@@ -1083,14 +1348,30 @@ async fn test_tls_server() {
         client_ca_file: ca_crt.to_string_lossy().into_owned(),
         ..Default::default()
     };
-    let srv = Server::new(&cfg, &Registry::new(), Arc::new(CaptureLogger::new(LogLevel::Info))).unwrap();
+    let srv = Server::new(
+        &cfg,
+        &Registry::new(),
+        Arc::new(CaptureLogger::new(LogLevel::Info)),
+    )
+    .unwrap();
     let http_addr = srv.http_addr().unwrap();
     let grpc_addr = srv.grpc_addr().unwrap();
     let router = Router::new().route("/testhttps", get(|| async { "Hello World!" }));
-    let running = srv.start(router, tonic::service::Routes::new(mimir_cmd::grpc::HttpGrpcStatusFixService::new(FakeGrpcSvc))).unwrap();
+    let running = srv
+        .start(
+            router,
+            tonic::service::Routes::new(mimir_cmd::grpc::HttpGrpcStatusFixService::new(
+                FakeGrpcSvc,
+            )),
+        )
+        .unwrap();
 
     let ca_pem = std::fs::read(&ca_crt).unwrap();
-    let cli_pem = [std::fs::read(&cli_crt).unwrap(), std::fs::read(&cli_key).unwrap()].concat();
+    let cli_pem = [
+        std::fs::read(&cli_crt).unwrap(),
+        std::fs::read(&cli_key).unwrap(),
+    ]
+    .concat();
     let id = reqwest::Identity::from_pem(&cli_pem).unwrap();
     let cert = reqwest::Certificate::from_pem(&ca_pem).unwrap();
     let client = reqwest::Client::builder()
@@ -1116,14 +1397,17 @@ async fn test_tls_server() {
             std::fs::read(&cli_key).unwrap(),
         ))
         .domain_name("localhost");
-    let ch = tonic::transport::Endpoint::from_shared(format!("https://127.0.0.1:{}", grpc_addr.port()))
-        .unwrap()
-        .tls_config(tls_cfg)
-        .unwrap()
-        .connect()
+    let ch =
+        tonic::transport::Endpoint::from_shared(format!("https://127.0.0.1:{}", grpc_addr.port()))
+            .unwrap()
+            .tls_config(tls_cfg)
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+    invoke_unary(&ch, "/server.FakeServer/Succeed", false)
         .await
         .unwrap();
-    invoke_unary(&ch, "/server.FakeServer/Succeed", false).await.unwrap();
     drop(ch);
     running.shutdown().await;
 }
@@ -1152,13 +1436,29 @@ async fn test_tls_server_with_inline_certs() {
         client_ca: ca_text.clone(),
         ..Default::default()
     };
-    let srv = Server::new(&cfg, &Registry::new(), Arc::new(CaptureLogger::new(LogLevel::Info))).unwrap();
+    let srv = Server::new(
+        &cfg,
+        &Registry::new(),
+        Arc::new(CaptureLogger::new(LogLevel::Info)),
+    )
+    .unwrap();
     let http_addr = srv.http_addr().unwrap();
     let grpc_addr = srv.grpc_addr().unwrap();
     let router = Router::new().route("/testhttps", get(|| async { "Hello World!" }));
-    let running = srv.start(router, tonic::service::Routes::new(mimir_cmd::grpc::HttpGrpcStatusFixService::new(FakeGrpcSvc))).unwrap();
+    let running = srv
+        .start(
+            router,
+            tonic::service::Routes::new(mimir_cmd::grpc::HttpGrpcStatusFixService::new(
+                FakeGrpcSvc,
+            )),
+        )
+        .unwrap();
 
-    let cli_pem = [std::fs::read(&cli_crt).unwrap(), std::fs::read(&cli_key).unwrap()].concat();
+    let cli_pem = [
+        std::fs::read(&cli_crt).unwrap(),
+        std::fs::read(&cli_key).unwrap(),
+    ]
+    .concat();
     let client = reqwest::Client::builder()
         .add_root_certificate(reqwest::Certificate::from_pem(ca_text.as_bytes()).unwrap())
         .identity(reqwest::Identity::from_pem(&cli_pem).unwrap())
@@ -1182,14 +1482,17 @@ async fn test_tls_server_with_inline_certs() {
             std::fs::read(&cli_key).unwrap(),
         ))
         .domain_name("localhost");
-    let ch = tonic::transport::Endpoint::from_shared(format!("https://127.0.0.1:{}", grpc_addr.port()))
-        .unwrap()
-        .tls_config(tls_cfg)
-        .unwrap()
-        .connect()
+    let ch =
+        tonic::transport::Endpoint::from_shared(format!("https://127.0.0.1:{}", grpc_addr.port()))
+            .unwrap()
+            .tls_config(tls_cfg)
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+    invoke_unary(&ch, "/server.FakeServer/Succeed", false)
         .await
         .unwrap();
-    invoke_unary(&ch, "/server.FakeServer/Succeed", false).await.unwrap();
     drop(ch);
     running.shutdown().await;
 }
@@ -1208,19 +1511,33 @@ async fn test_tls_server_with_curve_preferences() {
         client_ca_file: ca_crt.to_string_lossy().into_owned(),
         ..Default::default()
     };
-    let srv = Server::new(&cfg, &Registry::new(), Arc::new(CaptureLogger::new(LogLevel::Info))).unwrap();
+    let srv = Server::new(
+        &cfg,
+        &Registry::new(),
+        Arc::new(CaptureLogger::new(LogLevel::Info)),
+    )
+    .unwrap();
     let http_addr = srv.http_addr().unwrap();
     let running = srv
-        .start(Router::new().route("/testhttps", get(|| async { "ok" })), tonic::service::Routes::new(FakeGrpcSvc))
+        .start(
+            Router::new().route("/testhttps", get(|| async { "ok" })),
+            tonic::service::Routes::new(FakeGrpcSvc),
+        )
         .unwrap();
 
     let mut provider = rustls::crypto::ring::default_provider();
     provider.kx_groups = vec![rustls::crypto::ring::kx_group::SECP256R1];
     let mut roots = rustls::RootCertStore::empty();
-    for c in CertificateDer::pem_file_iter(&ca_crt).unwrap().map(Result::unwrap) {
+    for c in CertificateDer::pem_file_iter(&ca_crt)
+        .unwrap()
+        .map(Result::unwrap)
+    {
         roots.add(c).unwrap();
     }
-    let cli_certs: Vec<_> = CertificateDer::pem_file_iter(&cli_crt).unwrap().map(Result::unwrap).collect();
+    let cli_certs: Vec<_> = CertificateDer::pem_file_iter(&cli_crt)
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
     let cli_key_der = PrivateKeyDer::from_pem_file(&cli_key).unwrap();
     let cli_cfg = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
@@ -1245,7 +1562,12 @@ async fn test_tls_server_with_curve_preferences() {
     let mut bad_cfg = auto_server_cfg();
     bad_cfg.tls_curve_preferences = "not-a-curve".to_string();
     bad_cfg.http_tls_config = cfg.http_tls_config;
-    assert!(Server::new(&bad_cfg, &Registry::new(), Arc::new(CaptureLogger::new(LogLevel::Info))).is_err());
+    assert!(Server::new(
+        &bad_cfg,
+        &Registry::new(),
+        Arc::new(CaptureLogger::new(LogLevel::Info))
+    )
+    .is_err());
 }
 
 // Upstream: github.com/grafana/dskit/server/server_test.go::TestLogSourceIPs
@@ -1256,11 +1578,19 @@ async fn test_log_source_ips() {
         let mut cfg = auto_server_cfg();
         cfg.log_source_ips_enabled = true;
         cfg.proxy_protocol_enabled = use_proxy;
-        let srv = Server::new(&cfg, &Registry::new(), Arc::clone(&logger) as Arc<dyn Logger>).unwrap();
+        let srv = Server::new(
+            &cfg,
+            &Registry::new(),
+            Arc::clone(&logger) as Arc<dyn Logger>,
+        )
+        .unwrap();
         let http_addr = srv.http_addr().unwrap();
         let running = srv
             .start(
-                Router::new().route("/error500", get(|| async { StatusCode::INTERNAL_SERVER_ERROR })),
+                Router::new().route(
+                    "/error500",
+                    get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+                ),
                 tonic::service::Routes::new(FakeGrpcSvc),
             )
             .unwrap();
@@ -1277,7 +1607,11 @@ async fn test_log_source_ips() {
         s.read_to_string(&mut resp).await.unwrap();
         assert!(resp.contains("500"), "{resp}");
         running.shutdown().await;
-        let expected = if use_proxy { "sourceIPs=1.2.3.4" } else { "sourceIPs=127.0.0.1" };
+        let expected = if use_proxy {
+            "sourceIPs=1.2.3.4"
+        } else {
+            "sourceIPs=127.0.0.1"
+        };
         assert!(logger.text().contains(expected), "{}", logger.text());
     }
 }
@@ -1286,8 +1620,15 @@ async fn test_log_source_ips() {
 #[tokio::test]
 async fn test_stop_with_disabled_signal_handling() {
     let cfg = auto_server_cfg();
-    let srv = Server::new(&cfg, &Registry::new(), Arc::new(CaptureLogger::new(LogLevel::Info))).unwrap();
-    let running = srv.start(Router::new(), tonic::service::Routes::new(FakeGrpcSvc)).unwrap();
+    let srv = Server::new(
+        &cfg,
+        &Registry::new(),
+        Arc::new(CaptureLogger::new(LogLevel::Info)),
+    )
+    .unwrap();
+    let running = srv
+        .start(Router::new(), tonic::service::Routes::new(FakeGrpcSvc))
+        .unwrap();
     let mut handle = running.shutdown_handle();
     handle.trigger_stop();
     handle.wait_stopped().await;
@@ -1298,7 +1639,12 @@ async fn test_stop_with_disabled_signal_handling() {
 async fn test_http_over_proxy_protocol() {
     let mut cfg = auto_server_cfg();
     cfg.proxy_protocol_enabled = true;
-    let srv = Server::new(&cfg, &Registry::new(), Arc::new(CaptureLogger::new(LogLevel::Info))).unwrap();
+    let srv = Server::new(
+        &cfg,
+        &Registry::new(),
+        Arc::new(CaptureLogger::new(LogLevel::Info)),
+    )
+    .unwrap();
     let http_addr = srv.http_addr().unwrap();
     let router = Router::new().route(
         "/test-proxy-proto",
@@ -1309,7 +1655,14 @@ async fn test_http_over_proxy_protocol() {
                 .unwrap_or_default()
         }),
     );
-    let running = srv.start(router, tonic::service::Routes::new(mimir_cmd::grpc::HttpGrpcStatusFixService::new(FakeGrpcSvc))).unwrap();
+    let running = srv
+        .start(
+            router,
+            tonic::service::Routes::new(mimir_cmd::grpc::HttpGrpcStatusFixService::new(
+                FakeGrpcSvc,
+            )),
+        )
+        .unwrap();
 
     // 1. Good PROXY header.
     let mut s = TcpStream::connect(http_addr).await.unwrap();
@@ -1346,18 +1699,27 @@ async fn test_http_over_proxy_protocol() {
 async fn test_grpc_over_proxy_protocol() {
     let mut cfg = auto_server_cfg();
     cfg.proxy_protocol_enabled = true;
-    let srv = Server::new(&cfg, &Registry::new(), Arc::new(CaptureLogger::new(LogLevel::Info))).unwrap();
+    let srv = Server::new(
+        &cfg,
+        &Registry::new(),
+        Arc::new(CaptureLogger::new(LogLevel::Info)),
+    )
+    .unwrap();
     let grpc_addr = srv.grpc_addr().unwrap();
-    let running = srv.start(Router::new(), tonic::service::Routes::new(FakeGrpcSvc)).unwrap();
+    let running = srv
+        .start(Router::new(), tonic::service::Routes::new(FakeGrpcSvc))
+        .unwrap();
 
     let ch = tonic::transport::Endpoint::from_shared(format!("http://{grpc_addr}"))
         .unwrap()
-        .connect_with_connector(tower::service_fn(move |_: tonic::transport::Uri| async move {
-            let mut s = TcpStream::connect(grpc_addr).await?;
-            s.write_all(b"PROXY TCP4 1.2.3.4 192.168.0.1 51234 80\r\n")
-                .await?;
-            Ok::<_, io::Error>(hyper_util::rt::TokioIo::new(s))
-        }))
+        .connect_with_connector(tower::service_fn(
+            move |_: tonic::transport::Uri| async move {
+                let mut s = TcpStream::connect(grpc_addr).await?;
+                s.write_all(b"PROXY TCP4 1.2.3.4 192.168.0.1 51234 80\r\n")
+                    .await?;
+                Ok::<_, io::Error>(hyper_util::rt::TokioIo::new(s))
+            },
+        ))
         .await
         .unwrap();
     let mut client = tonic::client::Grpc::new(ch);
@@ -1365,13 +1727,19 @@ async fn test_grpc_over_proxy_protocol() {
     let resp = client
         .unary(
             tonic::Request::new(()),
-            "/server.FakeServer/ReturnProxyProtoCallerIP".parse().unwrap(),
+            "/server.FakeServer/ReturnProxyProtoCallerIP"
+                .parse()
+                .unwrap(),
             tonic::codec::ProstCodec::<(), ()>::default(),
         )
         .await
         .unwrap();
     assert_eq!(
-        resp.metadata().get("x-caller-ip").unwrap().to_str().unwrap(),
+        resp.metadata()
+            .get("x-caller-ip")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "1.2.3.4"
     );
     drop(client);
@@ -1406,9 +1774,21 @@ async fn test_server_open_metrics_text_created_samples() {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        let body = String::from_utf8(
+            resp.into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
         assert!(body.contains("test_requests_total 7"), "{body}");
-        assert_eq!(body.contains("test_requests_created "), want_created, "{body}");
+        assert_eq!(
+            body.contains("test_requests_created "),
+            want_created,
+            "{body}"
+        );
     }
 
     let mut cfg = MimirConfig::default();
@@ -1426,7 +1806,12 @@ async fn test_pprof_cmdline_disabled() {
     let router = build_http_router(test_http_state(MimirConfig::default(), Registry::new()));
     let resp = router
         .clone()
-        .oneshot(HttpRequest::builder().uri("/debug/pprof/cmdline").body(Body::empty()).unwrap())
+        .oneshot(
+            HttpRequest::builder()
+                .uri("/debug/pprof/cmdline")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
@@ -1434,7 +1819,12 @@ async fn test_pprof_cmdline_disabled() {
     for path in ["/debug/pprof/", "/debug/pprof/symbol"] {
         let resp = router
             .clone()
-            .oneshot(HttpRequest::builder().uri(path).body(Body::empty()).unwrap())
+            .oneshot(
+                HttpRequest::builder()
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "path={path}");
@@ -1463,7 +1853,10 @@ fn test_cache_size() {
 // Upstream: github.com/prometheus/exporter-toolkit/web/flags_test.go::TestCheckFlags
 #[test]
 fn test_check_flags() {
-    assert_eq!(WebFlagConfig::check_flags(None), Err(WebFlagError::MissingFlag));
+    assert_eq!(
+        WebFlagConfig::check_flags(None),
+        Err(WebFlagError::MissingFlag)
+    );
     assert_eq!(
         WebFlagConfig::check_flags(Some(&WebFlagConfig {
             web_listen_addresses: Some(vec![":9100".into()]),
@@ -1541,29 +1934,57 @@ fn run_web_auth(handler: &WebAuthHandler, basic: Option<(&str, &str)>) -> axum::
                 "{}{}{}{}",
                 B64[(b0 >> 2) as usize] as char,
                 B64[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char,
-                if chunk.len() > 1 { B64[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char } else { '=' },
-                if chunk.len() > 2 { B64[(b2 & 0x3f) as usize] as char } else { '=' },
+                if chunk.len() > 1 {
+                    B64[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char
+                } else {
+                    '='
+                },
+                if chunk.len() > 2 {
+                    B64[(b2 & 0x3f) as usize] as char
+                } else {
+                    '='
+                },
             );
         }
-        headers.insert(header::AUTHORIZATION, format!("Basic {enc}").parse().unwrap());
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Basic {enc}").parse().unwrap(),
+        );
     }
-    handler.apply_headers_and_check_auth(&headers, axum::response::Response::new(Body::from("Hello World!")))
+    handler.apply_headers_and_check_auth(
+        &headers,
+        axum::response::Response::new(Body::from("Hello World!")),
+    )
 }
 
 // Upstream: github.com/prometheus/exporter-toolkit/web/handler_test.go::TestBasicAuthCache
 #[test]
 fn test_basic_auth_cache() {
-    let h = Arc::new(WebAuthHandler::new(et_testdata_dir().join("web_config_users_noTLS.good.yml")));
-    assert_eq!(run_web_auth(&h, Some(("alice", "alice123"))).status(), StatusCode::OK);
-    assert_eq!(run_web_auth(&h, Some(("alice", "alice1234"))).status(), StatusCode::UNAUTHORIZED);
+    let h = Arc::new(WebAuthHandler::new(
+        et_testdata_dir().join("web_config_users_noTLS.good.yml"),
+    ));
+    assert_eq!(
+        run_web_auth(&h, Some(("alice", "alice123"))).status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        run_web_auth(&h, Some(("alice", "alice1234"))).status(),
+        StatusCode::UNAUTHORIZED
+    );
 
     let mut threads = Vec::new();
     for _ in 0..8 {
         let hc = Arc::clone(&h);
         threads.push(std::thread::spawn(move || {
             for _ in 0..20 {
-                assert_eq!(run_web_auth(&hc, Some(("alice", "alice123"))).status(), StatusCode::OK);
-                assert_eq!(run_web_auth(&hc, Some(("alice", "alice1234"))).status(), StatusCode::UNAUTHORIZED);
+                assert_eq!(
+                    run_web_auth(&hc, Some(("alice", "alice123"))).status(),
+                    StatusCode::OK
+                );
+                assert_eq!(
+                    run_web_auth(&hc, Some(("alice", "alice1234"))).status(),
+                    StatusCode::UNAUTHORIZED
+                );
             }
         }));
     }
@@ -1576,8 +1997,14 @@ fn test_basic_auth_cache() {
 #[test]
 fn test_basic_auth_with_fakepassword() {
     let h = WebAuthHandler::new(et_testdata_dir().join("web_config_users_noTLS.good.yml"));
-    assert_eq!(run_web_auth(&h, Some(("fakeuser", "fakepassword"))).status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(run_web_auth(&h, Some(("fakeuser", "fakepassword"))).status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        run_web_auth(&h, Some(("fakeuser", "fakepassword"))).status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        run_web_auth(&h, Some(("fakeuser", "fakepassword"))).status(),
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 // Upstream: github.com/prometheus/exporter-toolkit/web/handler_test.go::TestByPassBasicAuthVuln
@@ -1585,11 +2012,25 @@ fn test_basic_auth_with_fakepassword() {
 fn test_by_pass_basic_auth_vuln() {
     let h = WebAuthHandler::new(et_testdata_dir().join("web_config_users_noTLS.good.yml"));
     assert_eq!(
-        run_web_auth(&h, Some(("alice$2y$12$1DpfPeqF9HzHJt.EWswy1exHluGfbhnn3yXhR7Xes6m3WJqFg0Wby", "fakepassword"))).status(),
+        run_web_auth(
+            &h,
+            Some((
+                "alice$2y$12$1DpfPeqF9HzHJt.EWswy1exHluGfbhnn3yXhR7Xes6m3WJqFg0Wby",
+                "fakepassword"
+            ))
+        )
+        .status(),
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        run_web_auth(&h, Some(("alice", "$2y$10$QOauhQNbBCuQDKes6eFzPeMqBSjb7Mr5DUmpZ/VcEd00UAV/LDeSifakepassword"))).status(),
+        run_web_auth(
+            &h,
+            Some((
+                "alice",
+                "$2y$10$QOauhQNbBCuQDKes6eFzPeMqBSjb7Mr5DUmpZ/VcEd00UAV/LDeSifakepassword"
+            ))
+        )
+        .status(),
         StatusCode::UNAUTHORIZED
     );
 }
@@ -1601,7 +2042,10 @@ fn test_http_headers() {
     let resp = run_web_auth(&h, None);
     assert_eq!(resp.status(), StatusCode::OK);
     for (k, v) in [
-        ("Strict-Transport-Security", "max-age=31536000; includeSubDomains"),
+        (
+            "Strict-Transport-Security",
+            "max-age=31536000; includeSubDomains",
+        ),
         ("X-Frame-Options", "deny"),
         ("X-Content-Type-Options", "nosniff"),
         ("X-XSS-Protection", "1"),
@@ -1619,20 +2063,62 @@ fn test_yaml_files() {
         ("web_config_empty.yml", None),
         ("web_config_junk.yml", Some("yaml")),
         ("web_config_junk_key.yml", Some("yaml")),
-        ("web_config_noAuth_certPath_empty.bad.yml", Some("missing one of cert or cert_file")),
-        ("web_config_noAuth_cert_empty.bad.yml", Some("missing one of cert or cert_file")),
-        ("web_config_noAuth_keyPath_empty.bad.yml", Some("missing one of key or key_file")),
-        ("web_config_noAuth_key_empty.bad.yml", Some("missing one of key or key_file")),
-        ("web_config_noAuth_certPath_keyPath_empty.bad.yml", Some("missing one of cert or cert_file")),
-        ("web_config_noAuth_certPath_invalid.bad.yml", Some("no such file")),
-        ("web_config_noAuth_keyPath_invalid.bad.yml", Some("no such file")),
-        ("web_config_noAuth_certPath_keyPath_invalid.bad.yml", Some("no such file")),
-        ("web_config_noAuth.bad.yml", Some("client CA's have been configured without a Client Auth Policy")),
-        ("web_config_auth_clientCAs_invalid.bad.yml", Some("no such file")),
-        ("web_config_auth_user_list_invalid.bad.yml", Some("hashedSecret too short")),
-        ("web_config_noAuth_inventedCiphers.bad.yml", Some("unknown cipher")),
-        ("web_config_noAuth_inventedCurves.bad.yml", Some("unknown curve")),
-        ("web_config_noAuth_wrongTLSVersion.bad.yml", Some("unknown TLS version")),
+        (
+            "web_config_noAuth_certPath_empty.bad.yml",
+            Some("missing one of cert or cert_file"),
+        ),
+        (
+            "web_config_noAuth_cert_empty.bad.yml",
+            Some("missing one of cert or cert_file"),
+        ),
+        (
+            "web_config_noAuth_keyPath_empty.bad.yml",
+            Some("missing one of key or key_file"),
+        ),
+        (
+            "web_config_noAuth_key_empty.bad.yml",
+            Some("missing one of key or key_file"),
+        ),
+        (
+            "web_config_noAuth_certPath_keyPath_empty.bad.yml",
+            Some("missing one of cert or cert_file"),
+        ),
+        (
+            "web_config_noAuth_certPath_invalid.bad.yml",
+            Some("no such file"),
+        ),
+        (
+            "web_config_noAuth_keyPath_invalid.bad.yml",
+            Some("no such file"),
+        ),
+        (
+            "web_config_noAuth_certPath_keyPath_invalid.bad.yml",
+            Some("no such file"),
+        ),
+        (
+            "web_config_noAuth.bad.yml",
+            Some("client CA's have been configured without a Client Auth Policy"),
+        ),
+        (
+            "web_config_auth_clientCAs_invalid.bad.yml",
+            Some("no such file"),
+        ),
+        (
+            "web_config_auth_user_list_invalid.bad.yml",
+            Some("hashedSecret too short"),
+        ),
+        (
+            "web_config_noAuth_inventedCiphers.bad.yml",
+            Some("unknown cipher"),
+        ),
+        (
+            "web_config_noAuth_inventedCurves.bad.yml",
+            Some("unknown curve"),
+        ),
+        (
+            "web_config_noAuth_wrongTLSVersion.bad.yml",
+            Some("unknown TLS version"),
+        ),
     ];
     for (file, exp) in cases {
         let res = WebConfig::validate(&td.join(file));
@@ -1640,7 +2126,10 @@ fn test_yaml_files() {
             None => assert!(res.is_ok(), "{file}: {:?}", res),
             Some(sub) => {
                 let err = res.unwrap_err();
-                assert!(err.to_lowercase().contains(&sub.to_lowercase()), "{file}: got {err:?}, expected {sub:?}");
+                assert!(
+                    err.to_lowercase().contains(&sub.to_lowercase()),
+                    "{file}: got {err:?}, expected {sub:?}"
+                );
             }
         }
     }
@@ -1649,7 +2138,11 @@ fn test_yaml_files() {
 async fn start_web_server(
     sc: Arc<rustls::ServerConfig>,
     cfg_path: PathBuf,
-) -> (SocketAddr, tokio::sync::watch::Sender<bool>, tokio::task::JoinHandle<()>) {
+) -> (
+    SocketAddr,
+    tokio::sync::watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+) {
     let reg = Registry::new();
     let metrics = ServerMetrics::new(&reg, false, false).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1686,7 +2179,12 @@ async fn start_web_server(
         graceful_shutdown_timeout: Duration::from_secs(1),
         zero_response_logger: None,
     };
-    let handle = tokio::spawn(mimir_cmd::server::http_server::serve(acceptor, http_cfg, app, shutdown_rx));
+    let handle = tokio::spawn(mimir_cmd::server::http_server::serve(
+        acceptor,
+        http_cfg,
+        app,
+        shutdown_rx,
+    ));
     (addr, shutdown_tx, handle)
 }
 
@@ -1728,7 +2226,10 @@ async fn test_server_behaviour() {
 
     // 2. Non-HTTP2 cipher with HTTP/2 enabled fails validation.
     let err = WebConfig::validate(&td.join("web_config_noAuth_noHTTP2Cipher.bad.yml")).unwrap_err();
-    assert!(err.contains("TLSConfig.CipherSuites is missing an HTTP/2-required"), "{err}");
+    assert!(
+        err.contains("TLSConfig.CipherSuites is missing an HTTP/2-required"),
+        "{err}"
+    );
 
     // 3. client_allowed_sans good vs bad.
     let cli2_pem = [
@@ -1811,7 +2312,11 @@ async fn test_config_reloading() {
             let tls = connector
                 .connect(ServerName::try_from("localhost").unwrap(), tcp)
                 .await;
-            tls.map(|s| s.get_ref().1.peer_certificates().unwrap()[0].as_ref().to_vec())
+            tls.map(|s| {
+                s.get_ref().1.peer_certificates().unwrap()[0]
+                    .as_ref()
+                    .to_vec()
+            })
         }
     };
 
@@ -1841,21 +2346,48 @@ async fn test_users() {
         .unwrap();
     let url = format!("https://localhost:{}/", addr.port());
 
-    assert_eq!(client.get(&url).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
-        client.get(&url).basic_auth("dave", Some("dave123")).send().await.unwrap().status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        client.get(&url).basic_auth("carol", Some("carol123")).send().await.unwrap().status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        client.get(&url).basic_auth("dave", Some("bad")).send().await.unwrap().status(),
+        client.get(&url).send().await.unwrap().status(),
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        client.get(&url).basic_auth("nonexistent", Some("nonexistent")).send().await.unwrap().status(),
+        client
+            .get(&url)
+            .basic_auth("dave", Some("dave123"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .get(&url)
+            .basic_auth("carol", Some("carol123"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .get(&url)
+            .basic_auth("dave", Some("bad"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .get(&url)
+            .basic_auth("nonexistent", Some("nonexistent"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
         StatusCode::UNAUTHORIZED
     );
 
@@ -1902,9 +2434,17 @@ async fn test_serve_tls_protocols() {
     let td = et_testdata_dir();
     let ca_bytes = std::fs::read(td.join("tls-ca-chain.pem")).unwrap();
     for (http2, client_protos, want_alpn) in [
-        (true, vec![b"h2".to_vec(), b"http/1.1".to_vec()], b"h2".as_slice()),
+        (
+            true,
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+            b"h2".as_slice(),
+        ),
         (true, vec![b"http/1.1".to_vec()], b"http/1.1".as_slice()),
-        (false, vec![b"h2".to_vec(), b"http/1.1".to_vec()], b"http/1.1".as_slice()),
+        (
+            false,
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+            b"http/1.1".as_slice(),
+        ),
     ] {
         let dir = TempDir::new().unwrap();
         let cfg_path = dir.path().join("web.yml");
@@ -2000,14 +2540,20 @@ async fn test_serve_tls_protocols_after_reload() {
         }
     };
 
-    assert_eq!(req_with(&cli_crt1, &cli_key1).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        req_with(&cli_crt1, &cli_key1).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     std::fs::copy(&srv_crt2, &live_crt).unwrap();
     std::fs::copy(&srv_key2, &live_key).unwrap();
     std::fs::copy(&ca2, &live_ca).unwrap();
     tokio::time::sleep(Duration::from_millis(250)).await;
 
-    assert_eq!(req_with(&cli_crt2, &cli_key2).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        req_with(&cli_crt2, &cli_key2).await.unwrap().status(),
+        StatusCode::OK
+    );
     // Old client cert signed by CA1 must now be rejected after live CA reload.
     assert!(req_with(&cli_crt1, &cli_key1).await.is_err());
 

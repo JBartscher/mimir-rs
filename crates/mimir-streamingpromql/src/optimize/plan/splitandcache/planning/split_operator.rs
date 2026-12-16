@@ -6,7 +6,9 @@ use mimir_promql::posrange::PositionRange;
 use mimir_proto::client::streaming::MemoryConsumptionTracker;
 use mimir_proto::statspb::SafeStats;
 
-use super::cache_operator::{append_fpoints, append_hpoints, prepare_cache_operators, CacheOperator, TimeNow};
+use super::cache_operator::{
+    append_fpoints, append_hpoints, prepare_cache_operators, CacheOperator, TimeNow,
+};
 use super::merge_series_metadata::{
     merge_series_metadata_from_multiple_sources, SeriesMetadataSource, SourceSeriesIndices,
 };
@@ -51,7 +53,10 @@ pub struct SplitRange {
 }
 
 impl SplitRange {
-    pub fn new(operator: Box<dyn InstantVectorOperator>, tracker: Arc<MemoryConsumptionTracker>) -> Self {
+    pub fn new(
+        operator: Box<dyn InstantVectorOperator>,
+        tracker: Arc<MemoryConsumptionTracker>,
+    ) -> Self {
         Self {
             state: RangeState::Unread(RangeOperator::Other(operator)),
             tracker,
@@ -96,7 +101,9 @@ impl SplitRange {
     fn get_series(&mut self, series_idx: usize) -> Result<InstantVectorSeriesData, Error> {
         match &mut self.state {
             RangeState::Buffered(buffer) => Ok(buffer.get_series(&[series_idx])?.remove(0)),
-            _ => Err(Error::Message("split range series read before series metadata".into())),
+            _ => Err(Error::Message(
+                "split range series read before series metadata".into(),
+            )),
         }
     }
 }
@@ -107,10 +114,16 @@ impl SeriesMetadataSource for SplitRange {
         matchers: &[Matcher],
         tracker: &Arc<MemoryConsumptionTracker>,
     ) -> Result<Vec<SeriesMetadata>, Error> {
-        let RangeState::Unread(mut operator) = std::mem::replace(&mut self.state, RangeState::Taken) else {
-            return Err(Error::Message("split range series metadata read twice".into()));
+        let RangeState::Unread(mut operator) =
+            std::mem::replace(&mut self.state, RangeState::Taken)
+        else {
+            return Err(Error::Message(
+                "split range series metadata read twice".into(),
+            ));
         };
-        let series = operator.operator().series_metadata(matchers, Arc::clone(tracker))?;
+        let series = operator
+            .operator()
+            .series_metadata(matchers, Arc::clone(tracker))?;
         let boxed: Box<dyn InstantVectorOperator> = match operator {
             RangeOperator::Cache(operator) => operator,
             RangeOperator::Other(operator) => operator,

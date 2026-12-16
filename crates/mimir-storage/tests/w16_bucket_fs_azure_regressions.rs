@@ -42,9 +42,12 @@ async fn w16_apc_03_filesystem_cleans_empty_dirs_and_skips_empty_dirs_in_iter() 
     let root = dir.path();
     let bkt = BucketClient::new_filesystem(root).unwrap();
 
-    bkt.upload("tenant-a/01JBLOCK/chunks/000001", Bytes::from_static(b"chunk"))
-        .await
-        .unwrap();
+    bkt.upload(
+        "tenant-a/01JBLOCK/chunks/000001",
+        Bytes::from_static(b"chunk"),
+    )
+    .await
+    .unwrap();
     bkt.upload("tenant-a/01JBLOCK/meta.json", Bytes::from_static(b"{}"))
         .await
         .unwrap();
@@ -52,7 +55,10 @@ async fn w16_apc_03_filesystem_cleans_empty_dirs_and_skips_empty_dirs_in_iter() 
         .await
         .unwrap();
 
-    assert_eq!(bkt.iter_dir("tenant-a").await.unwrap(), vec!["tenant-a/01JBLOCK/"]);
+    assert_eq!(
+        bkt.iter_dir("tenant-a").await.unwrap(),
+        vec!["tenant-a/01JBLOCK/"]
+    );
 
     // Delete all objects under tenant-a/01JBLOCK -> automatic cleanup must remove empty parents.
     let deleted = bkt.delete_prefix("tenant-a/01JBLOCK").await.unwrap();
@@ -66,7 +72,10 @@ async fn w16_apc_03_filesystem_cleans_empty_dirs_and_skips_empty_dirs_in_iter() 
         !root.join("tenant-a").exists(),
         "empty tenant dir must be removed on delete"
     );
-    assert_eq!(bkt.iter_dir("tenant-a").await.unwrap(), Vec::<String>::new());
+    assert_eq!(
+        bkt.iter_dir("tenant-a").await.unwrap(),
+        Vec::<String>::new()
+    );
     assert_eq!(bkt.iter_dir("").await.unwrap(), vec!["tenant-b/"]);
 
     // Pre-existing empty directories on disk must also be skipped by iter_dir.
@@ -230,21 +239,39 @@ async fn w16_apc_04_azure_400_invalid_uri_and_blob_not_found_map_to_not_found() 
     assert!(xml_err.is_not_found(), "expected NotFound, got {xml_err:?}");
 
     let attr_err = bkt.attributes("bad/key").await.unwrap_err();
-    assert!(attr_err.is_not_found(), "expected NotFound, got {attr_err:?}");
+    assert!(
+        attr_err.is_not_found(),
+        "expected NotFound, got {attr_err:?}"
+    );
 
     // 3. with_expected_not_found() suppresses failure metrics on 400 InvalidUri
-    let before_get_failures =
-        metric_counter_value(&reg, "thanos_objstore_bucket_operation_failures_total", metrics::OP_GET);
+    let before_get_failures = metric_counter_value(
+        &reg,
+        "thanos_objstore_bucket_operation_failures_total",
+        metrics::OP_GET,
+    );
     let before_attr_failures = metric_counter_value(
         &reg,
         "thanos_objstore_bucket_operation_failures_total",
         metrics::OP_ATTRIBUTES,
     );
     let expected = bkt.with_expected_not_found();
-    assert!(expected.download("bad/key").await.unwrap_err().is_not_found());
-    assert!(expected.attributes("bad/key").await.unwrap_err().is_not_found());
+    assert!(expected
+        .download("bad/key")
+        .await
+        .unwrap_err()
+        .is_not_found());
+    assert!(expected
+        .attributes("bad/key")
+        .await
+        .unwrap_err()
+        .is_not_found());
     assert_eq!(
-        metric_counter_value(&reg, "thanos_objstore_bucket_operation_failures_total", metrics::OP_GET),
+        metric_counter_value(
+            &reg,
+            "thanos_objstore_bucket_operation_failures_total",
+            metrics::OP_GET
+        ),
         before_get_failures
     );
     assert_eq!(
@@ -289,7 +316,8 @@ async fn w16_apc_05_azure_multipart_put_block_list_uses_latest_and_survives_retr
                         bl_bodies.lock().unwrap().push(req.body);
                         if n == 0 {
                             // Simulate transient 503 after server processed PutBlockList.
-                            let resp = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
+                            let resp =
+                                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
                             let _ = sock.write_all(resp.as_bytes()).await;
                         } else {
                             let resp = "HTTP/1.1 201 Created\r\nETag: \"etag-1\"\r\nContent-Length: 0\r\n\r\n";
@@ -379,11 +407,19 @@ async fn w16_apc_09_expected_not_found_and_zero_length_get_range() {
         Err(BucketError::NotFound(_))
     ));
     assert_eq!(
-        metric_counter_value(&reg, "thanos_objstore_bucket_operations_total", metrics::OP_ATTRIBUTES),
+        metric_counter_value(
+            &reg,
+            "thanos_objstore_bucket_operations_total",
+            metrics::OP_ATTRIBUTES
+        ),
         1
     );
     assert_eq!(
-        metric_counter_value(&reg, "thanos_objstore_bucket_operations_total", metrics::OP_DELETE),
+        metric_counter_value(
+            &reg,
+            "thanos_objstore_bucket_operations_total",
+            metrics::OP_DELETE
+        ),
         1
     );
     assert_eq!(
@@ -436,7 +472,10 @@ async fn w16_apc_09_expected_not_found_and_zero_length_get_range() {
             .unwrap();
         assert_eq!(bkt.get_range("obj.txt", 0, 0).await.unwrap(), Bytes::new());
         assert_eq!(bkt.get_range("obj.txt", 5, 0).await.unwrap(), Bytes::new());
-        assert_eq!(bkt.get_range("obj.txt", 100, 0).await.unwrap(), Bytes::new());
+        assert_eq!(
+            bkt.get_range("obj.txt", 100, 0).await.unwrap(),
+            Bytes::new()
+        );
         assert!(matches!(
             bkt.get_range("missing.txt", 0, 0).await,
             Err(BucketError::NotFound(_))
@@ -444,7 +483,11 @@ async fn w16_apc_09_expected_not_found_and_zero_length_get_range() {
     }
 
     assert_eq!(
-        metric_counter_value(&reg, "thanos_objstore_bucket_operations_total", metrics::OP_GET_RANGE),
+        metric_counter_value(
+            &reg,
+            "thanos_objstore_bucket_operations_total",
+            metrics::OP_GET_RANGE
+        ),
         4
     );
     assert_eq!(

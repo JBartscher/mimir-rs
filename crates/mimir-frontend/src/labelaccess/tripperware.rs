@@ -11,7 +11,9 @@ use crate::labelaccess::{
 };
 use crate::querymiddleware::generic_query_cache::{GenericQueryCache, HttpRequest, HttpResponse};
 use crate::querymiddleware::results_cache::CacheKey;
-use crate::querymiddleware::roundtrip::{Context, MetricsQueryRequest, MiddlewareError, RoundTripper};
+use crate::querymiddleware::roundtrip::{
+    Context, MetricsQueryRequest, MiddlewareError, RoundTripper,
+};
 use crate::querymiddleware::tripperware::CacheKeyGenerator;
 
 /// HTTP middleware that parses X-Prom-Label-Policy into request extensions.
@@ -139,11 +141,8 @@ impl CacheKeyGenerator for LbacCacheKeyGenerator {
         tenant_id: &str,
         request: &MetricsQueryRequest,
     ) -> String {
-        self.delegate.query_request_error(
-            ctx,
-            &self.tenant_with_policy(ctx, tenant_id),
-            request,
-        )
+        self.delegate
+            .query_request_error(ctx, &self.tenant_with_policy(ctx, tenant_id), request)
     }
 
     fn query_request_limiter(
@@ -152,17 +151,11 @@ impl CacheKeyGenerator for LbacCacheKeyGenerator {
         tenant_id: &str,
         request: &MetricsQueryRequest,
     ) -> String {
-        self.delegate.query_request_limiter(
-            ctx,
-            &self.tenant_with_policy(ctx, tenant_id),
-            request,
-        )
+        self.delegate
+            .query_request_limiter(ctx, &self.tenant_with_policy(ctx, tenant_id), request)
     }
 
-    fn label_values(
-        &self,
-        request: &http::Request<Vec<u8>>,
-    ) -> Result<CacheKey, String> {
+    fn label_values(&self, request: &http::Request<Vec<u8>>) -> Result<CacheKey, String> {
         let mut key = self.delegate.label_values(request)?;
         let policies = match request.extensions().get::<LabelPolicySet>() {
             Some(policies) => policies.clone(),
@@ -227,9 +220,9 @@ pub fn lbac_labels_query_cache(
                     );
                 }
             }
-            if let Ok(policies) = crate::labelaccess::extract_label_matchers_http(
-                http_request.headers(),
-            ) {
+            if let Ok(policies) =
+                crate::labelaccess::extract_label_matchers_http(http_request.headers())
+            {
                 if !policies.is_empty() {
                     http_request.extensions_mut().insert(policies);
                 }
@@ -264,12 +257,7 @@ mod tests {
     struct StaticKeys;
 
     impl CacheKeyGenerator for StaticKeys {
-        fn query_request(
-            &self,
-            _: &Context,
-            tenant_id: &str,
-            _: &MetricsQueryRequest,
-        ) -> String {
+        fn query_request(&self, _: &Context, tenant_id: &str, _: &MetricsQueryRequest) -> String {
             format!("{tenant_id}:key")
         }
         fn query_request_error(
@@ -288,19 +276,13 @@ mod tests {
         ) -> String {
             format!("QL:{tenant_id}:key")
         }
-        fn label_values(
-            &self,
-            _: &http::Request<Vec<u8>>,
-        ) -> Result<CacheKey, String> {
+        fn label_values(&self, _: &http::Request<Vec<u8>>) -> Result<CacheKey, String> {
             Ok(CacheKey {
                 key: "labels".to_string(),
                 prefix: "lv:".to_string(),
             })
         }
-        fn label_values_cardinality(
-            &self,
-            _: &http::Request<Vec<u8>>,
-        ) -> Result<CacheKey, String> {
+        fn label_values_cardinality(&self, _: &http::Request<Vec<u8>>) -> Result<CacheKey, String> {
             Ok(CacheKey {
                 key: "card".to_string(),
                 prefix: "cv:".to_string(),

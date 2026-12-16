@@ -136,12 +136,13 @@ struct ParsedAlertQuery {
 /// in upstream order, with upstream 400 payloads.
 fn parse_alert_query(q: &AlertQuery, utf8_strict: bool) -> Result<ParsedAlertQuery> {
     let matchers = parse_matchers(&q.filters, utf8_strict).map_err(ApiError::BadRequest)?;
-    let receiver = match &q.receiver {
-        Some(re) => Some(regex::Regex::new(&format!("^(?:{re})$")).map_err(|e| {
-            ApiError::BadRequest(format!("failed to parse receiver param: {e}"))
-        })?),
-        None => None,
-    };
+    let receiver =
+        match &q.receiver {
+            Some(re) => Some(regex::Regex::new(&format!("^(?:{re})$")).map_err(|e| {
+                ApiError::BadRequest(format!("failed to parse receiver param: {e}"))
+            })?),
+            None => None,
+        };
     let receiver_matchers = parse_matchers(&q.receiver_matchers, utf8_strict).map_err(|e| {
         ApiError::BadRequest(format!("failed to parse receiver_matchers param: {e}"))
     })?;
@@ -369,9 +370,9 @@ impl Engine for AlertmanagerEngine {
         self.silences
             .set_mut_at_with_mode(&mut proto, now, utf8_strict)
             .map_err(|e| match e {
-            crate::silence::Error::NotFound => ApiError::NotFound(e.to_string()),
-            _ => ApiError::BadRequest(e.to_string()),
-        })
+                crate::silence::Error::NotFound => ApiError::NotFound(e.to_string()),
+                _ => ApiError::BadRequest(e.to_string()),
+            })
     }
     async fn delete_silence(&self, id: String) -> Result<()> {
         self.silences.expire(&id).map_err(|e| match e {
@@ -380,9 +381,10 @@ impl Engine for AlertmanagerEngine {
         })
     }
     async fn receivers(&self, receiver_matchers: Vec<String>) -> Result<Vec<Receiver>> {
-        let matchers = parse_matchers(&receiver_matchers, self.is_utf8_strict_mode()).map_err(|e| {
-            ApiError::BadRequest(format!("failed to parse receiver_matchers param: {e}"))
-        })?;
+        let matchers =
+            parse_matchers(&receiver_matchers, self.is_utf8_strict_mode()).map_err(|e| {
+                ApiError::BadRequest(format!("failed to parse receiver_matchers param: {e}"))
+            })?;
         let cfg = self.config.read();
         let mut out = Vec::new();
         for r in &cfg.receivers {
@@ -861,7 +863,11 @@ receivers:
             .unwrap();
         let prod_groups: Vec<_> = all_groups
             .iter()
-            .filter(|g| g.alerts.iter().any(|a| a.labels.get("alertname").map(String::as_str) == Some("ProdAlert")))
+            .filter(|g| {
+                g.alerts
+                    .iter()
+                    .any(|a| a.labels.get("alertname").map(String::as_str) == Some("ProdAlert"))
+            })
             .collect();
         assert_eq!(prod_groups.len(), 2);
         // F27: dispatcher group order has z-wh (grp_a) before a-wh (grp_z), proving
@@ -869,16 +875,28 @@ receivers:
         assert_eq!(prod_groups[0].receiver.name, "z-wh");
         assert_eq!(prod_groups[1].receiver.name, "a-wh");
         for g in prod_groups {
-            let names: Vec<&str> = g.alerts[0].receivers.iter().map(|r| r.name.as_str()).collect();
+            let names: Vec<&str> = g.alerts[0]
+                .receivers
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect();
             assert_eq!(names, vec!["a-wh", "z-wh"]);
         }
         let dup_groups: Vec<_> = all_groups
             .iter()
-            .filter(|g| g.alerts.iter().any(|a| a.labels.get("alertname").map(String::as_str) == Some("DupAlert")))
+            .filter(|g| {
+                g.alerts
+                    .iter()
+                    .any(|a| a.labels.get("alertname").map(String::as_str) == Some("DupAlert"))
+            })
             .collect();
         assert_eq!(dup_groups.len(), 2);
         for g in dup_groups {
-            let names: Vec<&str> = g.alerts[0].receivers.iter().map(|r| r.name.as_str()).collect();
+            let names: Vec<&str> = g.alerts[0]
+                .receivers
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect();
             assert_eq!(names, vec!["dup-wh", "dup-wh"]);
         }
 
@@ -955,14 +973,22 @@ receivers:
 
         let p = Arc::new(MemAlerts::new());
         let mut quoted_alert = Alert::default();
-        quoted_alert.labels.insert("alertname".into(), "Utf8Quoted".into());
-        quoted_alert.labels.insert("service.name".into(), "payments-🚀".into());
+        quoted_alert
+            .labels
+            .insert("alertname".into(), "Utf8Quoted".into());
+        quoted_alert
+            .labels
+            .insert("service.name".into(), "payments-🚀".into());
         quoted_alert.starts_at = Utc::now() - chrono::Duration::minutes(1);
         quoted_alert.ends_at = Utc::now() + chrono::Duration::hours(1);
 
         let mut unquoted_alert = Alert::default();
-        unquoted_alert.labels.insert("alertname".into(), "Utf8Unquoted".into());
-        unquoted_alert.labels.insert("service.name".into(), "unquoted-🚀".into());
+        unquoted_alert
+            .labels
+            .insert("alertname".into(), "Utf8Unquoted".into());
+        unquoted_alert
+            .labels
+            .insert("service.name".into(), "unquoted-🚀".into());
         unquoted_alert.starts_at = Utc::now() - chrono::Duration::minutes(1);
         unquoted_alert.ends_at = Utc::now() + chrono::Duration::hours(1);
 
@@ -1005,7 +1031,10 @@ receivers:
             .unwrap();
         assert_eq!(filtered_quoted.len(), 1);
         assert_eq!(
-            filtered_quoted[0].labels.get("alertname").map(String::as_str),
+            filtered_quoted[0]
+                .labels
+                .get("alertname")
+                .map(String::as_str),
             Some("Utf8Quoted")
         );
 
@@ -1018,7 +1047,10 @@ receivers:
             .unwrap();
         assert_eq!(filtered_unquoted.len(), 1);
         assert_eq!(
-            filtered_unquoted[0].labels.get("alertname").map(String::as_str),
+            filtered_unquoted[0]
+                .labels
+                .get("alertname")
+                .map(String::as_str),
             Some("Utf8Unquoted")
         );
 
@@ -1026,7 +1058,8 @@ receivers:
         e.utf8_strict_mode = Some(false);
         assert!(
             matches!(
-                e.alerts(AlertQuery::from_query(Some("filter=service.name%3Dprod"))).await,
+                e.alerts(AlertQuery::from_query(Some("filter=service.name%3Dprod")))
+                    .await,
                 Err(ApiError::BadRequest(_))
             ),
             "classic mode API ?filter= must reject unquoted dotted service.name=prod"
@@ -1048,7 +1081,8 @@ receivers:
         e.utf8_strict_mode = Some(true);
         assert!(
             matches!(
-                e.alerts(AlertQuery::from_query(Some(r#"filter=foo%3D%22a%5Cqb%22"#))).await,
+                e.alerts(AlertQuery::from_query(Some(r#"filter=foo%3D%22a%5Cqb%22"#)))
+                    .await,
                 Err(ApiError::BadRequest(_))
             ),
             "UTF-8 mode API ?filter= must reject invalid Go escape \\q"

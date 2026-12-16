@@ -96,9 +96,8 @@ impl CasCallbackError {
     }
 }
 
-pub type CasFn = Box<
-    dyn FnMut(Option<&(dyn Any + Send + Sync)>) -> Result<CasOutcome, CasCallbackError> + Send,
->;
+pub type CasFn =
+    Box<dyn FnMut(Option<&(dyn Any + Send + Sync)>) -> Result<CasOutcome, CasCallbackError> + Send>;
 
 /// Codec for serializing/deserializing values stored in a KV store.
 pub trait Codec: Send + Sync {
@@ -227,7 +226,11 @@ where
 
     fn encode(&self, msg: &(dyn Any + Send + Sync)) -> Result<Vec<u8>, KvError> {
         let typed = msg.downcast_ref::<M>().ok_or_else(|| {
-            KvError::InvalidType(format!("expected {} for codec {}", std::any::type_name::<M>(), self.id))
+            KvError::InvalidType(format!(
+                "expected {} for codec {}",
+                std::any::type_name::<M>(),
+                self.id
+            ))
         })?;
         self.encode_msg(typed)
     }
@@ -251,7 +254,11 @@ where
             )));
         };
         let typed = from_m(msg).ok_or_else(|| {
-            KvError::InvalidType(format!("expected {} for codec {}", std::any::type_name::<M>(), self.id))
+            KvError::InvalidType(format!(
+                "expected {} for codec {}",
+                std::any::type_name::<M>(),
+                self.id
+            ))
         })?;
         self.encode_msg(typed)
     }
@@ -374,10 +381,11 @@ where
     let cb: CasFn = Box::new(move |current| {
         let typed = match current {
             None => None,
-            Some(any) => Some(
-                any.downcast_ref::<T>()
-                    .ok_or_else(|| CasCallbackError::fatal(KvError::InvalidType(std::any::type_name::<T>().to_string())))?,
-            ),
+            Some(any) => Some(any.downcast_ref::<T>().ok_or_else(|| {
+                CasCallbackError::fatal(KvError::InvalidType(
+                    std::any::type_name::<T>().to_string(),
+                ))
+            })?),
         };
         match f(typed)? {
             None => Ok(CasOutcome::NoChange),
@@ -461,7 +469,9 @@ fn create_client_with_multi_provider(
         "etcd" => Arc::new(etcd::EtcdKv::new(cfg.etcd.clone(), codec)?),
         "memberlist" => {
             let ml = memberlist_kv.ok_or_else(|| {
-                KvError::InvalidConfig("memberlist KV store requested but not initialized".to_string())
+                KvError::InvalidConfig(
+                    "memberlist KV store requested but not initialized".to_string(),
+                )
             })?;
             Arc::new(memberlist::MemberlistKvClient::new(ml, codec)?)
         }

@@ -113,7 +113,10 @@ pub fn compress_record_batch(
                     scratch.resize(max_len, 0);
                 }
                 let actual = SNAPPY_ENCODER
-                    .with(|enc| enc.borrow_mut().compress(uncompressed, &mut scratch[..max_len]))
+                    .with(|enc| {
+                        enc.borrow_mut()
+                            .compress(uncompressed, &mut scratch[..max_len])
+                    })
                     .context("snappy compress record batch")?;
                 out.extend_from_slice(&scratch[..actual]);
                 if scratch.capacity() > SNAPPY_COMP_BUF_RETAIN_BYTES {
@@ -141,10 +144,7 @@ pub fn compress_record_batch(
 }
 
 /// Custom decompressor callback for `kafka_protocol::records::RecordBatchDecoder::decode_with_custom_compression`.
-pub fn decompress_record_batch(
-    compressed: &mut Bytes,
-    compression: Compression,
-) -> Result<Bytes> {
+pub fn decompress_record_batch(compressed: &mut Bytes, compression: Compression) -> Result<Bytes> {
     decompress_record_batch_with_limit(compressed, compression, MAX_DECOMPRESSED_KAFKA_BATCH_BYTES)
 }
 
@@ -164,14 +164,22 @@ pub fn decompress_record_batch_with_limit(
             Ok(raw)
         }
         Compression::Gzip => {
-            let cap = raw.len().saturating_mul(4).min(4 * 1024 * 1024).min(max_bytes);
+            let cap = raw
+                .len()
+                .saturating_mul(4)
+                .min(4 * 1024 * 1024)
+                .min(max_bytes);
             let mut out = Vec::with_capacity(cap);
             read_bounded(MultiGzDecoder::new(&raw[..]), max_bytes, &mut out, "gzip")?;
             Ok(Bytes::from(out))
         }
         Compression::Snappy => decompress_snappy(&raw, max_bytes),
         Compression::Lz4 => {
-            let cap = raw.len().saturating_mul(4).min(4 * 1024 * 1024).min(max_bytes);
+            let cap = raw
+                .len()
+                .saturating_mul(4)
+                .min(4 * 1024 * 1024)
+                .min(max_bytes);
             let mut out = Vec::with_capacity(cap);
             read_bounded(FrameDecoder::new(&raw[..]), max_bytes, &mut out, "lz4")?;
             Ok(Bytes::from(out))
@@ -214,11 +222,7 @@ thread_local! {
         RefCell::new(create_zstd_dctx());
 }
 
-fn zstd_decompress_stream_into(
-    raw: &[u8],
-    max_bytes: usize,
-    out: &mut Vec<u8>,
-) -> Result<()> {
+fn zstd_decompress_stream_into(raw: &[u8], max_bytes: usize, out: &mut Vec<u8>) -> Result<()> {
     const ZSTD_DCTX_RESET_OUTPUT_THRESHOLD: usize = 1024 * 1024;
     let start_len = out.len();
     let max_total = start_len.saturating_add(max_bytes);
@@ -235,7 +239,9 @@ fn zstd_decompress_stream_into(
     ZSTD_DCTX.with(|cell| -> Result<()> {
         let mut dctx = cell.borrow_mut();
         dctx.reset(zstd::zstd_safe::ResetDirective::SessionOnly)
-            .map_err(|code| anyhow::anyhow!("zstd reset: {}", zstd::zstd_safe::get_error_name(code)))?;
+            .map_err(|code| {
+                anyhow::anyhow!("zstd reset: {}", zstd::zstd_safe::get_error_name(code))
+            })?;
         let mut in_buf = zstd::zstd_safe::InBuffer::around(raw);
         let mut last_ret: usize = 0;
         let mut peak_written: usize = 0;
@@ -251,7 +257,9 @@ fn zstd_decompress_stream_into(
                         .decompress_stream(&mut probe_out, &mut in_buf)
                         .map_err(|code| {
                             if in_buf.pos >= raw.len() {
-                                anyhow::anyhow!("zstd decompress record batch: truncated input frame")
+                                anyhow::anyhow!(
+                                    "zstd decompress record batch: truncated input frame"
+                                )
                             } else {
                                 anyhow::anyhow!(
                                     "zstd decompress record batch: {}",
@@ -260,9 +268,10 @@ fn zstd_decompress_stream_into(
                             }
                         })?;
                     if probe_out.pos() > 0 {
-                        return Err(
-                            CompressionError::DecompressedSizeExceeded { limit: max_bytes }.into(),
-                        );
+                        return Err(CompressionError::DecompressedSizeExceeded {
+                            limit: max_bytes,
+                        }
+                        .into());
                     }
                     if in_buf.pos >= raw.len() && last_ret == 0 {
                         break;
@@ -383,7 +392,10 @@ impl CompressionCodecConfig {
         Self { codec: 0, level: 0 }
     }
     pub fn gzip() -> Self {
-        Self { codec: 1, level: -1 }
+        Self {
+            codec: 1,
+            level: -1,
+        }
     }
     pub fn snappy() -> Self {
         Self { codec: 2, level: 0 }
@@ -469,7 +481,11 @@ impl Compressor {
                     compiled.push(CompiledCodec::Lz4(lvl));
                 }
                 KafkaCompression::Zstd => {
-                    let lvl = if (1..=22).contains(&c.level) { c.level } else { 3 };
+                    let lvl = if (1..=22).contains(&c.level) {
+                        c.level
+                    } else {
+                        3
+                    };
                     compiled.push(CompiledCodec::Zstd(lvl));
                 }
             }
@@ -582,9 +598,7 @@ fn decompress_into(
             out.extend_from_slice(src);
             Ok(())
         }
-        KafkaCompression::Gzip => {
-            read_bounded(MultiGzDecoder::new(src), max_bytes, out, "gzip")
-        }
+        KafkaCompression::Gzip => read_bounded(MultiGzDecoder::new(src), max_bytes, out, "gzip"),
         KafkaCompression::Snappy => {
             if src.len() >= 16 && &src[..8] == XERIAL_MAGIC {
                 xerial_decode_into(out, src, max_bytes)
@@ -592,9 +606,7 @@ fn decompress_into(
                 snappy_raw_decompress_into(src, max_bytes, out)
             }
         }
-        KafkaCompression::Lz4 => {
-            read_bounded(FrameDecoder::new(src), max_bytes, out, "lz4")
-        }
+        KafkaCompression::Lz4 => read_bounded(FrameDecoder::new(src), max_bytes, out, "lz4"),
         KafkaCompression::Zstd => zstd_decompress_stream_into(src, max_bytes, out),
     }
 }
@@ -661,7 +673,8 @@ mod tests {
 
     #[test]
     fn test_roundtrip_all_codecs() {
-        let payload = b"hello mimir kafka ingest storage compression test payload repeated repeated";
+        let payload =
+            b"hello mimir kafka ingest storage compression test payload repeated repeated";
         for codec in [
             Compression::None,
             Compression::Gzip,
@@ -729,8 +742,12 @@ mod tests {
 
     #[test]
     fn test_xerial_snappy_cumulative_size_limit() {
-        let chunk1 = snap::raw::Encoder::new().compress_vec(&vec![b'a'; 600]).unwrap();
-        let chunk2 = snap::raw::Encoder::new().compress_vec(&vec![b'b'; 600]).unwrap();
+        let chunk1 = snap::raw::Encoder::new()
+            .compress_vec(&vec![b'a'; 600])
+            .unwrap();
+        let chunk2 = snap::raw::Encoder::new()
+            .compress_vec(&vec![b'b'; 600])
+            .unwrap();
         let mut xerial = Vec::new();
         xerial.extend_from_slice(XERIAL_MAGIC);
         xerial.extend_from_slice(&1u32.to_be_bytes());
@@ -741,8 +758,8 @@ mod tests {
         xerial.extend_from_slice(&chunk2);
 
         let mut buf = Bytes::from(xerial);
-        let err = decompress_record_batch_with_limit(&mut buf, Compression::Snappy, 1024)
-            .unwrap_err();
+        let err =
+            decompress_record_batch_with_limit(&mut buf, Compression::Snappy, 1024).unwrap_err();
         assert_eq!(
             err.downcast_ref::<CompressionError>(),
             Some(&CompressionError::DecompressedSizeExceeded { limit: 1024 })
@@ -827,7 +844,8 @@ mod tests {
 
         let exact_len = b"first-frame-payload-second-frame-payload!".len();
         let mut b_ok = Bytes::from(combined.clone());
-        let ok = decompress_record_batch_with_limit(&mut b_ok, Compression::Zstd, exact_len).unwrap();
+        let ok =
+            decompress_record_batch_with_limit(&mut b_ok, Compression::Zstd, exact_len).unwrap();
         assert_eq!(ok.len(), exact_len);
 
         let mut b_err = Bytes::from(combined);
@@ -835,7 +853,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err.downcast_ref::<CompressionError>(),
-            Some(&CompressionError::DecompressedSizeExceeded { limit: exact_len - 1 })
+            Some(&CompressionError::DecompressedSizeExceeded {
+                limit: exact_len - 1
+            })
         );
 
         let mut b_after = Bytes::from(f1);

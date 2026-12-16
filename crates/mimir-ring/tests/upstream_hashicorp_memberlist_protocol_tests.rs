@@ -141,7 +141,14 @@ impl MemberlistDelegate for MockDelegate {
 // Upstream: github.com/hashicorp/memberlist/memberlist_test.go::TestDefaultLANConfig_protocolVersion
 #[test]
 fn test_default_lan_config_protocol_version() {
-    let m = MemberlistKv::new(cfg("127.0.0.1", "n", 0), vec![], "", None, KvOptions::default()).unwrap();
+    let m = MemberlistKv::new(
+        cfg("127.0.0.1", "n", 0),
+        vec![],
+        "",
+        None,
+        KvOptions::default(),
+    )
+    .unwrap();
     assert_eq!(m.protocol_version(), PROTOCOL_VERSION_2_COMPATIBLE);
 }
 
@@ -233,7 +240,11 @@ async fn test_create_check_broadcast_queue_metrics() {
         },
     )
     .await;
-    assert!(wait_for(Duration::from_secs(1), || m.go_metrics_has_sample("sample_memberlist_queue_broadcasts")).await);
+    assert!(
+        wait_for(Duration::from_secs(1), || m
+            .go_metrics_has_sample("sample_memberlist_queue_broadcasts"))
+        .await
+    );
     m.shutdown().await;
 }
 
@@ -312,7 +323,17 @@ async fn test_create() {
     .await;
     let members = m.members();
     assert_eq!(members.len(), 1);
-    assert_eq!(members[0].vsn, vec![PROTOCOL_VERSION_MIN, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, 12, 24, 13]);
+    assert_eq!(
+        members[0].vsn,
+        vec![
+            PROTOCOL_VERSION_MIN,
+            PROTOCOL_VERSION_MAX,
+            PROTOCOL_VERSION_MIN,
+            12,
+            24,
+            13
+        ]
+    );
     m.shutdown().await;
 
     // compression algorithm validation
@@ -362,15 +383,39 @@ async fn test_member_list_resolve_addr() {
     let v6_ex = IpAddr::V6(Ipv6Addr::new(0x2001, 0x0db8, 0x0a0b, 0x12f0, 0, 0, 0, 1));
     let base: [(&str, bool, bool, Option<IpAddr>, u16); 11] = [
         ("localhost", false, true, None, dp),
-        ("[::1]:80", false, false, Some(IpAddr::V6(Ipv6Addr::LOCALHOST)), 80),
-        ("[::1]", false, false, Some(IpAddr::V6(Ipv6Addr::LOCALHOST)), dp),
+        (
+            "[::1]:80",
+            false,
+            false,
+            Some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+            80,
+        ),
+        (
+            "[::1]",
+            false,
+            false,
+            Some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+            dp,
+        ),
         (":80", true, false, None, 0),
         ("localhost:80", false, true, None, 80),
         ("localhost:80000", true, false, None, 0),
-        ("127.0.0.1:80", false, false, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), 80),
+        (
+            "127.0.0.1:80",
+            false,
+            false,
+            Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            80,
+        ),
         ("[2001:db8:a0b:12f0::1]:80", false, false, Some(v6_ex), 80),
         ("/127.0.0.1:80", true, false, None, 0),
-        ("127.0.0.1", false, false, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), dp),
+        (
+            "127.0.0.1",
+            false,
+            false,
+            Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            dp,
+        ),
         ("[2001:db8:a0b:12f0::1]", false, false, Some(v6_ex), dp),
     ];
     for (input, expect_err, ignore_ip, exp_ip, exp_port) in base {
@@ -378,7 +423,11 @@ async fn test_member_list_resolve_addr() {
             if tagged && input.contains('/') {
                 continue;
             }
-            let arg = if tagged { format!("foo.bar/{input}") } else { input.to_string() };
+            let arg = if tagged {
+                format!("foo.bar/{input}")
+            } else {
+                input.to_string()
+            };
             let got = m.resolve_addr_ip_ports(&arg).await;
             if expect_err {
                 assert!(got.is_err(), "expected error for {arg}");
@@ -409,7 +458,9 @@ async fn test_member_list_resolve_addr_tcp_first() {
     let stop2 = Arc::clone(&stop);
     let srv = tokio::spawn(async move {
         while !stop2.load(Ordering::Acquire) {
-            let Ok(Ok((mut sock, _))) = tokio::time::timeout(Duration::from_millis(50), ln.accept()).await else {
+            let Ok(Ok((mut sock, _))) =
+                tokio::time::timeout(Duration::from_millis(50), ln.accept()).await
+            else {
                 continue;
             };
             let mut lbuf = [0u8; 2];
@@ -421,14 +472,18 @@ async fn test_member_list_resolve_addr_tcp_first() {
             sock.read_exact(&mut q).await.unwrap();
             // Build DNS reply with A (127.0.0.1) and AAAA (2001:db8:a0b:12f0::1)
             let q_section = &q[12..];
-            let mut resp = vec![q[0], q[1], 0x84, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00];
+            let mut resp = vec![
+                q[0], q[1], 0x84, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+            ];
             resp.extend_from_slice(q_section);
             // RR 1: pointer to offset 12 (0xc0, 0x0c), Type A (1), Class IN (1), TTL 60, RDLEN 4, 127.0.0.1
-            resp.extend_from_slice(&[0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0, 0, 0, 60, 0x00, 0x04, 127, 0, 0, 1]);
+            resp.extend_from_slice(&[
+                0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0, 0, 0, 60, 0x00, 0x04, 127, 0, 0, 1,
+            ]);
             // RR 2: pointer to offset 12, Type AAAA (28), Class IN (1), TTL 60, RDLEN 16
             resp.extend_from_slice(&[
-                0xc0, 0x0c, 0x00, 0x1c, 0x00, 0x01, 0, 0, 0, 60, 0x00, 0x10,
-                0x20, 0x01, 0x0d, 0xb8, 0x0a, 0x0b, 0x12, 0xf0, 0, 0, 0, 0, 0, 0, 0, 1,
+                0xc0, 0x0c, 0x00, 0x1c, 0x00, 0x01, 0, 0, 0, 60, 0x00, 0x10, 0x20, 0x01, 0x0d,
+                0xb8, 0x0a, 0x0b, 0x12, 0xf0, 0, 0, 0, 0, 0, 0, 0, 1,
             ]);
             let mut frame = Vec::with_capacity(2 + resp.len());
             frame.extend_from_slice(&(resp.len() as u16).to_be_bytes());
@@ -439,8 +494,14 @@ async fn test_member_list_resolve_addr_tcp_first() {
     });
 
     let tmp = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(tmp.path(), format!("nameserver {dns_addr}
-")).unwrap();
+    std::fs::write(
+        tmp.path(),
+        format!(
+            "nameserver {dns_addr}
+"
+        ),
+    )
+    .unwrap();
 
     let m = create_ml(
         "127.0.15.28",
@@ -454,9 +515,15 @@ async fn test_member_list_resolve_addr_tcp_first() {
     .await;
     let port = m.listening_port();
     let expected = vec![
-        IpPort { ip: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), port, node_name: String::new() },
         IpPort {
-            ip: Some(IpAddr::V6(Ipv6Addr::new(0x2001, 0x0db8, 0x0a0b, 0x12f0, 0, 0, 0, 1))),
+            ip: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            port,
+            node_name: String::new(),
+        },
+        IpPort {
+            ip: Some(IpAddr::V6(Ipv6Addr::new(
+                0x2001, 0x0db8, 0x0a0b, 0x12f0, 0, 0, 0, 1,
+            ))),
             port,
             node_name: String::new(),
         },
@@ -472,7 +539,14 @@ async fn test_member_list_resolve_addr_tcp_first() {
 // Upstream: github.com/hashicorp/memberlist/memberlist_test.go::TestMemberList_Members
 #[test]
 fn test_member_list_members() {
-    let m = MemberlistKv::new(cfg("127.0.0.1", "test", 0), vec![], "", None, KvOptions::default()).unwrap();
+    let m = MemberlistKv::new(
+        cfg("127.0.0.1", "test", 0),
+        vec![],
+        "",
+        None,
+        KvOptions::default(),
+    )
+    .unwrap();
     for (name, st) in [
         ("test", NodeStateType::Alive),
         ("test2", NodeStateType::Dead),
@@ -497,8 +571,17 @@ fn test_member_list_members() {
 #[tokio::test]
 async fn test_memberlist_join() {
     let m1 = create_ml("127.0.15.30", "127.0.15.30", 0, KvOptions::default()).await;
-    let m2 = create_ml("127.0.15.31", "127.0.15.31", m1.listening_port(), KvOptions::default()).await;
-    let num = m2.join_members(&["127.0.15.30/127.0.15.30".to_string()]).await.unwrap();
+    let m2 = create_ml(
+        "127.0.15.31",
+        "127.0.15.31",
+        m1.listening_port(),
+        KvOptions::default(),
+    )
+    .await;
+    let num = m2
+        .join_members(&["127.0.15.30/127.0.15.30".to_string()])
+        .await
+        .unwrap();
     assert_eq!(num, 1);
     assert_eq!(m2.members().len(), 2);
     assert_eq!(m2.est_num_nodes_pub(), 2);
@@ -509,24 +592,55 @@ async fn test_memberlist_join() {
 async fn run_join_with_labels(secret: Option<Vec<u8>>) {
     let mut c1 = cfg("127.0.15.32", "l1", 0);
     c1.cluster_label = "blah".into();
-    let m1 = create_ml_with_cfg(c1, KvOptions { secret_key: secret.clone(), ..Default::default() }).await;
+    let m1 = create_ml_with_cfg(
+        c1,
+        KvOptions {
+            secret_key: secret.clone(),
+            ..Default::default()
+        },
+    )
+    .await;
     let port = m1.listening_port();
 
     let mut c2 = cfg("127.0.15.33", "l2", port);
     c2.cluster_label = "blah".into();
-    let m2 = create_ml_with_cfg(c2, KvOptions { secret_key: secret.clone(), ..Default::default() }).await;
-    assert_eq!(m2.join_members(&["l1/127.0.15.32".into()]).await.unwrap(), 1);
+    let m2 = create_ml_with_cfg(
+        c2,
+        KvOptions {
+            secret_key: secret.clone(),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        m2.join_members(&["l1/127.0.15.32".into()]).await.unwrap(),
+        1
+    );
     assert_eq!(m2.members().len(), 2);
     assert_eq!(m1.members().len(), 2);
 
     let c3 = cfg("127.0.15.34", "l3", port);
-    let m3 = create_ml_with_cfg(c3, KvOptions { secret_key: secret.clone(), ..Default::default() }).await;
+    let m3 = create_ml_with_cfg(
+        c3,
+        KvOptions {
+            secret_key: secret.clone(),
+            ..Default::default()
+        },
+    )
+    .await;
     assert!(m3.join_members(&["l1/127.0.15.32".into()]).await.is_err());
     assert_eq!(m3.members().len(), 1);
 
     let mut c4 = cfg("127.0.15.35", "l4", port);
     c4.cluster_label = "not-blah".into();
-    let m4 = create_ml_with_cfg(c4, KvOptions { secret_key: secret, ..Default::default() }).await;
+    let m4 = create_ml_with_cfg(
+        c4,
+        KvOptions {
+            secret_key: secret,
+            ..Default::default()
+        },
+    )
+    .await;
     assert!(m4.join_members(&["l1/127.0.15.32".into()]).await.is_err());
     assert_eq!(m4.members().len(), 1);
     assert_eq!(m2.members().len(), 2);
@@ -553,9 +667,30 @@ async fn test_memberlist_join_with_labels_and_encryption() {
 #[tokio::test]
 async fn test_memberlist_join_different_networks_unique_mask() {
     let cidrs = Some(parse_cidrs(&["127.0.0.0/8"]).unwrap());
-    let m1 = create_ml("127.0.15.40", "n1", 0, KvOptions { cidrs_allowed: cidrs.clone(), ..Default::default() }).await;
-    let m2 = create_ml("127.1.15.40", "n2", m1.listening_port(), KvOptions { cidrs_allowed: cidrs, ..Default::default() }).await;
-    assert_eq!(m2.join_members(&["n1/127.0.15.40".into()]).await.unwrap(), 1);
+    let m1 = create_ml(
+        "127.0.15.40",
+        "n1",
+        0,
+        KvOptions {
+            cidrs_allowed: cidrs.clone(),
+            ..Default::default()
+        },
+    )
+    .await;
+    let m2 = create_ml(
+        "127.1.15.40",
+        "n2",
+        m1.listening_port(),
+        KvOptions {
+            cidrs_allowed: cidrs,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        m2.join_members(&["n1/127.0.15.40".into()]).await.unwrap(),
+        1
+    );
     assert_eq!(m2.members().len(), 2);
     assert_eq!(m2.est_num_nodes_pub(), 2);
     m2.shutdown().await;
@@ -567,20 +702,61 @@ async fn test_memberlist_join_different_networks_unique_mask() {
 async fn test_memberlist_join_different_networks_multi_masks() {
     let masks = Some(parse_cidrs(&["127.0.0.0/24", "127.0.1.0/24"]).unwrap());
     let all = Some(parse_cidrs(&["127.0.0.0/8"]).unwrap());
-    let m1 = create_ml("127.0.0.50", "n1", 0, KvOptions { cidrs_allowed: masks.clone(), ..Default::default() }).await;
+    let m1 = create_ml(
+        "127.0.0.50",
+        "n1",
+        0,
+        KvOptions {
+            cidrs_allowed: masks.clone(),
+            ..Default::default()
+        },
+    )
+    .await;
     let p = m1.listening_port();
-    let m2 = create_ml("127.0.1.50", "n2", p, KvOptions { cidrs_allowed: masks.clone(), ..Default::default() }).await;
+    let m2 = create_ml(
+        "127.0.1.50",
+        "n2",
+        p,
+        KvOptions {
+            cidrs_allowed: masks.clone(),
+            ..Default::default()
+        },
+    )
+    .await;
     assert_eq!(m2.join_members(&["n1/127.0.0.50".into()]).await.unwrap(), 1);
     assert_eq!(m2.members().len(), 2);
 
-    let m3 = create_ml("127.0.2.50", "n3", p, KvOptions { cidrs_allowed: all, ..Default::default() }).await;
+    let m3 = create_ml(
+        "127.0.2.50",
+        "n3",
+        p,
+        KvOptions {
+            cidrs_allowed: all,
+            ..Default::default()
+        },
+    )
+    .await;
     assert_eq!(m3.join_members(&["n1/127.0.0.50".into()]).await.unwrap(), 1);
     assert_eq!(m3.members().len(), 3);
     assert_eq!(m1.members().len(), 2);
     assert_eq!(m2.members().len(), 2);
 
-    let m4 = create_ml("127.0.2.51", "n4", p, KvOptions { cidrs_allowed: masks, ..Default::default() }).await;
-    assert_eq!(m4.join_members(&["127.0.0.50".into(), "127.0.1.50".into()]).await.unwrap(), 2);
+    let m4 = create_ml(
+        "127.0.2.51",
+        "n4",
+        p,
+        KvOptions {
+            cidrs_allowed: masks,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        m4.join_members(&["127.0.0.50".into(), "127.0.1.50".into()])
+            .await
+            .unwrap(),
+        2
+    );
     assert_eq!(m4.members().len(), 2);
     assert_eq!(m1.members().len(), 2);
     assert_eq!(m2.members().len(), 2);
@@ -603,9 +779,31 @@ async fn test_memberlist_join_cancel() {
     }
     let d1 = Arc::new(CancelMerge(AtomicBool::new(false)));
     let d2 = Arc::new(CancelMerge(AtomicBool::new(false)));
-    let m1 = create_ml("127.0.15.60", "c1", 0, KvOptions { merge_delegate: Some(d1.clone()), ..Default::default() }).await;
-    let m2 = create_ml("127.0.15.61", "c2", m1.listening_port(), KvOptions { merge_delegate: Some(d2.clone()), ..Default::default() }).await;
-    let err = m2.join_members(&["c1/127.0.15.60".into()]).await.unwrap_err().to_string();
+    let m1 = create_ml(
+        "127.0.15.60",
+        "c1",
+        0,
+        KvOptions {
+            merge_delegate: Some(d1.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let m2 = create_ml(
+        "127.0.15.61",
+        "c2",
+        m1.listening_port(),
+        KvOptions {
+            merge_delegate: Some(d2.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let err = m2
+        .join_members(&["c1/127.0.15.60".into()])
+        .await
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("Custom merge canceled"), "{err}");
     assert_eq!(m2.members().len(), 1);
     assert_eq!(m1.members().len(), 1);
@@ -632,11 +830,38 @@ async fn test_memberlist_join_cancel_passive() {
             }
         }
     }
-    let a1 = Arc::new(CancelAlive { ignore: "p1".into(), count: AtomicUsize::new(0) });
-    let a2 = Arc::new(CancelAlive { ignore: "p2".into(), count: AtomicUsize::new(0) });
-    let m1 = create_ml("127.0.15.62", "p1", 0, KvOptions { alive_delegate: Some(a1.clone()), ..Default::default() }).await;
-    let m2 = create_ml("127.0.15.63", "p2", m1.listening_port(), KvOptions { alive_delegate: Some(a2.clone()), ..Default::default() }).await;
-    assert_eq!(m2.join_members(&["p1/127.0.15.62".into()]).await.unwrap(), 1);
+    let a1 = Arc::new(CancelAlive {
+        ignore: "p1".into(),
+        count: AtomicUsize::new(0),
+    });
+    let a2 = Arc::new(CancelAlive {
+        ignore: "p2".into(),
+        count: AtomicUsize::new(0),
+    });
+    let m1 = create_ml(
+        "127.0.15.62",
+        "p1",
+        0,
+        KvOptions {
+            alive_delegate: Some(a1.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let m2 = create_ml(
+        "127.0.15.63",
+        "p2",
+        m1.listening_port(),
+        KvOptions {
+            alive_delegate: Some(a2.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        m2.join_members(&["p1/127.0.15.62".into()]).await.unwrap(),
+        1
+    );
     assert_eq!(m2.members().len(), 1);
     assert_eq!(m1.members().len(), 1);
     assert!(a1.count.load(Ordering::Relaxed) > 0);
@@ -651,7 +876,16 @@ async fn test_memberlist_join_protocol_versions() {
     let m1 = create_ml("127.0.15.64", "pv1", 0, KvOptions::default()).await;
     let p = m1.listening_port();
     let m2 = create_ml("127.0.15.65", "pv2", p, KvOptions::default()).await;
-    let m3 = create_ml("127.0.15.66", "pv3", p, KvOptions { protocol_version: Some(PROTOCOL_VERSION_MAX), ..Default::default() }).await;
+    let m3 = create_ml(
+        "127.0.15.66",
+        "pv3",
+        p,
+        KvOptions {
+            protocol_version: Some(PROTOCOL_VERSION_MAX),
+            ..Default::default()
+        },
+    )
+    .await;
     m1.join_members(&["pv2/127.0.15.65".into()]).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     m1.join_members(&["pv3/127.0.15.66".into()]).await.unwrap();
@@ -669,7 +903,10 @@ async fn test_memberlist_leave() {
     let mut c2 = cfg("127.0.15.71", "lv2", m1.listening_port());
     c2.gossip_interval = GoDuration::from_millis(1);
     let m2 = create_ml_with_cfg(c2, KvOptions::default()).await;
-    assert_eq!(m2.join_members(&["lv1/127.0.15.70".into()]).await.unwrap(), 1);
+    assert_eq!(
+        m2.join_members(&["lv1/127.0.15.70".into()]).await.unwrap(),
+        1
+    );
     assert_eq!(m2.members().len(), 2);
     m1.leave_cluster(Duration::from_secs(1)).await.unwrap();
     assert!(wait_for(Duration::from_secs(1), || m2.members().len() == 1).await);
@@ -691,7 +928,10 @@ async fn test_memberlist_join_shutdown() {
     };
     let m1 = create_ml("127.0.15.72", "js1", 0, opts.clone()).await;
     let m2 = create_ml("127.0.15.73", "js2", m1.listening_port(), opts).await;
-    assert_eq!(m2.join_members(&["js1/127.0.15.72".into()]).await.unwrap(), 1);
+    assert_eq!(
+        m2.join_members(&["js1/127.0.15.72".into()]).await.unwrap(),
+        1
+    );
     assert_eq!(m2.members().len(), 2);
     m1.shutdown().await;
     assert!(wait_for(Duration::from_secs(5), || m2.members().len() == 1).await);
@@ -703,12 +943,39 @@ async fn test_memberlist_join_shutdown() {
 async fn test_memberlist_delegate_meta() {
     let d1 = MockDelegate::new(b"web");
     let d2 = MockDelegate::new(b"lb");
-    let m1 = create_ml("127.0.15.74", "dm1", 0, KvOptions { memberlist_delegate: Some(d1), ..Default::default() }).await;
-    let m2 = create_ml("127.0.15.75", "dm2", m1.listening_port(), KvOptions { memberlist_delegate: Some(d2), ..Default::default() }).await;
+    let m1 = create_ml(
+        "127.0.15.74",
+        "dm1",
+        0,
+        KvOptions {
+            memberlist_delegate: Some(d1),
+            ..Default::default()
+        },
+    )
+    .await;
+    let m2 = create_ml(
+        "127.0.15.75",
+        "dm2",
+        m1.listening_port(),
+        KvOptions {
+            memberlist_delegate: Some(d2),
+            ..Default::default()
+        },
+    )
+    .await;
     m1.join_members(&["dm2/127.0.15.75".into()]).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     for m in [&m1, &m2] {
-        let map: HashMap<String, String> = m.members().into_iter().map(|n| (n.name, String::from_utf8(n.meta.unwrap_or_default()).unwrap())).collect();
+        let map: HashMap<String, String> = m
+            .members()
+            .into_iter()
+            .map(|n| {
+                (
+                    n.name,
+                    String::from_utf8(n.meta.unwrap_or_default()).unwrap(),
+                )
+            })
+            .collect();
         assert_eq!(map.get("dm1").map(String::as_str), Some("web"));
         assert_eq!(map.get("dm2").map(String::as_str), Some("lb"));
     }
@@ -721,17 +988,38 @@ async fn test_memberlist_delegate_meta() {
 async fn test_memberlist_delegate_meta_update() {
     let d1 = MockDelegate::new(b"web");
     let d2 = MockDelegate::new(b"lb");
-    let m1 = create_ml("127.0.15.76", "mu1", 0, KvOptions { memberlist_delegate: Some(d1.clone()), ..Default::default() }).await;
-    let m2 = create_ml("127.0.15.77", "mu2", m1.listening_port(), KvOptions { memberlist_delegate: Some(d2.clone()), ..Default::default() }).await;
+    let m1 = create_ml(
+        "127.0.15.76",
+        "mu1",
+        0,
+        KvOptions {
+            memberlist_delegate: Some(d1.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let m2 = create_ml(
+        "127.0.15.77",
+        "mu2",
+        m1.listening_port(),
+        KvOptions {
+            memberlist_delegate: Some(d2.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
     m1.join_members(&["mu2/127.0.15.77".into()]).await.unwrap();
     *d1.meta.lock() = b"api".to_vec();
     *d2.meta.lock() = b"db".to_vec();
     m1.update_node(Duration::from_secs(1)).await.unwrap();
     m2.update_node(Duration::from_secs(1)).await.unwrap();
-    assert!(wait_for(Duration::from_secs(2), || {
-        m1.get_node_state("mu2").and_then(|n| n.meta).as_deref() == Some(b"db")
-            && m2.get_node_state("mu1").and_then(|n| n.meta).as_deref() == Some(b"api")
-    }).await);
+    assert!(
+        wait_for(Duration::from_secs(2), || {
+            m1.get_node_state("mu2").and_then(|n| n.meta).as_deref() == Some(b"db")
+                && m2.get_node_state("mu1").and_then(|n| n.meta).as_deref() == Some(b"api")
+        })
+        .await
+    );
     m2.shutdown().await;
     m1.shutdown().await;
 }
@@ -749,11 +1037,25 @@ async fn test_memberlist_user_data() {
     let mut c1 = cfg("127.0.15.78", "ud1", 0);
     c1.gossip_interval = GoDuration::from_millis(20);
     c1.pull_push_interval = GoDuration::from_millis(50);
-    let m1 = create_ml_with_cfg(c1, KvOptions { memberlist_delegate: Some(d1.clone()), ..Default::default() }).await;
+    let m1 = create_ml_with_cfg(
+        c1,
+        KvOptions {
+            memberlist_delegate: Some(d1.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
     let mut c2 = cfg("127.0.15.79", "ud2", m1.listening_port());
     c2.gossip_interval = GoDuration::from_millis(20);
     c2.pull_push_interval = GoDuration::from_millis(50);
-    let m2 = create_ml_with_cfg(c2, KvOptions { memberlist_delegate: Some(d2.clone()), ..Default::default() }).await;
+    let m2 = create_ml_with_cfg(
+        c2,
+        KvOptions {
+            memberlist_delegate: Some(d2.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
     m2.join_members(&["ud1/127.0.15.78".into()]).await.unwrap();
 
     let ok = wait_for(Duration::from_secs(10), || {
@@ -773,13 +1075,39 @@ async fn test_memberlist_user_data() {
 async fn test_memberlist_send_to() {
     let d1 = MockDelegate::new(b"");
     let d2 = MockDelegate::new(b"");
-    let m1 = create_ml("127.0.15.80", "st1", 0, KvOptions { memberlist_delegate: Some(d1.clone()), ..Default::default() }).await;
+    let m1 = create_ml(
+        "127.0.15.80",
+        "st1",
+        0,
+        KvOptions {
+            memberlist_delegate: Some(d1.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
     let p = m1.listening_port();
-    let m2 = create_ml("127.0.15.81", "st2", p, KvOptions { memberlist_delegate: Some(d2.clone()), ..Default::default() }).await;
+    let m2 = create_ml(
+        "127.0.15.81",
+        "st2",
+        p,
+        KvOptions {
+            memberlist_delegate: Some(d2.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
     m2.join_members(&["st1/127.0.15.80".into()]).await.unwrap();
-    m1.send_to_address(&format!("127.0.15.81:{p}"), "st2", b"ping").await.unwrap();
-    m2.send_to_address(&format!("127.0.15.80:{p}"), "st1", b"pong").await.unwrap();
-    assert!(wait_for(Duration::from_secs(2), || d1.msgs.lock().len() == 1 && d2.msgs.lock().len() == 1).await);
+    m1.send_to_address(&format!("127.0.15.81:{p}"), "st2", b"ping")
+        .await
+        .unwrap();
+    m2.send_to_address(&format!("127.0.15.80:{p}"), "st1", b"pong")
+        .await
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(2), || d1.msgs.lock().len() == 1
+            && d2.msgs.lock().len() == 1)
+        .await
+    );
     assert_eq!(d1.msgs.lock()[0], b"pong");
     assert_eq!(d2.msgs.lock()[0], b"ping");
     m2.shutdown().await;
@@ -789,7 +1117,16 @@ async fn test_memberlist_send_to() {
 // Upstream: github.com/hashicorp/memberlist/memberlist_test.go::TestMemberlistProtocolVersion
 #[tokio::test]
 async fn test_memberlist_protocol_version() {
-    let m = create_ml("127.0.15.82", "mpv", 0, KvOptions { protocol_version: Some(PROTOCOL_VERSION_MAX), ..Default::default() }).await;
+    let m = create_ml(
+        "127.0.15.82",
+        "mpv",
+        0,
+        KvOptions {
+            protocol_version: Some(PROTOCOL_VERSION_MAX),
+            ..Default::default()
+        },
+    )
+    .await;
     assert_eq!(m.protocol_version(), PROTOCOL_VERSION_MAX);
     m.shutdown().await;
 }
@@ -800,7 +1137,9 @@ async fn test_memberlist_join_dead_node() {
     let mut c1 = cfg("127.0.15.83", "jdn", 0);
     c1.stream_timeout = GoDuration::from_millis(50);
     let m1 = create_ml_with_cfg(c1, KvOptions::default()).await;
-    let ln = TcpListener::bind(format!("127.0.15.84:{}", m1.listening_port())).await.unwrap();
+    let ln = TcpListener::bind(format!("127.0.15.84:{}", m1.listening_port()))
+        .await
+        .unwrap();
     let start = Instant::now();
     let res = m1.join_members(&["fake/127.0.15.84".into()]).await;
     assert!(res.is_err());
@@ -815,8 +1154,26 @@ async fn test_memberlist_join_protocol_compatibility() {
     for (idx, (pv1, pv2)) in [(2u8, 1u8), (2, 3), (3, 2), (3, 1)].into_iter().enumerate() {
         let a1 = format!("127.0.16.{}", 10 + idx * 2);
         let a2 = format!("127.0.16.{}", 11 + idx * 2);
-        let m1 = create_ml(&a1, &a1, 0, KvOptions { protocol_version: Some(pv1), ..Default::default() }).await;
-        let m2 = create_ml(&a2, &a2, m1.listening_port(), KvOptions { protocol_version: Some(pv2), ..Default::default() }).await;
+        let m1 = create_ml(
+            &a1,
+            &a1,
+            0,
+            KvOptions {
+                protocol_version: Some(pv1),
+                ..Default::default()
+            },
+        )
+        .await;
+        let m2 = create_ml(
+            &a2,
+            &a2,
+            m1.listening_port(),
+            KvOptions {
+                protocol_version: Some(pv2),
+                ..Default::default()
+            },
+        )
+        .await;
         assert_eq!(m2.join_members(&[format!("{a1}/{a1}")]).await.unwrap(), 1);
         assert_eq!(m2.members().len(), 2);
         assert_eq!(m1.members().len(), 2);
@@ -830,7 +1187,10 @@ async fn test_memberlist_join_protocol_compatibility() {
 async fn test_memberlist_join_ipv6() {
     let m1 = create_ml("[::1]", "A", 0, KvOptions::default()).await;
     let m2 = create_ml("[::1]", "B", 0, KvOptions::default()).await;
-    let num = m2.join_members(&[format!("A/[::1]:{}", m1.listening_port())]).await.unwrap();
+    let num = m2
+        .join_members(&[format!("A/[::1]:{}", m1.listening_port())])
+        .await
+        .unwrap();
     assert_eq!(num, 1);
     assert_eq!(m2.members().len(), 2);
     assert_eq!(m1.members().len(), 2);
@@ -862,9 +1222,26 @@ async fn test_memberlist_conflict_delegate() {
         }
     }
     let cd = Arc::new(MockConflict(Mutex::new(None)));
-    let m1 = create_ml("127.0.16.32", "same-name", 0, KvOptions { conflict_delegate: Some(cd.clone()), ..Default::default() }).await;
-    let m2 = create_ml("127.0.16.33", "same-name", m1.listening_port(), KvOptions::default()).await;
-    m1.join_members(&["same-name/127.0.16.33".into()]).await.unwrap();
+    let m1 = create_ml(
+        "127.0.16.32",
+        "same-name",
+        0,
+        KvOptions {
+            conflict_delegate: Some(cd.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let m2 = create_ml(
+        "127.0.16.33",
+        "same-name",
+        m1.listening_port(),
+        KvOptions::default(),
+    )
+    .await;
+    m1.join_members(&["same-name/127.0.16.33".into()])
+        .await
+        .unwrap();
     assert!(wait_for(Duration::from_secs(1), || cd.0.lock().is_some()).await);
     let (e, o) = cd.0.lock().clone().unwrap();
     assert_eq!(e, o);
@@ -886,8 +1263,30 @@ async fn test_memberlist_ping_delegate() {
     }
     let p1 = Arc::new(MockPing(Mutex::new(None)));
     let p2 = Arc::new(MockPing(Mutex::new(None)));
-    let m1 = create_ml("127.0.16.34", "pd1", 0, KvOptions { probe_interval: Some(Duration::from_millis(80)), probe_timeout: Some(Duration::from_millis(40)), ping_delegate: Some(p1), ..Default::default() }).await;
-    let m2 = create_ml("127.0.16.35", "pd2", m1.listening_port(), KvOptions { probe_interval: Some(Duration::from_millis(80)), probe_timeout: Some(Duration::from_millis(40)), ping_delegate: Some(p2.clone()), ..Default::default() }).await;
+    let m1 = create_ml(
+        "127.0.16.34",
+        "pd1",
+        0,
+        KvOptions {
+            probe_interval: Some(Duration::from_millis(80)),
+            probe_timeout: Some(Duration::from_millis(40)),
+            ping_delegate: Some(p1),
+            ..Default::default()
+        },
+    )
+    .await;
+    let m2 = create_ml(
+        "127.0.16.35",
+        "pd2",
+        m1.listening_port(),
+        KvOptions {
+            probe_interval: Some(Duration::from_millis(80)),
+            probe_timeout: Some(Duration::from_millis(40)),
+            ping_delegate: Some(p2.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
     m2.join_members(&["pd1/127.0.16.34".into()]).await.unwrap();
     assert!(wait_for(Duration::from_secs(2), || p2.0.lock().is_some()).await);
     let (other, rtt, payload) = p2.0.lock().clone().unwrap();
@@ -934,7 +1333,11 @@ async fn test_memberlist_encrypted_gossip_transition() {
     c0.leave_timeout = GoDuration::from_secs(1);
     let m0 = create_ml_with_cfg(c0, mk_opts(Some(key.clone()), false, false)).await;
     m0.join_members(&[format!("{a1}/{a1}")]).await.unwrap();
-    assert!(wait_for(Duration::from_secs(2), || m0.members().len() == 2 && m1.members().len() == 2).await);
+    assert!(
+        wait_for(Duration::from_secs(2), || m0.members().len() == 2
+            && m1.members().len() == 2)
+        .await
+    );
 
     m1.leave_cluster(Duration::from_secs(1)).await.unwrap();
     assert!(wait_for(Duration::from_secs(2), || m0.members().len() == 1).await);
@@ -944,7 +1347,11 @@ async fn test_memberlist_encrypted_gossip_transition() {
     c1.leave_timeout = GoDuration::from_secs(1);
     let m1 = create_ml_with_cfg(c1, mk_opts(Some(key.clone()), false, false)).await;
     m1.join_members(&[format!("{a0}/{a0}")]).await.unwrap();
-    assert!(wait_for(Duration::from_secs(2), || m0.members().len() == 2 && m1.members().len() == 2).await);
+    assert!(
+        wait_for(Duration::from_secs(2), || m0.members().len() == 2
+            && m1.members().len() == 2)
+        .await
+    );
 
     // Step 2: verify_in=false, verify_out=true
     m0.leave_cluster(Duration::from_secs(1)).await.unwrap();
@@ -955,7 +1362,11 @@ async fn test_memberlist_encrypted_gossip_transition() {
     c0.leave_timeout = GoDuration::from_secs(1);
     let m0 = create_ml_with_cfg(c0, mk_opts(Some(key.clone()), false, true)).await;
     m0.join_members(&[format!("{a1}/{a1}")]).await.unwrap();
-    assert!(wait_for(Duration::from_secs(2), || m0.members().len() == 2 && m1.members().len() == 2).await);
+    assert!(
+        wait_for(Duration::from_secs(2), || m0.members().len() == 2
+            && m1.members().len() == 2)
+        .await
+    );
 
     m1.leave_cluster(Duration::from_secs(1)).await.unwrap();
     assert!(wait_for(Duration::from_secs(2), || m0.members().len() == 1).await);
@@ -965,7 +1376,11 @@ async fn test_memberlist_encrypted_gossip_transition() {
     c1.leave_timeout = GoDuration::from_secs(1);
     let m1 = create_ml_with_cfg(c1, mk_opts(Some(key.clone()), false, true)).await;
     m1.join_members(&[format!("{a0}/{a0}")]).await.unwrap();
-    assert!(wait_for(Duration::from_secs(2), || m0.members().len() == 2 && m1.members().len() == 2).await);
+    assert!(
+        wait_for(Duration::from_secs(2), || m0.members().len() == 2
+            && m1.members().len() == 2)
+        .await
+    );
 
     // Step 3: verify_in=true, verify_out=true
     m0.leave_cluster(Duration::from_secs(1)).await.unwrap();
@@ -976,7 +1391,11 @@ async fn test_memberlist_encrypted_gossip_transition() {
     c0.leave_timeout = GoDuration::from_secs(1);
     let m0 = create_ml_with_cfg(c0, mk_opts(Some(key.clone()), true, true)).await;
     m0.join_members(&[format!("{a1}/{a1}")]).await.unwrap();
-    assert!(wait_for(Duration::from_secs(2), || m0.members().len() == 2 && m1.members().len() == 2).await);
+    assert!(
+        wait_for(Duration::from_secs(2), || m0.members().len() == 2
+            && m1.members().len() == 2)
+        .await
+    );
 
     m1.leave_cluster(Duration::from_secs(1)).await.unwrap();
     assert!(wait_for(Duration::from_secs(2), || m0.members().len() == 1).await);
@@ -986,7 +1405,11 @@ async fn test_memberlist_encrypted_gossip_transition() {
     c1.leave_timeout = GoDuration::from_secs(1);
     let m1 = create_ml_with_cfg(c1, mk_opts(Some(key), true, true)).await;
     m1.join_members(&[format!("{a0}/{a0}")]).await.unwrap();
-    assert!(wait_for(Duration::from_secs(2), || m0.members().len() == 2 && m1.members().len() == 2).await);
+    assert!(
+        wait_for(Duration::from_secs(2), || m0.members().len() == 2
+            && m1.members().len() == 2)
+        .await
+    );
 
     m1.shutdown().await;
     m0.shutdown().await;
@@ -997,7 +1420,9 @@ async fn test_memberlist_encrypted_gossip_transition() {
 async fn test_memberlist_integ() {
     struct NoopEvents(AtomicUsize);
     impl EventDelegate for NoopEvents {
-        fn notify_join(&self, _: &NodeState) { self.0.fetch_add(1, Ordering::Relaxed); }
+        fn notify_join(&self, _: &NodeState) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
         fn notify_leave(&self, _: &NodeState) {}
         fn notify_update(&self, _: &NodeState) {}
     }
@@ -1025,7 +1450,11 @@ async fn test_memberlist_integ() {
         if let Some(prev) = members.last() {
             let prev: &Arc<MemberlistKv> = prev;
             let n = m
-                .join_members(&[format!("{}/127.0.0.1:{}", prev.node_name(), prev.listening_port())])
+                .join_members(&[format!(
+                    "{}/127.0.0.1:{}",
+                    prev.node_name(),
+                    prev.listening_port()
+                )])
                 .await
                 .unwrap();
             assert!(n > 0);

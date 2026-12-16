@@ -92,7 +92,11 @@ fn metric_gauge(reg: &Registry, name: &str) -> f64 {
         .sum()
 }
 
-fn metric_histogram_count_and_sum(reg: &Registry, name: &str, op: &str) -> (u64, f64, Vec<(f64, u64)>) {
+fn metric_histogram_count_and_sum(
+    reg: &Registry,
+    name: &str,
+    op: &str,
+) -> (u64, f64, Vec<(f64, u64)>) {
     for mf in reg.gather() {
         if mf.get_name() != name {
             continue;
@@ -126,7 +130,10 @@ struct AcceptanceStats {
 
 async fn acceptance_test(bkt: &BucketClient, large_payload_bytes: usize) -> AcceptanceStats {
     let err = bkt.download("").await.unwrap_err();
-    assert!(!err.is_not_found(), "expected user error got not found {err}");
+    assert!(
+        !err.is_not_found(),
+        "expected user error got not found {err}"
+    );
 
     let err = bkt.download("id1/obj_1.some").await.unwrap_err();
     assert!(err.is_not_found(), "expected not found error got {err}");
@@ -172,18 +179,12 @@ async fn acceptance_test(bkt: &BucketClient, large_payload_bytes: usize) -> Acce
     bkt.upload("id1/obj_3.some", Bytes::from_static(b"@test-data3@"))
         .await
         .unwrap();
-    bkt.upload(
-        "id1/sub/subobj_1.some",
-        Bytes::from_static(b"@test-data4@"),
-    )
-    .await
-    .unwrap();
-    bkt.upload(
-        "id1/sub/subobj_2.some",
-        Bytes::from_static(b"@test-data5@"),
-    )
-    .await
-    .unwrap();
+    bkt.upload("id1/sub/subobj_1.some", Bytes::from_static(b"@test-data4@"))
+        .await
+        .unwrap();
+    bkt.upload("id1/sub/subobj_2.some", Bytes::from_static(b"@test-data5@"))
+        .await
+        .unwrap();
     bkt.upload("id2/obj_4.some", Bytes::from_static(b"@test-data6@"))
         .await
         .unwrap();
@@ -410,12 +411,16 @@ fn test_exthttp_parse_last_modified() {
     );
 
     h.insert(LAST_MODIFIED, HeaderValue::from_static("invalid"));
-    assert!(exthttp::parse_last_modified(&h, "2006-01-02T15:04:05Z07:00")
-        .unwrap_err()
-        .starts_with("parse Last-Modified:"));
-    assert!(exthttp::parse_last_modified(&h, "Mon, 02 Jan 2006 15:04:05 MST")
-        .unwrap_err()
-        .starts_with("parse Last-Modified:"));
+    assert!(
+        exthttp::parse_last_modified(&h, "2006-01-02T15:04:05Z07:00")
+            .unwrap_err()
+            .starts_with("parse Last-Modified:")
+    );
+    assert!(
+        exthttp::parse_last_modified(&h, "Mon, 02 Jan 2006 15:04:05 MST")
+            .unwrap_err()
+            .starts_with("parse Last-Modified:")
+    );
 }
 
 // Upstream: github.com/thanos-io/objstore/exthttp/parse_test.go::TestParseContentLength
@@ -502,7 +507,11 @@ async fn test_metric_bucket_close() {
         9.0
     );
     assert_eq!(
-        metric_counter(&reg, "thanos_objstore_bucket_operations_total", OP_ATTRIBUTES),
+        metric_counter(
+            &reg,
+            "thanos_objstore_bucket_operations_total",
+            OP_ATTRIBUTES
+        ),
         stats.attributes_count as f64
     );
     assert_eq!(
@@ -510,7 +519,11 @@ async fn test_metric_bucket_close() {
         stats.get_count as f64
     );
     assert_eq!(
-        metric_counter(&reg, "thanos_objstore_bucket_operations_total", OP_GET_RANGE),
+        metric_counter(
+            &reg,
+            "thanos_objstore_bucket_operations_total",
+            OP_GET_RANGE
+        ),
         3.0
     );
     assert_eq!(
@@ -526,7 +539,11 @@ async fn test_metric_bucket_close() {
         stats.delete_count as f64
     );
     assert_eq!(
-        metric_counter(&reg, "thanos_objstore_bucket_operation_failures_total", OP_ITER),
+        metric_counter(
+            &reg,
+            "thanos_objstore_bucket_operation_failures_total",
+            OP_ITER
+        ),
         0.0
     );
     assert_eq!(
@@ -538,7 +555,11 @@ async fn test_metric_bucket_close() {
         0.0
     );
     assert_eq!(
-        metric_counter(&reg, "thanos_objstore_bucket_operation_failures_total", OP_GET),
+        metric_counter(
+            &reg,
+            "thanos_objstore_bucket_operation_failures_total",
+            OP_GET
+        ),
         1.0
     );
     assert_eq!(
@@ -586,7 +607,11 @@ async fn test_metric_bucket_close() {
         18.0
     );
     assert_eq!(
-        metric_counter(&reg, "thanos_objstore_bucket_operations_total", OP_ATTRIBUTES),
+        metric_counter(
+            &reg,
+            "thanos_objstore_bucket_operations_total",
+            OP_ATTRIBUTES
+        ),
         (stats.attributes_count + stats2.attributes_count) as f64
     );
     assert_eq!(
@@ -594,7 +619,11 @@ async fn test_metric_bucket_close() {
         (stats.get_count + stats2.get_count) as f64
     );
     assert_eq!(
-        metric_counter(&reg, "thanos_objstore_bucket_operations_total", OP_GET_RANGE),
+        metric_counter(
+            &reg,
+            "thanos_objstore_bucket_operations_total",
+            OP_GET_RANGE
+        ),
         6.0
     );
     assert_eq!(
@@ -618,12 +647,14 @@ async fn test_metric_bucket_close() {
         1.0
     );
     assert_eq!(
-        metric_counter(&reg, "thanos_objstore_bucket_operation_failures_total", OP_GET),
+        metric_counter(
+            &reg,
+            "thanos_objstore_bucket_operation_failures_total",
+            OP_GET
+        ),
         3.0
     );
-    assert!(
-        metric_gauge(&reg, "thanos_objstore_bucket_last_successful_upload_time") > last_upload
-    );
+    assert!(metric_gauge(&reg, "thanos_objstore_bucket_last_successful_upload_time") > last_upload);
 }
 
 // Upstream: github.com/thanos-io/objstore/objstore_test.go::TestMetricBucket_Multiple_Clients
@@ -720,7 +751,11 @@ async fn test_metric_bucket_reader_close() {
         b"t"
     );
     assert_eq!(
-        metric_counter(&reg, "thanos_objstore_bucket_operations_total", OP_GET_RANGE),
+        metric_counter(
+            &reg,
+            "thanos_objstore_bucket_operations_total",
+            OP_GET_RANGE
+        ),
         1.0
     );
     assert_eq!(
@@ -823,7 +858,10 @@ async fn test_metric_bucket_reader_close_error() {
         let bkt = BucketClient::from_object_store(store, "test", "INMEMORY")
             .with_metrics(&reg, "test")
             .unwrap();
-        assert!(bkt.upload("test", Bytes::from_static(b"test")).await.is_err());
+        assert!(bkt
+            .upload("test", Bytes::from_static(b"test"))
+            .await
+            .is_err());
         assert_eq!(
             metric_counter(&reg, "thanos_objstore_bucket_operations_total", OP_UPLOAD),
             1.0
@@ -865,7 +903,11 @@ async fn test_metric_bucket_reader_close_error() {
 
         assert!(bkt.get_range("test", 0, 1).await.is_err());
         assert_eq!(
-            metric_counter(&reg, "thanos_objstore_bucket_operations_total", OP_GET_RANGE),
+            metric_counter(
+                &reg,
+                "thanos_objstore_bucket_operations_total",
+                OP_GET_RANGE
+            ),
             1.0
         );
         assert_eq!(
@@ -1083,11 +1125,7 @@ async fn test_timing_reader_context_cancellation() {
         ) -> object_store::Result<Box<dyn MultipartUpload>> {
             self.0.put_multipart_opts(l, o).await
         }
-        async fn get_opts(
-            &self,
-            _l: &ObjPath,
-            _o: GetOptions,
-        ) -> object_store::Result<GetResult> {
+        async fn get_opts(&self, _l: &ObjPath, _o: GetOptions) -> object_store::Result<GetResult> {
             tokio::time::sleep(Duration::from_secs(10)).await;
             unreachable!()
         }
@@ -1106,15 +1144,23 @@ async fn test_timing_reader_context_cancellation() {
         async fn copy(&self, from: &ObjPath, to: &ObjPath) -> object_store::Result<()> {
             self.0.copy(from, to).await
         }
-        async fn copy_if_not_exists(&self, from: &ObjPath, to: &ObjPath) -> object_store::Result<()> {
+        async fn copy_if_not_exists(
+            &self,
+            from: &ObjPath,
+            to: &ObjPath,
+        ) -> object_store::Result<()> {
             self.0.copy_if_not_exists(from, to).await
         }
     }
 
     let reg = Registry::new();
-    let m = BucketClient::from_object_store(Arc::new(SlowStore(Arc::new(InMemory::new()))), "test", "INMEMORY")
-        .with_metrics(&reg, "test")
-        .unwrap();
+    let m = BucketClient::from_object_store(
+        Arc::new(SlowStore(Arc::new(InMemory::new()))),
+        "test",
+        "INMEMORY",
+    )
+    .with_metrics(&reg, "test")
+    .unwrap();
 
     let cancelled = tokio::select! {
         biased;
@@ -1184,11 +1230,7 @@ async fn test_download_dir_clean_up() {
         ) -> object_store::Result<Box<dyn MultipartUpload>> {
             self.inner.put_multipart_opts(l, o).await
         }
-        async fn get_opts(
-            &self,
-            l: &ObjPath,
-            o: GetOptions,
-        ) -> object_store::Result<GetResult> {
+        async fn get_opts(&self, l: &ObjPath, o: GetOptions) -> object_store::Result<GetResult> {
             let c = self.current.fetch_add(1, Ordering::SeqCst) + 1;
             if c % self.n == 0 {
                 return Err(object_store::Error::Generic {
@@ -1213,7 +1255,11 @@ async fn test_download_dir_clean_up() {
         async fn copy(&self, from: &ObjPath, to: &ObjPath) -> object_store::Result<()> {
             self.inner.copy(from, to).await
         }
-        async fn copy_if_not_exists(&self, from: &ObjPath, to: &ObjPath) -> object_store::Result<()> {
+        async fn copy_if_not_exists(
+            &self,
+            from: &ObjPath,
+            to: &ObjPath,
+        ) -> object_store::Result<()> {
             self.inner.copy_if_not_exists(from, to).await
         }
     }
@@ -1244,7 +1290,10 @@ async fn test_download_dir_clean_up() {
         .download_dir("dir/", "dir/", &dst, DownloadDirOptions::default())
         .await
         .is_err());
-    assert!(!dst.exists(), "dst dir must be cleaned up on download error");
+    assert!(
+        !dst.exists(),
+        "dst dir must be cleaned up on download error"
+    );
 }
 
 // Upstream: github.com/thanos-io/objstore/objstore_test.go::Test_TryToGetSizeLimitedReader
@@ -1855,7 +1904,10 @@ gcs:
     ))
     .unwrap();
     assert_eq!(tls_cfg.backend_cfg.gcs.http.tls_ca_path, "/certs/ca.crt");
-    assert_eq!(tls_cfg.backend_cfg.gcs.http.tls_cert_path, "/certs/cert.crt");
+    assert_eq!(
+        tls_cfg.backend_cfg.gcs.http.tls_cert_path,
+        "/certs/cert.crt"
+    );
     assert_eq!(tls_cfg.backend_cfg.gcs.http.tls_key_path, "/certs/key.key");
     assert_eq!(tls_cfg.backend_cfg.gcs.http.tls_server_name, "server");
     assert!(!tls_cfg.backend_cfg.gcs.http.insecure_skip_verify);
@@ -1874,7 +1926,8 @@ async fn test_gcs_new_bucket_with_error_round_tripper() {
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 let _ = sock.read(&mut buf).await;
-                let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 12\r\n\r\nmocked error";
+                let resp =
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 12\r\n\r\nmocked error";
                 let _ = sock.write_all(resp.as_bytes()).await;
             });
         }
@@ -1927,44 +1980,37 @@ fn test_s3_parse_config_sse_config() {
         S3Bucket::new(&cfg.backend_cfg.s3, "test")
     };
 
-    assert!(run(
-        r#"
+    assert!(run(r#"
 backend: s3
 s3:
   bucket_name: abdd
   endpoint: s3-endpoint
   sse:
     type: SSE-S3
-"#,
-    )
+"#,)
     .is_ok());
 
-    assert!(run(
-        r#"
+    assert!(run(r#"
 backend: s3
 s3:
   bucket_name: abdd
   endpoint: s3-endpoint
   sse:
     type: SSE-C
-"#,
-    )
+"#,)
     .is_err());
 
-    assert!(run(
-        r#"
+    assert!(run(r#"
 backend: s3
 s3:
   bucket_name: abdd
   endpoint: s3-endpoint
   sse:
     type: SSE-KMS
-"#,
-    )
+"#,)
     .is_err());
 
-    assert!(run(
-        r#"
+    assert!(run(r#"
 backend: s3
 s3:
   bucket_name: abdd
@@ -1972,12 +2018,10 @@ s3:
   sse:
     type: SSE-KMS
     kms_key_id: abcd1234-ab12-cd34-1234567890ab
-"#,
-    )
+"#,)
     .is_ok());
 
-    assert!(run(
-        r#"
+    assert!(run(r#"
 backend: s3
 s3:
   bucket_name: abdd
@@ -1986,12 +2030,10 @@ s3:
     type: SSE-KMS
     kms_key_id: abcd1234-ab12-cd34-1234567890ab
     kms_encryption_context: '{"key":"value","something":"else","a":"b"}'
-"#,
-    )
+"#,)
     .is_ok());
 
-    assert!(run(
-        r#"
+    assert!(run(r#"
 backend: s3
 s3:
   bucket_name: abdd
@@ -1999,8 +2041,7 @@ s3:
   sse:
     type: SSE-MagicKey
     kms_key_id: abcd1234-ab12-cd34-1234567890ab
-"#,
-    )
+"#,)
     .is_err());
 }
 
@@ -2271,7 +2312,10 @@ fn test_s3_bucket_get_server_side_encryption() {
     };
     let bkt = S3Bucket::new(&cfg, "test").unwrap();
     let mut headers = HeaderMap::new();
-    bkt.effective_sse(None).unwrap().marshal(&mut headers).unwrap();
+    bkt.effective_sse(None)
+        .unwrap()
+        .marshal(&mut headers)
+        .unwrap();
     assert_eq!(
         headers
             .get("x-amz-server-side-encryption-context")
@@ -2290,7 +2334,10 @@ fn test_s3_bucket_get_server_side_encryption() {
     };
     let bkt = S3Bucket::new(&cfg, "test").unwrap();
     let mut headers = HeaderMap::new();
-    bkt.effective_sse(None).unwrap().marshal(&mut headers).unwrap();
+    bkt.effective_sse(None)
+        .unwrap()
+        .marshal(&mut headers)
+        .unwrap();
     let want_json = serde_json::to_vec(&BTreeMap::from([("foo", "bar")])).unwrap();
     assert_eq!(
         headers
@@ -2351,7 +2398,10 @@ async fn test_s3_bucket_get_should_return_error_if_server_truncate_response() {
     };
     let bkt = S3Bucket::new(&cfg, "test").unwrap();
     let err = bkt.get("test").await.unwrap_err();
-    assert!(!err.is_obj_not_found(), "expected EOF/truncation error, got {err}");
+    assert!(
+        !err.is_obj_not_found(),
+        "expected EOF/truncation error, got {err}"
+    );
     srv.abort();
 }
 
@@ -2454,7 +2504,8 @@ async fn test_s3_ssec_encryption() {
             };
             let line_end = i + rel_end;
             let header = std::str::from_utf8(&body[i..line_end]).unwrap_or("");
-            let size = usize::from_str_radix(header.split(';').next().unwrap_or("0"), 16).unwrap_or(0);
+            let size =
+                usize::from_str_radix(header.split(';').next().unwrap_or("0"), 16).unwrap_or(0);
             let start = line_end + 2;
             if start + size > body.len() {
                 break;
@@ -2540,15 +2591,16 @@ async fn test_s3_ssec_encryption() {
                         .map(String::as_str)
                         .unwrap_or("");
 
-                    let write_resp = |status: u16, reason: &str, extra_hdrs: &str, body: &[u8]| -> Vec<u8> {
-                        let mut out = format!(
+                    let write_resp =
+                        |status: u16, reason: &str, extra_hdrs: &str, body: &[u8]| -> Vec<u8> {
+                            let mut out = format!(
                             "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\n{extra_hdrs}\r\n",
                             body.len()
                         )
-                        .into_bytes();
-                        out.extend_from_slice(body);
-                        out
-                    };
+                            .into_bytes();
+                            out.extend_from_slice(body);
+                            out
+                        };
 
                     let resp_bytes = match method.as_str() {
                         "PUT" => {
@@ -2564,7 +2616,12 @@ async fn test_s3_ssec_encryption() {
                                     });
                             if !valid_ssec {
                                 let err_xml = b"<Error><Code>InvalidArgument</Code><Message>Missing or invalid SSE-C headers</Message></Error>";
-                                write_resp(400, "Bad Request", "Content-Type: application/xml\r\n", err_xml)
+                                write_resp(
+                                    400,
+                                    "Bad Request",
+                                    "Content-Type: application/xml\r\n",
+                                    err_xml,
+                                )
                             } else {
                                 st.lock().unwrap().objects.insert(
                                     key,
@@ -2576,13 +2633,21 @@ async fn test_s3_ssec_encryption() {
                         "HEAD" | "GET" => {
                             let guard = st.lock().unwrap();
                             if let Some((data, want_key, want_md5)) = guard.objects.get(&key) {
-                                if ssec_algo != "AES256" || ssec_key != want_key || ssec_md5 != want_md5 {
+                                if ssec_algo != "AES256"
+                                    || ssec_key != want_key
+                                    || ssec_md5 != want_md5
+                                {
                                     let err_xml = if method == "HEAD" {
                                         Vec::new()
                                     } else {
                                         b"<Error><Code>AccessDenied</Code><Message>The object was stored using a form of Server Side Encryption. The correct parameters must be provided to retrieve the object.</Message></Error>".to_vec()
                                     };
-                                    write_resp(400, "Bad Request", "Content-Type: application/xml\r\n", &err_xml)
+                                    write_resp(
+                                        400,
+                                        "Bad Request",
+                                        "Content-Type: application/xml\r\n",
+                                        &err_xml,
+                                    )
                                 } else {
                                     let hdrs = format!(
                                         "Content-Type: application/octet-stream\r\nETag: \"ssec-etag\"\r\nLast-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\nx-amz-server-side-encryption-customer-algorithm: AES256\r\nx-amz-server-side-encryption-customer-key-md5: {want_md5}\r\n"
@@ -2603,7 +2668,12 @@ async fn test_s3_ssec_encryption() {
                                 } else {
                                     b"<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>".to_vec()
                                 };
-                                write_resp(404, "Not Found", "Content-Type: application/xml\r\n", &err_xml)
+                                write_resp(
+                                    404,
+                                    "Not Found",
+                                    "Content-Type: application/xml\r\n",
+                                    &err_xml,
+                                )
                             }
                         }
                         _ => write_resp(405, "Method Not Allowed", "", b""),
@@ -2632,9 +2702,13 @@ async fn test_s3_ssec_encryption() {
         .with_default_sse(Some(sse));
 
     let upload = "secret content";
-    bkt.upload("encrypted", UploadSource::Bytes(Bytes::from_static(upload.as_bytes())), None)
-        .await
-        .unwrap();
+    bkt.upload(
+        "encrypted",
+        UploadSource::Bytes(Bytes::from_static(upload.as_bytes())),
+        None,
+    )
+    .await
+    .unwrap();
 
     assert!(bkt.exists("encrypted").await.unwrap(), "upload failed");
 
@@ -2651,4 +2725,3 @@ async fn test_s3_ssec_encryption() {
 
     srv.abort();
 }
-

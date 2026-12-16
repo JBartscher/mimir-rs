@@ -15,14 +15,16 @@ use super::merge_series_metadata::{
     merge_series_metadata_from_multiple_sources, SeriesMetadataSource, SourceSeriesIndices,
 };
 use super::metrics::ResultsCacheMetrics;
-use crate::caching::{static_prefix_generator, versioning_and_item_type_prefix_generator, CacheKeyGenerator};
+use crate::caching::{
+    static_prefix_generator, versioning_and_item_type_prefix_generator, CacheKeyGenerator,
+};
 use crate::materialize::{materialize_instant, MaterializeContext};
 use crate::operators::operator_buffer::InstantVectorOperatorBuffer;
 use crate::optimize::plan::rangevectorsplitting::cache::CacheBackend;
 use crate::optimize::plan::splitandcache::cache::{decode_series_data, encode_series_data};
 use crate::planning::{
-    Node, QueryContext, QueryParameters, QueryPlan, QueryPlanEncodingOptions,
-    ResultsCacheStats, QUERY_PLAN_VERSION_ZERO,
+    Node, QueryContext, QueryParameters, QueryPlan, QueryPlanEncodingOptions, ResultsCacheStats,
+    QUERY_PLAN_VERSION_ZERO,
 };
 use crate::types::annotations::{Annotation, AnnotationKind};
 use crate::types::pool::{
@@ -129,7 +131,10 @@ pub(crate) fn append_hpoints(
 }
 
 /// Go `querierpb.EncodeAnnotations`.
-pub(crate) fn encode_annotations(annotations: &Annotations, original_expression: &str) -> querierpb::Annotations {
+pub(crate) fn encode_annotations(
+    annotations: &Annotations,
+    original_expression: &str,
+) -> querierpb::Annotations {
     if annotations.is_empty() {
         return querierpb::Annotations::default();
     }
@@ -144,7 +149,10 @@ pub(crate) fn decode_annotations(annotations: &querierpb::Annotations) -> Annota
         decoded.add(Annotation::rendered(AnnotationKind::Info, info.clone()));
     }
     for warning in &annotations.warnings {
-        decoded.add(Annotation::rendered(AnnotationKind::Warning, warning.clone()));
+        decoded.add(Annotation::rendered(
+            AnnotationKind::Warning,
+            warning.clone(),
+        ));
     }
     decoded
 }
@@ -360,7 +368,8 @@ impl Extent {
     ) -> Result<Vec<SeriesMetadata>, Error> {
         match self {
             Self::Cached(reader) => {
-                let mut series = get_series_metadata_slice(reader.extent.series_metadata.len(), tracker)?;
+                let mut series =
+                    get_series_metadata_slice(reader.extent.series_metadata.len(), tracker)?;
                 for entry in &reader.extent.series_metadata {
                     let decoded = decode_series_metadata(entry);
                     tracker.increase_memory_consumption_for_labels_compat(&decoded.labels)?;
@@ -372,7 +381,9 @@ impl Extent {
             }
             Self::Evaluated(extent) => {
                 let Some(mut inner) = extent.inner.take() else {
-                    return Err(Error::Message("evaluated extent series metadata read twice".into()));
+                    return Err(Error::Message(
+                        "evaluated extent series metadata read twice".into(),
+                    ));
                 };
                 let series = inner.series_metadata(matchers, Arc::clone(tracker))?;
                 extent.size_estimator.accumulate_series_metadata(&series);
@@ -421,7 +432,9 @@ impl Extent {
             }
             Self::Evaluated(extent) => {
                 let Some(buffer) = extent.buffer.as_mut() else {
-                    return Err(Error::Message("evaluated extent series read before series metadata".into()));
+                    return Err(Error::Message(
+                        "evaluated extent series read before series metadata".into(),
+                    ));
                 };
                 let data = buffer.get_series(&[series_idx])?.remove(0);
                 extent.size_estimator.accumulate_series_data(&data);
@@ -638,8 +651,10 @@ impl CacheOperator {
     /// Go `CacheOperator.computeCacheKey`.
     fn compute_cache_key(&self) -> Result<(Vec<u8>, String), Error> {
         let interval_ms = self.desired_time_range.interval_milliseconds;
-        let cache_entry_start_t = go_truncate_ms(self.desired_time_range.start_t, self.cache_entry_interval);
-        let offset_from_step_grid = (self.desired_time_range.start_t - cache_entry_start_t) % interval_ms;
+        let cache_entry_start_t =
+            go_truncate_ms(self.desired_time_range.start_t, self.cache_entry_interval);
+        let offset_from_step_grid =
+            (self.desired_time_range.start_t - cache_entry_start_t) % interval_ms;
         let encoded_query_plan = self.encode_node_for_cache_key()?;
 
         let mut key = Vec::with_capacity(encoded_query_plan.len() + 64);
@@ -654,7 +669,10 @@ impl CacheOperator {
         let prefix = (self.prefix_generator)(self.ctx())
             .map_err(|err| Error::Message(format!("generating cache key prefix: {err}")))?;
         let generator = CacheKeyGenerator::new(
-            Some(versioning_and_item_type_prefix_generator("MQEQR", CACHE_VERSION)),
+            Some(versioning_and_item_type_prefix_generator(
+                "MQEQR",
+                CACHE_VERSION,
+            )),
             Some(static_prefix_generator(prefix)),
             false,
         );
@@ -693,7 +711,11 @@ impl CacheOperator {
     }
 
     /// Go `CacheOperator.prepareFrom`.
-    fn prepare_from(&mut self, cache_hit: Option<Vec<u8>>, params: &PrepareParams) -> Result<(), Error> {
+    fn prepare_from(
+        &mut self,
+        cache_hit: Option<Vec<u8>>,
+        params: &PrepareParams,
+    ) -> Result<(), Error> {
         self.prepared = true;
         let existing_extents = self.decode_and_filter_cache_entry(cache_hit)?;
         self.extents = self.calculate_extents(existing_extents)?;
@@ -704,7 +726,10 @@ impl CacheOperator {
         Ok(())
     }
 
-    fn decode_and_filter_cache_entry(&mut self, cache_hit: Option<Vec<u8>>) -> Result<Vec<pb::CachedExtent>, Error> {
+    fn decode_and_filter_cache_entry(
+        &mut self,
+        cache_hit: Option<Vec<u8>>,
+    ) -> Result<Vec<pb::CachedExtent>, Error> {
         let Some(cache_hit) = cache_hit else {
             return Ok(Vec::new());
         };
@@ -716,7 +741,8 @@ impl CacheOperator {
         let mut extents = entry.extents;
         extents.retain(|extent| {
             let ttl = self.ttl_for_extent(extent);
-            let expiration_ns = extent.oldest_evaluation_time as i128 * 1_000_000 + ttl.as_nanos() as i128;
+            let expiration_ns =
+                extent.oldest_evaluation_time as i128 * 1_000_000 + ttl.as_nanos() as i128;
             self.evaluation_time_ns <= expiration_ns
         });
         for extent in &extents {
@@ -726,7 +752,10 @@ impl CacheOperator {
     }
 
     /// Go `CacheOperator.calculateExtents`.
-    fn calculate_extents(&mut self, existing_extents: Vec<pb::CachedExtent>) -> Result<Extents, Error> {
+    fn calculate_extents(
+        &mut self,
+        existing_extents: Vec<pb::CachedExtent>,
+    ) -> Result<Extents, Error> {
         let step = self.desired_time_range.interval_milliseconds;
         let mut next_start_t = self.desired_time_range.start_t;
         let mut next_existing_extent_idx = 0;
@@ -737,8 +766,12 @@ impl CacheOperator {
         );
         let mut existing_extents = self.discard_small_extents(existing_extents, step_aligned_end_t);
 
-        let max_freshness = self.limits.get_max_cache_freshness(self.ctx()).map_err(Error::Message)?;
-        let max_freshness_threshold = from_time_ms(self.evaluation_time_ns - max_freshness.as_nanos() as i128);
+        let max_freshness = self
+            .limits
+            .get_max_cache_freshness(self.ctx())
+            .map_err(Error::Message)?;
+        let max_freshness_threshold =
+            from_time_ms(self.evaluation_time_ns - max_freshness.as_nanos() as i128);
         let mut result = Extents {
             cacheable_range_end_t: calculate_last_step_aligned_point(
                 self.desired_time_range.start_t,
@@ -757,7 +790,9 @@ impl CacheOperator {
                 let in_desired_time_range = extent_end_t >= next_start_t;
                 let ends_one_step_before_desired_time_range = extent_end_t >= next_start_t - step;
                 let will_write_cache_entry = next_start_t < max_freshness_threshold;
-                if in_desired_time_range || (ends_one_step_before_desired_time_range && will_write_cache_entry) {
+                if in_desired_time_range
+                    || (ends_one_step_before_desired_time_range && will_write_cache_entry)
+                {
                     let extent = std::mem::take(&mut existing_extents[next_existing_extent_idx]);
                     result.append_extent_in_desired_time_range(
                         Extent::Cached(CachedExtentReader {
@@ -773,7 +808,9 @@ impl CacheOperator {
                 } else {
                     result
                         .cacheable_extents_before_desired_time_range
-                        .push(std::mem::take(&mut existing_extents[next_existing_extent_idx]));
+                        .push(std::mem::take(
+                            &mut existing_extents[next_existing_extent_idx],
+                        ));
                 }
                 next_existing_extent_idx += 1;
                 continue;
@@ -789,7 +826,8 @@ impl CacheOperator {
             }
 
             let time_range = QueryTimeRange::new_range(extent_start_t, extent_end_t, step);
-            let operator = materialize_instant(self.inner.as_ref(), time_range, &self.materialize_ctx)?;
+            let operator =
+                materialize_instant(self.inner.as_ref(), time_range, &self.materialize_ctx)?;
             result.append_extent_in_desired_time_range(
                 Extent::Evaluated(EvaluatedExtent {
                     inner: Some(operator),
@@ -837,18 +875,24 @@ impl CacheOperator {
     }
 
     /// Go `CacheOperator.discardSmallExtents`.
-    fn discard_small_extents(&self, existing_extents: Vec<pb::CachedExtent>, step_aligned_end_t: i64) -> Vec<pb::CachedExtent> {
+    fn discard_small_extents(
+        &self,
+        existing_extents: Vec<pb::CachedExtent>,
+        step_aligned_end_t: i64,
+    ) -> Vec<pb::CachedExtent> {
         let min_cache_extent_ms = self.min_cache_extent.as_millis() as i64;
-        let desired_time_range_is_large = self.desired_time_range.start_t != self.desired_time_range.end_t
-            && self.desired_time_range.end_t - self.desired_time_range.start_t > min_cache_extent_ms;
+        let desired_time_range_is_large = self.desired_time_range.start_t
+            != self.desired_time_range.end_t
+            && self.desired_time_range.end_t - self.desired_time_range.start_t
+                > min_cache_extent_ms;
         if self.min_cache_extent.is_zero() || !desired_time_range_is_large {
             return existing_extents;
         }
         let mut kept = Vec::with_capacity(existing_extents.len());
         for mut extent in existing_extents {
             let extent_is_small = extent.end_t - extent.start_t < min_cache_extent_ms;
-            let overlaps_desired_time_range =
-                extent.end_t >= self.desired_time_range.start_t && extent.start_t <= step_aligned_end_t;
+            let overlaps_desired_time_range = extent.end_t >= self.desired_time_range.start_t
+                && extent.start_t <= step_aligned_end_t;
             if extent_is_small && overlaps_desired_time_range {
                 close_extent(&mut extent, &self.tracker);
                 continue;
@@ -858,10 +902,14 @@ impl CacheOperator {
         kept
     }
 
-    fn buffer_series_metadata_for_cache_entry(&mut self, series: &[SeriesMetadata]) -> Result<(), Error> {
+    fn buffer_series_metadata_for_cache_entry(
+        &mut self,
+        series: &[SeriesMetadata],
+    ) -> Result<(), Error> {
         self.series_metadata = get_series_metadata_slice(series.len(), &self.tracker)?;
         for s in series {
-            self.tracker.increase_memory_consumption_for_labels_compat(&s.labels)?;
+            self.tracker
+                .increase_memory_consumption_for_labels_compat(&s.labels)?;
             self.series_metadata.push(s.clone());
         }
         Ok(())
@@ -875,14 +923,15 @@ impl CacheOperator {
         let this_series_index = self.next_output_series_idx;
         self.next_output_series_idx += 1;
 
-        let source_series_indices: SourceSeriesIndices = if self.extents.in_desired_time_range.len() == 1 {
-            vec![this_series_index as i64]
-        } else {
-            if this_series_index >= self.output_series.len() {
-                return Err(EOS);
-            }
-            std::mem::take(&mut self.output_series[this_series_index])
-        };
+        let source_series_indices: SourceSeriesIndices =
+            if self.extents.in_desired_time_range.len() == 1 {
+                vec![this_series_index as i64]
+            } else {
+                if this_series_index >= self.output_series.len() {
+                    return Err(EOS);
+                }
+                std::mem::take(&mut self.output_series[this_series_index])
+            };
 
         let mut desired = InstantVectorSeriesData::default();
         let mut cacheable = InstantVectorSeriesData::default();
@@ -893,7 +942,12 @@ impl CacheOperator {
             let tracker = Arc::clone(&self.tracker);
             let data = self.extents.in_desired_time_range[extent_idx]
                 .get_series(*source_series_idx as usize, &tracker)?;
-            self.accumulate_data_for_series(data, &mut desired, &mut cacheable, need_desired_time_range_data)?;
+            self.accumulate_data_for_series(
+                data,
+                &mut desired,
+                &mut cacheable,
+                need_desired_time_range_data,
+            )?;
         }
         Ok((desired, cacheable, this_series_index))
     }
@@ -906,14 +960,38 @@ impl CacheOperator {
         need_desired_time_range_data: bool,
     ) -> Result<(), Error> {
         if self.extents.should_write_cache_entry {
-            let (start_t, end_t) = (self.extents.cacheable_range_start_t, self.extents.cacheable_range_end_t);
-            self.accumulate_floats(&mut data.floats, &mut cacheable.floats, start_t, end_t, !need_desired_time_range_data)?;
-            self.accumulate_histograms(&mut data.histograms, &mut cacheable.histograms, start_t, end_t, !need_desired_time_range_data)?;
+            let (start_t, end_t) = (
+                self.extents.cacheable_range_start_t,
+                self.extents.cacheable_range_end_t,
+            );
+            self.accumulate_floats(
+                &mut data.floats,
+                &mut cacheable.floats,
+                start_t,
+                end_t,
+                !need_desired_time_range_data,
+            )?;
+            self.accumulate_histograms(
+                &mut data.histograms,
+                &mut cacheable.histograms,
+                start_t,
+                end_t,
+                !need_desired_time_range_data,
+            )?;
         }
         if need_desired_time_range_data {
-            let (start_t, end_t) = (self.desired_time_range.start_t, self.desired_time_range.end_t);
+            let (start_t, end_t) = (
+                self.desired_time_range.start_t,
+                self.desired_time_range.end_t,
+            );
             self.accumulate_floats(&mut data.floats, &mut desired.floats, start_t, end_t, true)?;
-            self.accumulate_histograms(&mut data.histograms, &mut desired.histograms, start_t, end_t, true)?;
+            self.accumulate_histograms(
+                &mut data.histograms,
+                &mut desired.histograms,
+                start_t,
+                end_t,
+                true,
+            )?;
         }
         Ok(())
     }
@@ -926,9 +1004,16 @@ impl CacheOperator {
         end_t: i64,
         take_ownership: bool,
     ) -> Result<(), Error> {
-        let range = source.iter().position(|p| p.t >= start_t).and_then(|first| {
-            source.iter().rposition(|p| p.t <= end_t).filter(|last| *last >= first).map(|last| (first, last))
-        });
+        let range = source
+            .iter()
+            .position(|p| p.t >= start_t)
+            .and_then(|first| {
+                source
+                    .iter()
+                    .rposition(|p| p.t <= end_t)
+                    .filter(|last| *last >= first)
+                    .map(|last| (first, last))
+            });
         let Some((first, last)) = range else {
             if take_ownership {
                 put_fpoint_slice(source, &self.tracker);
@@ -956,9 +1041,16 @@ impl CacheOperator {
         end_t: i64,
         take_ownership: bool,
     ) -> Result<(), Error> {
-        let range = source.iter().position(|p| p.t >= start_t).and_then(|first| {
-            source.iter().rposition(|p| p.t <= end_t).filter(|last| *last >= first).map(|last| (first, last))
-        });
+        let range = source
+            .iter()
+            .position(|p| p.t >= start_t)
+            .and_then(|first| {
+                source
+                    .iter()
+                    .rposition(|p| p.t <= end_t)
+                    .filter(|last| *last >= first)
+                    .map(|last| (first, last))
+            });
         let Some((first, last)) = range else {
             if take_ownership {
                 put_hpoint_slice(source, &self.tracker);
@@ -992,7 +1084,8 @@ impl CacheOperator {
         if !self.cache_unconsumed_results || !self.extents.should_write_cache_entry {
             return Ok(());
         }
-        let mut unconsumed_series_count = self.series_metadata.len() as i64 - self.next_output_series_idx as i64;
+        let mut unconsumed_series_count =
+            self.series_metadata.len() as i64 - self.next_output_series_idx as i64;
         if self.have_read_series_metadata && unconsumed_series_count <= 0 {
             return Ok(());
         }
@@ -1006,7 +1099,9 @@ impl CacheOperator {
             self.data[series_idx] = cacheable;
             crate::operators::operator_util::put_instant_vector_series_data(desired, &self.tracker);
         }
-        self.metrics.unconsumed_series_read.observe(unconsumed_series_count as f64);
+        self.metrics
+            .unconsumed_series_read
+            .observe(unconsumed_series_count as f64);
         Ok(())
     }
 
@@ -1018,20 +1113,30 @@ impl CacheOperator {
             .iter_mut()
             .map(|extent| ExtentSource { extent })
             .collect();
-        let (series, output_series) = merge_series_metadata_from_multiple_sources(&mut sources, matchers, &tracker)?;
+        let (series, output_series) =
+            merge_series_metadata_from_multiple_sources(&mut sources, matchers, &tracker)?;
         drop(sources);
         self.output_series = output_series;
         self.have_read_series_metadata = true;
         if self.extents.should_write_cache_entry {
             self.buffer_series_metadata_for_cache_entry(&series)?;
-            self.data = (0..series.len()).map(|_| InstantVectorSeriesData::default()).collect();
+            self.data = (0..series.len())
+                .map(|_| InstantVectorSeriesData::default())
+                .collect();
         }
         Ok(series)
     }
 
     fn finalize_extents(
         &mut self,
-    ) -> Result<(Option<OperatorEvaluationStats>, Option<OperatorEvaluationStats>, Annotations), Error> {
+    ) -> Result<
+        (
+            Option<OperatorEvaluationStats>,
+            Option<OperatorEvaluationStats>,
+            Annotations,
+        ),
+        Error,
+    > {
         let mut desired_stats: Option<OperatorEvaluationStats> = None;
         let mut cacheable_stats: Option<OperatorEvaluationStats> = None;
         let mut annotations = Annotations::new();
@@ -1039,7 +1144,9 @@ impl CacheOperator {
         let query_stats = self.query_stats.clone();
         for extent in &mut self.extents.in_desired_time_range {
             let (mut extent_stats, extent_annotations) = extent.finalize(&tracker, &query_stats)?;
-            if extent.end_t() >= self.desired_time_range.start_t && extent.start_t() <= self.desired_time_range.end_t {
+            if extent.end_t() >= self.desired_time_range.start_t
+                && extent.start_t() <= self.desired_time_range.end_t
+            {
                 if desired_stats.is_none() {
                     desired_stats = Some(OperatorEvaluationStats::new_with_tracker(
                         self.desired_time_range,
@@ -1052,7 +1159,9 @@ impl CacheOperator {
                     stats.add_sub_range(&extent_stats)?;
                 }
             }
-            if self.extents.should_write_cache_entry && extent.start_t() <= self.extents.cacheable_range_end_t {
+            if self.extents.should_write_cache_entry
+                && extent.start_t() <= self.extents.cacheable_range_end_t
+            {
                 if cacheable_stats.is_none() {
                     let cacheable_time_range = QueryTimeRange::new_range(
                         self.extents.cacheable_range_start_t,
@@ -1077,7 +1186,11 @@ impl CacheOperator {
     }
 
     /// Go `CacheOperator.writeCacheEntry`.
-    fn write_cache_entry(&mut self, stats: &OperatorEvaluationStats, annotations: &Annotations) -> Result<(), Error> {
+    fn write_cache_entry(
+        &mut self,
+        stats: &OperatorEvaluationStats,
+        annotations: &Annotations,
+    ) -> Result<(), Error> {
         if !self.have_read_series_metadata {
             return Ok(());
         }
@@ -1085,27 +1198,47 @@ impl CacheOperator {
             return Ok(());
         }
         if !self.finished_reading {
-            return Err(Error::Message(WRITE_CACHE_BEFORE_FINISHED_READING_ERROR.into()));
+            return Err(Error::Message(
+                WRITE_CACHE_BEFORE_FINISHED_READING_ERROR.into(),
+            ));
         }
 
         let mut extents = Vec::with_capacity(
-            self.extents.cacheable_extents_before_desired_time_range.len()
-                + self.extents.cacheable_extents_after_desired_time_range.len()
+            self.extents
+                .cacheable_extents_before_desired_time_range
+                .len()
+                + self
+                    .extents
+                    .cacheable_extents_after_desired_time_range
+                    .len()
                 + 1,
         );
-        extents.extend(self.extents.cacheable_extents_before_desired_time_range.iter().cloned());
+        extents.extend(
+            self.extents
+                .cacheable_extents_before_desired_time_range
+                .iter()
+                .cloned(),
+        );
         let (series_metadata, data) = self.encode_series_for_cache_entry();
         extents.push(pb::CachedExtent {
             start_t: self.extents.cacheable_range_start_t,
             end_t: self.extents.cacheable_range_end_t,
             series_metadata,
             data,
-            annotations: encode_annotations(annotations, &self.query_parameters.original_expression),
+            annotations: encode_annotations(
+                annotations,
+                &self.query_parameters.original_expression,
+            ),
             stats: stats.encode(),
             newest_evaluation_trace_id: self.newest_evaluation_trace_id.clone(),
             oldest_evaluation_time: self.determine_new_extent_evaluation_timestamp(),
         });
-        extents.extend(self.extents.cacheable_extents_after_desired_time_range.iter().cloned());
+        extents.extend(
+            self.extents
+                .cacheable_extents_after_desired_time_range
+                .iter()
+                .cloned(),
+        );
 
         let ttl = self.ttl_for_extents(&extents);
         let entry = pb::CacheEntry {
@@ -1121,7 +1254,12 @@ impl CacheOperator {
         }
         self.backend
             .set_async(self.hashed_key.clone(), value, ttl)
-            .map_err(|err| Error::Message(format!("storing cached results with key {:?}: {err}", self.hashed_key)))
+            .map_err(|err| {
+                Error::Message(format!(
+                    "storing cached results with key {:?}: {err}",
+                    self.hashed_key
+                ))
+            })
     }
 
     fn ttl_for_extents(&self, extents: &[pb::CachedExtent]) -> Duration {
@@ -1133,7 +1271,8 @@ impl CacheOperator {
     }
 
     fn ttl_for_extent(&self, extent: &pb::CachedExtent) -> Duration {
-        let ooo_threshold_ns = extent.oldest_evaluation_time as i128 * 1_000_000 - self.ooo_window.as_nanos() as i128;
+        let ooo_threshold_ns =
+            extent.oldest_evaluation_time as i128 * 1_000_000 - self.ooo_window.as_nanos() as i128;
         if !self.ooo_window.is_zero() && (extent.end_t as i128 * 1_000_000) > ooo_threshold_ns {
             return self.ttl_for_ooo_extent;
         }
@@ -1149,7 +1288,12 @@ impl CacheOperator {
             .unwrap_or_default()
     }
 
-    fn encode_series_for_cache_entry(&self) -> (Vec<querierpb::SeriesMetadata>, Vec<querierpb::InstantVectorSeriesData>) {
+    fn encode_series_for_cache_entry(
+        &self,
+    ) -> (
+        Vec<querierpb::SeriesMetadata>,
+        Vec<querierpb::InstantVectorSeriesData>,
+    ) {
         let mut series_metadata = Vec::with_capacity(self.data.len());
         let mut data = Vec::with_capacity(self.data.len());
         for (idx, d) in self.data.iter().enumerate() {
@@ -1178,7 +1322,9 @@ pub fn prepare_cache_operators(
     let mut keys = Vec::with_capacity(operators.len());
     for operator in operators.iter_mut() {
         if operator.prepared {
-            return Err(Error::Message("one or more cache operators already prepared".into()));
+            return Err(Error::Message(
+                "one or more cache operators already prepared".into(),
+            ));
         }
         if !std::ptr::addr_eq(Arc::as_ptr(&operator.limits), Arc::as_ptr(&limits))
             || !std::ptr::addr_eq(Arc::as_ptr(&operator.backend), Arc::as_ptr(&backend))
@@ -1199,9 +1345,15 @@ pub fn prepare_cache_operators(
 
     let ctx = operators[0].materialize_ctx.query_context.clone();
     let ctx = ctx.as_ref();
-    let ttl_for_non_ooo_extent = limits.get_min_results_cache_ttl(ctx).map_err(Error::Message)?;
-    let ttl_for_ooo_extent = limits.get_min_out_of_order_results_cache_ttl(ctx).map_err(Error::Message)?;
-    let ooo_window = limits.get_max_out_of_order_time_window(ctx).map_err(Error::Message)?;
+    let ttl_for_non_ooo_extent = limits
+        .get_min_results_cache_ttl(ctx)
+        .map_err(Error::Message)?;
+    let ttl_for_ooo_extent = limits
+        .get_min_out_of_order_results_cache_ttl(ctx)
+        .map_err(Error::Message)?;
+    let ooo_window = limits
+        .get_max_out_of_order_time_window(ctx)
+        .map_err(Error::Message)?;
     for operator in operators.iter_mut() {
         operator.ttl_for_non_ooo_extent = ttl_for_non_ooo_extent;
         operator.ttl_for_ooo_extent = ttl_for_ooo_extent;
@@ -1239,12 +1391,20 @@ impl Operator for CacheOperator {
             .extents
             .cacheable_extents_before_desired_time_range
             .iter_mut()
-            .chain(self.extents.cacheable_extents_after_desired_time_range.iter_mut())
+            .chain(
+                self.extents
+                    .cacheable_extents_after_desired_time_range
+                    .iter_mut(),
+            )
         {
             close_extent(extent, &self.tracker);
         }
-        self.extents.cacheable_extents_before_desired_time_range.clear();
-        self.extents.cacheable_extents_after_desired_time_range.clear();
+        self.extents
+            .cacheable_extents_before_desired_time_range
+            .clear();
+        self.extents
+            .cacheable_extents_after_desired_time_range
+            .clear();
         for extent in &mut self.extents.in_desired_time_range {
             extent.close(&self.tracker);
         }

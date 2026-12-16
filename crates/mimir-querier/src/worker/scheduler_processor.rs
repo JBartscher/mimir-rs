@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::mpsc;
 use mimir_common::grpc_compression::GrpcCompressionChannel;
+use tokio::sync::mpsc;
 
 use async_trait::async_trait;
 use mimir_common::backoff::{Backoff, BackoffConfig};
@@ -57,7 +57,9 @@ fn extract_request_trace_context(
         Some(mimir_proto::schedulerpb::scheduler_to_querier::Payload::HttpRequest(http_req)) => {
             mimir_common::httpgrpcutil::extract_from_httpgrpc_request(http_req, propagators)
         }
-        Some(mimir_proto::schedulerpb::scheduler_to_querier::Payload::ProtobufRequest(proto_req)) => {
+        Some(mimir_proto::schedulerpb::scheduler_to_querier::Payload::ProtobufRequest(
+            proto_req,
+        )) => {
             // Match Go scheduler_processor.go:340: MetadataSliceToMap (last item wins; an empty
             // final value slice erases an earlier entry), then MetadataMapTracingCarrier.Get (first value).
             let map = metadata_slice_to_map(&proto_req.metadata);
@@ -72,7 +74,9 @@ fn extract_request_trace_context(
 
 fn request_span_description(request: &SchedulerToQuerier) -> String {
     match &request.payload {
-        Some(mimir_proto::schedulerpb::scheduler_to_querier::Payload::ProtobufRequest(proto_req)) => {
+        Some(mimir_proto::schedulerpb::scheduler_to_querier::Payload::ProtobufRequest(
+            proto_req,
+        )) => {
             if let Some(payload) = proto_req.payload.as_ref() {
                 let type_url = payload.type_url.as_str();
                 if let Some((_, name)) = type_url.rsplit_once('/') {
@@ -496,36 +500,34 @@ async fn handle_request(
         }
     }
 
-    let (active_trace, _run_request_span_guard) =
-        if let Some(rt) = rt_opt {
-            let extracted = extract_request_trace_context(&request, &rt.propagators);
-            // Match Go pkg/querier/worker/scheduler_processor.go:254-270,335-345:
-            // adopt extracted context ONLY when the extracted span is valid.
-            if extracted.is_valid() {
-                let (span_ctx, parent_span_id) =
-                    mimir_common::tracing::start_server_span_context_with_runtime(
-                        rt, &extracted, false,
-                    );
-                let start_ns = mimir_common::tracing::now_unix_nanos();
-                let desc = request_span_description(&request);
-                let guard = (span_ctx.is_sampled() && rt.exporter.is_some()).then(|| {
-                    RunRequestSpanGuard {
-                        service_name: rt.service_name.clone(),
-                        span_ctx: span_ctx.clone(),
-                        parent_span_id,
-                        name: format!("runRequest: {desc}"),
-                        start_time_unix_nano: start_ns,
-                        #[cfg(test)]
-                        runtime_override: worker.tracing_override.clone(),
-                    }
+    let (active_trace, _run_request_span_guard) = if let Some(rt) = rt_opt {
+        let extracted = extract_request_trace_context(&request, &rt.propagators);
+        // Match Go pkg/querier/worker/scheduler_processor.go:254-270,335-345:
+        // adopt extracted context ONLY when the extracted span is valid.
+        if extracted.is_valid() {
+            let (span_ctx, parent_span_id) =
+                mimir_common::tracing::start_server_span_context_with_runtime(
+                    rt, &extracted, false,
+                );
+            let start_ns = mimir_common::tracing::now_unix_nanos();
+            let desc = request_span_description(&request);
+            let guard =
+                (span_ctx.is_sampled() && rt.exporter.is_some()).then(|| RunRequestSpanGuard {
+                    service_name: rt.service_name.clone(),
+                    span_ctx: span_ctx.clone(),
+                    parent_span_id,
+                    name: format!("runRequest: {desc}"),
+                    start_time_unix_nano: start_ns,
+                    #[cfg(test)]
+                    runtime_override: worker.tracing_override.clone(),
                 });
-                (Some((span_ctx, rt.propagators.clone())), guard)
-            } else {
-                (None, None)
-            }
+            (Some((span_ctx, rt.propagators.clone())), guard)
         } else {
             (None, None)
-        };
+        }
+    } else {
+        (None, None)
+    };
 
     let request_ctx = match active_trace.as_ref() {
         Some((tc, _)) => request_ctx.with_trace_context(tc.clone()),
@@ -1352,7 +1354,10 @@ impl QuerierLoopClient for TonicQuerierLoopClient {
             };
         }
         let ResponseStream::Ready(stream) = &mut *state else {
-            return Err(Box::new(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "EOF")) as BoxError);
+            return Err(Box::new(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "EOF",
+            )) as BoxError);
         };
         tokio::select! {
             biased;
@@ -1406,7 +1411,7 @@ mod tracing_and_deadline_tests {
                     Header {
                         key: "traceparent".to_string(),
                         values: vec![
-                            "00-00000000000010010000000000000001-24c9199bc7d2dac9-01".to_string(),
+                            "00-00000000000010010000000000000001-24c9199bc7d2dac9-01".to_string()
                         ],
                     },
                     Header {
@@ -1439,10 +1444,8 @@ mod tracing_and_deadline_tests {
                     metadata: vec![
                         MetadataItem {
                             key: "traceparent".to_string(),
-                            value: vec![
-                                "00-00000000000010010000000000000003-1122334455667788-01"
-                                    .to_string(),
-                            ],
+                            value: vec!["00-00000000000010010000000000000003-1122334455667788-01"
+                                .to_string()],
                         },
                         MetadataItem {
                             key: "tracestate".to_string(),
@@ -1476,17 +1479,13 @@ mod tracing_and_deadline_tests {
                     metadata: vec![
                         MetadataItem {
                             key: "traceparent".to_string(),
-                            value: vec![
-                                "00-00000000000010010000000000000001-1111111111111111-01"
-                                    .to_string(),
-                            ],
+                            value: vec!["00-00000000000010010000000000000001-1111111111111111-01"
+                                .to_string()],
                         },
                         MetadataItem {
                             key: "traceparent".to_string(),
-                            value: vec![
-                                "00-00000000000010010000000000000009-9999999999999999-01"
-                                    .to_string(),
-                            ],
+                            value: vec!["00-00000000000010010000000000000009-9999999999999999-01"
+                                .to_string()],
                         },
                         MetadataItem {
                             key: "baggage".to_string(),
@@ -1504,13 +1503,18 @@ mod tracing_and_deadline_tests {
         let tc_dup = extract_request_trace_context(&dup_proto, &props);
         assert_eq!(tc_dup.trace_id_hex(), "00000000000010010000000000000009");
         assert_eq!(tc_dup.span_id_hex(), "9999999999999999");
-        assert_eq!(tc_dup.baggage, None, "empty final metadata slice must clear earlier baggage");
+        assert_eq!(
+            tc_dup.baggage, None,
+            "empty final metadata slice must clear earlier baggage"
+        );
     }
 
     #[tokio::test]
     async fn handle_request_starts_run_request_span_and_scopes_http_protobuf_and_baggage_only() {
-        use mimir_common::tracing::{ExportedSpan, PropagatorSet, SamplerKind, TraceContext, TracingRuntime};
         use super::super::stream_writer::{FrontendClient, FrontendResultStream};
+        use mimir_common::tracing::{
+            ExportedSpan, PropagatorSet, SamplerKind, TraceContext, TracingRuntime,
+        };
         use mimir_proto::frontendv2pb::QueryResultResponse;
 
         struct NopLoopClient;
@@ -1520,7 +1524,9 @@ mod tracing_and_deadline_tests {
                 Ok(())
             }
             async fn recv(&self) -> Result<SchedulerToQuerier, BoxError> {
-                Err(Box::new(super::super::stream_writer::StreamError("eof".to_string())))
+                Err(Box::new(super::super::stream_writer::StreamError(
+                    "eof".to_string(),
+                )))
             }
             fn context(&self) -> WorkerContext {
                 WorkerContext::background()
@@ -1530,14 +1536,19 @@ mod tracing_and_deadline_tests {
         struct NopFrontend;
         #[async_trait]
         impl FrontendClient for NopFrontend {
-            async fn query_result(&self, _req: QueryResultRequest) -> Result<QueryResultResponse, BoxError> {
+            async fn query_result(
+                &self,
+                _req: QueryResultRequest,
+            ) -> Result<QueryResultResponse, BoxError> {
                 Ok(QueryResultResponse::default())
             }
             async fn query_result_stream(
                 &self,
                 _ctx: &WorkerContext,
             ) -> Result<Arc<dyn FrontendResultStream>, BoxError> {
-                Err(Box::new(super::super::stream_writer::StreamError("unused".to_string())))
+                Err(Box::new(super::super::stream_writer::StreamError(
+                    "unused".to_string(),
+                )))
             }
             fn close(&self) {}
         }
@@ -1545,24 +1556,35 @@ mod tracing_and_deadline_tests {
         struct NopFrontendPool;
         #[async_trait]
         impl FrontendClientPool for NopFrontendPool {
-            async fn get_client_for(&self, _addr: &str) -> Result<Arc<dyn FrontendClient>, BoxError> {
+            async fn get_client_for(
+                &self,
+                _addr: &str,
+            ) -> Result<Arc<dyn FrontendClient>, BoxError> {
                 Ok(Arc::new(NopFrontend))
             }
         }
 
-        type HttpCapture = Arc<Mutex<Vec<(Option<TraceContext>, Option<TraceContext>, Vec<Header>)>>>;
+        type HttpCapture =
+            Arc<Mutex<Vec<(Option<TraceContext>, Option<TraceContext>, Vec<Header>)>>>;
         struct CaptureHttp {
             seen: HttpCapture,
         }
         #[async_trait]
         impl RequestHandler for CaptureHttp {
-            async fn handle(&self, ctx: &WorkerContext, req: &HttpRequest) -> Result<HttpResponse, BoxError> {
+            async fn handle(
+                &self,
+                ctx: &WorkerContext,
+                req: &HttpRequest,
+            ) -> Result<HttpResponse, BoxError> {
                 self.seen.lock().push((
                     ctx.trace_context().cloned(),
                     mimir_common::tracing::current_propagation_context(),
                     req.headers.clone(),
                 ));
-                Ok(HttpResponse { code: 200, ..Default::default() })
+                Ok(HttpResponse {
+                    code: 200,
+                    ..Default::default()
+                })
             }
         }
 
@@ -1601,8 +1623,12 @@ mod tracing_and_deadline_tests {
 
         let worker = Arc::new(SchedulerProcessor {
             log: super::super::context::nop_logger(),
-            http_handler: Arc::new(CaptureHttp { seen: Arc::clone(&http_seen) }),
-            protobuf_handler: Arc::new(CaptureProto { seen: Arc::clone(&proto_seen) }),
+            http_handler: Arc::new(CaptureHttp {
+                seen: Arc::clone(&http_seen),
+            }),
+            protobuf_handler: Arc::new(CaptureProto {
+                seen: Arc::clone(&proto_seen),
+            }),
             stream_response: Arc::new(default_stream_response),
             max_message_size: AtomicUsize::new(1 << 20),
             querier_id: "q-trace".to_string(),
@@ -1643,9 +1669,18 @@ mod tracing_and_deadline_tests {
                 method: "GET".to_string(),
                 url: "/prometheus/api/v1/query".to_string(),
                 headers: vec![
-                    Header { key: "traceparent".to_string(), values: vec![parent_http_tp.to_string()] },
-                    Header { key: "tracestate".to_string(), values: vec!["vendor=p1".to_string()] },
-                    Header { key: "baggage".to_string(), values: vec!["region=west".to_string()] },
+                    Header {
+                        key: "traceparent".to_string(),
+                        values: vec![parent_http_tp.to_string()],
+                    },
+                    Header {
+                        key: "tracestate".to_string(),
+                        values: vec!["vendor=p1".to_string()],
+                    },
+                    Header {
+                        key: "baggage".to_string(),
+                        values: vec!["region=west".to_string()],
+                    },
                 ],
                 body: Default::default(),
             })),
@@ -1658,22 +1693,25 @@ mod tracing_and_deadline_tests {
             query_id: 2,
             user_id: "t1".to_string(),
             frontend_address: "fe:9095".to_string(),
-            payload: Some(scheduler_to_querier::Payload::ProtobufRequest(ProtobufRequest {
-                payload: Some(Any {
-                    type_url: "type.googleapis.com/querierpb.LogicalPlanRequest".to_string(),
-                    value: Vec::new(),
-                }),
-                metadata: vec![
-                    MetadataItem {
-                        key: "traceparent".to_string(),
-                        value: vec!["00-00000000000010010000000000000003-1122334455667788-01".to_string()],
-                    },
-                    MetadataItem {
-                        key: "baggage".to_string(),
-                        value: vec!["region=east".to_string()],
-                    },
-                ],
-            })),
+            payload: Some(scheduler_to_querier::Payload::ProtobufRequest(
+                ProtobufRequest {
+                    payload: Some(Any {
+                        type_url: "type.googleapis.com/querierpb.LogicalPlanRequest".to_string(),
+                        value: Vec::new(),
+                    }),
+                    metadata: vec![
+                        MetadataItem {
+                            key: "traceparent".to_string(),
+                            value: vec!["00-00000000000010010000000000000003-1122334455667788-01"
+                                .to_string()],
+                        },
+                        MetadataItem {
+                            key: "baggage".to_string(),
+                            value: vec!["region=east".to_string()],
+                        },
+                    ],
+                },
+            )),
             ..Default::default()
         })
         .await;
@@ -1684,13 +1722,15 @@ mod tracing_and_deadline_tests {
             query_id: 3,
             user_id: "t1".to_string(),
             frontend_address: "fe:9095".to_string(),
-            payload: Some(scheduler_to_querier::Payload::ProtobufRequest(ProtobufRequest {
-                payload: None,
-                metadata: vec![MetadataItem {
-                    key: "baggage".to_string(),
-                    value: vec!["only=bag".to_string()],
-                }],
-            })),
+            payload: Some(scheduler_to_querier::Payload::ProtobufRequest(
+                ProtobufRequest {
+                    payload: None,
+                    metadata: vec![MetadataItem {
+                        key: "baggage".to_string(),
+                        value: vec!["only=bag".to_string()],
+                    }],
+                },
+            )),
             ..Default::default()
         })
         .await;
@@ -1712,13 +1752,23 @@ mod tracing_and_deadline_tests {
         .await;
 
         let spans = exported.lock().clone();
-        assert_eq!(spans.len(), 2, "expected 2 runRequest spans (HTTP + Protobuf, not baggage-only)");
+        assert_eq!(
+            spans.len(),
+            2,
+            "expected 2 runRequest spans (HTTP + Protobuf, not baggage-only)"
+        );
         assert_eq!(spans[0].name, "runRequest: HTTP-over-gRPC");
-        assert_eq!(spans[0].parent_span_id, Some([0x24, 0xc9, 0x19, 0x9b, 0xc7, 0xd2, 0xda, 0xc9]));
+        assert_eq!(
+            spans[0].parent_span_id,
+            Some([0x24, 0xc9, 0x19, 0x9b, 0xc7, 0xd2, 0xda, 0xc9])
+        );
         assert_eq!(spans[0].trace_state(), Some("vendor=p1"));
 
         assert_eq!(spans[1].name, "runRequest: querierpb.LogicalPlanRequest");
-        assert_eq!(spans[1].parent_span_id, Some([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]));
+        assert_eq!(
+            spans[1].parent_span_id,
+            Some([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88])
+        );
 
         let http_caps = http_seen.lock().clone();
         assert_eq!(http_caps.len(), 2);
@@ -1741,8 +1791,14 @@ mod tracing_and_deadline_tests {
 
         let proto_caps = proto_seen.lock().clone();
         assert_eq!(proto_caps.len(), 2);
-        assert_eq!(proto_caps[0].0.as_ref().map(|t| t.span_id), Some(spans[1].span_id));
-        assert_eq!(proto_caps[0].1.as_ref().and_then(|t| t.baggage.as_deref()), Some("region=east"));
+        assert_eq!(
+            proto_caps[0].0.as_ref().map(|t| t.span_id),
+            Some(spans[1].span_id)
+        );
+        assert_eq!(
+            proto_caps[0].1.as_ref().and_then(|t| t.baggage.as_deref()),
+            Some("region=east")
+        );
         // Baggage-only protobuf payload does NOT install trace/baggage into WorkerContext or task-local.
         assert_eq!(proto_caps[1].0, None);
         assert_eq!(proto_caps[1].1, None);
@@ -1760,7 +1816,9 @@ mod tracing_and_deadline_tests {
                 Ok(())
             }
             async fn recv(&self) -> Result<SchedulerToQuerier, BoxError> {
-                Err(Box::new(super::super::stream_writer::StreamError("eof".into())))
+                Err(Box::new(super::super::stream_writer::StreamError(
+                    "eof".into(),
+                )))
             }
             fn context(&self) -> WorkerContext {
                 WorkerContext::background()
@@ -1883,8 +1941,15 @@ mod tracing_and_deadline_tests {
         struct NopHttp;
         #[async_trait]
         impl RequestHandler for NopHttp {
-            async fn handle(&self, _ctx: &WorkerContext, _req: &HttpRequest) -> Result<HttpResponse, BoxError> {
-                Ok(HttpResponse { code: 200, ..Default::default() })
+            async fn handle(
+                &self,
+                _ctx: &WorkerContext,
+                _req: &HttpRequest,
+            ) -> Result<HttpResponse, BoxError> {
+                Ok(HttpResponse {
+                    code: 200,
+                    ..Default::default()
+                })
             }
         }
         struct NopProto;
@@ -1896,7 +1961,8 @@ mod tracing_and_deadline_tests {
                 _payload: Option<&Any>,
                 _metadata: MapCarrier,
                 _stream: Arc<dyn QueryResultWriter>,
-            ) {}
+            ) {
+            }
         }
         let processor = SchedulerProcessor::new(
             &cfg,
@@ -1915,21 +1981,28 @@ mod tracing_and_deadline_tests {
             .expect("NotifyQuerierShutdown must send grpc-timeout header");
         let parsed = parse_grpc_timeout(&raw_timeout);
         assert!(
-            parsed >= Duration::from_secs(3) && parsed <= NOTIFY_SHUTDOWN_TIMEOUT + Duration::from_millis(200),
+            parsed >= Duration::from_secs(3)
+                && parsed <= NOTIFY_SHUTDOWN_TIMEOUT + Duration::from_millis(200),
             "NotifyQuerierShutdown must send ~5s shutdown budget, got {raw_timeout:?} ({parsed:?})"
         );
 
         // Also capture WorkerContext deadline directly at SchedulerClient boundary (without client fallback):
         // 1) background parent -> processor attaches ~5s NOTIFY_SHUTDOWN_TIMEOUT deadline.
         // 2) already-shorter parent (1s) -> processor preserves shorter ~1s deadline.
-        let captured_deadlines: Arc<Mutex<Vec<Option<Duration>>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_deadlines: Arc<Mutex<Vec<Option<Duration>>>> =
+            Arc::new(Mutex::new(Vec::new()));
         struct CaptureCtxSchedulerClient {
             captured: Arc<Mutex<Vec<Option<Duration>>>>,
         }
         #[async_trait]
         impl SchedulerClient for CaptureCtxSchedulerClient {
-            async fn querier_loop(&self, _ctx: &WorkerContext) -> Result<Arc<dyn QuerierLoopClient>, BoxError> {
-                Err(Box::new(super::super::stream_writer::StreamError("unused".into())))
+            async fn querier_loop(
+                &self,
+                _ctx: &WorkerContext,
+            ) -> Result<Arc<dyn QuerierLoopClient>, BoxError> {
+                Err(Box::new(super::super::stream_writer::StreamError(
+                    "unused".into(),
+                )))
             }
             async fn notify_querier_shutdown(
                 &self,
@@ -1971,7 +2044,8 @@ mod tracing_and_deadline_tests {
         assert_eq!(dls.len(), 2);
         let d_bg = dls[0].expect("processor must attach deadline to background ctx");
         assert!(
-            d_bg >= Duration::from_secs(3) && d_bg <= NOTIFY_SHUTDOWN_TIMEOUT + Duration::from_millis(200),
+            d_bg >= Duration::from_secs(3)
+                && d_bg <= NOTIFY_SHUTDOWN_TIMEOUT + Duration::from_millis(200),
             "expected ~5s processor deadline, got {d_bg:?}"
         );
         let d_short = dls[1].expect("processor must preserve shorter parent deadline");

@@ -32,7 +32,10 @@ where
                 let mut parts = name.splitn(2, |b| *b == b':');
                 let key = parts.next().unwrap_or_default();
                 let value = std::str::from_utf8(key).ok().and_then(&getenv);
-                let value = value.as_deref().filter(|s| !s.is_empty()).map(str::as_bytes)
+                let value = value
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(str::as_bytes)
                     .unwrap_or_else(|| parts.next().unwrap_or_default());
                 out.extend(value.iter().copied().filter(|b| *b != b'\n'));
             }
@@ -83,7 +86,10 @@ fn get_shell_name(s: &[u8]) -> (&[u8], usize) {
 }
 
 fn is_shell_special_var(c: u8) -> bool {
-    matches!(c, b'*' | b'#' | b'$' | b'@' | b'!' | b'?' | b'-' | b'0'..=b'9')
+    matches!(
+        c,
+        b'*' | b'#' | b'$' | b'@' | b'!' | b'?' | b'-' | b'0'..=b'9'
+    )
 }
 
 fn is_alpha_num(c: u8) -> bool {
@@ -97,7 +103,10 @@ mod tests {
 
     #[test]
     fn expansion_preserves_invalid_bytes_in_literals_and_defaults() {
-        let result = expand_environment_variables_with(b"# \xe9\nport: ${PORT:8080}\nname: ${NAME:\xff}", |_| None);
+        let result = expand_environment_variables_with(
+            b"# \xe9\nport: ${PORT:8080}\nname: ${NAME:\xff}",
+            |_| None,
+        );
         assert_eq!(result, b"# \xe9\nport: 8080\nname: \xff");
     }
 

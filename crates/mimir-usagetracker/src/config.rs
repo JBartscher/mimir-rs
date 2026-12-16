@@ -140,12 +140,18 @@ impl Config {
         self.events_storage_reader
             .validate()
             .map_err(|e| format!("Events Kafka reader: {}", config_error_message(e)))?;
-        self.snapshots_metadata_writer
-            .validate()
-            .map_err(|e| format!("Snapshots metadata Kafka writer: {}", config_error_message(e)))?;
-        self.snapshots_metadata_reader
-            .validate()
-            .map_err(|e| format!("Snapshots metadata Kafka reader: {}", config_error_message(e)))?;
+        self.snapshots_metadata_writer.validate().map_err(|e| {
+            format!(
+                "Snapshots metadata Kafka writer: {}",
+                config_error_message(e)
+            )
+        })?;
+        self.snapshots_metadata_reader.validate().map_err(|e| {
+            format!(
+                "Snapshots metadata Kafka reader: {}",
+                config_error_message(e)
+            )
+        })?;
         if self.events_storage_writer.auto_create_topic_enabled
             && self
                 .events_storage_writer

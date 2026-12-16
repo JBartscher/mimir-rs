@@ -26,14 +26,14 @@ use futures::StreamExt;
 use mimir_common::limiter::RateLimiter;
 use mimir_common::logging::Logger;
 use mimir_common::services::{
-    basic_service, BoxFuture as ServiceBoxFuture, ManagedBasicService, Service,
-    ServiceContext, ServiceError,
+    basic_service, BoxFuture as ServiceBoxFuture, ManagedBasicService, Service, ServiceContext,
+    ServiceError,
 };
 use mimir_config::ingester::KVStoreConfig;
 use mimir_config::{DistributorInstanceLimits, MimirConfig, Overrides};
 use mimir_distributor::costattribution::Manager as CostAttributionManager;
 use mimir_distributor::distributor::{
-    Config, Distributor, IngesterPushClient, IngesterPushPool, IngestPartitionRings,
+    Config, Distributor, IngestPartitionRings, IngesterPushClient, IngesterPushPool,
     PartitionWriter, ServiceState as DistributorServiceState, StaticPartitionRing,
     INSTANCE_INGESTION_RATE_TICK_INTERVAL,
 };
@@ -64,16 +64,18 @@ use mimir_ring::ring::http::{go_http_error, RingPageHandler, StatusPageConfig};
 use mimir_ring::ring::model::ring_desc_codec;
 use mimir_ring::ring::replication_set_tracker::{BoxDynError, RingContext};
 use mimir_ring::ring::replication_strategy::DefaultReplicationStrategy;
-use mimir_ring::ring::util::{get_instance_addr, get_instance_port, join_host_port, wait_instance_state};
+use mimir_ring::ring::util::{
+    get_instance_addr, get_instance_port, join_host_port, wait_instance_state,
+};
 use mimir_ring::ring::{Ring, RingSettings};
 use prometheus::Registry;
 
 use crate::modules::ModuleStates;
-use crate::targets_usage_tracker::UsageTrackerModule;
 use crate::targets::{
-    add_module, effective_value, extra_bool, extra_duration, extra_i64, extra_str,
-    kv_store_config, module_failure_listener, start_service, timer_service,
+    add_module, effective_value, extra_bool, extra_duration, extra_i64, extra_str, kv_store_config,
+    module_failure_listener, start_service, timer_service,
 };
+use crate::targets_usage_tracker::UsageTrackerModule;
 
 const DISTRIBUTOR_RING_KEY: &str = "distributor";
 const DISTRIBUTOR_RING_NUM_TOKENS: usize = 1;
@@ -123,13 +125,13 @@ pub(crate) fn usage_tracker_client_config(
     let section = cfg
         .effective_section_value_unmasked("distributor")
         .map_err(|e| anyhow!("{e}"))?;
-    let client_cfg: mimir_usagetracker::usagetrackerclient::Config =
-        match section.get("usage_tracker_client") {
-            Some(value) => serde_yaml::from_value(value.clone()).map_err(|e| {
-                anyhow!("can't unmarshal distributor.usage_tracker_client config: {e}")
-            })?,
-            None => mimir_usagetracker::usagetrackerclient::Config::default(),
-        };
+    let client_cfg: mimir_usagetracker::usagetrackerclient::Config = match section
+        .get("usage_tracker_client")
+    {
+        Some(value) => serde_yaml::from_value(value.clone())
+            .map_err(|e| anyhow!("can't unmarshal distributor.usage_tracker_client config: {e}"))?,
+        None => mimir_usagetracker::usagetrackerclient::Config::default(),
+    };
     client_cfg.validate().map_err(|e| anyhow!(e))?;
     Ok(client_cfg)
 }
@@ -248,36 +250,122 @@ fn ruler_local_writes_enabled(cfg: &MimirConfig) -> bool {
         &["ruler", "rule_evaluation_write_enabled"],
         "ruler.rule-evaluation-write-enabled",
         true,
-    ) && extra_str(cfg, &["ruler", "distributor", "address"], "ruler.distributor.address", "")
-        .is_empty()
+    ) && extra_str(
+        cfg,
+        &["ruler", "distributor", "address"],
+        "ruler.distributor.address",
+        "",
+    )
+    .is_empty()
 }
 
 pub(crate) fn build_distributor_config(cfg: &MimirConfig) -> Result<Config> {
     let mut c = Config::default();
-    c.max_recv_msg_size = extra_i64(cfg, &["distributor", "max_recv_msg_size"], "distributor.max-recv-msg-size", 100 << 20).max(0) as usize;
-    c.max_otlp_request_size = extra_i64(cfg, &["distributor", "max_otlp_request_size"], "distributor.max-otlp-request-size", 100 << 20).max(0) as usize;
-    c.max_influx_request_size = extra_i64(cfg, &["distributor", "max_influx_request_size"], "distributor.max-influx-request-size", 100 << 20).max(0) as usize;
-    c.max_request_pool_buffer_size = extra_i64(cfg, &["distributor", "max_request_pool_buffer_size"], "distributor.max-request-pool-buffer-size", 0).max(0) as usize;
-    c.remote_timeout = extra_duration(cfg, &["distributor", "remote_timeout"], "distributor.remote-timeout", Duration::from_secs(2));
-    c.shuffle_sharding_enabled = extra_bool(cfg, &["querier", "shuffle_sharding_ingesters_enabled"], "querier.shuffle-sharding-ingesters-enabled", true);
+    c.max_recv_msg_size = extra_i64(
+        cfg,
+        &["distributor", "max_recv_msg_size"],
+        "distributor.max-recv-msg-size",
+        100 << 20,
+    )
+    .max(0) as usize;
+    c.max_otlp_request_size = extra_i64(
+        cfg,
+        &["distributor", "max_otlp_request_size"],
+        "distributor.max-otlp-request-size",
+        100 << 20,
+    )
+    .max(0) as usize;
+    c.max_influx_request_size = extra_i64(
+        cfg,
+        &["distributor", "max_influx_request_size"],
+        "distributor.max-influx-request-size",
+        100 << 20,
+    )
+    .max(0) as usize;
+    c.max_request_pool_buffer_size = extra_i64(
+        cfg,
+        &["distributor", "max_request_pool_buffer_size"],
+        "distributor.max-request-pool-buffer-size",
+        0,
+    )
+    .max(0) as usize;
+    c.remote_timeout = extra_duration(
+        cfg,
+        &["distributor", "remote_timeout"],
+        "distributor.remote-timeout",
+        Duration::from_secs(2),
+    );
+    c.shuffle_sharding_enabled = extra_bool(
+        cfg,
+        &["querier", "shuffle_sharding_ingesters_enabled"],
+        "querier.shuffle-sharding-ingesters-enabled",
+        true,
+    );
     c.ingesters_lookback_period = cfg
         .blocks_storage
         .tsdb
         .retention_period
         .as_std()
         .unwrap_or(Duration::ZERO);
-    c.streaming_chunks_per_ingester_series_buffer_size = extra_i64(cfg, &["querier", "streaming_chunks_per_ingester_series_buffer_size"], "querier.streaming-chunks-per-ingester-buffer-size", 256).max(0) as u64;
-    c.minimize_ingester_requests = extra_bool(cfg, &["querier", "minimize_ingester_requests"], "querier.minimize-ingester-requests", true);
-    c.minimise_ingester_requests_hedging_delay = extra_duration(cfg, &["querier", "minimize_ingester_requests_hedging_delay"], "querier.minimize-ingester-requests-hedging-delay", Duration::ZERO);
-    c.prefer_availability_zones = extra_str(cfg, &["querier", "prefer_availability_zones"], "querier.prefer-availability-zones", "")
-        .split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
-    c.write_requests_buffer_pooling_enabled = extra_bool(cfg, &["distributor", "write_requests_buffer_pooling_enabled"], "distributor.write-requests-buffer-pooling-enabled", true);
-    c.reusable_ingester_push_workers = extra_i64(cfg, &["distributor", "reusable_ingester_push_workers"], "distributor.reusable-ingester-push-workers", 2000).max(0) as usize;
+    c.streaming_chunks_per_ingester_series_buffer_size = extra_i64(
+        cfg,
+        &[
+            "querier",
+            "streaming_chunks_per_ingester_series_buffer_size",
+        ],
+        "querier.streaming-chunks-per-ingester-buffer-size",
+        256,
+    )
+    .max(0) as u64;
+    c.minimize_ingester_requests = extra_bool(
+        cfg,
+        &["querier", "minimize_ingester_requests"],
+        "querier.minimize-ingester-requests",
+        true,
+    );
+    c.minimise_ingester_requests_hedging_delay = extra_duration(
+        cfg,
+        &["querier", "minimize_ingester_requests_hedging_delay"],
+        "querier.minimize-ingester-requests-hedging-delay",
+        Duration::ZERO,
+    );
+    c.prefer_availability_zones = extra_str(
+        cfg,
+        &["querier", "prefer_availability_zones"],
+        "querier.prefer-availability-zones",
+        "",
+    )
+    .split(',')
+    .filter(|s| !s.is_empty())
+    .map(str::to_string)
+    .collect();
+    c.write_requests_buffer_pooling_enabled = extra_bool(
+        cfg,
+        &["distributor", "write_requests_buffer_pooling_enabled"],
+        "distributor.write-requests-buffer-pooling-enabled",
+        true,
+    );
+    c.reusable_ingester_push_workers = extra_i64(
+        cfg,
+        &["distributor", "reusable_ingester_push_workers"],
+        "distributor.reusable-ingester-push-workers",
+        2000,
+    )
+    .max(0) as usize;
     c.ingest_storage_enabled = cfg.ingest_storage.enabled;
     c.compartments_enabled = cfg.compartments.enabled;
-    c.write_compartment_id = extra_i64(cfg, &["distributor", "write_compartment_id"], "distributor.write-compartment-id", 0).max(0) as usize;
+    c.write_compartment_id = extra_i64(
+        cfg,
+        &["distributor", "write_compartment_id"],
+        "distributor.write-compartment-id",
+        0,
+    )
+    .max(0) as usize;
     c.read_compartments = cfg.compartments.read.num_compartments.max(1) as usize;
-    c.ingest_storage_send_to_ingesters = cfg.ingest_storage.migration.distributor_send_to_ingesters_enabled;
+    c.ingest_storage_send_to_ingesters = cfg
+        .ingest_storage
+        .migration
+        .distributor_send_to_ingesters_enabled;
     c.ingest_storage_ignore_errors = cfg.ingest_storage.migration.ignore_ingest_storage_errors;
     c.ingest_storage_max_wait_time = cfg
         .ingest_storage
@@ -287,15 +375,34 @@ pub(crate) fn build_distributor_config(cfg: &MimirConfig) -> Result<Config> {
         .unwrap_or(Duration::ZERO);
     c.default_limits = cfg.distributor_instance_limits().unwrap_or_default();
     c.retry = RetryConfig {
-        enabled: extra_bool(cfg, &["distributor", "retry_after_header", "enabled"], "distributor.retry-after-header.enabled", true),
-        min_backoff: extra_duration(cfg, &["distributor", "retry_after_header", "min_backoff"], "distributor.retry-after-header.min-backoff", Duration::from_secs(6)),
-        max_backoff: extra_duration(cfg, &["distributor", "retry_after_header", "max_backoff"], "distributor.retry-after-header.max-backoff", Duration::from_secs(96)),
+        enabled: extra_bool(
+            cfg,
+            &["distributor", "retry_after_header", "enabled"],
+            "distributor.retry-after-header.enabled",
+            true,
+        ),
+        min_backoff: extra_duration(
+            cfg,
+            &["distributor", "retry_after_header", "min_backoff"],
+            "distributor.retry-after-header.min-backoff",
+            Duration::from_secs(6),
+        ),
+        max_backoff: extra_duration(
+            cfg,
+            &["distributor", "retry_after_header", "max_backoff"],
+            "distributor.retry-after-header.max-backoff",
+            Duration::from_secs(96),
+        ),
     };
     c.reactive_limiter = reactive_limiter_config(cfg);
     c.timeseries_unmarshal_caching_optimization_enabled =
         Some(cfg.timeseries_unmarshal_caching_optimization_enabled);
-    c.validate(&cfg.limits, cfg.compartments.enabled, cfg.compartments.write.num_compartments.max(0) as usize)
-        .map_err(|e| anyhow!(e))?;
+    c.validate(
+        &cfg.limits,
+        cfg.compartments.enabled,
+        cfg.compartments.write.num_compartments.max(0) as usize,
+    )
+    .map_err(|e| anyhow!(e))?;
     Ok(c)
 }
 
@@ -304,11 +411,16 @@ pub(crate) fn reactive_limiter_config(cfg: &MimirConfig) -> mimir_config::Reacti
     let section = ["distributor", "reactive_limiter"];
     let key = |k: &'static str| [section[0], section[1], k];
     let flag = |f: &str| format!("distributor.reactive-limiter.{f}");
-    let uint = |k: &'static str, f: &str, d: u64| extra_i64(cfg, &key(k), &flag(f), d as i64).max(0) as u64;
-    let float = |k: &'static str, f: &str, d: f64| crate::targets::extra_f64(cfg, &key(k), &flag(f), d);
+    let uint = |k: &'static str, f: &str, d: u64| {
+        extra_i64(cfg, &key(k), &flag(f), d as i64).max(0) as u64
+    };
+    let float =
+        |k: &'static str, f: &str, d: f64| crate::targets::extra_f64(cfg, &key(k), &flag(f), d);
     let dur = |k: &'static str, f: &str, d: Duration| {
         mimir_config::GoDuration::from_nanos(
-            extra_duration(cfg, &key(k), &flag(f), d).as_nanos().min(i64::MAX as u128) as i64,
+            extra_duration(cfg, &key(k), &flag(f), d)
+                .as_nanos()
+                .min(i64::MAX as u128) as i64,
         )
     };
     mimir_config::ReactiveLimiterConfig {
@@ -319,13 +431,29 @@ pub(crate) fn reactive_limiter_config(cfg: &MimirConfig) -> mimir_config::Reacti
         max_limit_factor: float("max_limit_factor", "max-limit-factor", 5.0),
         max_limit_factor_decay: float("max_limit_factor_decay", "max-limit-factor-decay", 1.0),
         min_limit_factor: float("min_limit_factor", "min-limit-factor", 1.2),
-        recent_window_min_duration: dur("recent_window_min_duration", "recent-window-min-duration", Duration::from_secs(1)),
-        recent_window_max_duration: dur("recent_window_max_duration", "recent-window-max-duration", Duration::from_secs(30)),
-        recent_window_min_samples: uint("recent_window_min_samples", "recent-window-min-samples", 50),
+        recent_window_min_duration: dur(
+            "recent_window_min_duration",
+            "recent-window-min-duration",
+            Duration::from_secs(1),
+        ),
+        recent_window_max_duration: dur(
+            "recent_window_max_duration",
+            "recent-window-max-duration",
+            Duration::from_secs(30),
+        ),
+        recent_window_min_samples: uint(
+            "recent_window_min_samples",
+            "recent-window-min-samples",
+            50,
+        ),
         recent_quantile: float("recent_quantile", "recent-quantile", 0.9),
         baseline_window_age: uint("baseline_window_age", "baseline-window-age", 10),
         correlation_window: uint("correlation_window", "correlation-window", 50),
-        initial_rejection_factor: float("initial_rejection_factor", "initial-rejection-factor", 1.0),
+        initial_rejection_factor: float(
+            "initial_rejection_factor",
+            "initial-rejection-factor",
+            1.0,
+        ),
         max_rejection_factor: float("max_rejection_factor", "max-rejection-factor", 2.0),
     }
 }
@@ -386,9 +514,11 @@ pub(crate) fn distributor_ring_config(cfg: &MimirConfig) -> Result<DistributorRi
         })
         .unwrap_or_default();
     if instance_interface_names.is_empty() {
-        instance_interface_names = mimir_common::netutil::private_network_interfaces_with_fallback(
-            &["eth0".to_string(), "en0".to_string()],
-        );
+        instance_interface_names =
+            mimir_common::netutil::private_network_interfaces_with_fallback(&[
+                "eth0".to_string(),
+                "en0".to_string(),
+            ]);
     }
     Ok(DistributorRingConfig {
         kvstore: kv_store_config(cfg, "distributor", &["ring"])?,
@@ -571,7 +701,8 @@ fn ha_tracker_service(
                     HA_TRACKER_CLEANUP_CYCLE_JITTER_VARIANCE,
                 ));
                 cleanup.tick().await;
-                let mut update = tokio::time::interval(update_timeout.max(Duration::from_millis(1)));
+                let mut update =
+                    tokio::time::interval(update_timeout.max(Duration::from_millis(1)));
                 update.tick().await;
                 loop {
                     tokio::select! {
@@ -743,9 +874,7 @@ fn build_ingester_push_request(
     .map(|(req, _)| req)
 }
 
-fn map_ring_ctx_err(
-    err: mimir_ring::ring::replication_set_tracker::ContextError,
-) -> BoxDynError {
+fn map_ring_ctx_err(err: mimir_ring::ring::replication_set_tracker::ContextError) -> BoxDynError {
     match err {
         mimir_ring::ring::replication_set_tracker::ContextError::DeadlineExceeded => {
             Arc::new(mimir_common::errors::ContextError::DeadlineExceeded) as BoxDynError
@@ -851,9 +980,13 @@ impl IngesterPushClient for GrpcIngesterPushClient {
         metadata: &'a tonic::metadata::MetadataMap,
     ) -> BoxFuture<'a, Result<WriteResponse, BoxDynError>> {
         Box::pin(async move {
-            self.execute_push(ctx, user_id, req.clone(), metadata, |mut client, req| async move {
-                client.push(req).await
-            })
+            self.execute_push(
+                ctx,
+                user_id,
+                req.clone(),
+                metadata,
+                |mut client, req| async move { client.push(req).await },
+            )
             .await
         })
     }
@@ -868,15 +1001,23 @@ impl IngesterPushClient for GrpcIngesterPushClient {
         Box::pin(async move {
             if req.has_raw_timeseries() {
                 let prealloc = req.materialize_prealloc();
-                self.execute_push(ctx, user_id, prealloc, metadata, |mut client, req| async move {
-                    client.push_prealloc(req).await
-                })
+                self.execute_push(
+                    ctx,
+                    user_id,
+                    prealloc,
+                    metadata,
+                    |mut client, req| async move { client.push_prealloc(req).await },
+                )
                 .await
             } else {
                 let owned = req.materialize();
-                self.execute_push(ctx, user_id, owned, metadata, |mut client, req| async move {
-                    client.push(req).await
-                })
+                self.execute_push(
+                    ctx,
+                    user_id,
+                    owned,
+                    metadata,
+                    |mut client, req| async move { client.push(req).await },
+                )
                 .await
             }
         })
@@ -950,7 +1091,11 @@ impl GrpcIngesterPushPool {
         if !cfg.health_check_enabled {
             return;
         }
-        let snapshot: Vec<(String, u64, crate::ingester_query_client::InstrumentedIngesterChannel)> = self
+        let snapshot: Vec<(
+            String,
+            u64,
+            crate::ingester_query_client::InstrumentedIngesterChannel,
+        )> = self
             .clients
             .lock()
             .iter()
@@ -1053,7 +1198,11 @@ impl IngesterPushPool for GrpcIngesterPushPool {
         let user_id = self.user_id.clone();
         let client_config = self.client_config.clone();
         let cluster_label = self.cluster_label.clone();
-        let existing = self.clients.lock().get(&addr).map(|e| Arc::clone(&e.client));
+        let existing = self
+            .clients
+            .lock()
+            .get(&addr)
+            .map(|e| Arc::clone(&e.client));
         Box::pin(async move {
             if let Some(c) = existing {
                 return Ok(c);
@@ -1116,13 +1265,21 @@ pub(crate) fn build_cost_attribution(
     cfg: &MimirConfig,
     overrides: Overrides,
     registry: Option<&Registry>,
-) -> Result<Option<(Arc<CostAttributionManager>, Registry, Arc<ManagedBasicService>)>> {
+) -> Result<
+    Option<(
+        Arc<CostAttributionManager>,
+        Registry,
+        Arc<ManagedBasicService>,
+    )>,
+> {
     if cfg.cost_attribution_registry_path.is_empty() {
         return Ok(None);
     }
     let ca_reg = Registry::new();
     let mgr = CostAttributionManager::new(
-        cfg.cost_attribution_eviction_interval.as_std().unwrap_or(Duration::ZERO),
+        cfg.cost_attribution_eviction_interval
+            .as_std()
+            .unwrap_or(Duration::ZERO),
         overrides,
         registry,
         &ca_reg,
@@ -1130,7 +1287,9 @@ pub(crate) fn build_cost_attribution(
     .map_err(|e| anyhow!("creating cost attribution manager: {e}"))?;
     let cleanup = timer_service(
         "cost-attribution-service",
-        cfg.cost_attribution_cleanup_interval.as_std().unwrap_or(Duration::from_secs(180)),
+        cfg.cost_attribution_cleanup_interval
+            .as_std()
+            .unwrap_or(Duration::from_secs(180)),
         {
             let mgr = Arc::clone(&mgr);
             move || mgr.purge_inactive_attributions_until(SystemTime::now())
@@ -1182,7 +1341,12 @@ pub(crate) fn init(
         .context("creating HA tracker")?;
         let limits: Arc<dyn mimir_distributor::ha_tracker::HaTrackerLimits> =
             Arc::new(overrides.clone());
-        Some(Arc::new(DefaultHaTracker::new(ha_cfg, limits, kv, Some(registry))))
+        Some(Arc::new(DefaultHaTracker::new(
+            ha_cfg,
+            limits,
+            kv,
+            Some(registry),
+        )))
     } else {
         None
     };
@@ -1191,7 +1355,8 @@ pub(crate) fn init(
         cfg.ingester_client.clone(),
         String::new(),
     ));
-    let ingester_pool: Arc<dyn IngesterPushPool> = Arc::clone(&push_pool) as Arc<dyn IngesterPushPool>;
+    let ingester_pool: Arc<dyn IngesterPushPool> =
+        Arc::clone(&push_pool) as Arc<dyn IngesterPushPool>;
 
     let (cost_attribution, cost_attribution_registry, cost_attribution_service) =
         match build_cost_attribution(
@@ -1212,7 +1377,12 @@ pub(crate) fn init(
         )
     });
     let limits = Arc::new(overrides.clone());
-    let mut builder = Distributor::builder(dcfg, Arc::clone(&limits), ring_access.ring.clone(), ingester_pool);
+    let mut builder = Distributor::builder(
+        dcfg,
+        Arc::clone(&limits),
+        ring_access.ring.clone(),
+        ingester_pool,
+    );
     builder.reg = Some(registry.clone());
     builder.partition_writer = ingest_storage_writer.writer.clone();
     builder.ingest_partition_rings = Some(partition_rings);
@@ -1223,7 +1393,8 @@ pub(crate) fn init(
         crate::ingester_query_client::GrpcIngesterQueryPool::new(&cfg.ingester_client)
             .map_err(|e| anyhow!("invalid ingester client config: {e}"))?,
     );
-    builder.query_client_pool = Some(Arc::clone(&query_pool) as Arc<dyn mimir_distributor::query::IngesterClientPool>);
+    builder.query_client_pool =
+        Some(Arc::clone(&query_pool) as Arc<dyn mimir_distributor::query::IngesterClientPool>);
     if let Some(ha) = &ha_tracker {
         builder.ha_tracker = Some(Arc::clone(ha) as Arc<dyn HaTracker>);
     }
@@ -1238,14 +1409,16 @@ pub(crate) fn init(
         "usage-tracker.enabled",
         false,
     ) {
-        let ut = usage_tracker
-            .ok_or_else(|| anyhow!("usage-tracker partition ring is required"))?;
+        let ut =
+            usage_tracker.ok_or_else(|| anyhow!("usage-tracker partition ring is required"))?;
         let client = mimir_usagetracker::usagetrackerclient::UsageTrackerClient::new(
             "distributor",
             usage_tracker_client_config(cfg)?,
             Arc::clone(&ut.partition_ring),
-            Arc::clone(&ut.instance_ring) as Arc<dyn mimir_ring::partition_ring::InstanceRingReader>,
-            Arc::clone(&limits) as Arc<dyn mimir_usagetracker::usagetrackerclient::client::LimitsProvider>,
+            Arc::clone(&ut.instance_ring)
+                as Arc<dyn mimir_ring::partition_ring::InstanceRingReader>,
+            Arc::clone(&limits)
+                as Arc<dyn mimir_usagetracker::usagetrackerclient::client::LimitsProvider>,
             Some(registry),
             Arc::new(DistributorRejectionObserver {
                 counter: distributor
@@ -1254,7 +1427,9 @@ pub(crate) fn init(
                     .clone(),
             }),
         );
-        distributor.usage_tracker = Some(Arc::new(UsageTrackerClientAdapter::new(Arc::clone(&client))));
+        distributor.usage_tracker = Some(Arc::new(UsageTrackerClientAdapter::new(Arc::clone(
+            &client,
+        ))));
         Some(Arc::clone(client.service()))
     } else {
         None
@@ -1277,7 +1452,10 @@ pub(crate) fn init(
         )?;
         let read: Arc<dyn ReadLifecycler> = Arc::new(counts);
         distributor.request_rate_limiter = Arc::new(RateLimiter::new(
-            new_global_rate_strategy(new_request_rate_strategy(Arc::clone(&limits)), Arc::clone(&read)),
+            new_global_rate_strategy(
+                new_request_rate_strategy(Arc::clone(&limits)),
+                Arc::clone(&read),
+            ),
             Duration::from_secs(10),
         ));
         distributor.ingestion_rate_limiter = Arc::new(RateLimiter::new(
@@ -1305,9 +1483,11 @@ pub(crate) fn init(
     distributor.set_state(DistributorServiceState::New);
     init_instance_limit_metrics(&distributor);
 
-    let ring_wait = distributor_ring
-        .clone()
-        .zip(distributor_lifecycler.as_ref().map(|l| l.instance_id().to_string()));
+    let ring_wait = distributor_ring.clone().zip(
+        distributor_lifecycler
+            .as_ref()
+            .map(|l| l.instance_id().to_string()),
+    );
     let service = basic_service(
         {
             let d = Arc::clone(&distributor);
@@ -1378,9 +1558,9 @@ pub(crate) fn init(
                     let cleanup_period = pool_cfg.check_interval.max(Duration::from_millis(50));
                     let make_disc = |ring_ref: Arc<mimir_ring::ring::Ring>| {
                         move || -> Result<Vec<String>, String> {
-                            match ring_ref.get_all_healthy(
-                                mimir_ring::ring::replication_strategy::REPORTING,
-                            ) {
+                            match ring_ref
+                                .get_all_healthy(mimir_ring::ring::replication_strategy::REPORTING)
+                            {
                                 Ok(set) => Ok(set.instances.into_iter().map(|i| i.addr).collect()),
                                 Err(mimir_ring::ring::RingError::EmptyRing) => Ok(Vec::new()),
                                 Err(err) => Err(err.to_string()),
@@ -1502,7 +1682,9 @@ pub(crate) fn init(
         cost_attribution_service,
         register_cost_attribution_module: !cost_attribution_metrics_registered_elsewhere,
         can_join_ring,
-        distributor_ring_service: distributor_ring.as_ref().map(|r| Arc::clone(r).into_service()),
+        distributor_ring_service: distributor_ring
+            .as_ref()
+            .map(|r| Arc::clone(r).into_service()),
         distributor_ring,
         distributor_lifecycler_service: distributor_lifecycler.map(BasicLifecycler::into_service),
         ring_heartbeat_timeout: ring_cfg.heartbeat_timeout,
@@ -1671,21 +1853,28 @@ fn build_query_partition_rings(
     }
     let watchers = match &ring_access._partition_ring_watchers {
         Some(watchers) if watchers.count() > 0 => Arc::clone(watchers),
-        _ => PartitionRingWatchers::new(vec![Arc::clone(ring_access._partition_ring.as_ref().ok_or_else(|| {
-            anyhow!("ingest storage requires the ingester partition ring")
-        })?)])
+        _ => PartitionRingWatchers::new(vec![Arc::clone(
+            ring_access
+                ._partition_ring
+                .as_ref()
+                .ok_or_else(|| anyhow!("ingest storage requires the ingester partition ring"))?,
+        )])
         .map_err(|e| anyhow!("ingester partition ring watchers: {e}"))?,
     };
-    let heartbeat_timeout = cfg.ingester.ring.heartbeat_timeout.as_std().unwrap_or_default();
+    let heartbeat_timeout = cfg
+        .ingester
+        .ring
+        .heartbeat_timeout
+        .as_std()
+        .unwrap_or_default();
     let rings = mimir_ring::partition_ring::PartitionInstanceRings::new(
         &watchers,
         Arc::clone(&ring_access.ring) as Arc<dyn mimir_ring::partition_ring::InstanceRingReader>,
         heartbeat_timeout,
     );
-    Ok(Some(Arc::new(mimir_distributor::query::MimirPartitionRingSet::new(
-        Arc::new(rings),
-        heartbeat_timeout,
-    ))))
+    Ok(Some(Arc::new(
+        mimir_distributor::query::MimirPartitionRingSet::new(Arc::new(rings), heartbeat_timeout),
+    )))
 }
 
 /// Builds the per-read-compartment partition rings. The distributor reads the same
@@ -1700,9 +1889,12 @@ fn build_ingest_partition_rings(
     let topic = cfg.ingest_storage.kafka.topic.clone();
     let watchers: Vec<Arc<PartitionRingWatcher>> = match &ring_access._partition_ring_watchers {
         Some(watchers) if watchers.count() > 0 => watchers.all().to_vec(),
-        _ => vec![Arc::clone(ring_access._partition_ring.as_ref().ok_or_else(|| {
-            anyhow!("ingest storage requires the ingester partition ring")
-        })?)],
+        _ => vec![Arc::clone(
+            ring_access
+                ._partition_ring
+                .as_ref()
+                .ok_or_else(|| anyhow!("ingest storage requires the ingester partition ring"))?,
+        )],
     };
     Ok(Arc::new(move || {
         watchers
@@ -1736,17 +1928,29 @@ pub(crate) async fn start(
         ("usage-tracker-client", module.usage_tracker_client.clone()),
         (
             "distributor-lifecycler",
-            module.distributor_lifecycler_service.clone().map(|s| s as Arc<dyn Service>),
+            module
+                .distributor_lifecycler_service
+                .clone()
+                .map(|s| s as Arc<dyn Service>),
         ),
         (
             "distributor-ring",
-            module.distributor_ring_service.clone().map(|s| s as Arc<dyn Service>),
+            module
+                .distributor_ring_service
+                .clone()
+                .map(|s| s as Arc<dyn Service>),
         ),
         (
             "ha-tracker",
-            module.ha_tracker_service.clone().map(|s| s as Arc<dyn Service>),
+            module
+                .ha_tracker_service
+                .clone()
+                .map(|s| s as Arc<dyn Service>),
         ),
-        ("ingest-storage-writer", module.ingest_storage_writer.clone()),
+        (
+            "ingest-storage-writer",
+            module.ingest_storage_writer.clone(),
+        ),
     ];
     for (name, svc) in subservices {
         if let Some(svc) = svc {
@@ -1755,7 +1959,12 @@ pub(crate) async fn start(
         }
     }
     add_module(modules, "distributor-service", &module.service);
-    start_service(logger, "distributor-service", &(module.service.clone() as Arc<dyn Service>)).await?;
+    start_service(
+        logger,
+        "distributor-service",
+        &(module.service.clone() as Arc<dyn Service>),
+    )
+    .await?;
     module_failure_listener(
         &(module.service.clone() as Arc<dyn Service>),
         "distributor-service".to_string(),
@@ -1772,23 +1981,38 @@ pub(crate) async fn stop(module: &DistributorModule, logger: &dyn Logger) {
     )
     .await;
     let subservices: [(&str, Option<Arc<dyn Service>>); 6] = [
-        ("ingest-storage-writer", module.ingest_storage_writer.clone()),
+        (
+            "ingest-storage-writer",
+            module.ingest_storage_writer.clone(),
+        ),
         (
             "ha-tracker",
-            module.ha_tracker_service.clone().map(|s| s as Arc<dyn Service>),
+            module
+                .ha_tracker_service
+                .clone()
+                .map(|s| s as Arc<dyn Service>),
         ),
         (
             "distributor-ring",
-            module.distributor_ring_service.clone().map(|s| s as Arc<dyn Service>),
+            module
+                .distributor_ring_service
+                .clone()
+                .map(|s| s as Arc<dyn Service>),
         ),
         (
             "distributor-lifecycler",
-            module.distributor_lifecycler_service.clone().map(|s| s as Arc<dyn Service>),
+            module
+                .distributor_lifecycler_service
+                .clone()
+                .map(|s| s as Arc<dyn Service>),
         ),
         ("usage-tracker-client", module.usage_tracker_client.clone()),
         (
             "cost-attribution-service",
-            module.cost_attribution_service.clone().map(|s| s as Arc<dyn Service>),
+            module
+                .cost_attribution_service
+                .clone()
+                .map(|s| s as Arc<dyn Service>),
         ),
     ];
     for (name, svc) in subservices {
@@ -1892,7 +2116,10 @@ pub(crate) fn router(module: &DistributorModule) -> Router {
     let mut router = Router::new()
         .route("/api/v1/push", post_only(push_route))
         .route("/otlp/v1/metrics", post_only(otlp_route))
-        .merge(ring_routes(module.distributor_ring.clone(), module.ring_heartbeat_timeout))
+        .merge(ring_routes(
+            module.distributor_ring.clone(),
+            module.ring_heartbeat_timeout,
+        ))
         .route(
             "/distributor/all_user_stats",
             get_only(move |req: Request| {
@@ -2148,8 +2375,10 @@ fn otlp_limits(overrides: &Overrides, tenant: &str) -> mimir_distributor::otel::
         convert_histograms_to_nhcb: l.otel_convert_histograms_to_nhcb,
         promote_scope_metadata: l.otel_promote_scope_metadata,
         native_delta_ingestion: l.otel_native_delta_ingestion,
-        translation_strategy: TranslationStrategy::parse(&overrides.otel_translation_strategy(tenant).0)
-            .unwrap_or(TranslationStrategy::UnderscoreEscapingWithSuffixes),
+        translation_strategy: TranslationStrategy::parse(
+            &overrides.otel_translation_strategy(tenant).0,
+        )
+        .unwrap_or(TranslationStrategy::UnderscoreEscapingWithSuffixes),
         name_validation_scheme: match overrides.name_validation_scheme(tenant) {
             mimir_config::NameValidationScheme::Utf8 => NameValidationScheme::Utf8,
             _ => NameValidationScheme::Legacy,
@@ -2169,7 +2398,11 @@ fn otel_retry_config(retry: &RetryConfig) -> mimir_distributor::otel::RetryConfi
 
 /// Runs a synchronous OTLP/Influx handler on the blocking pool; its push callback drives the
 /// async distributor push there, never on a runtime worker thread.
-async fn run_blocking_handler<H>(handler: H, parts: axum::http::request::Parts, body: Vec<u8>) -> Response
+async fn run_blocking_handler<H>(
+    handler: H,
+    parts: axum::http::request::Parts,
+    body: Vec<u8>,
+) -> Response
 where
     H: Fn(axum::http::Request<Vec<u8>>) -> axum::http::Response<Vec<u8>> + Send + 'static,
 {
@@ -2203,7 +2436,9 @@ fn blocking_push(
     d: Arc<Distributor>,
     tenant: String,
     rt: tokio::runtime::Handle,
-) -> impl Fn(&mut mimir_distributor::otel::OtlpPushRequest) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+) -> impl Fn(
+    &mut mimir_distributor::otel::OtlpPushRequest,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
        + Send
        + Sync
        + 'static {
@@ -2272,19 +2507,26 @@ fn ring_routes(ring: Option<Arc<Ring>>, heartbeat_timeout: Duration) -> Router {
     let get_ring = ring.clone();
     Router::new().route(
         "/distributor/ring",
-        on(MethodFilter::GET, move |headers: HeaderMap, raw: axum::extract::RawQuery| {
-            let ring = get_ring.clone();
-            async move {
-                match ring {
-                    Some(ring) => {
-                        RingPageHandler::new(ring, heartbeat_timeout, StatusPageConfig::default())
+        on(
+            MethodFilter::GET,
+            move |headers: HeaderMap, raw: axum::extract::RawQuery| {
+                let ring = get_ring.clone();
+                async move {
+                    match ring {
+                        Some(ring) => {
+                            RingPageHandler::new(
+                                ring,
+                                heartbeat_timeout,
+                                StatusPageConfig::default(),
+                            )
                             .handle_get(&headers, raw.0.as_deref())
                             .await
+                        }
+                        None => html_response(RING_DISABLED_PAGE.to_string()),
                     }
-                    None => html_response(RING_DISABLED_PAGE.to_string()),
                 }
-            }
-        })
+            },
+        )
         .on(MethodFilter::POST, move |req: Request| {
             let ring = ring.clone();
             async move {
@@ -2409,7 +2651,11 @@ fn user_stats_json(stats: &[UserIDStats]) -> String {
 }
 
 /// `ingester_stats.gohtml` rendered with `ingesterStatsPageContents`.
-fn ingester_stats_html(now: SystemTime, stats: &[UserIDStats], replication_factor: usize) -> String {
+fn ingester_stats_html(
+    now: SystemTime,
+    stats: &[UserIDStats],
+    replication_factor: usize,
+) -> String {
     let mut out = String::from(
         "<!DOCTYPE html>\n<html>\n<head>\n    <meta charset=\"UTF-8\">\n    <title>Ingester Stats</title>\n</head>\n<body>\n<h1>Ingester Stats</h1>\n<p>Current time: ",
     );
@@ -2514,7 +2760,11 @@ async fn ha_tracker_replicas(tracker: &DefaultHaTracker, now: SystemTime) -> Vec
             failover_time: until_nanos(received_at + failover_timeout, now),
         });
     }
-    out.sort_by(|a, b| a.user_id.cmp(&b.user_id).then_with(|| a.cluster.cmp(&b.cluster)));
+    out.sort_by(|a, b| {
+        a.user_id
+            .cmp(&b.user_id)
+            .then_with(|| a.cluster.cmp(&b.cluster))
+    });
     out
 }
 
@@ -2624,7 +2874,10 @@ mod tests {
     #[test]
     fn push_request_forwards_message_size_metadata() {
         let mut md = tonic::metadata::MetadataMap::new();
-        md.insert(mimir_proto::grpcutil::METADATA_MESSAGE_SIZE, "1234".parse().unwrap());
+        md.insert(
+            mimir_proto::grpcutil::METADATA_MESSAGE_SIZE,
+            "1234".parse().unwrap(),
+        );
         let req = build_ingester_push_request("u", &WriteRequest::default(), &md, "").unwrap();
         assert_eq!(
             req.metadata()
@@ -2637,7 +2890,10 @@ mod tests {
     #[test]
     fn distributor_config_parses_ingest_storage_max_wait_time() {
         let c = build_distributor_config(&cfg(
-            &["-target=distributor", "-ingest-storage.migration.ingest-storage-max-wait-time=7s"],
+            &[
+                "-target=distributor",
+                "-ingest-storage.migration.ingest-storage-max-wait-time=7s",
+            ],
             "",
         ))
         .unwrap();
@@ -2652,7 +2908,10 @@ mod tests {
 
     async fn spawn_fake_ingester(
         reply: FakeReply,
-    ) -> (std::net::SocketAddr, Arc<parking_lot::Mutex<Vec<http::HeaderMap>>>) {
+    ) -> (
+        std::net::SocketAddr,
+        Arc<parking_lot::Mutex<Vec<http::HeaderMap>>>,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
@@ -2678,13 +2937,15 @@ mod tests {
                                         >()
                                         .await
                                     }
-                                    FakeReply::Status(code, message) => Ok(http::Response::builder()
-                                        .status(200)
-                                        .header("content-type", "application/grpc")
-                                        .header("grpc-status", (code as i32).to_string())
-                                        .header("grpc-message", message)
-                                        .body(http_body_util::Empty::<bytes::Bytes>::new())
-                                        .unwrap()),
+                                    FakeReply::Status(code, message) => {
+                                        Ok(http::Response::builder()
+                                            .status(200)
+                                            .header("content-type", "application/grpc")
+                                            .header("grpc-status", (code as i32).to_string())
+                                            .header("grpc-message", message)
+                                            .body(http_body_util::Empty::<bytes::Bytes>::new())
+                                            .unwrap())
+                                    }
                                 }
                             }
                         },
@@ -2764,12 +3025,16 @@ mod tests {
             tokio::time::Instant::now() + Duration::from_secs(30),
         ));
         let err = push_with(&client, &ctx).await;
-        let status = err.downcast_ref::<tonic::Status>().expect("peer status propagates");
+        let status = err
+            .downcast_ref::<tonic::Status>()
+            .expect("peer status propagates");
         assert_eq!(status.code(), tonic::Code::Unavailable);
         let headers = seen.lock();
         assert_eq!(headers.len(), 1);
         let timeout = parse_grpc_timeout(
-            headers[0].get("grpc-timeout").expect("grpc-timeout header must be set"),
+            headers[0]
+                .get("grpc-timeout")
+                .expect("grpc-timeout header must be set"),
         );
         assert!(
             timeout > Duration::from_secs(20) && timeout <= Duration::from_secs(30),
@@ -2807,7 +3072,9 @@ mod tests {
             tokio::time::Instant::now() + Duration::from_secs(30),
         ));
         let err = push_with(&client, &ctx).await;
-        let status = err.downcast_ref::<tonic::Status>().expect("plain cancelled status");
+        let status = err
+            .downcast_ref::<tonic::Status>()
+            .expect("plain cancelled status");
         assert_eq!(status.code(), tonic::Code::Cancelled);
     }
 
@@ -2827,7 +3094,10 @@ mod tests {
             mimir_common::errors::ContextError::DeadlineExceeded
         ));
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(seen.lock().is_empty(), "expired deadline must not send a request");
+        assert!(
+            seen.lock().is_empty(),
+            "expired deadline must not send a request"
+        );
     }
 
     #[tokio::test]
@@ -2912,9 +3182,15 @@ mod tests {
     fn distributor_config_streaming_buffer_and_writer_predicate() {
         let c = build_distributor_config(&cfg(&["-target=querier"], "")).unwrap();
         assert_eq!(c.streaming_chunks_per_ingester_series_buffer_size, 256);
-        assert!(!ingest_storage_writer_enabled(&cfg(&["-target=querier"], "")));
+        assert!(!ingest_storage_writer_enabled(&cfg(
+            &["-target=querier"],
+            ""
+        )));
         let c = build_distributor_config(&cfg(
-            &["-target=querier", "-querier.streaming-chunks-per-ingester-buffer-size=64"],
+            &[
+                "-target=querier",
+                "-querier.streaming-chunks-per-ingester-buffer-size=64",
+            ],
             "",
         ))
         .unwrap();
@@ -2922,14 +3198,23 @@ mod tests {
 
         assert!(ingest_storage_writer_enabled(&cfg(&["-target=ruler"], "")));
         assert!(!ingest_storage_writer_enabled(&cfg(
-            &["-target=ruler", "-ruler.rule-evaluation-write-enabled=false"],
+            &[
+                "-target=ruler",
+                "-ruler.rule-evaluation-write-enabled=false"
+            ],
             "",
         )));
         assert!(!ingest_storage_writer_enabled(&cfg(
-            &["-target=ruler", "-ruler.distributor.address=dns:///distributor:9095"],
+            &[
+                "-target=ruler",
+                "-ruler.distributor.address=dns:///distributor:9095"
+            ],
             "",
         )));
-        assert!(ingest_storage_writer_enabled(&cfg(&["-target=distributor"], "")));
+        assert!(ingest_storage_writer_enabled(&cfg(
+            &["-target=distributor"],
+            ""
+        )));
     }
 
     fn stats(user: &str, series: u64, rate: f64) -> UserIDStats {
@@ -2969,7 +3254,10 @@ mod tests {
         assert_eq!(go_json_float(1.5), "1.5");
         assert_eq!(go_json_float(1e21), "1e+21");
         assert_eq!(go_json_float(1e-7), "1e-07");
-        assert_eq!(go_html_escape("a+b <c> & 'd' \"e\""), "a&#43;b &lt;c&gt; &amp; &#39;d&#39; &#34;e&#34;");
+        assert_eq!(
+            go_html_escape("a+b <c> & 'd' \"e\""),
+            "a&#43;b &lt;c&gt; &amp; &#39;d&#39; &#34;e&#34;"
+        );
     }
 
     // dist-am P1-2: auth=true distributor routes reject a missing tenant (401 no org id) and too
@@ -2989,7 +3277,10 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
         let mut h = HeaderMap::new();
         h.insert("X-Scope-OrgID", "a|b".parse().unwrap());
-        assert_eq!(authenticate(&http, &h).unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            authenticate(&http, &h).unwrap().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
         h.insert("X-Scope-OrgID", "a".parse().unwrap());
         assert!(authenticate(&http, &h).is_none());
         let off = DistributorHttpConfig {
@@ -3023,8 +3314,9 @@ mod tests {
     #[tokio::test]
     async fn push_client_sends_configured_x_cluster_metadata() {
         let md = tonic::metadata::MetadataMap::new();
-        let req = build_ingester_push_request("tenant-a", &WriteRequest::default(), &md, "prod-cluster")
-            .expect("build push request");
+        let req =
+            build_ingester_push_request("tenant-a", &WriteRequest::default(), &md, "prod-cluster")
+                .expect("build push request");
         assert_eq!(req.metadata().get("x-cluster").unwrap(), "prod-cluster");
         assert_eq!(req.metadata().get("x-scope-orgid").unwrap(), "tenant-a");
 
@@ -3056,94 +3348,135 @@ mod tests {
                 self.seen.lock().push((cluster, org));
                 Ok(tonic::Response::new(WriteResponse {}))
             }
-            type QueryStreamStream =
-                tokio_stream::wrappers::ReceiverStream<std::result::Result<mimir_proto::ingesterpb::QueryStreamResponse, tonic::Status>>;
+            type QueryStreamStream = tokio_stream::wrappers::ReceiverStream<
+                std::result::Result<mimir_proto::ingesterpb::QueryStreamResponse, tonic::Status>,
+            >;
             async fn query_stream(
                 &self,
                 _: tonic::Request<mimir_proto::ingesterpb::QueryRequest>,
-            ) -> std::result::Result<tonic::Response<Self::QueryStreamStream>, tonic::Status> {
+            ) -> std::result::Result<tonic::Response<Self::QueryStreamStream>, tonic::Status>
+            {
                 Err(tonic::Status::unimplemented("unused"))
             }
             async fn query_exemplars(
                 &self,
                 _: tonic::Request<mimir_proto::ingesterpb::ExemplarQueryRequest>,
-            ) -> std::result::Result<tonic::Response<mimir_proto::ingesterpb::ExemplarQueryResponse>, tonic::Status> {
+            ) -> std::result::Result<
+                tonic::Response<mimir_proto::ingesterpb::ExemplarQueryResponse>,
+                tonic::Status,
+            > {
                 Err(tonic::Status::unimplemented("unused"))
             }
             async fn label_values(
                 &self,
                 _: tonic::Request<mimir_proto::ingesterpb::LabelValuesRequest>,
-            ) -> std::result::Result<tonic::Response<mimir_proto::ingesterpb::LabelValuesResponse>, tonic::Status> {
+            ) -> std::result::Result<
+                tonic::Response<mimir_proto::ingesterpb::LabelValuesResponse>,
+                tonic::Status,
+            > {
                 Err(tonic::Status::unimplemented("unused"))
             }
             async fn label_names(
                 &self,
                 _: tonic::Request<mimir_proto::ingesterpb::LabelNamesRequest>,
-            ) -> std::result::Result<tonic::Response<mimir_proto::ingesterpb::LabelNamesResponse>, tonic::Status> {
+            ) -> std::result::Result<
+                tonic::Response<mimir_proto::ingesterpb::LabelNamesResponse>,
+                tonic::Status,
+            > {
                 Err(tonic::Status::unimplemented("unused"))
             }
             async fn user_stats(
                 &self,
                 _: tonic::Request<mimir_proto::ingesterpb::UserStatsRequest>,
-            ) -> std::result::Result<tonic::Response<mimir_proto::ingesterpb::UserStatsResponse>, tonic::Status> {
+            ) -> std::result::Result<
+                tonic::Response<mimir_proto::ingesterpb::UserStatsResponse>,
+                tonic::Status,
+            > {
                 Err(tonic::Status::unimplemented("unused"))
             }
             async fn all_user_stats(
                 &self,
                 _: tonic::Request<mimir_proto::ingesterpb::UserStatsRequest>,
-            ) -> std::result::Result<tonic::Response<mimir_proto::ingesterpb::UsersStatsResponse>, tonic::Status> {
+            ) -> std::result::Result<
+                tonic::Response<mimir_proto::ingesterpb::UsersStatsResponse>,
+                tonic::Status,
+            > {
                 Err(tonic::Status::unimplemented("unused"))
             }
             async fn metrics_for_label_matchers(
                 &self,
                 _: tonic::Request<mimir_proto::ingesterpb::MetricsForLabelMatchersRequest>,
-            ) -> std::result::Result<tonic::Response<mimir_proto::ingesterpb::MetricsForLabelMatchersResponse>, tonic::Status> {
+            ) -> std::result::Result<
+                tonic::Response<mimir_proto::ingesterpb::MetricsForLabelMatchersResponse>,
+                tonic::Status,
+            > {
                 Err(tonic::Status::unimplemented("unused"))
             }
             async fn metrics_metadata(
                 &self,
                 _: tonic::Request<mimir_proto::ingesterpb::MetricsMetadataRequest>,
-            ) -> std::result::Result<tonic::Response<mimir_proto::ingesterpb::MetricsMetadataResponse>, tonic::Status> {
+            ) -> std::result::Result<
+                tonic::Response<mimir_proto::ingesterpb::MetricsMetadataResponse>,
+                tonic::Status,
+            > {
                 Err(tonic::Status::unimplemented("unused"))
             }
-            type LabelNamesAndValuesStream =
-                tokio_stream::wrappers::ReceiverStream<std::result::Result<mimir_proto::ingesterpb::LabelNamesAndValuesResponse, tonic::Status>>;
+            type LabelNamesAndValuesStream = tokio_stream::wrappers::ReceiverStream<
+                std::result::Result<
+                    mimir_proto::ingesterpb::LabelNamesAndValuesResponse,
+                    tonic::Status,
+                >,
+            >;
             async fn label_names_and_values(
                 &self,
                 _: tonic::Request<mimir_proto::ingesterpb::LabelNamesAndValuesRequest>,
-            ) -> std::result::Result<tonic::Response<Self::LabelNamesAndValuesStream>, tonic::Status> {
+            ) -> std::result::Result<tonic::Response<Self::LabelNamesAndValuesStream>, tonic::Status>
+            {
                 Err(tonic::Status::unimplemented("unused"))
             }
-            type LabelValuesCardinalityStream =
-                tokio_stream::wrappers::ReceiverStream<std::result::Result<mimir_proto::ingesterpb::LabelValuesCardinalityResponse, tonic::Status>>;
+            type LabelValuesCardinalityStream = tokio_stream::wrappers::ReceiverStream<
+                std::result::Result<
+                    mimir_proto::ingesterpb::LabelValuesCardinalityResponse,
+                    tonic::Status,
+                >,
+            >;
             async fn label_values_cardinality(
                 &self,
                 _: tonic::Request<mimir_proto::ingesterpb::LabelValuesCardinalityRequest>,
-            ) -> std::result::Result<tonic::Response<Self::LabelValuesCardinalityStream>, tonic::Status> {
+            ) -> std::result::Result<
+                tonic::Response<Self::LabelValuesCardinalityStream>,
+                tonic::Status,
+            > {
                 Err(tonic::Status::unimplemented("unused"))
             }
-            type ActiveSeriesStream =
-                tokio_stream::wrappers::ReceiverStream<std::result::Result<mimir_proto::ingesterpb::ActiveSeriesResponse, tonic::Status>>;
+            type ActiveSeriesStream = tokio_stream::wrappers::ReceiverStream<
+                std::result::Result<mimir_proto::ingesterpb::ActiveSeriesResponse, tonic::Status>,
+            >;
             async fn active_series(
                 &self,
                 _: tonic::Request<mimir_proto::ingesterpb::ActiveSeriesRequest>,
-            ) -> std::result::Result<tonic::Response<Self::ActiveSeriesStream>, tonic::Status> {
+            ) -> std::result::Result<tonic::Response<Self::ActiveSeriesStream>, tonic::Status>
+            {
                 Err(tonic::Status::unimplemented("unused"))
             }
-            type SearchLabelNamesStream =
-                tokio_stream::wrappers::ReceiverStream<std::result::Result<mimir_proto::ingesterpb::SearchResultBatch, tonic::Status>>;
+            type SearchLabelNamesStream = tokio_stream::wrappers::ReceiverStream<
+                std::result::Result<mimir_proto::ingesterpb::SearchResultBatch, tonic::Status>,
+            >;
             async fn search_label_names(
                 &self,
                 _: tonic::Request<mimir_proto::ingesterpb::SearchLabelNamesRequest>,
-            ) -> std::result::Result<tonic::Response<Self::SearchLabelNamesStream>, tonic::Status> {
+            ) -> std::result::Result<tonic::Response<Self::SearchLabelNamesStream>, tonic::Status>
+            {
                 Err(tonic::Status::unimplemented("unused"))
             }
-            type SearchLabelValuesStream =
-                tokio_stream::wrappers::ReceiverStream<std::result::Result<mimir_proto::ingesterpb::SearchResultBatch, tonic::Status>>;
+            type SearchLabelValuesStream = tokio_stream::wrappers::ReceiverStream<
+                std::result::Result<mimir_proto::ingesterpb::SearchResultBatch, tonic::Status>,
+            >;
             async fn search_label_values(
                 &self,
                 _: tonic::Request<mimir_proto::ingesterpb::SearchLabelValuesRequest>,
-            ) -> std::result::Result<tonic::Response<Self::SearchLabelValuesStream>, tonic::Status> {
+            ) -> std::result::Result<tonic::Response<Self::SearchLabelValuesStream>, tonic::Status>
+            {
                 Err(tonic::Status::unimplemented("unused"))
             }
         }
@@ -3170,7 +3503,12 @@ mod tests {
         let client = pool.get_client_for_instance(&inst).await.unwrap();
         let ctx = RingContext::background();
         client
-            .push(&ctx, "tenant-a", &WriteRequest::default(), &tonic::metadata::MetadataMap::new())
+            .push(
+                &ctx,
+                "tenant-a",
+                &WriteRequest::default(),
+                &tonic::metadata::MetadataMap::new(),
+            )
             .await
             .unwrap();
         srv.abort();
@@ -3178,7 +3516,10 @@ mod tests {
         let captured = seen.lock().clone();
         assert_eq!(
             captured,
-            vec![(Some("prod-cluster".to_string()), Some("tenant-a".to_string()))]
+            vec![(
+                Some("prod-cluster".to_string()),
+                Some("tenant-a".to_string())
+            )]
         );
     }
 
@@ -3269,8 +3610,12 @@ distributor:
         // Also verify when a RuntimeConfigManager exists but has no distributor_limits override.
         let rt_dir = tempfile::tempdir().unwrap();
         let rt_path = rt_dir.path().join("runtime.yaml");
-        std::fs::write(&rt_path, "overrides: {}
-").unwrap();
+        std::fs::write(
+            &rt_path,
+            "overrides: {}
+",
+        )
+        .unwrap();
         let rt_mgr = mimir_config::RuntimeConfigManager::new_with_options(
             mimir_config::RuntimeConfigManagerOptions {
                 cfg: mimir_config::RuntimeConfigConfig {
@@ -3412,7 +3757,10 @@ distributor:
             .method("POST")
             .uri("/api/v1/push")
             .header("X-Scope-OrgID", "tenant-a|tenant-b")
-            .header("Content-Type", "application/x-protobuf;proto=\"unterminated")
+            .header(
+                "Content-Type",
+                "application/x-protobuf;proto=\"unterminated",
+            )
             .body(Body::empty())
             .unwrap();
         let bad_ct_resp = app.clone().oneshot(bad_ct_req).await.unwrap();
@@ -3451,15 +3799,11 @@ distributor:
             "first line must be the exact Content-Type parser diagnostic"
         );
         assert_eq!(
-            lines[1],
-            "multiple org IDs present",
+            lines[1], "multiple org IDs present",
             "second line must be the tenant error"
         );
 
-        for path in [
-            "/otlp/v1/metrics",
-            "/api/v1/push/influx/write",
-        ] {
+        for path in ["/otlp/v1/metrics", "/api/v1/push/influx/write"] {
             let req = Request::builder()
                 .method("POST")
                 .uri(path)
@@ -3680,7 +4024,11 @@ distributor:
         )
         .err()
         .expect("must fail without the usage-tracker module");
-        assert!(err.to_string().contains("usage-tracker partition ring is required"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("usage-tracker partition ring is required"),
+            "{err}"
+        );
     }
 
     // P1-1: Distributor::push reaches the wired client from a current_thread runtime without
@@ -3735,7 +4083,6 @@ distributor:
         );
         assert!(!msg.contains("panicked"), "{msg}");
     }
-
 }
 
 #[cfg(test)]
@@ -3745,7 +4092,9 @@ mod reactive_limiter_tests {
     fn cfg_from_args(args: &[&str]) -> MimirConfig {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         let outcome = crate::cli::parse_cli_for_run("mimir", &args);
-        outcome.config.unwrap_or_else(|| panic!("{}", outcome.stderr))
+        outcome
+            .config
+            .unwrap_or_else(|| panic!("{}", outcome.stderr))
     }
 
     #[test]
@@ -3803,18 +4152,17 @@ mod reactive_limiter_tests {
     #[test]
     fn distributor_ring_duration_accepts_bare_zero() {
         let mut cfg = MimirConfig::default();
-        cfg.load_config_from_bytes(
-            b"distributor:\n  ring:\n    heartbeat_period: 0\n",
-            false,
-        )
-        .unwrap();
+        cfg.load_config_from_bytes(b"distributor:\n  ring:\n    heartbeat_period: 0\n", false)
+            .unwrap();
         let ring = distributor_ring_config(&cfg).unwrap();
         assert_eq!(ring.heartbeat_period, Duration::ZERO);
     }
 
     #[tokio::test]
     async fn ingester_push_exports_client_span_matching_wire_trace_on_ok_and_error() {
-        use mimir_common::tracing::{ExportedSpan, PropagatorSet, SamplerKind, SpanAttrValue, TracingRuntime};
+        use mimir_common::tracing::{
+            ExportedSpan, PropagatorSet, SamplerKind, SpanAttrValue, TracingRuntime,
+        };
         use mimir_proto::ingesterpb::ingester_server::{Ingester, IngesterServer};
         use tokio_stream::wrappers::ReceiverStream;
 
@@ -3825,12 +4173,21 @@ mod reactive_limiter_tests {
 
         #[tonic::async_trait]
         impl Ingester for CapturePushIngester {
-            type QueryStreamStream = ReceiverStream<Result<mimir_proto::ingesterpb::QueryStreamResponse, tonic::Status>>;
-            type LabelNamesAndValuesStream = ReceiverStream<Result<mimir_proto::ingesterpb::LabelNamesAndValuesResponse, tonic::Status>>;
-            type LabelValuesCardinalityStream = ReceiverStream<Result<mimir_proto::ingesterpb::LabelValuesCardinalityResponse, tonic::Status>>;
-            type ActiveSeriesStream = ReceiverStream<Result<mimir_proto::ingesterpb::ActiveSeriesResponse, tonic::Status>>;
-            type SearchLabelNamesStream = ReceiverStream<Result<mimir_proto::ingesterpb::SearchResultBatch, tonic::Status>>;
-            type SearchLabelValuesStream = ReceiverStream<Result<mimir_proto::ingesterpb::SearchResultBatch, tonic::Status>>;
+            type QueryStreamStream =
+                ReceiverStream<Result<mimir_proto::ingesterpb::QueryStreamResponse, tonic::Status>>;
+            type LabelNamesAndValuesStream = ReceiverStream<
+                Result<mimir_proto::ingesterpb::LabelNamesAndValuesResponse, tonic::Status>,
+            >;
+            type LabelValuesCardinalityStream = ReceiverStream<
+                Result<mimir_proto::ingesterpb::LabelValuesCardinalityResponse, tonic::Status>,
+            >;
+            type ActiveSeriesStream = ReceiverStream<
+                Result<mimir_proto::ingesterpb::ActiveSeriesResponse, tonic::Status>,
+            >;
+            type SearchLabelNamesStream =
+                ReceiverStream<Result<mimir_proto::ingesterpb::SearchResultBatch, tonic::Status>>;
+            type SearchLabelValuesStream =
+                ReceiverStream<Result<mimir_proto::ingesterpb::SearchResultBatch, tonic::Status>>;
 
             async fn push(
                 &self,
@@ -3850,19 +4207,99 @@ mod reactive_limiter_tests {
                 }
                 Ok(tonic::Response::new(WriteResponse::default()))
             }
-            async fn query_stream(&self, _: tonic::Request<mimir_proto::ingesterpb::QueryRequest>) -> Result<tonic::Response<Self::QueryStreamStream>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn query_exemplars(&self, _: tonic::Request<mimir_proto::ingesterpb::ExemplarQueryRequest>) -> Result<tonic::Response<mimir_proto::ingesterpb::ExemplarQueryResponse>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn label_values(&self, _: tonic::Request<mimir_proto::ingesterpb::LabelValuesRequest>) -> Result<tonic::Response<mimir_proto::ingesterpb::LabelValuesResponse>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn label_names(&self, _: tonic::Request<mimir_proto::ingesterpb::LabelNamesRequest>) -> Result<tonic::Response<mimir_proto::ingesterpb::LabelNamesResponse>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn user_stats(&self, _: tonic::Request<mimir_proto::ingesterpb::UserStatsRequest>) -> Result<tonic::Response<mimir_proto::ingesterpb::UserStatsResponse>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn all_user_stats(&self, _: tonic::Request<mimir_proto::ingesterpb::UserStatsRequest>) -> Result<tonic::Response<mimir_proto::ingesterpb::UsersStatsResponse>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn metrics_for_label_matchers(&self, _: tonic::Request<mimir_proto::ingesterpb::MetricsForLabelMatchersRequest>) -> Result<tonic::Response<mimir_proto::ingesterpb::MetricsForLabelMatchersResponse>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn metrics_metadata(&self, _: tonic::Request<mimir_proto::ingesterpb::MetricsMetadataRequest>) -> Result<tonic::Response<mimir_proto::ingesterpb::MetricsMetadataResponse>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn label_names_and_values(&self, _: tonic::Request<mimir_proto::ingesterpb::LabelNamesAndValuesRequest>) -> Result<tonic::Response<Self::LabelNamesAndValuesStream>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn label_values_cardinality(&self, _: tonic::Request<mimir_proto::ingesterpb::LabelValuesCardinalityRequest>) -> Result<tonic::Response<Self::LabelValuesCardinalityStream>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn active_series(&self, _: tonic::Request<mimir_proto::ingesterpb::ActiveSeriesRequest>) -> Result<tonic::Response<Self::ActiveSeriesStream>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn search_label_names(&self, _: tonic::Request<mimir_proto::ingesterpb::SearchLabelNamesRequest>) -> Result<tonic::Response<Self::SearchLabelNamesStream>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn search_label_values(&self, _: tonic::Request<mimir_proto::ingesterpb::SearchLabelValuesRequest>) -> Result<tonic::Response<Self::SearchLabelValuesStream>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
+            async fn query_stream(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::QueryRequest>,
+            ) -> Result<tonic::Response<Self::QueryStreamStream>, tonic::Status> {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn query_exemplars(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::ExemplarQueryRequest>,
+            ) -> Result<
+                tonic::Response<mimir_proto::ingesterpb::ExemplarQueryResponse>,
+                tonic::Status,
+            > {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn label_values(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::LabelValuesRequest>,
+            ) -> Result<tonic::Response<mimir_proto::ingesterpb::LabelValuesResponse>, tonic::Status>
+            {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn label_names(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::LabelNamesRequest>,
+            ) -> Result<tonic::Response<mimir_proto::ingesterpb::LabelNamesResponse>, tonic::Status>
+            {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn user_stats(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::UserStatsRequest>,
+            ) -> Result<tonic::Response<mimir_proto::ingesterpb::UserStatsResponse>, tonic::Status>
+            {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn all_user_stats(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::UserStatsRequest>,
+            ) -> Result<tonic::Response<mimir_proto::ingesterpb::UsersStatsResponse>, tonic::Status>
+            {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn metrics_for_label_matchers(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::MetricsForLabelMatchersRequest>,
+            ) -> Result<
+                tonic::Response<mimir_proto::ingesterpb::MetricsForLabelMatchersResponse>,
+                tonic::Status,
+            > {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn metrics_metadata(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::MetricsMetadataRequest>,
+            ) -> Result<
+                tonic::Response<mimir_proto::ingesterpb::MetricsMetadataResponse>,
+                tonic::Status,
+            > {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn label_names_and_values(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::LabelNamesAndValuesRequest>,
+            ) -> Result<tonic::Response<Self::LabelNamesAndValuesStream>, tonic::Status>
+            {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn label_values_cardinality(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::LabelValuesCardinalityRequest>,
+            ) -> Result<tonic::Response<Self::LabelValuesCardinalityStream>, tonic::Status>
+            {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn active_series(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::ActiveSeriesRequest>,
+            ) -> Result<tonic::Response<Self::ActiveSeriesStream>, tonic::Status> {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn search_label_names(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::SearchLabelNamesRequest>,
+            ) -> Result<tonic::Response<Self::SearchLabelNamesStream>, tonic::Status> {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn search_label_values(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::SearchLabelValuesRequest>,
+            ) -> Result<tonic::Response<Self::SearchLabelValuesStream>, tonic::Status> {
+                Err(tonic::Status::unimplemented("u"))
+            }
         }
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3893,7 +4330,12 @@ mod reactive_limiter_tests {
         });
 
         let settings = grpc_client_settings(&mimir_config::IngesterClientConfig::default());
-        let raw_ch = settings.connect(&addr.to_string()).unwrap().connect().await.unwrap();
+        let raw_ch = settings
+            .connect(&addr.to_string())
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
         let ch = crate::ingester_query_client::uninstrumented_ingester_channel(raw_ch, &settings);
         let client = GrpcIngesterPushClient {
             client: IngesterClient::new(ch),
@@ -3927,15 +4369,27 @@ mod reactive_limiter_tests {
         })
         .await;
         let md_ok = last_md.lock().clone();
-        assert_eq!(md_ok.get("x-scope-orgid").map(String::as_str), Some("tenant-a"));
+        assert_eq!(
+            md_ok.get("x-scope-orgid").map(String::as_str),
+            Some("tenant-a")
+        );
         assert_eq!(md_ok.get("x-cluster").map(String::as_str), Some("prod"));
-        assert_eq!(md_ok.get("tracestate").map(String::as_str), Some("vendor=p5"));
-        assert_eq!(md_ok.get("baggage").map(String::as_str), Some("region=west"));
-        let wire_tp = mimir_common::tracing::parse_traceparent(md_ok.get("traceparent").unwrap()).unwrap();
+        assert_eq!(
+            md_ok.get("tracestate").map(String::as_str),
+            Some("vendor=p5")
+        );
+        assert_eq!(
+            md_ok.get("baggage").map(String::as_str),
+            Some("region=west")
+        );
+        let wire_tp =
+            mimir_common::tracing::parse_traceparent(md_ok.get("traceparent").unwrap()).unwrap();
         assert_eq!(wire_tp.trace_id, parent.trace_id);
         assert_ne!(wire_tp.span_id, parent.span_id);
         let wire_utid = mimir_common::tracing::parse_uber_trace_id(
-            md_ok.get("uber-trace-id").expect("Jaeger uber-trace-id must be forwarded"),
+            md_ok
+                .get("uber-trace-id")
+                .expect("Jaeger uber-trace-id must be forwarded"),
         )
         .unwrap();
         assert_eq!(wire_utid.trace_id, parent.trace_id);
@@ -3980,7 +4434,9 @@ mod reactive_limiter_tests {
         let addr = listener.local_addr().unwrap();
         let peer = tokio::spawn(async move {
             if let Ok((mut sock, _)) = listener.accept().await {
-                let _ = sock.write_all(b"HTTP/1.1 400 Plaintext Not TLS\r\n\r\n").await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 400 Plaintext Not TLS\r\n\r\n")
+                    .await;
                 let _ = sock.shutdown().await;
             }
         });
@@ -4022,11 +4478,13 @@ mod reactive_limiter_tests {
     }
 
     #[tokio::test]
-    async fn push_pool_health_checks_grace_replacement_stale_and_nonblocking_distributor_shutdown() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    async fn push_pool_health_checks_grace_replacement_stale_and_nonblocking_distributor_shutdown()
+    {
         use http_body_util::BodyExt as _;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-        type PushProbeBarrier = Arc<parking_lot::Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>>;
+        type PushProbeBarrier =
+            Arc<parking_lot::Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>>;
 
         #[derive(Clone)]
         struct BarrierHealthSvc {
@@ -4061,7 +4519,8 @@ mod reactive_limiter_tests {
                     );
                     let body = req.into_body().collect().await.unwrap().to_bytes();
                     assert!(body.len() >= 5, "missing gRPC frame header");
-                    let frame_len = u32::from_be_bytes([body[1], body[2], body[3], body[4]]) as usize;
+                    let frame_len =
+                        u32::from_be_bytes([body[1], body[2], body[3], body[4]]) as usize;
                     assert_eq!(body.len(), 5 + frame_len, "gRPC frame length mismatch");
                     let decoded: crate::grpc::HealthCheckRequest =
                         prost::Message::decode(&body[5..]).expect("valid HealthCheckRequest");
@@ -4071,7 +4530,11 @@ mod reactive_limiter_tests {
                         started.notify_one();
                         release.notified().await;
                     }
-                    let status_val = if serving.load(Ordering::Acquire) { 1 } else { 2 };
+                    let status_val = if serving.load(Ordering::Acquire) {
+                        1
+                    } else {
+                        2
+                    };
                     let resp_msg = crate::grpc::HealthCheckResponse { status: status_val };
                     let mut payload = Vec::new();
                     prost::Message::encode(&resp_msg, &mut payload).unwrap();
@@ -4083,7 +4546,9 @@ mod reactive_limiter_tests {
                         .status(200)
                         .header("content-type", "application/grpc")
                         .header("grpc-status", "0")
-                        .body(tonic::body::boxed(http_body_util::Full::new(bytes::Bytes::from(framed))))
+                        .body(tonic::body::boxed(http_body_util::Full::new(
+                            bytes::Bytes::from(framed),
+                        )))
                         .unwrap())
                 })
             }
@@ -4144,7 +4609,13 @@ mod reactive_limiter_tests {
         serving.store(true, Ordering::Release);
         pool.run_cleanup_iteration(&disc, &cfg, &logger).await;
         assert_eq!(pool.len(), 1);
-        assert!(pool.clients.lock().get(&addr.to_string()).unwrap().first_failed_health_check.is_none());
+        assert!(pool
+            .clients
+            .lock()
+            .get(&addr.to_string())
+            .unwrap()
+            .first_failed_health_check
+            .is_none());
 
         serving.store(false, Ordering::Release);
         pool.run_cleanup_iteration(&disc, &cfg, &logger).await;
@@ -4172,23 +4643,39 @@ mod reactive_limiter_tests {
                 Box::new(std::io::sink()),
             );
             let disc = move || Ok(vec![addr_c.clone()]);
-            pool_c.run_cleanup_iteration(&disc, &cfg_zero, &logger).await;
+            pool_c
+                .run_cleanup_iteration(&disc, &cfg_zero, &logger)
+                .await;
         });
         tokio::time::timeout(Duration::from_secs(2), started.notified())
             .await
             .expect("stale push probe must reach barrier");
-        let old_gen = pool.clients.lock().get(&addr.to_string()).unwrap().generation;
+        let old_gen = pool
+            .clients
+            .lock()
+            .get(&addr.to_string())
+            .unwrap()
+            .generation;
         // Evict via real discovery removal and reacquire through normal pool API (F19).
         let cfg_evict = crate::ingester_query_client::IngesterPoolHealthConfig {
             health_check_enabled: false,
             ..cfg.clone()
         };
         let disc_evict = || Ok(Vec::new());
-        pool.run_cleanup_iteration(&disc_evict, &cfg_evict, &logger).await;
+        pool.run_cleanup_iteration(&disc_evict, &cfg_evict, &logger)
+            .await;
         assert_eq!(pool.len(), 0);
         let _reacquired = pool.get_client_for_instance(&inst).await.unwrap();
-        let replacement_gen = pool.clients.lock().get(&addr.to_string()).unwrap().generation;
-        assert_ne!(replacement_gen, old_gen, "reacquisition must allocate fresh generation");
+        let replacement_gen = pool
+            .clients
+            .lock()
+            .get(&addr.to_string())
+            .unwrap()
+            .generation;
+        assert_ne!(
+            replacement_gen, old_gen,
+            "reacquisition must allocate fresh generation"
+        );
         release.notify_one();
         tokio::time::timeout(Duration::from_secs(2), task)
             .await
@@ -4196,7 +4683,9 @@ mod reactive_limiter_tests {
             .unwrap();
         {
             let guard = pool.clients.lock();
-            let entry = guard.get(&addr.to_string()).expect("reacquired push client must survive stale probe");
+            let entry = guard
+                .get(&addr.to_string())
+                .expect("reacquired push client must survive stale probe");
             assert_eq!(entry.generation, replacement_gen);
             assert!(entry.first_failed_health_check.is_none());
         }
@@ -4207,7 +4696,8 @@ mod reactive_limiter_tests {
             ..cfg
         };
         let disc_empty = || Ok(Vec::new());
-        pool.run_cleanup_iteration(&disc_empty, &cfg_no_hc, &logger).await;
+        pool.run_cleanup_iteration(&disc_empty, &cfg_no_hc, &logger)
+            .await;
         assert_eq!(pool.len(), 0);
 
         srv.abort();
@@ -4237,7 +4727,10 @@ mod reactive_limiter_tests {
             run_blocking_handler(
                 move |_r| {
                     *cap_cb.lock() = mimir_common::tracing::current_propagation_context();
-                    axum::http::Response::builder().status(200).body(Vec::new()).unwrap()
+                    axum::http::Response::builder()
+                        .status(200)
+                        .body(Vec::new())
+                        .unwrap()
                 },
                 parts,
                 body,
@@ -4256,7 +4749,8 @@ mod reactive_limiter_tests {
 
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        type Gate = Arc<parking_lot::Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>>;
+        type Gate =
+            Arc<parking_lot::Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>>;
 
         #[derive(Clone)]
         struct GatedHealthSvc {
@@ -4283,7 +4777,8 @@ mod reactive_limiter_tests {
                     assert_eq!(req.uri().path(), "/grpc.health.v1.Health/Check");
                     let body = req.into_body().collect().await.unwrap().to_bytes();
                     assert!(body.len() >= 5, "missing gRPC frame header");
-                    let frame_len = u32::from_be_bytes([body[1], body[2], body[3], body[4]]) as usize;
+                    let frame_len =
+                        u32::from_be_bytes([body[1], body[2], body[3], body[4]]) as usize;
                     assert_eq!(body.len(), 5 + frame_len, "gRPC frame length mismatch");
                     let decoded: crate::grpc::HealthCheckRequest =
                         prost::Message::decode(&body[5..]).expect("valid HealthCheckRequest");
@@ -4305,7 +4800,9 @@ mod reactive_limiter_tests {
                         .status(200)
                         .header("content-type", "application/grpc")
                         .header("grpc-status", "0")
-                        .body(tonic::body::boxed(http_body_util::Full::new(bytes::Bytes::from(framed))))
+                        .body(tonic::body::boxed(http_body_util::Full::new(
+                            bytes::Bytes::from(framed),
+                        )))
                         .unwrap())
                 })
             }
@@ -4327,7 +4824,9 @@ mod reactive_limiter_tests {
         let push_srv = tokio::spawn(async move {
             let _ = tonic::transport::Server::builder()
                 .add_service(push_svc)
-                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(push_listener))
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(
+                    push_listener,
+                ))
                 .await;
         });
 
@@ -4342,7 +4841,9 @@ mod reactive_limiter_tests {
         let query_srv = tokio::spawn(async move {
             let _ = tonic::transport::Server::builder()
                 .add_service(query_svc)
-                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(query_listener))
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(
+                    query_listener,
+                ))
                 .await;
         });
 
@@ -4386,8 +4887,12 @@ distributor:
             ..Default::default()
         };
         let mut ring_desc = mimir_proto::ringpb::Desc::default();
-        ring_desc.ingesters.insert("ing-push".to_string(), push_inst.clone());
-        ring_desc.ingesters.insert("ing-query".to_string(), query_inst.clone());
+        ring_desc
+            .ingesters
+            .insert("ing-push".to_string(), push_inst.clone());
+        ring_desc
+            .ingesters
+            .insert("ing-query".to_string(), query_inst.clone());
         ring_access.ring.update_ring_state(ring_desc);
 
         let module = init(
@@ -4473,7 +4978,9 @@ distributor:
         module.service.stop_async();
         tokio::time::timeout(
             Duration::from_secs(5),
-            module.service.await_terminated_ctx(ServiceContext::background()),
+            module
+                .service
+                .await_terminated_ctx(ServiceContext::background()),
         )
         .await
         .expect("distributor shutdown must terminate while health probe is held behind barrier")
@@ -4494,12 +5001,21 @@ distributor:
 
         #[tonic::async_trait]
         impl Ingester for OkPushIngester {
-            type QueryStreamStream = ReceiverStream<Result<mimir_proto::ingesterpb::QueryStreamResponse, tonic::Status>>;
-            type LabelNamesAndValuesStream = ReceiverStream<Result<mimir_proto::ingesterpb::LabelNamesAndValuesResponse, tonic::Status>>;
-            type LabelValuesCardinalityStream = ReceiverStream<Result<mimir_proto::ingesterpb::LabelValuesCardinalityResponse, tonic::Status>>;
-            type ActiveSeriesStream = ReceiverStream<Result<mimir_proto::ingesterpb::ActiveSeriesResponse, tonic::Status>>;
-            type SearchLabelNamesStream = ReceiverStream<Result<mimir_proto::ingesterpb::SearchResultBatch, tonic::Status>>;
-            type SearchLabelValuesStream = ReceiverStream<Result<mimir_proto::ingesterpb::SearchResultBatch, tonic::Status>>;
+            type QueryStreamStream =
+                ReceiverStream<Result<mimir_proto::ingesterpb::QueryStreamResponse, tonic::Status>>;
+            type LabelNamesAndValuesStream = ReceiverStream<
+                Result<mimir_proto::ingesterpb::LabelNamesAndValuesResponse, tonic::Status>,
+            >;
+            type LabelValuesCardinalityStream = ReceiverStream<
+                Result<mimir_proto::ingesterpb::LabelValuesCardinalityResponse, tonic::Status>,
+            >;
+            type ActiveSeriesStream = ReceiverStream<
+                Result<mimir_proto::ingesterpb::ActiveSeriesResponse, tonic::Status>,
+            >;
+            type SearchLabelNamesStream =
+                ReceiverStream<Result<mimir_proto::ingesterpb::SearchResultBatch, tonic::Status>>;
+            type SearchLabelValuesStream =
+                ReceiverStream<Result<mimir_proto::ingesterpb::SearchResultBatch, tonic::Status>>;
 
             async fn push(
                 &self,
@@ -4507,19 +5023,99 @@ distributor:
             ) -> Result<tonic::Response<WriteResponse>, tonic::Status> {
                 Ok(tonic::Response::new(WriteResponse::default()))
             }
-            async fn query_stream(&self, _: tonic::Request<mimir_proto::ingesterpb::QueryRequest>) -> Result<tonic::Response<Self::QueryStreamStream>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn query_exemplars(&self, _: tonic::Request<mimir_proto::ingesterpb::ExemplarQueryRequest>) -> Result<tonic::Response<mimir_proto::ingesterpb::ExemplarQueryResponse>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn label_values(&self, _: tonic::Request<mimir_proto::ingesterpb::LabelValuesRequest>) -> Result<tonic::Response<mimir_proto::ingesterpb::LabelValuesResponse>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn label_names(&self, _: tonic::Request<mimir_proto::ingesterpb::LabelNamesRequest>) -> Result<tonic::Response<mimir_proto::ingesterpb::LabelNamesResponse>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn user_stats(&self, _: tonic::Request<mimir_proto::ingesterpb::UserStatsRequest>) -> Result<tonic::Response<mimir_proto::ingesterpb::UserStatsResponse>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn all_user_stats(&self, _: tonic::Request<mimir_proto::ingesterpb::UserStatsRequest>) -> Result<tonic::Response<mimir_proto::ingesterpb::UsersStatsResponse>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn metrics_for_label_matchers(&self, _: tonic::Request<mimir_proto::ingesterpb::MetricsForLabelMatchersRequest>) -> Result<tonic::Response<mimir_proto::ingesterpb::MetricsForLabelMatchersResponse>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn metrics_metadata(&self, _: tonic::Request<mimir_proto::ingesterpb::MetricsMetadataRequest>) -> Result<tonic::Response<mimir_proto::ingesterpb::MetricsMetadataResponse>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn label_names_and_values(&self, _: tonic::Request<mimir_proto::ingesterpb::LabelNamesAndValuesRequest>) -> Result<tonic::Response<Self::LabelNamesAndValuesStream>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn label_values_cardinality(&self, _: tonic::Request<mimir_proto::ingesterpb::LabelValuesCardinalityRequest>) -> Result<tonic::Response<Self::LabelValuesCardinalityStream>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn active_series(&self, _: tonic::Request<mimir_proto::ingesterpb::ActiveSeriesRequest>) -> Result<tonic::Response<Self::ActiveSeriesStream>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn search_label_names(&self, _: tonic::Request<mimir_proto::ingesterpb::SearchLabelNamesRequest>) -> Result<tonic::Response<Self::SearchLabelNamesStream>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
-            async fn search_label_values(&self, _: tonic::Request<mimir_proto::ingesterpb::SearchLabelValuesRequest>) -> Result<tonic::Response<Self::SearchLabelValuesStream>, tonic::Status> { Err(tonic::Status::unimplemented("u")) }
+            async fn query_stream(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::QueryRequest>,
+            ) -> Result<tonic::Response<Self::QueryStreamStream>, tonic::Status> {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn query_exemplars(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::ExemplarQueryRequest>,
+            ) -> Result<
+                tonic::Response<mimir_proto::ingesterpb::ExemplarQueryResponse>,
+                tonic::Status,
+            > {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn label_values(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::LabelValuesRequest>,
+            ) -> Result<tonic::Response<mimir_proto::ingesterpb::LabelValuesResponse>, tonic::Status>
+            {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn label_names(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::LabelNamesRequest>,
+            ) -> Result<tonic::Response<mimir_proto::ingesterpb::LabelNamesResponse>, tonic::Status>
+            {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn user_stats(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::UserStatsRequest>,
+            ) -> Result<tonic::Response<mimir_proto::ingesterpb::UserStatsResponse>, tonic::Status>
+            {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn all_user_stats(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::UserStatsRequest>,
+            ) -> Result<tonic::Response<mimir_proto::ingesterpb::UsersStatsResponse>, tonic::Status>
+            {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn metrics_for_label_matchers(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::MetricsForLabelMatchersRequest>,
+            ) -> Result<
+                tonic::Response<mimir_proto::ingesterpb::MetricsForLabelMatchersResponse>,
+                tonic::Status,
+            > {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn metrics_metadata(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::MetricsMetadataRequest>,
+            ) -> Result<
+                tonic::Response<mimir_proto::ingesterpb::MetricsMetadataResponse>,
+                tonic::Status,
+            > {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn label_names_and_values(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::LabelNamesAndValuesRequest>,
+            ) -> Result<tonic::Response<Self::LabelNamesAndValuesStream>, tonic::Status>
+            {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn label_values_cardinality(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::LabelValuesCardinalityRequest>,
+            ) -> Result<tonic::Response<Self::LabelValuesCardinalityStream>, tonic::Status>
+            {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn active_series(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::ActiveSeriesRequest>,
+            ) -> Result<tonic::Response<Self::ActiveSeriesStream>, tonic::Status> {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn search_label_names(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::SearchLabelNamesRequest>,
+            ) -> Result<tonic::Response<Self::SearchLabelNamesStream>, tonic::Status> {
+                Err(tonic::Status::unimplemented("u"))
+            }
+            async fn search_label_values(
+                &self,
+                _: tonic::Request<mimir_proto::ingesterpb::SearchLabelValuesRequest>,
+            ) -> Result<tonic::Response<Self::SearchLabelValuesStream>, tonic::Status> {
+                Err(tonic::Status::unimplemented("u"))
+            }
         }
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4552,10 +5148,8 @@ distributor:
         reg.register(Box::new(duration.clone())).unwrap();
         reg.register(Box::new(transferred.clone())).unwrap();
 
-        let pool = GrpcIngesterPushPool::new(
-            mimir_config::IngesterClientConfig::default(),
-            String::new(),
-        );
+        let pool =
+            GrpcIngesterPushPool::new(mimir_config::IngesterClientConfig::default(), String::new());
         assert!(pool.attach_client_metrics(
             mimir_distributor::distributor::IngesterClientMetrics {
                 request_duration: Some(duration.clone()),
@@ -4693,7 +5287,11 @@ distributor:
             fn instances_count(&self) -> usize {
                 1
             }
-            fn shuffle_shard(self: Arc<Self>, _identifier: &str, _size: usize) -> Arc<dyn PushRing> {
+            fn shuffle_shard(
+                self: Arc<Self>,
+                _identifier: &str,
+                _size: usize,
+            ) -> Arc<dyn PushRing> {
                 self
             }
         }
@@ -4710,7 +5308,9 @@ distributor:
         let push_client: Arc<dyn mimir_distributor::distributor::IngesterPushClient> =
             Arc::new(GrpcIngesterPushClient {
                 client: IngesterClient::new(
-                    crate::ingester_query_client::uninstrumented_ingester_channel(channel, &settings),
+                    crate::ingester_query_client::uninstrumented_ingester_channel(
+                        channel, &settings,
+                    ),
                 ),
                 cluster_label: String::new(),
                 addr: addr.to_string(),
@@ -4771,14 +5371,13 @@ distributor:
                 captured_bodies.lock().clear();
                 let mut dist_cfg = DistributorConfig::default();
                 dist_cfg.timeseries_unmarshal_caching_optimization_enabled = caching;
-                let ring: Arc<dyn PushRing> = Arc::new(SingleActiveRing(
-                    mimir_proto::ringpb::InstanceDesc {
+                let ring: Arc<dyn PushRing> =
+                    Arc::new(SingleActiveRing(mimir_proto::ringpb::InstanceDesc {
                         id: "ing-1".to_string(),
                         addr: addr.to_string(),
                         state: mimir_proto::ringpb::InstanceState::Active as i32,
                         ..Default::default()
-                    },
-                ));
+                    }));
                 let dist = Arc::new(
                     Distributor::builder(
                         dist_cfg,
@@ -4945,5 +5544,4 @@ distributor:
 
         srv.abort();
     }
-
 }

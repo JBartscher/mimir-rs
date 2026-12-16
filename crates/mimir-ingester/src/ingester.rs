@@ -295,8 +295,9 @@ impl Ingester {
         }
         if blocks_cfg.tsdb.offset_catalogue.enabled && !ingest_cfg.enabled {
             return Err(IngesterError::Internal {
-                message: "kafka offset catalogue can only be enabled when ingest storage is enabled"
-                    .to_string(),
+                message:
+                    "kafka offset catalogue can only be enabled when ingest storage is enabled"
+                        .to_string(),
             });
         }
 
@@ -400,7 +401,8 @@ impl Ingester {
                 })?;
 
         let shipper_metrics = ShipperMetrics::new(registry);
-        let shared_tsdb_metrics = crate::user_tsdb::SharedTsdbMetrics::new_with_blocks_cfg(registry, &blocks_cfg);
+        let shared_tsdb_metrics =
+            crate::user_tsdb::SharedTsdbMetrics::new_with_blocks_cfg(registry, &blocks_cfg);
         let tsdb_metrics = TSDBMetrics::new("cortex_ingester_", registry);
         let owned_series_metrics =
             OwnedSeriesMetrics::new(owned_series_strategy.as_ref().and(registry));
@@ -413,7 +415,11 @@ impl Ingester {
             .map(ToString::to_string)
             .collect::<HashSet<_>>();
 
-        let idle_timeout_ns = blocks_cfg.tsdb.head_compaction_idle_timeout.as_nanos().max(0) as u64;
+        let idle_timeout_ns = blocks_cfg
+            .tsdb
+            .head_compaction_idle_timeout
+            .as_nanos()
+            .max(0) as u64;
         let compaction_idle_timeout = if idle_timeout_ns > 0 {
             if blocks_cfg.tsdb.head_compaction_interval_jitter_enabled {
                 let jitter_frac: f64 = rand::random::<f64>() * COMPACTION_IDLE_TIMEOUT_JITTER;
@@ -536,7 +542,9 @@ impl Ingester {
             appended_samples: AtomicI64::new(0),
             appended_exemplars: AtomicI64::new(0),
             usage_appended_samples: usagestats::get_and_reset_counter(APPENDED_SAMPLES_STATS_NAME),
-            usage_appended_exemplars: usagestats::get_and_reset_counter(APPENDED_EXEMPLARS_STATS_NAME),
+            usage_appended_exemplars: usagestats::get_and_reset_counter(
+                APPENDED_EXEMPLARS_STATS_NAME,
+            ),
             error_samplers,
             ignored_series_limit_metrics,
             state: RwLock::new(State::New),
@@ -673,10 +681,7 @@ impl Ingester {
         *self.limit_metrics_update_period.read()
     }
 
-    pub fn set_instance_limits_fn(
-        &self,
-        f: Arc<dyn Fn() -> Option<InstanceLimits> + Send + Sync>,
-    ) {
+    pub fn set_instance_limits_fn(&self, f: Arc<dyn Fn() -> Option<InstanceLimits> + Send + Sync>) {
         *self.instance_limits_fn.write() = Some(f);
     }
 
@@ -705,7 +710,9 @@ impl Ingester {
         *self.active_groups.write() = svc;
     }
 
-    pub(crate) fn active_groups(&self) -> Option<Arc<crate::active_groups::ActiveGroupsCleanupService>> {
+    pub(crate) fn active_groups(
+        &self,
+    ) -> Option<Arc<crate::active_groups::ActiveGroupsCleanupService>> {
         self.active_groups.read().clone()
     }
 
@@ -757,7 +764,8 @@ impl Ingester {
     }
 
     pub fn set_shipping_service_state(&self, s: State) {
-        self.shipping_service_state.store(s as u8, Ordering::Release);
+        self.shipping_service_state
+            .store(s as u8, Ordering::Release);
     }
 
     pub fn shipping_service_state(&self) -> State {
@@ -1010,12 +1018,11 @@ impl Ingester {
 
         let weak_self = {
             let weak_slot = Arc::clone(&self.weak_self);
-            let max_series_fn: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(move || {
-                match weak_slot.get().and_then(Weak::upgrade) {
+            let max_series_fn: Arc<dyn Fn() -> i64 + Send + Sync> =
+                Arc::new(move || match weak_slot.get().and_then(Weak::upgrade) {
                     Some(ing) => ing.get_instance_limits().map_or(0, |l| l.max_series),
                     None => 0,
-                }
-            });
+                });
             max_series_fn
         };
 
@@ -1101,9 +1108,7 @@ impl Ingester {
     }
 
     pub fn purge_user_metrics_metadata(&self) {
-        let retain = Duration::from_nanos(
-            self.cfg.metadata_retain_period.as_nanos().max(0) as u64,
-        );
+        let retain = Duration::from_nanos(self.cfg.metadata_retain_period.as_nanos().max(0) as u64);
         let deadline = std::time::SystemTime::now()
             .checked_sub(retain)
             .unwrap_or(std::time::UNIX_EPOCH);
@@ -1236,50 +1241,54 @@ impl Ingester {
             let queue = Arc::clone(&queue);
             let aborted = Arc::clone(&aborted);
             let worker_ctx = ctx.cloned();
-            workers.push(tokio::task::spawn_blocking(move || -> Result<(), IngesterError> {
-                loop {
-                    if aborted.load(Ordering::Acquire)
-                        || worker_ctx.as_ref().is_some_and(ServiceContext::is_canceled)
-                        || ing.closing_tsdbs.load(Ordering::Acquire)
-                    {
-                        return Err(IngesterError::Internal {
-                            message: "opening existing TSDBs canceled".to_string(),
-                        });
-                    }
-                    let Some(user_id) = queue.lock().next() else {
-                        return Ok(());
-                    };
-                    match ing.create_tsdb(&user_id, wal_replay_concurrency) {
-                        Ok(db) => {
-                            let inserted = {
-                                let _g = ing.tsdb_create_mtx.lock();
-                                if ing.closing_tsdbs.load(Ordering::Acquire)
-                                    || worker_ctx.as_ref().is_some_and(ServiceContext::is_canceled)
-                                {
-                                    false
-                                } else {
-                                    ing.tsdbs.insert(user_id.clone(), db.clone());
-                                    ing.metrics.mem_users.inc();
-                                    true
+            workers.push(tokio::task::spawn_blocking(
+                move || -> Result<(), IngesterError> {
+                    loop {
+                        if aborted.load(Ordering::Acquire)
+                            || worker_ctx.as_ref().is_some_and(ServiceContext::is_canceled)
+                            || ing.closing_tsdbs.load(Ordering::Acquire)
+                        {
+                            return Err(IngesterError::Internal {
+                                message: "opening existing TSDBs canceled".to_string(),
+                            });
+                        }
+                        let Some(user_id) = queue.lock().next() else {
+                            return Ok(());
+                        };
+                        match ing.create_tsdb(&user_id, wal_replay_concurrency) {
+                            Ok(db) => {
+                                let inserted = {
+                                    let _g = ing.tsdb_create_mtx.lock();
+                                    if ing.closing_tsdbs.load(Ordering::Acquire)
+                                        || worker_ctx
+                                            .as_ref()
+                                            .is_some_and(ServiceContext::is_canceled)
+                                    {
+                                        false
+                                    } else {
+                                        ing.tsdbs.insert(user_id.clone(), db.clone());
+                                        ing.metrics.mem_users.inc();
+                                        true
+                                    }
+                                };
+                                if !inserted {
+                                    let _ = db.close();
+                                    return Err(IngesterError::Internal {
+                                        message: "opening existing TSDBs canceled".to_string(),
+                                    });
                                 }
-                            };
-                            if !inserted {
-                                let _ = db.close();
+                            }
+                            Err(e) => {
+                                aborted.store(true, Ordering::Release);
+                                error!(err = %e, user = %user_id, "unable to open TSDB");
                                 return Err(IngesterError::Internal {
-                                    message: "opening existing TSDBs canceled".to_string(),
+                                    message: format!("unable to open TSDB for user {user_id}: {e}"),
                                 });
                             }
                         }
-                        Err(e) => {
-                            aborted.store(true, Ordering::Release);
-                            error!(err = %e, user = %user_id, "unable to open TSDB");
-                            return Err(IngesterError::Internal {
-                                message: format!("unable to open TSDB for user {user_id}: {e}"),
-                            });
-                        }
                     }
-                }
-            }));
+                },
+            ));
         }
 
         let mut first_err = None;
@@ -1566,9 +1575,8 @@ impl Ingester {
             impl Drop for StartupDoneGuard {
                 fn drop(&mut self) {
                     if !self.sent {
-                        self.tx.send_replace(Some(Err(
-                            "ingester startup task panicked".to_string(),
-                        )));
+                        self.tx
+                            .send_replace(Some(Err("ingester startup task panicked".to_string())));
                     }
                 }
             }
@@ -1662,7 +1670,10 @@ impl Ingester {
         res
     }
 
-    async fn run_starting_inner(self: &Arc<Self>, ctx: &ServiceContext) -> Result<(), IngesterError> {
+    async fn run_starting_inner(
+        self: &Arc<Self>,
+        ctx: &ServiceContext,
+    ) -> Result<(), IngesterError> {
         if ctx.is_canceled() {
             return Err(IngesterError::Internal {
                 message: "context canceled".to_string(),
@@ -1790,9 +1801,7 @@ impl Ingester {
             if let Some(ref ring) = self.instance_ring {
                 let deadline = Instant::now() + Duration::from_secs(7 * 60);
                 loop {
-                    if ring
-                        .get_instance_state(&self.cfg.ring.instance_id)
-                        .ok()
+                    if ring.get_instance_state(&self.cfg.ring.instance_id).ok()
                         == Some(InstanceState::Active)
                     {
                         break;
@@ -1868,7 +1877,10 @@ impl Ingester {
                 let ing = Arc::clone(self);
                 let sctx = ctx.child();
                 let period = Duration::from_nanos(
-                    self.cfg.tsdb_config_update_period.as_nanos().max(10_000_000) as u64,
+                    self.cfg
+                        .tsdb_config_update_period
+                        .as_nanos()
+                        .max(10_000_000) as u64,
                 );
                 tasks.push(tokio::spawn(async move {
                     let mut ticker = tokio::time::interval(period);
@@ -2326,7 +2338,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn check_available_for_push_requires_starting_or_running_reader_and_close_all_keeps_tsdb_metrics() {
+    async fn check_available_for_push_requires_starting_or_running_reader_and_close_all_keeps_tsdb_metrics(
+    ) {
         let tmp = tempfile::tempdir().unwrap();
         let mut ing_cfg = IngesterConfig::default();
         ing_cfg.ring.instance_id = "inst-avail".to_string();
@@ -2362,7 +2375,9 @@ mod tests {
         let reader = Arc::new(
             mimir_storage::ingest::SingleClusterPartitionReader::new(
                 mimir_config::KafkaConfig {
-                    address: mimir_config::types::StringSliceCSV(vec!["127.0.0.1:9092".to_string()]),
+                    address: mimir_config::types::StringSliceCSV(
+                        vec!["127.0.0.1:9092".to_string()],
+                    ),
                     topic: "ingest".to_string(),
                     ..Default::default()
                 },
@@ -2375,9 +2390,9 @@ mod tests {
             .unwrap(),
         );
         ing.set_state_for_test(State::Starting);
-        *ing.ingest_reader.write() = Some(Arc::new(crate::ingest_storage::IngestReaderHandle::Single(
-            Arc::clone(&reader),
-        )));
+        *ing.ingest_reader.write() = Some(Arc::new(
+            crate::ingest_storage::IngestReaderHandle::Single(Arc::clone(&reader)),
+        ));
 
         // ReaderState::New must be rejected during State::Starting.
         assert!(ing.check_available_for_push().is_err());
@@ -2438,9 +2453,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn w35_ing01_run_starting_abort_keeps_ingest_reader_for_lifecycler_flush_offset_catalogue() {
+    async fn w35_ing01_run_starting_abort_keeps_ingest_reader_for_lifecycler_flush_offset_catalogue(
+    ) {
         use bytes::BufMut;
         use kafka_protocol::messages::api_versions_response::ApiVersion;
+        use kafka_protocol::messages::fetch_response::{FetchableTopicResponse, PartitionData};
         use kafka_protocol::messages::list_offsets_response::{
             ListOffsetsPartitionResponse, ListOffsetsTopicResponse,
         };
@@ -2452,7 +2469,6 @@ mod tests {
             ListOffsetsRequest, ListOffsetsResponse, MetadataRequest, MetadataResponse,
             RequestHeader, ResponseHeader, TopicName,
         };
-        use kafka_protocol::messages::fetch_response::{FetchableTopicResponse, PartitionData};
         use kafka_protocol::protocol::{Decodable, Encodable, HeaderVersion, StrBytes};
         use mimir_ring::lifecycler::BasicLifecyclerConfig;
         use mimir_ring::ring::{ring_desc_codec, Ring};
@@ -2611,8 +2627,7 @@ mod tests {
         ingest_cfg.kafka.target_consumer_lag_at_startup = mimir_config::GoDuration::ZERO;
         ingest_cfg.kafka.max_consumer_lag_at_startup = mimir_config::GoDuration::ZERO;
 
-        let lc_kv: Arc<dyn mimir_ring::kv::KvClient> =
-            Arc::new(InMemoryKv::new(ring_desc_codec()));
+        let lc_kv: Arc<dyn mimir_ring::kv::KvClient> = Arc::new(InMemoryKv::new(ring_desc_codec()));
         let mut basic_cfg =
             BasicLifecyclerConfig::from_ring_config_tokenless(&ing_cfg.ring, 9095).unwrap();
         basic_cfg.heartbeat_period = Duration::from_millis(20);
@@ -2674,13 +2689,8 @@ mod tests {
         {
             let user_db = ing.get_or_create_tsdb("user-1").unwrap();
             let mut app = user_db.db.appender();
-            app.append_float(
-                None,
-                &[("__name__", "test_metric")],
-                1_700_000_000_000,
-                1.0,
-            )
-            .unwrap();
+            app.append_float(None, &[("__name__", "test_metric")], 1_700_000_000_000, 1.0)
+                .unwrap();
             app.commit().unwrap();
         }
 

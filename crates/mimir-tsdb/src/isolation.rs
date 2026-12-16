@@ -282,9 +282,8 @@ impl TxRing {
             let mut new_ring = vec![0u64; new_len];
             let first_part = (self.tx_ids.len() - self.tx_id_first).min(self.tx_id_count);
             if first_part > 0 {
-                new_ring[..first_part].copy_from_slice(
-                    &self.tx_ids[self.tx_id_first..self.tx_id_first + first_part],
-                );
+                new_ring[..first_part]
+                    .copy_from_slice(&self.tx_ids[self.tx_id_first..self.tx_id_first + first_part]);
             }
             let second_part = self.tx_id_count - first_part;
             if second_part > 0 {
@@ -373,7 +372,10 @@ impl OooIsolation {
     /// (`ref_id > s.min_ref`, matching Go `ref.GreaterThan(s.minRef)`).
     pub fn has_open_reads_at_or_before(&self, ref_id: ChunkDiskMapperRef) -> bool {
         let inner = self.inner.lock();
-        inner.open_reads.iter().any(|&(_, min_ref)| ref_id > min_ref)
+        inner
+            .open_reads
+            .iter()
+            .any(|&(_, min_ref)| ref_id > min_ref)
     }
 
     /// Records a read that uses chunks with reference after `min_ref`.

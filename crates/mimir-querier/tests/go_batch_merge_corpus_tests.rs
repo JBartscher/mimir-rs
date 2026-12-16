@@ -25,7 +25,9 @@ fn decode_hex(hex: &str) -> Vec<u8> {
 }
 
 fn u64_of(value: &Value, key: &str) -> u64 {
-    value[key].as_u64().unwrap_or_else(|| panic!("{key} in {value}"))
+    value[key]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{key} in {value}"))
 }
 
 fn go_observation(value: &Value) -> Observed {
@@ -38,8 +40,20 @@ fn go_observation(value: &Value) -> Observed {
     match value["vt"].as_i64().expect("vt") {
         0 => Observed::None,
         1 => Observed::Float(t, u64_of(value, "v")),
-        2 => Observed::Histogram(t, u64_of(value, "count"), u64_of(value, "sum"), hint, buckets),
-        3 => Observed::FloatHistogram(t, u64_of(value, "count"), u64_of(value, "sum"), hint, buckets),
+        2 => Observed::Histogram(
+            t,
+            u64_of(value, "count"),
+            u64_of(value, "sum"),
+            hint,
+            buckets,
+        ),
+        3 => Observed::FloatHistogram(
+            t,
+            u64_of(value, "count"),
+            u64_of(value, "sum"),
+            hint,
+            buckets,
+        ),
         other => panic!("value type {other}"),
     }
 }
@@ -98,7 +112,11 @@ fn batch_merge_matches_go_public_iterator_corpus() {
                     &decode_hex(c["data"].as_str().expect("data")),
                 )
                 .expect("chunk loads");
-                ChunkSlice::new(c["from"].as_i64().expect("from"), c["through"].as_i64().expect("through"), data)
+                ChunkSlice::new(
+                    c["from"].as_i64().expect("from"),
+                    c["through"].as_i64().expect("through"),
+                    data,
+                )
             })
             .collect();
         let mut it = new_chunk_merge_iterator_owned(Labels::default(), chunks);
@@ -118,7 +136,11 @@ fn batch_merge_matches_go_public_iterator_corpus() {
                 "scenario {index} ({name}) step {step} op {op}"
             );
         }
-        assert_eq!(it.err().is_some(), scenario["err"].as_bool().expect("err"), "scenario {index} ({name})");
+        assert_eq!(
+            it.err().is_some(),
+            scenario["err"].as_bool().expect("err"),
+            "scenario {index} ({name})"
+        );
     }
     assert_eq!(named, 5, "the five pinned Astra scenarios must be present");
 }

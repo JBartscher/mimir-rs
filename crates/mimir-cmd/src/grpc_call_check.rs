@@ -361,6 +361,7 @@ impl<L: DskitGrpcMethodLimiter> GrpcInflightLimitCheck<L> {
         state: &LimitCheckerState<L::CallCtx>,
         method_name: &str,
     ) -> Result<Option<FinishFn>, Status> {
-        self.limiter.rpc_call_processing(&state.call_ctx, method_name)
+        self.limiter
+            .rpc_call_processing(&state.call_ctx, method_name)
     }
 }

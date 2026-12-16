@@ -25,13 +25,11 @@ use crate::chunkenc::Encoding;
 use crate::compact::{
     compact_blocks_with_float_encoding_and_segment_size_and_metrics, plan_block_compactions,
     write_block_from_block_with_base, write_head_block_streaming_entries_with_options,
-    write_head_block_streaming_with_options, CompactError,
-    CompactorMetrics,
+    write_head_block_streaming_with_options, CompactError, CompactorMetrics,
 };
 use crate::exemplar::{CircularExemplarStorage, ExemplarQueryResult};
 use crate::head::{
-    range_for_timestamp, CompactNotifier, EvictedSeries, Head, HeadAppender, HeadError,
-    HeadOptions,
+    range_for_timestamp, CompactNotifier, EvictedSeries, Head, HeadAppender, HeadError, HeadOptions,
 };
 use crate::matcher::LabelMatcher;
 use crate::metrics::{counter, gauge, native_histogram, FnGaugeCollector};
@@ -153,7 +151,9 @@ fn compute_compaction_delay(chunk_range_ms: i64, max_percent: i32) -> Duration {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos() as u64);
-    let mix = nanos.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    let mix = nanos
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
     Duration::from_millis(mix % upper)
 }
 
@@ -669,12 +669,20 @@ impl<'a> CostSamplingQueryable<'a> {
         Ok(())
     }
 
-    pub fn querier(&self, mint: i64, maxt: i64) -> Result<TsdbQuerier<'a>, crate::querier::QuerierError> {
+    pub fn querier(
+        &self,
+        mint: i64,
+        maxt: i64,
+    ) -> Result<TsdbQuerier<'a>, crate::querier::QuerierError> {
         self.check_layout(mint, maxt)?;
         Ok(self.db.querier(mint, maxt))
     }
 
-    pub fn chunk_querier(&self, mint: i64, maxt: i64) -> Result<TsdbChunkQuerier<'a>, crate::querier::QuerierError> {
+    pub fn chunk_querier(
+        &self,
+        mint: i64,
+        maxt: i64,
+    ) -> Result<TsdbChunkQuerier<'a>, crate::querier::QuerierError> {
         self.check_layout(mint, maxt)?;
         Ok(self.db.chunk_querier(mint, maxt))
     }
@@ -762,9 +770,8 @@ impl Tsdb {
         // and interrupted temporary checkpoints.
         for tmp_dir in [dir.join("wal"), dir.clone()] {
             remove_tmp_dirs(&tmp_dir)?;
-            crate::wlog::delete_temp_checkpoints(&tmp_dir).map_err(|e| {
-                TsdbError::Other(format!("delete temp checkpoints: {e}"))
-            })?;
+            crate::wlog::delete_temp_checkpoints(&tmp_dir)
+                .map_err(|e| TsdbError::Other(format!("delete temp checkpoints: {e}")))?;
         }
         metrics
             .retention_limit_bytes
@@ -1130,7 +1137,10 @@ impl Tsdb {
     #[doc(hidden)]
     pub fn selected_series_compaction_metrics_for_test(&self) -> (u64, u64) {
         (
-            self.inner.metrics.selected_series_compactions_triggered.get() as u64,
+            self.inner
+                .metrics
+                .selected_series_compactions_triggered
+                .get() as u64,
             self.inner.metrics.selected_series_compactions_failed.get() as u64,
         )
     }
@@ -1276,7 +1286,11 @@ impl Tsdb {
 
     /// Flushes sealed head chunks to chunks_head (Go DB.ForceHeadMMap).
     pub fn force_head_mmap(&self) -> Result<usize, TsdbError> {
-        Ok(self.inner.head.mmap_head_chunks().map_err(HeadError::from)?)
+        Ok(self
+            .inner
+            .head
+            .mmap_head_chunks()
+            .map_err(HeadError::from)?)
     }
 
     /// Returns the current retention duration in milliseconds.
@@ -1459,7 +1473,6 @@ impl Drop for Tsdb {
 }
 
 impl TsdbInner {
-
     fn beyond_size_retention_sizes(
         dir: &Path,
         extra: &TsdbExtraOptions,
@@ -1655,7 +1668,10 @@ impl TsdbInner {
                     continue;
                 }
             };
-            match loaded.iter().find(|b| b.ulid() == meta.ulid && b.meta() == &meta) {
+            match loaded
+                .iter()
+                .find(|b| b.ulid() == meta.ulid && b.meta() == &meta)
+            {
                 Some(b) => blocks.push(Arc::clone(b)),
                 None => to_open.push((meta.ulid, bdir)),
             }
@@ -1665,7 +1681,9 @@ impl TsdbInner {
         if to_open.len() <= 1 {
             for (uid, bdir) in to_open {
                 let opened = match shared_postings_cache {
-                    Some(shared) => Block::open_with_shared_postings_cache(&bdir, Arc::clone(shared)),
+                    Some(shared) => {
+                        Block::open_with_shared_postings_cache(&bdir, Arc::clone(shared))
+                    }
                     None => Block::open_with_postings_cache(&bdir, postings_cache.clone()),
                 };
                 match opened {
@@ -1692,7 +1710,9 @@ impl TsdbInner {
                         break;
                     };
                     let res = match shared_postings_cache {
-                        Some(shared) => Block::open_with_shared_postings_cache(bdir, Arc::clone(shared)),
+                        Some(shared) => {
+                            Block::open_with_shared_postings_cache(bdir, Arc::clone(shared))
+                        }
                         None => Block::open_with_postings_cache(bdir, postings_cache.clone()),
                     }
                     .map(Arc::new);
@@ -1940,9 +1960,7 @@ impl TsdbInner {
                 }
                 let mint = self.head.min_time();
                 let maxt = range_for_timestamp(mint, self.head.options().chunk_range_ms);
-                if let Some(uid) =
-                    self.compact_head_range_locked(mint, maxt, maxt - 1, true)?
-                {
+                if let Some(uid) = self.compact_head_range_locked(mint, maxt, maxt - 1, true)? {
                     created.push(uid);
                 }
                 // Consider only successful compactions for WAL truncation.
@@ -2042,9 +2060,7 @@ impl TsdbInner {
         }
         if let Some(s) = dest_dir.to_str() {
             if Ulid::from_string(s).is_ok() {
-                return Err(TsdbError::Other(
-                    "dir must not be a valid ULID".to_string(),
-                ));
+                return Err(TsdbError::Other("dir must not be a valid ULID".to_string()));
             }
         }
         let _compact_guard = self.compact_mtx.lock();
@@ -2065,7 +2081,9 @@ impl TsdbInner {
             return Ok(());
         }
         let maxt = maxt_incl.saturating_add(1);
-        let candidates = self.head.collect_compaction_candidate_entries(mint, maxt_incl)?;
+        let candidates = self
+            .head
+            .collect_compaction_candidate_entries(mint, maxt_incl)?;
         let _ = write_head_block_streaming_entries_with_options(
             dest_dir,
             mint,
@@ -2230,7 +2248,9 @@ impl TsdbInner {
         if maxt < mint || maxt_inclusive < mint {
             return Ok(None);
         }
-        let candidates = self.head.collect_compaction_candidate_entries(mint, maxt_inclusive)?;
+        let candidates = self
+            .head
+            .collect_compaction_candidate_entries(mint, maxt_inclusive)?;
         let meta_opt = self.timed_write(|| {
             write_head_block_streaming_entries_with_options(
                 &self.dir,
@@ -2244,7 +2264,12 @@ impl TsdbInner {
                 Some(&self.metrics.compactor),
                 |entries, bufs| {
                     self.head
-                        .load_entries_batch_in_order_chunks_into(entries, mint, maxt_inclusive, bufs)
+                        .load_entries_batch_in_order_chunks_into(
+                            entries,
+                            mint,
+                            maxt_inclusive,
+                            bufs,
+                        )
                         .map_err(|e| CompactError::Io(io::Error::other(e.to_string())))
                 },
             )
@@ -2294,7 +2319,9 @@ impl TsdbInner {
         if !self.head.ooo_was_enabled() {
             return Ok(Vec::new());
         }
-        let snap = self.head.collect_ooo_compaction_candidates_with_watermark()?;
+        let snap = self
+            .head
+            .collect_ooo_compaction_candidates_with_watermark()?;
         if let Some(hook) = self.compact_ooo_head_hook.lock().take() {
             hook();
         }
@@ -2319,9 +2346,9 @@ impl TsdbInner {
         let block_size = self.head.options().chunk_range_ms;
         let mut ulids: Vec<Ulid> = Vec::new();
 
-        let ooo_intervals = self
-            .head
-            .collect_ooo_compaction_intervals(&snap.candidates, max_mmap_ref, block_size);
+        let ooo_intervals =
+            self.head
+                .collect_ooo_compaction_intervals(&snap.candidates, max_mmap_ref, block_size);
         let res = (|| -> Result<(), TsdbError> {
             let mut run = |mint: i64, maxt: i64, maxt_inclusive: i64| -> Result<(), TsdbError> {
                 let mut compaction = BlockMetaCompaction::default();
@@ -2485,7 +2512,8 @@ impl TsdbInner {
                 created.extend(created_uids);
                 continue;
             }
-            let Some(plan_dirs) = plan_block_compactions(&self.dir, &ranges, enable_overlapping)? else {
+            let Some(plan_dirs) = plan_block_compactions(&self.dir, &ranges, enable_overlapping)?
+            else {
                 break;
             };
             let loaded_blocks = self.blocks.read().clone();
@@ -2500,7 +2528,9 @@ impl TsdbInner {
                     continue;
                 }
                 let blk = match self.opts.shared_block_postings_cache.as_ref() {
-                    Some(shared) => Block::open_with_shared_postings_cache(dir, Arc::clone(shared))?,
+                    Some(shared) => {
+                        Block::open_with_shared_postings_cache(dir, Arc::clone(shared))?
+                    }
                     None => Block::open_with_postings_cache(
                         dir,
                         self.opts.block_postings_cache.clone(),
@@ -2595,9 +2625,7 @@ impl TsdbInner {
                         }
                         IntervalAction::SkipTo(next_mint) => {
                             let next_t = floor_align_i128(next_mint, range);
-                            self.record_skipped_empty_windows(
-                                (next_t.min(end_t) - t) / range128,
-                            );
+                            self.record_skipped_empty_windows((next_t.min(end_t) - t) / range128);
                             t = next_t;
                             continue;
                         }
@@ -2635,9 +2663,7 @@ impl TsdbInner {
                                         chks,
                                         tombs,
                                     )
-                                    .map_err(|e| {
-                                        CompactError::Io(io::Error::other(e.to_string()))
-                                    })
+                                    .map_err(|e| CompactError::Io(io::Error::other(e.to_string())))
                             },
                         )
                     })?;
@@ -2679,17 +2705,13 @@ impl TsdbInner {
                 self.head.set_evicting_series(Some(Arc::clone(&evicting)));
             })?;
             if stale_only {
-                self.head.evict_stale_series_refs_with_fingerprints_prepublished(
-                    refs,
-                    head_maxt,
-                    &fps_arc,
-                )?;
+                self.head
+                    .evict_stale_series_refs_with_fingerprints_prepublished(
+                        refs, head_maxt, &fps_arc,
+                    )?;
             } else {
-                self.head.evict_series_refs_with_fingerprints_prepublished(
-                    refs,
-                    head_maxt,
-                    &fps_arc,
-                )?;
+                self.head
+                    .evict_series_refs_with_fingerprints_prepublished(refs, head_maxt, &fps_arc)?;
             }
         } else if stale_only {
             self.head
@@ -3067,7 +3089,9 @@ mod tests {
 
             let mut r1 = None;
             for i in 0..160i64 {
-                let id = app.append_float(r1, &p1, 1_000_000 + i * 1000, i as f64).unwrap();
+                let id = app
+                    .append_float(r1, &p1, 1_000_000 + i * 1000, i as f64)
+                    .unwrap();
                 r1 = Some(id);
             }
             let r2 = app.append_float(None, &p2, 1_000_000, 1.0).unwrap();
@@ -3242,11 +3266,7 @@ mod tests {
             let uids = db.compact_selected_series(&[r2]).unwrap();
             assert_eq!(uids.len(), 1, "selected block created");
             let uid = uids[0];
-            let blk = db
-                .blocks()
-                .into_iter()
-                .find(|b| b.ulid() == uid)
-                .unwrap();
+            let blk = db.blocks().into_iter().find(|b| b.ulid() == uid).unwrap();
             assert!(blk.meta().compaction.from_selected_series());
             assert_eq!(blk.min_time(), 0);
             assert_eq!(blk.max_time(), crate::head::DEFAULT_BLOCK_DURATION_MS);
@@ -3291,7 +3311,8 @@ mod tests {
         {
             let mut seed_opts = opts.clone();
             seed_opts.retention_duration_ms = 0;
-            let db = Tsdb::open_with_reload_interval(dir.path(), seed_opts, Duration::ZERO).unwrap();
+            let db =
+                Tsdb::open_with_reload_interval(dir.path(), seed_opts, Duration::ZERO).unwrap();
             let pairs = [("__name__", "retention_bg_metric"), ("job", "test")];
             {
                 let mut app = db.appender();
@@ -3328,12 +3349,8 @@ mod tests {
             default_fn(blocks)
         }));
 
-        let db = Tsdb::open_with_reload_interval(
-            dir.path(),
-            ret_opts,
-            Duration::from_millis(20),
-        )
-        .unwrap();
+        let db = Tsdb::open_with_reload_interval(dir.path(), ret_opts, Duration::from_millis(20))
+            .unwrap();
         assert_eq!(db.block_ulids().len(), 2, "both blocks kept initially");
 
         // Append sealed chunks to Head (> samples_per_chunk=5) without calling compact().
@@ -3342,7 +3359,9 @@ mod tests {
             let mut app = db.appender();
             let mut r = None;
             for i in 0..12i64 {
-                let id = app.append_float(r, &pairs, 4_000 + i * 10, i as f64).unwrap();
+                let id = app
+                    .append_float(r, &pairs, 4_000 + i * 10, i as f64)
+                    .unwrap();
                 r = Some(id);
             }
             app.commit().unwrap();
@@ -3353,9 +3372,7 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
-            if db.block_ulids().len() == 1
-                && db.head().dir().join("chunks_head/000001").exists()
-            {
+            if db.block_ulids().len() == 1 && db.head().dir().join("chunks_head/000001").exists() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(15));
@@ -3393,7 +3410,9 @@ mod tests {
         use crate::querier::QuerierError;
 
         let dir = tempfile::tempdir().unwrap();
-        let db = Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO).unwrap();
+        let db =
+            Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO)
+                .unwrap();
         let pairs = [("__name__", "closed_tsdb_metric"), ("job", "test")];
         {
             let mut app = db.appender();
@@ -3403,26 +3422,61 @@ mod tests {
         db.compact_head_range(1_000, 2_000).unwrap().unwrap();
         assert_eq!(db.block_ulids().len(), 1);
 
-        let matchers = [LabelMatcher::new(crate::matcher::MatchType::Equal, "__name__", "closed_tsdb_metric").unwrap()];
+        let matchers = [LabelMatcher::new(
+            crate::matcher::MatchType::Equal,
+            "__name__",
+            "closed_tsdb_metric",
+        )
+        .unwrap()];
 
         db.close().unwrap();
         assert!(db.is_closed());
-        assert!(matches!(db.try_snapshot_query_sources(i64::MIN, i64::MAX), Err(QuerierError::Closed)));
+        assert!(matches!(
+            db.try_snapshot_query_sources(i64::MIN, i64::MAX),
+            Err(QuerierError::Closed)
+        ));
 
         let q = db.querier(i64::MIN, i64::MAX);
-        assert!(matches!(q.select(false, &matchers), Err(QuerierError::Closed)));
-        assert!(matches!(q.select_chunks(false, &matchers), Err(QuerierError::Closed)));
-        assert!(matches!(q.select_raw_labels(false, &matchers), Err(QuerierError::Closed)));
+        assert!(matches!(
+            q.select(false, &matchers),
+            Err(QuerierError::Closed)
+        ));
+        assert!(matches!(
+            q.select_chunks(false, &matchers),
+            Err(QuerierError::Closed)
+        ));
+        assert!(matches!(
+            q.select_raw_labels(false, &matchers),
+            Err(QuerierError::Closed)
+        ));
         assert!(matches!(q.label_names(&[]), Err(QuerierError::Closed)));
-        assert!(matches!(q.label_values("__name__", None, &[]), Err(QuerierError::Closed)));
-        assert!(matches!(q.prepare_select_chunks(&matchers, false), Err(QuerierError::Closed)));
-        assert!(matches!(q.select_chunks_adaptive(false, &matchers, false, 10, 10), Err(QuerierError::Closed)));
-        assert!(matches!(q.try_select_chunks_adaptive(false, &matchers, false, 10, 10), Err(QuerierError::Closed)));
+        assert!(matches!(
+            q.label_values("__name__", None, &[]),
+            Err(QuerierError::Closed)
+        ));
+        assert!(matches!(
+            q.prepare_select_chunks(&matchers, false),
+            Err(QuerierError::Closed)
+        ));
+        assert!(matches!(
+            q.select_chunks_adaptive(false, &matchers, false, 10, 10),
+            Err(QuerierError::Closed)
+        ));
+        assert!(matches!(
+            q.try_select_chunks_adaptive(false, &matchers, false, 10, 10),
+            Err(QuerierError::Closed)
+        ));
 
         let cq = db.chunk_querier(i64::MIN, i64::MAX);
-        assert!(matches!(cq.select(false, &matchers), Err(QuerierError::Closed)));
+        assert!(matches!(
+            cq.select(false, &matchers),
+            Err(QuerierError::Closed)
+        ));
         let ucq = db.unordered_chunk_querier(i64::MIN, i64::MAX);
-        assert!(matches!(ucq.select(false, &matchers), Err(QuerierError::Closed)));
+        assert!(matches!(
+            ucq.select(false, &matchers),
+            Err(QuerierError::Closed)
+        ));
     }
 
     #[test]
@@ -3450,20 +3504,38 @@ mod tests {
             app.commit().unwrap();
         }
 
-        let sel_ref = db.head().get_entry_by_sorted_pairs(&pairs_sel).unwrap().ref_id;
+        let sel_ref = db
+            .head()
+            .get_entry_by_sorted_pairs(&pairs_sel)
+            .unwrap()
+            .ref_id;
         let sel_ulids = db.compact_selected_series(&[sel_ref]).unwrap();
-        assert!(!sel_ulids.is_empty(), "selected negative series must compact into block");
+        assert!(
+            !sel_ulids.is_empty(),
+            "selected negative series must compact into block"
+        );
 
         let ooo_ulids = db.compact_ooo_head().unwrap();
-        assert!(!ooo_ulids.is_empty(), "negative OOO head must compact into block");
+        assert!(
+            !ooo_ulids.is_empty(),
+            "negative OOO head must compact into block"
+        );
 
-        let m_sel = LabelMatcher::new(crate::matcher::MatchType::Equal, "__name__", "neg_sel").unwrap();
-        let res_sel = db.querier(i64::MIN, i64::MAX).select(true, &[m_sel]).unwrap();
+        let m_sel =
+            LabelMatcher::new(crate::matcher::MatchType::Equal, "__name__", "neg_sel").unwrap();
+        let res_sel = db
+            .querier(i64::MIN, i64::MAX)
+            .select(true, &[m_sel])
+            .unwrap();
         assert_eq!(res_sel.len(), 1);
         assert_eq!(res_sel[0].samples.len(), 2);
 
-        let m_ooo = LabelMatcher::new(crate::matcher::MatchType::Equal, "__name__", "neg_ooo").unwrap();
-        let res_ooo = db.querier(i64::MIN, i64::MAX).select(true, &[m_ooo]).unwrap();
+        let m_ooo =
+            LabelMatcher::new(crate::matcher::MatchType::Equal, "__name__", "neg_ooo").unwrap();
+        let res_ooo = db
+            .querier(i64::MIN, i64::MAX)
+            .select(true, &[m_ooo])
+            .unwrap();
         assert_eq!(res_ooo.len(), 1);
         assert_eq!(res_ooo[0].samples.len(), 3);
 
@@ -3485,15 +3557,20 @@ mod tests {
         let pairs = [("__name__", "xor2_overlap"), ("job", "a")];
         {
             let mut app = db.appender();
-            let r = app.append_float_with_st(None, &pairs, 500, 1_000, 1.0).unwrap();
-            app.append_float_with_st(Some(r), &pairs, 500, 3_000, 3.0).unwrap();
-            app.append_float_with_st(Some(r), &pairs, 500, 7_200_000, 4.0).unwrap();
+            let r = app
+                .append_float_with_st(None, &pairs, 500, 1_000, 1.0)
+                .unwrap();
+            app.append_float_with_st(Some(r), &pairs, 500, 3_000, 3.0)
+                .unwrap();
+            app.append_float_with_st(Some(r), &pairs, 500, 7_200_000, 4.0)
+                .unwrap();
             app.commit().unwrap();
         }
         {
             let mut app = db.appender();
             // OOO sample in the same [0, 7_200_000) block window as 1_000 and 3_000.
-            app.append_float_with_st(None, &pairs, 500, 2_000, 2.0).unwrap();
+            app.append_float_with_st(None, &pairs, 500, 2_000, 2.0)
+                .unwrap();
             app.commit().unwrap();
         }
 
@@ -3548,7 +3625,9 @@ mod tests {
     #[test]
     fn compact_head_range_inclusive_preserves_i64_max_samples() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO).unwrap();
+        let db =
+            Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO)
+                .unwrap();
 
         let mut app = db.appender();
         app.append_float(None, &[("__name__", "max_ts_metric")], i64::MAX, 123.5)
@@ -3572,7 +3651,8 @@ mod tests {
             let (_lbls, chks) = idx.series(ids[0]).unwrap();
             assert_eq!(chks.len(), 1);
             let samples =
-                crate::compact::decode_chunk_samples(&chk_r.chunk(chks[0].ref_id).unwrap()).unwrap();
+                crate::compact::decode_chunk_samples(&chk_r.chunk(chks[0].ref_id).unwrap())
+                    .unwrap();
             assert_eq!(samples.len(), 1);
             assert_eq!(samples[0].t, i64::MAX);
             assert_eq!(samples[0].value, SampleValue::Float(123.5));
@@ -3584,12 +3664,9 @@ mod tests {
     #[test]
     fn f5_corrupt_block_compaction_persists_failed_true_and_skips_range_on_retry() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Tsdb::open_with_reload_interval(
-            dir.path(),
-            TsdbOptions::default(),
-            Duration::ZERO,
-        )
-        .unwrap();
+        let db =
+            Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO)
+                .unwrap();
         let range = 7_200_000i64;
         db.set_block_ranges(vec![range, range * 3]);
 
@@ -3599,8 +3676,13 @@ mod tests {
         for i in 0..7i64 {
             let t = i * range + 1_000;
             let mut app = db.appender();
-            app.append_float(None, &[("__name__", "m_f5"), ("i", &i.to_string())], t, i as f64)
-                .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", "m_f5"), ("i", &i.to_string())],
+                t,
+                i as f64,
+            )
+            .unwrap();
             app.commit().unwrap();
             db.compact_head_range(i * range, (i + 1) * range)
                 .unwrap()
@@ -3614,7 +3696,10 @@ mod tests {
         // chunk bytes fails during compaction.
         let corrupt_dir = blocks[1].dir().to_path_buf();
         let chunk_seg = corrupt_dir.join("chunks").join("000001");
-        let f = std::fs::OpenOptions::new().write(true).open(&chunk_seg).unwrap();
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&chunk_seg)
+            .unwrap();
         f.set_len(8).unwrap();
         drop(f);
         drop(blocks);
@@ -3625,15 +3710,25 @@ mod tests {
         let _ = err;
 
         for b in &db.blocks()[..3] {
-            assert!(b.meta().compaction.failed, "in-memory block must reflect failed=true");
+            assert!(
+                b.meta().compaction.failed,
+                "in-memory block must reflect failed=true"
+            );
             let on_disk = crate::block::read_meta_file(b.dir()).unwrap();
-            assert!(on_disk.compaction.failed, "on-disk meta.json must persist failed=true");
+            assert!(
+                on_disk.compaction.failed,
+                "on-disk meta.json must persist failed=true"
+            );
         }
 
         // Next compact_blocks() skips the failed [0, 3*range) range and succeeds on
         // the healthy [3*range, 6*range) range!
         let created = db.compact_blocks().unwrap();
-        assert_eq!(created.len(), 1, "healthy range must compact after broken range marked failed");
+        assert_eq!(
+            created.len(),
+            1,
+            "healthy range must compact after broken range marked failed"
+        );
 
         db.close().unwrap();
     }
@@ -3643,17 +3738,21 @@ mod tests {
         use crate::tombstones::{write_tombstones_file, Interval, MemTombstones};
 
         let dir = tempfile::tempdir().unwrap();
-        let db = Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO)
-            .unwrap();
+        let db =
+            Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO)
+                .unwrap();
         let range = 7_200_000i64;
         db.set_block_ranges(vec![range]);
 
         // Create a block in [0, range) with 2 series, plus a trailing block so plan_block_compactions
         // leaves block[0] eligible for tombstone compaction (>5% tombstones) without needing reload_blocks.
         let mut app = db.appender();
-        app.append_float(None, &[("__name__", "keep_me")], 1_000, 1.0).unwrap();
-        app.append_float(None, &[("__name__", "delete_me")], 1_000, 99.0).unwrap();
-        app.append_float(None, &[("__name__", "trailing")], range + 1_000, 2.0).unwrap();
+        app.append_float(None, &[("__name__", "keep_me")], 1_000, 1.0)
+            .unwrap();
+        app.append_float(None, &[("__name__", "delete_me")], 1_000, 99.0)
+            .unwrap();
+        app.append_float(None, &[("__name__", "trailing")], range + 1_000, 2.0)
+            .unwrap();
         app.commit().unwrap();
         let uid0 = db.compact_head_range(0, range).unwrap().unwrap();
         let _uid1 = db.compact_head_range(range, range * 2).unwrap().unwrap();
@@ -3661,7 +3760,9 @@ mod tests {
         let bdir0 = dir.path().join(uid0.to_string());
         let blk0 = db.blocks().into_iter().find(|b| b.ulid() == uid0).unwrap();
         let ref_del = blk0
-            .postings_for_matchers(&[LabelMatcher::new(MatchType::Equal, "__name__", "delete_me").unwrap()])
+            .postings_for_matchers(&[
+                LabelMatcher::new(MatchType::Equal, "__name__", "delete_me").unwrap()
+            ])
             .unwrap()[0];
         drop(blk0);
 
@@ -3678,11 +3779,20 @@ mod tests {
 
         let q = db.querier(i64::MIN, i64::MAX);
         let res_del = q
-            .select(false, &[LabelMatcher::new(MatchType::Equal, "__name__", "delete_me").unwrap()])
+            .select(
+                false,
+                &[LabelMatcher::new(MatchType::Equal, "__name__", "delete_me").unwrap()],
+            )
             .unwrap();
-        assert!(res_del.is_empty(), "on-disk tombstones must not be resurrected by stale in-memory Block");
+        assert!(
+            res_del.is_empty(),
+            "on-disk tombstones must not be resurrected by stale in-memory Block"
+        );
         let res_keep = q
-            .select(false, &[LabelMatcher::new(MatchType::Equal, "__name__", "keep_me").unwrap()])
+            .select(
+                false,
+                &[LabelMatcher::new(MatchType::Equal, "__name__", "keep_me").unwrap()],
+            )
             .unwrap();
         assert_eq!(res_keep.len(), 1);
 
@@ -3698,7 +3808,8 @@ mod tests {
         let db = Tsdb::open_with_reload_interval(dir.path(), opts, Duration::ZERO).unwrap();
 
         let mut app = db.appender();
-        app.append_float(None, &[("__name__", "m_chunks_missing")], 1_000, 1.0).unwrap();
+        app.append_float(None, &[("__name__", "m_chunks_missing")], 1_000, 1.0)
+            .unwrap();
         app.commit().unwrap();
         let uid = db.compact_head_range(0, 7_200_000).unwrap().unwrap();
         db.close().unwrap();
@@ -3743,7 +3854,9 @@ mod tests {
                     .unwrap();
             }
             app.commit().unwrap();
-            db.compact_head_range(i * range, (i + 1) * range).unwrap().unwrap();
+            db.compact_head_range(i * range, (i + 1) * range)
+                .unwrap()
+                .unwrap();
         }
 
         let created = db.compact_blocks().unwrap();
@@ -3751,7 +3864,10 @@ mod tests {
         let seg_count = fs::read_dir(dir.path().join(created[0].to_string()).join("chunks"))
             .unwrap()
             .count();
-        assert!(seg_count >= 2, "expected L2 block to split chunk segments at 200 bytes, got {seg_count}");
+        assert!(
+            seg_count >= 2,
+            "expected L2 block to split chunk segments at 200 bytes, got {seg_count}"
+        );
         db.close().unwrap();
     }
 
@@ -3775,7 +3891,9 @@ mod tests {
             let err = Tsdb::open_with_reload_interval(dir.path(), opts, Duration::ZERO)
                 .err()
                 .expect("enable_st_storage + Xor must be rejected");
-            assert!(err.to_string().contains("incompatible with start-timestamp storage"));
+            assert!(err
+                .to_string()
+                .contains("incompatible with start-timestamp storage"));
         }
         // Unsupported float encoding must fail.
         {
@@ -3833,10 +3951,16 @@ mod tests {
                 Tsdb::open_with_reload_interval(dir.path(), opts2, Duration::ZERO).is_err(),
                 "concurrent open with lockfile enabled must fail"
             );
-            assert!(dir.path().join("lock").exists(), "failed second open must not delete active lock");
+            assert!(
+                dir.path().join("lock").exists(),
+                "failed second open must not delete active lock"
+            );
 
             db1.close().unwrap();
-            assert!(!dir.path().join("lock").exists(), "close() must unlink lockfile");
+            assert!(
+                !dir.path().join("lock").exists(),
+                "close() must unlink lockfile"
+            );
         }
 
         // 4. Stale lockfile from crashed execution -> clean_start = 0.0, lock replaced and cleaned on drop.
@@ -3853,7 +3977,10 @@ mod tests {
             assert_eq!(clean_start_val(&reg), 0.0);
             assert!(dir.path().join("lock").exists());
             drop(db);
-            assert!(!dir.path().join("lock").exists(), "Drop must unlink lockfile");
+            assert!(
+                !dir.path().join("lock").exists(),
+                "Drop must unlink lockfile"
+            );
         }
     }
 
@@ -3891,7 +4018,10 @@ mod tests {
             1,
             "compact() must stop after first head window once closed is set"
         );
-        assert!(db.head().compactable(), "remaining head windows must not have compacted");
+        assert!(
+            db.head().compactable(),
+            "remaining head windows must not have compacted"
+        );
         db.inner.closed.store(false, Ordering::Release);
         db.close().unwrap();
     }
@@ -3920,9 +4050,13 @@ mod tests {
         // where [1000, 2000) and [2000, 3000) are empty -> 4 compactions_total.
         let r_sel = {
             let mut app = db.appender();
-            let r = app.append_float(None, &[("__name__", "sel_gap")], 100, 1.0).unwrap();
-            app.append_float(Some(r), &[("__name__", "sel_gap")], 3_100, 2.0).unwrap();
-            app.append_float(None, &[("__name__", "ooo_gap")], 10_000, 1.0).unwrap();
+            let r = app
+                .append_float(None, &[("__name__", "sel_gap")], 100, 1.0)
+                .unwrap();
+            app.append_float(Some(r), &[("__name__", "sel_gap")], 3_100, 2.0)
+                .unwrap();
+            app.append_float(None, &[("__name__", "ooo_gap")], 10_000, 1.0)
+                .unwrap();
             app.commit().unwrap();
             r
         };
@@ -3933,8 +4067,10 @@ mod tests {
         // OOO compaction across [0, 1000), [1000, 2000), [2000, 3000) where [1000, 2000) is empty -> +3 = 7.0.
         {
             let mut app = db.appender();
-            app.append_float(None, &[("__name__", "ooo_gap")], 100, 1.0).unwrap();
-            app.append_float(None, &[("__name__", "ooo_gap")], 2_100, 2.0).unwrap();
+            app.append_float(None, &[("__name__", "ooo_gap")], 100, 1.0)
+                .unwrap();
+            app.append_float(None, &[("__name__", "ooo_gap")], 2_100, 2.0)
+                .unwrap();
             app.commit().unwrap();
         }
         let created_ooo = db.compact_ooo_head().unwrap();
@@ -3971,16 +4107,31 @@ mod tests {
             blocks_weak = Arc::downgrade(&db.inner.blocks);
 
             let mut app = db.appender();
-            app.append_float(None, &[("__name__", "drop_test"), ("job", "a")], 1_000, 42.0)
-                .unwrap();
-            app.append_float(None, &[("__name__", "drop_test"), ("job", "a")], 15_000, 43.0)
-                .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", "drop_test"), ("job", "a")],
+                1_000,
+                42.0,
+            )
+            .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", "drop_test"), ("job", "a")],
+                15_000,
+                43.0,
+            )
+            .unwrap();
             app.commit().unwrap();
             db.compact().unwrap();
 
             let mut app2 = db.appender();
-            app2.append_float(None, &[("__name__", "drop_test_head"), ("job", "b")], 25_000, 99.0)
-                .unwrap();
+            app2.append_float(
+                None,
+                &[("__name__", "drop_test_head"), ("job", "b")],
+                25_000,
+                99.0,
+            )
+            .unwrap();
             app2.commit().unwrap();
             assert!(dir.path().join("lock").exists());
             // Intentionally drop db without calling db.close().
@@ -4034,11 +4185,13 @@ mod tests {
     #[test]
     fn w35_tsdb7_closed_tsdb_rejects_maintenance_and_compaction_ops() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO)
-            .unwrap();
+        let db =
+            Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO)
+                .unwrap();
         {
             let mut app = db.appender();
-            app.append_float(None, &[("__name__", "m")], 1_000, 1.0).unwrap();
+            app.append_float(None, &[("__name__", "m")], 1_000, 1.0)
+                .unwrap();
             app.commit().unwrap();
         }
         db.close().unwrap();
@@ -4052,7 +4205,10 @@ mod tests {
             Err(TsdbError::Closed)
         ));
         let snap_dir = tempfile::tempdir().unwrap();
-        assert!(matches!(db.snapshot(snap_dir.path(), true), Err(TsdbError::Closed)));
+        assert!(matches!(
+            db.snapshot(snap_dir.path(), true),
+            Err(TsdbError::Closed)
+        ));
         assert!(matches!(db.truncate(5_000), Err(TsdbError::Closed)));
         // compact() intentionally stays Ok(Vec::new()) when closed.
         assert_eq!(db.compact().unwrap(), Vec::<Ulid>::new());
@@ -4070,10 +4226,17 @@ mod tests {
         let tmp_chunk = chunks_dir.join(".000007.tmp");
         fs::write(&tmp_chunk, vec![0u8; 4096]).unwrap();
 
-        let db = Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO)
-            .unwrap();
-        assert!(!tmp_snap.exists(), "stale chunk_snapshot.*.tmp dir must be removed on Tsdb::open");
-        assert!(!tmp_chunk.exists(), "stale chunks_head/.NNNNNN.tmp file must be removed on Tsdb::open");
+        let db =
+            Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO)
+                .unwrap();
+        assert!(
+            !tmp_snap.exists(),
+            "stale chunk_snapshot.*.tmp dir must be removed on Tsdb::open"
+        );
+        assert!(
+            !tmp_chunk.exists(),
+            "stale chunks_head/.NNNNNN.tmp file must be removed on Tsdb::open"
+        );
         db.close().unwrap();
     }
 }

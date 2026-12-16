@@ -19,8 +19,8 @@ use mimir_common::grpc_compression::GrpcCompressionChannel;
 use mimir_common::logging::{LogLevel, Logger};
 use mimir_common::services::{timer_service, ManagedBasicService, Service as _, ServiceContext};
 use mimir_proto::ringpb::{InstanceDesc, InstanceState};
-use mimir_proto::storepb_dec::RawSeriesResponse;
 use mimir_proto::storegatewaypb::store_gateway_client::StoreGatewayClient as RawStoreGatewayClient;
+use mimir_proto::storepb_dec::RawSeriesResponse;
 use tower::Service;
 
 const STORE_GATEWAY_HEALTH_CHECK_INTERVAL: Duration = Duration::from_secs(10);
@@ -208,7 +208,10 @@ impl StoreGatewayGrpcClient {
         request
             .extensions_mut()
             .insert(StreamGuardAttachment(guard));
-        self.inner.series(request).await.map_err(wrap_store_gateway_status)
+        self.inner
+            .series(request)
+            .await
+            .map_err(wrap_store_gateway_status)
     }
 
     async fn series_raw_with_guard_inner(
@@ -467,7 +470,10 @@ impl StreamMetricsGuardInner {
     fn finish_err(&self, status: &Status) {
         if status.code() == tonic::Code::Cancelled && status.message().contains("Timeout expired") {
             let dl = Status::deadline_exceeded("context deadline exceeded");
-            self.record_once(&status_code_label(Some(&dl)), tonic::Code::DeadlineExceeded as i32);
+            self.record_once(
+                &status_code_label(Some(&dl)),
+                tonic::Code::DeadlineExceeded as i32,
+            );
         } else {
             self.record_once(&status_code_label(Some(status)), status.code() as i32);
         }
@@ -616,10 +622,7 @@ pub struct StoreGatewayClientFactory {
 
 impl StoreGatewayClientFactory {
     #[doc(hidden)]
-    pub fn with_tracing_override(
-        mut self,
-        rt: Arc<mimir_common::tracing::TracingRuntime>,
-    ) -> Self {
+    pub fn with_tracing_override(mut self, rt: Arc<mimir_common::tracing::TracingRuntime>) -> Self {
         self.tracing_override = Some(rt);
         self
     }
@@ -656,7 +659,10 @@ impl StoreGatewayClientFactory {
     }
 
     #[cfg(test)]
-    fn build_concrete_for_test(&self, instance: &InstanceDesc) -> Result<StoreGatewayClient, String> {
+    fn build_concrete_for_test(
+        &self,
+        instance: &InstanceDesc,
+    ) -> Result<StoreGatewayClient, String> {
         self.build_concrete(instance)
     }
 
@@ -878,7 +884,10 @@ fn outgoing_metadata(context: &StoreGatewayRequestContext) -> tonic::metadata::M
     // omit headers only when tenant_id is None.
     if let Some(tenant_id) = context.tenant_id.as_deref() {
         if let Ok(value) = tonic::metadata::MetadataValue::try_from(tenant_id) {
-            metadata.insert(mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME, value.clone());
+            metadata.insert(
+                mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME,
+                value.clone(),
+            );
             metadata.insert(GRPC_CONTEXT_METADATA_TENANT_ID, value);
         }
     }
@@ -1617,10 +1626,7 @@ impl StoreGatewayClientPool {
 
     fn ensure_started(&self) {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            if !self
-                .started
-                .swap(true, std::sync::atomic::Ordering::AcqRel)
-            {
+            if !self.started.swap(true, std::sync::atomic::Ordering::AcqRel) {
                 let inner = Arc::clone(&self.inner);
                 handle.spawn(async move {
                     let _ = inner.start_async(ServiceContext::background()).await;
@@ -1752,10 +1758,17 @@ mod outgoing_metadata_tests {
             bucket_index_updated_at: Some(1_700_000_000),
             cancellation: None,
         });
-        assert_eq!(md.get("x-scope-orgid").and_then(|v| v.to_str().ok()), Some("tenant-a"));
-        assert_eq!(md.get("__org_id__").and_then(|v| v.to_str().ok()), Some("tenant-a"));
         assert_eq!(
-            md.get(GRPC_CONTEXT_METADATA_BUCKET_INDEX_UPDATED_AT).and_then(|v| v.to_str().ok()),
+            md.get("x-scope-orgid").and_then(|v| v.to_str().ok()),
+            Some("tenant-a")
+        );
+        assert_eq!(
+            md.get("__org_id__").and_then(|v| v.to_str().ok()),
+            Some("tenant-a")
+        );
+        assert_eq!(
+            md.get(GRPC_CONTEXT_METADATA_BUCKET_INDEX_UPDATED_AT)
+                .and_then(|v| v.to_str().ok()),
             Some("1700000000")
         );
 
@@ -1765,8 +1778,14 @@ mod outgoing_metadata_tests {
             bucket_index_updated_at: None,
             cancellation: None,
         });
-        assert_eq!(md_empty.get("x-scope-orgid").and_then(|v| v.to_str().ok()), Some(""));
-        assert_eq!(md_empty.get("__org_id__").and_then(|v| v.to_str().ok()), Some(""));
+        assert_eq!(
+            md_empty.get("x-scope-orgid").and_then(|v| v.to_str().ok()),
+            Some("")
+        );
+        assert_eq!(
+            md_empty.get("__org_id__").and_then(|v| v.to_str().ok()),
+            Some("")
+        );
 
         let md_none = outgoing_metadata(&StoreGatewayRequestContext::default());
         assert!(md_none.get("x-scope-orgid").is_none());
@@ -1775,7 +1794,9 @@ mod outgoing_metadata_tests {
 
     #[tokio::test]
     async fn store_gateway_rpc_propagates_remaining_deadline_trace_span_and_stream_trailer_error() {
-        use mimir_common::tracing::{ExportedSpan, PropagatorSet, SamplerKind, SpanAttrValue, TracingRuntime};
+        use mimir_common::tracing::{
+            ExportedSpan, PropagatorSet, SamplerKind, SpanAttrValue, TracingRuntime,
+        };
         use mimir_proto::storegatewaypb::store_gateway_server::{StoreGateway, StoreGatewayServer};
         use tokio_stream::wrappers::ReceiverStream;
 
@@ -1838,7 +1859,9 @@ mod outgoing_metadata_tests {
                 let (tx, rx) = tokio::sync::mpsc::channel(4);
                 tokio::spawn(async move {
                     let _ = tx.send(Ok(SearchResultBatch::default())).await;
-                    let _ = tx.send(Err(Status::internal("search names trailer boom"))).await;
+                    let _ = tx
+                        .send(Err(Status::internal("search names trailer boom")))
+                        .await;
                 });
                 Ok(tonic::Response::new(ReceiverStream::new(rx)))
             }
@@ -1851,7 +1874,9 @@ mod outgoing_metadata_tests {
                 let (tx, rx) = tokio::sync::mpsc::channel(4);
                 tokio::spawn(async move {
                     let _ = tx.send(Ok(SearchResultBatch::default())).await;
-                    let _ = tx.send(Err(Status::internal("search values trailer boom"))).await;
+                    let _ = tx
+                        .send(Err(Status::internal("search values trailer boom")))
+                        .await;
                 });
                 Ok(tonic::Response::new(ReceiverStream::new(rx)))
             }
@@ -1925,17 +1950,21 @@ mod outgoing_metadata_tests {
         let md1 = last_md.lock().clone();
         assert_eq!(md1.get("x-scope-orgid").map(String::as_str), Some(""));
         assert_eq!(md1.get("x-cluster").map(String::as_str), Some("prod"));
-        let raw_to = md1.get("grpc-timeout").expect("explicit deadline must emit grpc-timeout");
+        let raw_to = md1
+            .get("grpc-timeout")
+            .expect("explicit deadline must emit grpc-timeout");
         let parsed_to = parse_grpc_timeout(raw_to);
         assert!(
             parsed_to >= Duration::from_secs(30) && parsed_to <= Duration::from_secs(38),
             "expected ~37s remaining budget, got {raw_to:?} ({parsed_to:?})"
         );
-        let wire_tp1 = mimir_common::tracing::parse_traceparent(md1.get("traceparent").unwrap()).unwrap();
+        let wire_tp1 =
+            mimir_common::tracing::parse_traceparent(md1.get("traceparent").unwrap()).unwrap();
         assert_eq!(wire_tp1.trace_id, parent.trace_id);
         assert_ne!(wire_tp1.span_id, parent.span_id);
         let wire_utid1 = mimir_common::tracing::parse_uber_trace_id(
-            md1.get("uber-trace-id").expect("Jaeger uber-trace-id must be forwarded"),
+            md1.get("uber-trace-id")
+                .expect("Jaeger uber-trace-id must be forwarded"),
         )
         .unwrap();
         assert_eq!(wire_utid1.trace_id, parent.trace_id);
@@ -1945,7 +1974,10 @@ mod outgoing_metadata_tests {
         assert_eq!(md1.get("baggage").map(String::as_str), Some("region=east"));
 
         let s1 = spans.lock()[0].clone();
-        assert_eq!(s1.span_id, wire_tp1.span_id, "wire span ID must match exported CLIENT span ID");
+        assert_eq!(
+            s1.span_id, wire_tp1.span_id,
+            "wire span ID must match exported CLIENT span ID"
+        );
         assert_eq!(s1.parent_span_id, Some(parent.span_id));
         assert_eq!(s1.name, "gatewaypb.StoreGateway/LabelNames");
         assert_eq!(s1.trace_state(), Some("vendor=sg"));
@@ -2026,20 +2058,29 @@ mod outgoing_metadata_tests {
             !md2.contains_key("grpc-timeout"),
             "unbounded store-gateway call must NOT invent grpc-timeout"
         );
-        let wire_tp2 = mimir_common::tracing::parse_traceparent(md2.get("traceparent").unwrap()).unwrap();
+        let wire_tp2 =
+            mimir_common::tracing::parse_traceparent(md2.get("traceparent").unwrap()).unwrap();
         let mut stream = resp.into_inner();
-        assert!(stream.message().await.unwrap().is_some(), "first batch arrives");
+        assert!(
+            stream.message().await.unwrap().is_some(),
+            "first batch arrives"
+        );
         assert_eq!(spans.lock().len(), 0, "span still open after first batch");
         let trailer_err = stream.message().await.unwrap_err();
         assert_eq!(trailer_err.code(), tonic::Code::Internal);
         let s_series = spans.lock().clone();
-        assert_eq!(s_series.len(), 1, "public series() must auto-export INTERNAL span on trailer");
+        assert_eq!(
+            s_series.len(),
+            1,
+            "public series() must auto-export INTERNAL span on trailer"
+        );
         assert_eq!(s_series[0].span_id, wire_tp2.span_id);
         assert_eq!(s_series[0].parent_span_id, Some(parent.span_id));
         assert_eq!(s_series[0].name, "gatewaypb.StoreGateway/Series");
         assert!(s_series[0].status_error);
         assert!(s_series[0].attributes.iter().any(|a| {
-            a.key == "rpc.response.status_code" && a.value == SpanAttrValue::String("INTERNAL".to_string())
+            a.key == "rpc.response.status_code"
+                && a.value == SpanAttrValue::String("INTERNAL".to_string())
         }));
 
         // 2b. Public client.search_label_names(...)
@@ -2050,15 +2091,26 @@ mod outgoing_metadata_tests {
                 .unwrap()
         })
         .await;
-        assert_eq!(spans.lock().len(), 1, "search_label_names() span must stay open at headers");
+        assert_eq!(
+            spans.lock().len(),
+            1,
+            "search_label_names() span must stay open at headers"
+        );
         let mut names_stream = resp_names.into_inner();
         assert!(names_stream.message().await.unwrap().is_some());
         assert_eq!(spans.lock().len(), 1);
-        assert_eq!(names_stream.message().await.unwrap_err().code(), tonic::Code::Internal);
+        assert_eq!(
+            names_stream.message().await.unwrap_err().code(),
+            tonic::Code::Internal
+        );
         assert_eq!(spans.lock().len(), 2);
-        assert_eq!(spans.lock()[1].name, "gatewaypb.StoreGateway/SearchLabelNames");
+        assert_eq!(
+            spans.lock()[1].name,
+            "gatewaypb.StoreGateway/SearchLabelNames"
+        );
         assert!(spans.lock()[1].attributes.iter().any(|a| {
-            a.key == "rpc.response.status_code" && a.value == SpanAttrValue::String("INTERNAL".to_string())
+            a.key == "rpc.response.status_code"
+                && a.value == SpanAttrValue::String("INTERNAL".to_string())
         }));
 
         // 2c. Public client.search_label_values(...)
@@ -2069,15 +2121,26 @@ mod outgoing_metadata_tests {
                 .unwrap()
         })
         .await;
-        assert_eq!(spans.lock().len(), 2, "search_label_values() span must stay open at headers");
+        assert_eq!(
+            spans.lock().len(),
+            2,
+            "search_label_values() span must stay open at headers"
+        );
         let mut vals_stream = resp_vals.into_inner();
         assert!(vals_stream.message().await.unwrap().is_some());
         assert_eq!(spans.lock().len(), 2);
-        assert_eq!(vals_stream.message().await.unwrap_err().code(), tonic::Code::Internal);
+        assert_eq!(
+            vals_stream.message().await.unwrap_err().code(),
+            tonic::Code::Internal
+        );
         assert_eq!(spans.lock().len(), 3);
-        assert_eq!(spans.lock()[2].name, "gatewaypb.StoreGateway/SearchLabelValues");
+        assert_eq!(
+            spans.lock()[2].name,
+            "gatewaypb.StoreGateway/SearchLabelValues"
+        );
         assert!(spans.lock()[2].attributes.iter().any(|a| {
-            a.key == "rpc.response.status_code" && a.value == SpanAttrValue::String("INTERNAL".to_string())
+            a.key == "rpc.response.status_code"
+                && a.value == SpanAttrValue::String("INTERNAL".to_string())
         }));
 
         // 2d. Early drop of public series() stream exports CANCELLED span automatically.
@@ -2092,7 +2155,8 @@ mod outgoing_metadata_tests {
         drop(resp_drop);
         assert_eq!(spans.lock().len(), 4);
         assert!(spans.lock()[3].attributes.iter().any(|a| {
-            a.key == "rpc.response.status_code" && a.value == SpanAttrValue::String("CANCELLED".to_string())
+            a.key == "rpc.response.status_code"
+                && a.value == SpanAttrValue::String("CANCELLED".to_string())
         }));
 
         srv.abort();
@@ -2100,12 +2164,13 @@ mod outgoing_metadata_tests {
 
     #[tokio::test]
     async fn store_gateway_pool_timer_probes_real_health_rpc_grace_period_and_stops() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use mimir_common::tracing::{ExportedSpan, PropagatorSet, SamplerKind, TracingRuntime};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         type CapturedHealthReq = Arc<parking_lot::Mutex<Option<(String, HashMap<String, String>)>>>;
 
-        type HealthBarrier = Arc<parking_lot::Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>>;
+        type HealthBarrier =
+            Arc<parking_lot::Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>>;
 
         #[derive(Clone)]
         struct CaptureHealthSvc {
@@ -2154,13 +2219,17 @@ mod outgoing_metadata_tests {
                     .await
                     .expect("valid gRPC health frame")
                     .to_bytes();
-                    assert!(body.len() >= 5, "missing gRPC frame header: {} bytes", body.len());
+                    assert!(
+                        body.len() >= 5,
+                        "missing gRPC frame header: {} bytes",
+                        body.len()
+                    );
                     assert_eq!(body[0], 0, "decompressed frame must have flag 0");
-                    let frame_len = u32::from_be_bytes([body[1], body[2], body[3], body[4]]) as usize;
+                    let frame_len =
+                        u32::from_be_bytes([body[1], body[2], body[3], body[4]]) as usize;
                     assert_eq!(body.len(), 5 + frame_len, "gRPC frame length mismatch");
-                    let decoded: GrpcHealthCheckRequest =
-                        prost::Message::decode(&body[5..])
-                            .expect("valid HealthCheckRequest protobuf");
+                    let decoded: GrpcHealthCheckRequest = prost::Message::decode(&body[5..])
+                        .expect("valid HealthCheckRequest protobuf");
                     *last_req.lock() = Some((decoded.service, md));
                     calls.fetch_add(1, Ordering::AcqRel);
                     let maybe_bar = barrier.lock().clone();
@@ -2168,7 +2237,11 @@ mod outgoing_metadata_tests {
                         started.notify_one();
                         release.notified().await;
                     }
-                    let status_val = if serving.load(Ordering::Acquire) { 1 } else { 2 };
+                    let status_val = if serving.load(Ordering::Acquire) {
+                        1
+                    } else {
+                        2
+                    };
                     let resp_msg = GrpcHealthCheckResponse { status: status_val };
                     let mut payload = Vec::new();
                     prost::Message::encode(&resp_msg, &mut payload).unwrap();
@@ -2180,7 +2253,9 @@ mod outgoing_metadata_tests {
                         .status(200)
                         .header("content-type", "application/grpc")
                         .header("grpc-status", "0")
-                        .body(tonic::body::boxed(http_body_util::Full::new(Bytes::from(framed))))
+                        .body(tonic::body::boxed(http_body_util::Full::new(Bytes::from(
+                            framed,
+                        ))))
                         .unwrap();
                     Ok(resp)
                 })
@@ -2243,7 +2318,11 @@ mod outgoing_metadata_tests {
 
         // 1. Zero budget expires locally with ZERO peer calls and exports DEADLINE_EXCEEDED (F18).
         assert!(concrete.health_check(Duration::ZERO).await.is_err());
-        assert_eq!(calls.load(Ordering::Acquire), 0, "zero-budget health check must not hit peer");
+        assert_eq!(
+            calls.load(Ordering::Acquire),
+            0,
+            "zero-budget health check must not hit peer"
+        );
         assert_eq!(spans.lock().len(), 1);
         assert!(spans.lock()[0].attributes.iter().any(|a| {
             a.key == "rpc.response.status_code"
@@ -2304,7 +2383,8 @@ mod outgoing_metadata_tests {
         assert_eq!(md.get("grpc-encoding").map(String::as_str), Some("gzip"));
         let wire_to = parse_grpc_timeout(md.get("grpc-timeout").expect("grpc-timeout"));
         assert!(wire_to <= Duration::from_secs(2) && wire_to >= Duration::from_millis(500));
-        let wire_tp = mimir_common::tracing::parse_traceparent(md.get("traceparent").unwrap()).unwrap();
+        let wire_tp =
+            mimir_common::tracing::parse_traceparent(md.get("traceparent").unwrap()).unwrap();
         let ok_span = spans.lock().last().unwrap().clone();
         assert_eq!(ok_span.name, "grpc.health.v1.Health/Check");
         assert_eq!(ok_span.span_id, wire_tp.span_id);
@@ -2347,7 +2427,10 @@ mod outgoing_metadata_tests {
         let calls_before_timer = calls.load(Ordering::Acquire);
         let wait_deadline = Instant::now() + Duration::from_secs(3);
         while calls.load(Ordering::Acquire) == calls_before_timer {
-            assert!(Instant::now() < wait_deadline, "pool timer never probed Health/Check");
+            assert!(
+                Instant::now() < wait_deadline,
+                "pool timer never probed Health/Check"
+            );
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
         // Stop pool while the HEALTHY client is STILL present, await service termination,
@@ -2356,7 +2439,8 @@ mod outgoing_metadata_tests {
         pool.stop();
         tokio::time::timeout(
             Duration::from_secs(3),
-            pool.service().await_terminated_ctx(ServiceContext::background()),
+            pool.service()
+                .await_terminated_ctx(ServiceContext::background()),
         )
         .await
         .expect("pool service must terminate cleanly")
@@ -2392,16 +2476,32 @@ mod outgoing_metadata_tests {
         );
         serving.store(false, Ordering::Release);
         grace_pool.clean_once().await;
-        assert_eq!(grace_pool.len(), 1, "first failure inside grace must not evict");
+        assert_eq!(
+            grace_pool.len(),
+            1,
+            "first failure inside grace must not evict"
+        );
         assert!(
-            grace_pool.clients.lock().get(&addr_str).unwrap().first_failed_health_check.is_some(),
+            grace_pool
+                .clients
+                .lock()
+                .get(&addr_str)
+                .unwrap()
+                .first_failed_health_check
+                .is_some(),
             "first failure must record first_failed_health_check timestamp"
         );
         serving.store(true, Ordering::Release);
         grace_pool.clean_once().await;
         assert_eq!(grace_pool.len(), 1);
         assert!(
-            grace_pool.clients.lock().get(&addr_str).unwrap().first_failed_health_check.is_none(),
+            grace_pool
+                .clients
+                .lock()
+                .get(&addr_str)
+                .unwrap()
+                .first_failed_health_check
+                .is_none(),
             "recovery must explicitly clear first_failed_health_check"
         );
         serving.store(false, Ordering::Release);
@@ -2409,14 +2509,17 @@ mod outgoing_metadata_tests {
         assert_eq!(grace_pool.len(), 1);
         tokio::time::sleep(Duration::from_millis(140)).await;
         grace_pool.clean_once().await;
-        assert_eq!(grace_pool.len(), 0, "sustained failure past grace must evict");
+        assert_eq!(
+            grace_pool.len(),
+            0,
+            "sustained failure past grace must evict"
+        );
         grace_pool.stop();
         srv.abort();
     }
 
     #[tokio::test]
     async fn store_gateway_stale_probe_cannot_evict_replacement_client() {
-
         struct BarrierSg {
             addr: String,
             started: Arc<tokio::sync::Notify>,
@@ -2430,7 +2533,8 @@ mod outgoing_metadata_tests {
                 &self,
                 _r: SeriesRequest,
                 _c: StoreGatewayRequestContext,
-            ) -> Result<tonic::Response<tonic::codec::Streaming<SeriesResponse>>, Status> {
+            ) -> Result<tonic::Response<tonic::codec::Streaming<SeriesResponse>>, Status>
+            {
                 Err(Status::unimplemented("mock"))
             }
             async fn label_names(
@@ -2451,14 +2555,16 @@ mod outgoing_metadata_tests {
                 &self,
                 _r: SearchLabelNamesRequest,
                 _c: StoreGatewayRequestContext,
-            ) -> Result<tonic::Response<tonic::codec::Streaming<SearchResultBatch>>, Status> {
+            ) -> Result<tonic::Response<tonic::codec::Streaming<SearchResultBatch>>, Status>
+            {
                 Err(Status::unimplemented("mock"))
             }
             async fn search_label_values(
                 &self,
                 _r: SearchLabelValuesRequest,
                 _c: StoreGatewayRequestContext,
-            ) -> Result<tonic::Response<tonic::codec::Streaming<SearchResultBatch>>, Status> {
+            ) -> Result<tonic::Response<tonic::codec::Streaming<SearchResultBatch>>, Status>
+            {
                 Err(Status::unimplemented("mock"))
             }
             fn remote_address(&self) -> String {
@@ -2527,7 +2633,10 @@ mod outgoing_metadata_tests {
         active_addrs.lock().push(addr.clone());
         let _reacquired = pool.get_client_for_instance(&inst).unwrap();
         let new_gen = pool.clients.lock().get(&addr).unwrap().generation;
-        assert_ne!(new_gen, old_gen, "reacquisition must allocate a distinct generation");
+        assert_ne!(
+            new_gen, old_gen,
+            "reacquisition must allocate a distinct generation"
+        );
 
         // Release old probe's failure -> reacquired client must survive with untouched grace state!
         release.notify_one();
@@ -2536,7 +2645,9 @@ mod outgoing_metadata_tests {
             .expect("cleanup must finish")
             .unwrap();
         let guard = pool.clients.lock();
-        let entry = guard.get(&addr).expect("reacquired client must not be evicted by stale probe");
+        let entry = guard
+            .get(&addr)
+            .expect("reacquired client must not be evicted by stale probe");
         assert_eq!(entry.generation, new_gen);
         assert!(entry.first_failed_health_check.is_none());
         pool.stop();

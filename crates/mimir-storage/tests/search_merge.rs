@@ -15,7 +15,10 @@ fn r(value: &str, score: f64) -> SearchResult {
 }
 
 fn set(values: &[(&str, f64)]) -> Box<dyn SearchResultSet> {
-    new_search_result_set_from_slice(values.iter().map(|(v, s)| r(v, *s)).collect(), Annotations::new())
+    new_search_result_set_from_slice(
+        values.iter().map(|(v, s)| r(v, *s)).collect(),
+        Annotations::new(),
+    )
 }
 
 fn hints(order_by: SearchOrdering, limit: usize) -> SearchHints {
@@ -45,26 +48,39 @@ fn merge_of_no_sets_is_empty() {
 #[test]
 fn merge_dedups_by_value_keeping_the_highest_score_under_value_order() {
     let rs = merge_search_result_sets(
-        vec![set(&[("bar", 1.0), ("foo", 0.7)]), set(&[("baz", 1.0), ("foo", 0.9)])],
+        vec![
+            set(&[("bar", 1.0), ("foo", 0.7)]),
+            set(&[("baz", 1.0), ("foo", 0.9)]),
+        ],
         Some(&hints(SearchOrdering::ValueAsc, 0)),
     );
     assert_eq!(
         drain(rs.as_ref()),
-        vec![("bar".into(), 1.0), ("baz".into(), 1.0), ("foo".into(), 0.9)]
+        vec![
+            ("bar".into(), 1.0),
+            ("baz".into(), 1.0),
+            ("foo".into(), 0.9)
+        ]
     );
 }
 
 #[test]
 fn merge_respects_value_desc_and_score_desc_orderings() {
     let rs = merge_search_result_sets(
-        vec![set(&[("c", 1.0), ("a", 1.0)]), set(&[("d", 1.0), ("b", 1.0)])],
+        vec![
+            set(&[("c", 1.0), ("a", 1.0)]),
+            set(&[("d", 1.0), ("b", 1.0)]),
+        ],
         Some(&hints(SearchOrdering::ValueDesc, 0)),
     );
     let values: Vec<String> = drain(rs.as_ref()).into_iter().map(|(v, _)| v).collect();
     assert_eq!(values, vec!["d", "c", "b", "a"]);
 
     let rs = merge_search_result_sets(
-        vec![set(&[("alpha", 0.95), ("delta", 0.5)]), set(&[("beta", 0.9), ("gamma", 0.6)])],
+        vec![
+            set(&[("alpha", 0.95), ("delta", 0.5)]),
+            set(&[("beta", 0.9), ("gamma", 0.6)]),
+        ],
         Some(&hints(SearchOrdering::ScoreDesc, 0)),
     );
     let values: Vec<String> = drain(rs.as_ref()).into_iter().map(|(v, _)| v).collect();
@@ -74,7 +90,11 @@ fn merge_respects_value_desc_and_score_desc_orderings() {
 #[test]
 fn merge_stops_after_the_limit_also_for_a_single_set() {
     let rs = merge_search_result_sets(
-        vec![set(&[("a", 1.0), ("c", 1.0)]), set(&[("b", 1.0), ("d", 1.0)]), set(&[("e", 1.0)])],
+        vec![
+            set(&[("a", 1.0), ("c", 1.0)]),
+            set(&[("b", 1.0), ("d", 1.0)]),
+            set(&[("e", 1.0)]),
+        ],
         Some(&hints(SearchOrdering::ValueAsc, 3)),
     );
     let values: Vec<String> = drain(rs.as_ref()).into_iter().map(|(v, _)| v).collect();
@@ -97,7 +117,10 @@ fn merge_drains_the_surviving_side_and_joins_errors() {
     assert_eq!(rs.err().as_deref(), Some("boom a"));
 
     let rs = merge_search_result_sets(
-        vec![new_err_search_result_set("boom a"), new_err_search_result_set("boom b")],
+        vec![
+            new_err_search_result_set("boom a"),
+            new_err_search_result_set("boom b"),
+        ],
         None,
     );
     assert!(!rs.next());

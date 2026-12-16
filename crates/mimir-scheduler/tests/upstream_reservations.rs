@@ -148,7 +148,11 @@ async fn TestSchedulerQueueReservation_UnusableReservation() {
         let spans = test.spans.lock();
         let enqueue: Vec<_> = spans.iter().filter(|s| s.name == "enqueue").collect();
         assert_eq!(enqueue.len(), 1);
-        assert!(enqueue[0].attributes.iter().any(|a| a.key == mimir_common::rootqueryid::FIELD_NAME && a.value == mimir_common::tracing::SpanAttrValue::String("root-1".into())));
+        assert!(enqueue[0]
+            .attributes
+            .iter()
+            .any(|a| a.key == mimir_common::rootqueryid::FIELD_NAME
+                && a.value == mimir_common::tracing::SpanAttrValue::String("root-1".into())));
     }
 
     for (name, other_frontend, message, status, error) in [
@@ -969,11 +973,13 @@ async fn send_frontend_message_for_scheduler(
         }
         _ => {
             io.sent = true;
-            let _ = scheduler.frontend_connected_for_test(&FrontendToScheduler {
-                r#type: mimir_proto::schedulerpb::FrontendToSchedulerType::INIT as i32,
-                frontend_address: frontend_addr.to_string(),
-                ..Default::default()
-            }).await;
+            let _ = scheduler
+                .frontend_connected_for_test(&FrontendToScheduler {
+                    r#type: mimir_proto::schedulerpb::FrontendToSchedulerType::INIT as i32,
+                    frontend_address: frontend_addr.to_string(),
+                    ..Default::default()
+                })
+                .await;
             let _ = scheduler
                 .enqueue_request(
                     frontend_addr,

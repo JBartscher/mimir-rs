@@ -12,8 +12,8 @@ use std::fmt::Write as _;
 use crate::duration::{GoDuration, ModelDuration};
 use crate::error::ConfigError;
 use crate::types::{
-    parse_go_bool, CIDRSliceCSV, HumanBytes, LabelValueLengthOverLimitStrategy, LimitsMap, LogLevel,
-    NameValidationScheme, OTelTranslationStrategy, S3BucketLookupType, SASLMechanism,
+    parse_go_bool, CIDRSliceCSV, HumanBytes, LabelValueLengthOverLimitStrategy, LimitsMap,
+    LogLevel, NameValidationScheme, OTelTranslationStrategy, S3BucketLookupType, SASLMechanism,
     StringSliceCSV, StringSliceCSVMulti,
 };
 
@@ -564,8 +564,8 @@ impl<T> FlagSet<T> {
             def,
             usage,
             move |t, s| {
-                let raw: Option<LimitsMap<Option<V>>> =
-                    serde_json::from_str(s).map_err(|e| ConfigError::Flag(crate::flagext::go_json_error(s, &e)))?;
+                let raw: Option<LimitsMap<Option<V>>> = serde_json::from_str(s)
+                    .map_err(|e| ConfigError::Flag(crate::flagext::go_json_error(s, &e)))?;
                 let m: LimitsMap<V> = raw
                     .unwrap_or_default()
                     .into_iter()
@@ -599,8 +599,8 @@ impl<T> FlagSet<T> {
             def,
             usage,
             move |t, s| {
-                let raw: Option<LimitsMap<Option<V>>> =
-                    serde_json::from_str(s).map_err(|e| ConfigError::Flag(crate::flagext::go_json_error(s, &e)))?;
+                let raw: Option<LimitsMap<Option<V>>> = serde_json::from_str(s)
+                    .map_err(|e| ConfigError::Flag(crate::flagext::go_json_error(s, &e)))?;
                 let m: LimitsMap<V> = raw
                     .unwrap_or_default()
                     .into_iter()
@@ -755,12 +755,7 @@ impl<T> FlagSet<T> {
             if let Some(start) = usage.find('`') {
                 if let Some(len) = usage[start + 1..].find('`') {
                     let name = usage[start + 1..start + 1 + len].to_string();
-                    usage = format!(
-                        "{}{}{}",
-                        &usage[..start],
-                        name,
-                        &usage[start + 2 + len..]
-                    );
+                    usage = format!("{}{}{}", &usage[..start], name, &usage[start + 2 + len..]);
                     type_name = name;
                 }
             }
@@ -806,11 +801,7 @@ impl<T> FlagSet<T> {
 
     /// Sets flag values from process environment variables for any flags not explicitly set on CLI
     /// (`dskit/flagext.SetFlagsFromEnv`).
-    pub fn set_flags_from_env(
-        &mut self,
-        target: &mut T,
-        prefix: &str,
-    ) -> Result<(), ConfigError> {
+    pub fn set_flags_from_env(&mut self, target: &mut T, prefix: &str) -> Result<(), ConfigError> {
         self.set_flags_from_env_with_lookup(target, prefix, |k| std::env::var(k).ok())
     }
 
@@ -1171,7 +1162,10 @@ pub const USER_VISIBLE_MODULES: &[&str] = &[
 pub fn format_modules() -> String {
     let deps: &[(&str, &[&str])] = &[
         ("api", &["server", "activity-tracker"]),
-        ("alertmanager", &["api", "memberlist-kv", "overrides", "vault"]),
+        (
+            "alertmanager",
+            &["api", "memberlist-kv", "overrides", "vault"],
+        ),
         ("block-builder", &["api", "overrides"]),
         ("block-builder-scheduler", &["api"]),
         ("cache-key-generator", &["query-frontend-codec"]),
@@ -1179,36 +1173,169 @@ pub fn format_modules() -> String {
         ("compactor-scheduler", &["api"]),
         ("continuous-test", &["api"]),
         ("cost-attribution-service", &["api", "overrides"]),
-        ("distributor", &["distributor-service", "api", "active-groups-cleanup-service", "vault"]),
-        ("distributor-service", &["ingester-ring", "ingester-partitions-ring", "overrides", "vault", "cost-attribution-service", "usage-tracker-instance-ring", "usage-tracker-partition-ring"]),
-        ("ingester", &["ingester-service", "api", "active-groups-cleanup-service", "vault"]),
-        ("ingester-partitions-ring", &["memberlist-kv", "ingester-ring", "api"]),
-        ("ingester-ring", &["api", "runtime-config", "memberlist-kv", "vault"]),
-        ("ingester-service", &["ingester-ring", "ingester-partitions-ring", "overrides", "runtime-config", "memberlist-kv", "cost-attribution-service"]),
+        (
+            "distributor",
+            &[
+                "distributor-service",
+                "api",
+                "active-groups-cleanup-service",
+                "vault",
+            ],
+        ),
+        (
+            "distributor-service",
+            &[
+                "ingester-ring",
+                "ingester-partitions-ring",
+                "overrides",
+                "vault",
+                "cost-attribution-service",
+                "usage-tracker-instance-ring",
+                "usage-tracker-partition-ring",
+            ],
+        ),
+        (
+            "ingester",
+            &[
+                "ingester-service",
+                "api",
+                "active-groups-cleanup-service",
+                "vault",
+            ],
+        ),
+        (
+            "ingester-partitions-ring",
+            &["memberlist-kv", "ingester-ring", "api"],
+        ),
+        (
+            "ingester-ring",
+            &["api", "runtime-config", "memberlist-kv", "vault"],
+        ),
+        (
+            "ingester-service",
+            &[
+                "ingester-ring",
+                "ingester-partitions-ring",
+                "overrides",
+                "runtime-config",
+                "memberlist-kv",
+                "cost-attribution-service",
+            ],
+        ),
         ("memberlist-kv", &["api", "vault"]),
         ("overrides", &["runtime-config"]),
-        ("overrides-exporter", &["overrides", "memberlist-kv", "vault"]),
-        ("querier", &["tenant-federation", "vault", "querier-lifecycler"]),
-        ("querier-lifecycler", &["api", "runtime-config", "memberlist-kv", "vault"]),
-        ("querier-query-planner", &["api", "overrides", "cache-key-generator"]),
-        ("querier-ring", &["api", "runtime-config", "memberlist-kv", "vault"]),
-        ("query-frontend", &["query-frontend-tripperware", "memberlist-kv", "vault"]),
-        ("query-frontend-topic-offsets-reader", &["ingester-partitions-ring"]),
-        ("query-frontend-tripperware", &["api", "overrides", "query-frontend-codec", "query-frontend-topic-offsets-reader", "querier-ring", "query-frontend-cache-client", "cache-key-generator"]),
-        ("query-scheduler", &["api", "overrides", "memberlist-kv", "vault"]),
-        ("queryable", &["overrides", "distributor-service", "ingester-ring", "ingester-partitions-ring", "api", "store-queryable", "memberlist-kv", "querier-query-planner", "querier-intermediate-cache-client"]),
-        ("ruler", &["api", "memberlist-kv", "overrides", "ruler-storage", "runtime-config", "vault", "distributor-service", "store-queryable", "querier-query-planner"]),
+        (
+            "overrides-exporter",
+            &["overrides", "memberlist-kv", "vault"],
+        ),
+        (
+            "querier",
+            &["tenant-federation", "vault", "querier-lifecycler"],
+        ),
+        (
+            "querier-lifecycler",
+            &["api", "runtime-config", "memberlist-kv", "vault"],
+        ),
+        (
+            "querier-query-planner",
+            &["api", "overrides", "cache-key-generator"],
+        ),
+        (
+            "querier-ring",
+            &["api", "runtime-config", "memberlist-kv", "vault"],
+        ),
+        (
+            "query-frontend",
+            &["query-frontend-tripperware", "memberlist-kv", "vault"],
+        ),
+        (
+            "query-frontend-topic-offsets-reader",
+            &["ingester-partitions-ring"],
+        ),
+        (
+            "query-frontend-tripperware",
+            &[
+                "api",
+                "overrides",
+                "query-frontend-codec",
+                "query-frontend-topic-offsets-reader",
+                "querier-ring",
+                "query-frontend-cache-client",
+                "cache-key-generator",
+            ],
+        ),
+        (
+            "query-scheduler",
+            &["api", "overrides", "memberlist-kv", "vault"],
+        ),
+        (
+            "queryable",
+            &[
+                "overrides",
+                "distributor-service",
+                "ingester-ring",
+                "ingester-partitions-ring",
+                "api",
+                "store-queryable",
+                "memberlist-kv",
+                "querier-query-planner",
+                "querier-intermediate-cache-client",
+            ],
+        ),
+        (
+            "ruler",
+            &[
+                "api",
+                "memberlist-kv",
+                "overrides",
+                "ruler-storage",
+                "runtime-config",
+                "vault",
+                "distributor-service",
+                "store-queryable",
+                "querier-query-planner",
+            ],
+        ),
         ("ruler-distributor-client", &["vault"]),
         ("ruler-storage", &["overrides"]),
         ("runtime-config", &["api"]),
-        ("server", &["activity-tracker", "sanity-check", "usage-stats"]),
-        ("store-gateway", &["api", "overrides", "memberlist-kv", "vault"]),
+        (
+            "server",
+            &["activity-tracker", "sanity-check", "usage-stats"],
+        ),
+        (
+            "store-gateway",
+            &["api", "overrides", "memberlist-kv", "vault"],
+        ),
         ("store-queryable", &["overrides", "memberlist-kv"]),
         ("tenant-federation", &["queryable"]),
-        ("usage-tracker", &["api", "overrides", "usage-tracker-instance-ring", "usage-tracker-partition-ring"]),
+        (
+            "usage-tracker",
+            &[
+                "api",
+                "overrides",
+                "usage-tracker-instance-ring",
+                "usage-tracker-partition-ring",
+            ],
+        ),
         ("usage-tracker-instance-ring", &["memberlist-kv"]),
-        ("usage-tracker-partition-ring", &["memberlist-kv", "usage-tracker-instance-ring"]),
-        ("all", &["query-frontend", "query-scheduler", "querier", "ingester", "distributor", "store-gateway", "ruler", "compactor"]),
+        (
+            "usage-tracker-partition-ring",
+            &["memberlist-kv", "usage-tracker-instance-ring"],
+        ),
+        (
+            "all",
+            &[
+                "query-frontend",
+                "query-scheduler",
+                "querier",
+                "ingester",
+                "distributor",
+                "store-gateway",
+                "ruler",
+                "compactor",
+            ],
+        ),
     ];
 
     let dep_map: BTreeMap<&str, &[&str]> = deps.iter().copied().collect();
@@ -1330,10 +1457,16 @@ mod tests {
         assert_eq!(go_parse_int("1_000").unwrap(), 1000);
         assert_eq!(go_parse_int("+7").unwrap(), 7);
         for bad in ["", "abc", "1__0", "1_", "_1", "08", "0x", "1.5"] {
-            assert_eq!(go_parse_int(bad).unwrap_err().to_string(), "invalid flag: parse error", "{bad}");
+            assert_eq!(
+                go_parse_int(bad).unwrap_err().to_string(),
+                "invalid flag: parse error",
+                "{bad}"
+            );
         }
         assert_eq!(
-            go_parse_int("99999999999999999999").unwrap_err().to_string(),
+            go_parse_int("99999999999999999999")
+                .unwrap_err()
+                .to_string(),
             "invalid flag: value out of range"
         );
         assert!(go_parse_uint("-1").is_err());
@@ -1341,7 +1474,10 @@ mod tests {
         assert_eq!(go_parse_float("1e3").unwrap(), 1000.0);
         assert_eq!(go_parse_float("1_000.5").unwrap(), 1000.5);
         assert!(go_parse_float("+Inf").unwrap().is_infinite());
-        assert_eq!(go_parse_float("1e400").unwrap_err().to_string(), "invalid flag: value out of range");
+        assert_eq!(
+            go_parse_float("1e400").unwrap_err().to_string(),
+            "invalid flag: value out of range"
+        );
     }
 
     // Go flag.FlagSet.parseOne error texts.
@@ -1350,13 +1486,28 @@ mod tests {
         let mut t = TestTarget::default();
         let mut fs: FlagSet<TestTarget> = FlagSet::new();
         fs.i64_var("port", 0, "", |x| &x.port, |x| &mut x.port);
-        fs.bool_var("push", false, "", |x| &x.push_enabled, |x| &mut x.push_enabled);
+        fs.bool_var(
+            "push",
+            false,
+            "",
+            |x| &x.push_enabled,
+            |x| &mut x.push_enabled,
+        );
         let err = fs.parse(&mut t, &["-port=abc".to_string()]).unwrap_err();
-        assert_eq!(err.to_string(), "invalid flag: invalid value \"abc\" for flag -port: parse error");
+        assert_eq!(
+            err.to_string(),
+            "invalid flag: invalid value \"abc\" for flag -port: parse error"
+        );
         let err = fs.parse(&mut t, &["-push=maybe".to_string()]).unwrap_err();
-        assert_eq!(err.to_string(), "invalid flag: invalid boolean value \"maybe\" for -push: parse error");
+        assert_eq!(
+            err.to_string(),
+            "invalid flag: invalid boolean value \"maybe\" for -push: parse error"
+        );
         let err = fs.parse(&mut t, &["-port".to_string()]).unwrap_err();
-        assert_eq!(err.to_string(), "invalid flag: flag needs an argument: -port");
+        assert_eq!(
+            err.to_string(),
+            "invalid flag: flag needs an argument: -port"
+        );
     }
 
     // pkg/util/version/info.go Print("Mimir").
@@ -1367,7 +1518,10 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert!(lines[0].starts_with("Mimir, version "));
         assert!(lines[0].contains(" (branch: ") && lines[0].contains(", revision: "));
-        assert_eq!(lines[1], format!("  go version:       {}", go_version_str()));
+        assert_eq!(
+            lines[1],
+            format!("  go version:       {}", go_version_str())
+        );
         assert!(lines[2].starts_with("  platform:         "));
         assert!(go_version_str().starts_with("rustc"));
     }
@@ -1415,8 +1569,20 @@ mod tests {
         let mut t = MapTarget::default();
         t.str_map.insert("pre".to_string(), "1".to_string());
         let mut fs: FlagSet<MapTarget> = FlagSet::new();
-        fs.limits_map_var("str-map", &LimitsMap::new(), "", |x| &x.str_map, |x| &mut x.str_map);
-        fs.limits_map_var("int-map", &LimitsMap::new(), "", |x| &x.int_map, |x| &mut x.int_map);
+        fs.limits_map_var(
+            "str-map",
+            &LimitsMap::new(),
+            "",
+            |x| &x.str_map,
+            |x| &mut x.str_map,
+        );
+        fs.limits_map_var(
+            "int-map",
+            &LimitsMap::new(),
+            "",
+            |x| &x.int_map,
+            |x| &mut x.int_map,
+        );
         fs.limits_map_var_validated(
             "val-map",
             &LimitsMap::new(),

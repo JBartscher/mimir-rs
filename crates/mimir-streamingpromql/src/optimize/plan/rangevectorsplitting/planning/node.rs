@@ -264,7 +264,9 @@ impl Materializer {
             .cache
             .as_ref()
             .map(|cache| Arc::clone(cache.limits()))
-            .ok_or_else(|| Error::Message("range vector splitting has no limits provider".into()))?;
+            .ok_or_else(|| {
+                Error::Message("range vector splitting has no limits provider".into())
+            })?;
         let ooo_window = limits
             .get_max_out_of_order_time_window(ctx.query_context.as_ref())
             .map_err(Error::Message)?;
@@ -309,8 +311,9 @@ impl Materializer {
             &selector_checker
         };
 
-        let mut ranges = compute_split_ranges(start_ts, end_ts, self.split_interval, is_range_cacheable)
-            .map_err(Error::Message)?;
+        let mut ranges =
+            compute_split_ranges(start_ts, end_ts, self.split_interval, is_range_cacheable)
+                .map_err(Error::Message)?;
         if !ranges.iter().any(|r| r.cacheable) {
             return Ok(Err(if inner_is_subquery {
                 "no_cacheable_blocks_after_subquery_range_filter"
@@ -341,12 +344,15 @@ impl NodeMaterializer for Materializer {
         time_range: QueryTimeRange,
         ctx: &MaterializeContext,
     ) -> Result<MaterializedOperator, Error> {
-        let split = node.as_any().downcast_ref::<SplitFunctionCall>().ok_or_else(|| {
-            Error::Message(format!(
-                "unexpected type passed to materializer: expected SplitFunctionCall, got {}",
-                go_type_name(node)
-            ))
-        })?;
+        let split = node
+            .as_any()
+            .downcast_ref::<SplitFunctionCall>()
+            .ok_or_else(|| {
+                Error::Message(format!(
+                    "unexpected type passed to materializer: expected SplitFunctionCall, got {}",
+                    go_type_name(node)
+                ))
+            })?;
         let inner = split.inner()?;
 
         if !self.enabled {
@@ -358,8 +364,11 @@ impl NodeMaterializer for Materializer {
         let function_call = inner
             .as_any()
             .downcast_ref::<FunctionCall>()
-            .ok_or_else(|| Error::Message("SplitFunctionCall inner node is not a FunctionCall".into()))?;
-        let function = Function::from_i32(function_call.details.function).unwrap_or(Function::Unknown);
+            .ok_or_else(|| {
+                Error::Message("SplitFunctionCall inner node is not a FunctionCall".into())
+            })?;
+        let function =
+            Function::from_i32(function_call.details.function).unwrap_or(Function::Unknown);
         let split_factory = split_operator_factory(function).ok_or_else(|| {
             Error::Message(format!(
                 "function {} does not support range vector splitting",
@@ -413,7 +422,9 @@ impl NodeMaterializer for Materializer {
             counter.inc();
         }
 
-        let expression_position = function_call.expression_position().map_err(Error::Message)?;
+        let expression_position = function_call
+            .expression_position()
+            .map_err(Error::Message)?;
         let cache_key = splitting_cache_key(inner_node, &ctx.query_params)
             .map_err(|err| Error::Message(format!("computing splitting cache key: {err}")))?;
         let cache_factory = self
@@ -454,6 +465,11 @@ pub fn splitting_cache_key(node: &dyn Node, params: &QueryParameters) -> Result<
             },
             &[],
         )
-        .map_err(|err| format!("encoding {} for splitting cache key: {err}", go_type_name(node)))?;
+        .map_err(|err| {
+            format!(
+                "encoding {} for splitting cache key: {err}",
+                go_type_name(node)
+            )
+        })?;
     Ok(encoded.encode_to_vec())
 }

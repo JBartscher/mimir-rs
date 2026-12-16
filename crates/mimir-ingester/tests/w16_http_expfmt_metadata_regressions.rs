@@ -350,13 +350,9 @@ fn apc02_cost_attribution_utf8_output_label_is_quoted_in_expfmt() {
     );
     let overrides = Overrides::new(default_limits);
     let ca_reg = Registry::new();
-    let mgr = CostAttributionManager::new(
-        std::time::Duration::from_secs(60),
-        overrides,
-        None,
-        &ca_reg,
-    )
-    .expect("create cost attribution manager");
+    let mgr =
+        CostAttributionManager::new(std::time::Duration::from_secs(60), overrides, None, &ca_reg)
+            .expect("create cost attribution manager");
 
     let tracker = mgr
         .active_series_tracker("user-1")
@@ -389,10 +385,7 @@ fn apc02_cost_attribution_utf8_output_label_is_quoted_in_expfmt() {
 // W16-APC-07: GET /ingester/tsdb_metrics respects -tenant-federation.enabled & max-tenants
 // ---------------------------------------------------------------------------------------------
 
-async fn get_tsdb_metrics(
-    app: &axum::Router,
-    org_id: Option<&str>,
-) -> (StatusCode, String) {
+async fn get_tsdb_metrics(app: &axum::Router, org_id: Option<&str>) -> (StatusCode, String) {
     let mut builder = Request::builder().uri("/ingester/tsdb_metrics");
     if let Some(id) = org_id {
         builder = builder.header("X-Scope-OrgID", id);

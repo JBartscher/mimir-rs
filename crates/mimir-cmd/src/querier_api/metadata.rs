@@ -23,7 +23,9 @@ fn metadata_error(message: &str) -> Response {
 }
 
 fn parse_i32(raw: &str) -> Option<i32> {
-    super::form::go_atoi(raw).ok().and_then(|v| i32::try_from(v).ok())
+    super::form::go_atoi(raw)
+        .ok()
+        .and_then(|v| i32::try_from(v).ok())
 }
 
 struct TenantSupplier<'a> {
@@ -46,14 +48,18 @@ impl mimir_querier::tenantfederation::merge_metadata::MetadataSupplier for Tenan
                     tenant_id.to_string(),
                 )
                 .metrics_metadata(&ctx, self.request)
-                    .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())
             }
             None => Ok(Vec::new()),
         }
     }
 }
 
-pub(crate) fn handle_metadata(module: &Arc<QuerierModule>, tenant: &str, request: &ApiRequest) -> Response {
+pub(crate) fn handle_metadata(
+    module: &Arc<QuerierModule>,
+    tenant: &str,
+    request: &ApiRequest,
+) -> Response {
     let form = &request.form;
     let mut limit = -1;
     let raw = form.get("limit");
@@ -83,7 +89,10 @@ pub(crate) fn handle_metadata(module: &Arc<QuerierModule>, tenant: &str, request
         propagation: &request.propagation,
     };
     let tenant_ids: Vec<String> = tenant.split('|').map(str::to_string).collect();
-    let items = match mimir_querier::tenantfederation::merge_metadata::merge_metadata_suppliers(&supplier, &tenant_ids) {
+    let items = match mimir_querier::tenantfederation::merge_metadata::merge_metadata_suppliers(
+        &supplier,
+        &tenant_ids,
+    ) {
         Ok(items) => items,
         Err(err) => return metadata_error(&err),
     };
@@ -98,7 +107,10 @@ pub(crate) fn handle_metadata(module: &Arc<QuerierModule>, tenant: &str, request
         } else if limit >= 0 && metrics.len() >= limit as usize {
             break;
         }
-        metrics.entry(item.metric_family.clone()).or_default().push(item);
+        metrics
+            .entry(item.metric_family.clone())
+            .or_default()
+            .push(item);
     }
     let mut body = String::from("{\"status\":\"success\",\"data\":{");
     for (idx, (family, entries)) in metrics.iter().enumerate() {

@@ -107,7 +107,14 @@ fn test_flag_parsing() {
     run_single_test(&[], None, "target: all\n", "", "", "");
 
     // 7. config
-    run_single_test(&[], Some("target: ingester"), "target: ingester\n", "", "", "");
+    run_single_test(
+        &[],
+        Some("target: ingester"),
+        "target: ingester\n",
+        "",
+        "",
+        "",
+    );
 
     // 8. config with expand-env
     run_single_test(
@@ -130,7 +137,14 @@ fn test_flag_parsing() {
     );
 
     // 10. user visible module listing
-    run_single_test(&["-modules"], None, "ingester (in: all)\n", "", "", "ingester\n");
+    run_single_test(
+        &["-modules"],
+        None,
+        "ingester (in: all)\n",
+        "",
+        "",
+        "ingester\n",
+    );
 
     // 11. user visible module listing flag take precedence over target flag
     run_single_test(
@@ -192,7 +206,10 @@ alertmanager_storage:
             cfg["ruler_storage"]["s3"]["bucket_name"].as_str(),
             Some("ruler-bucket")
         );
-        assert_eq!(cfg["alertmanager_storage"]["backend"].as_str(), Some("local"));
+        assert_eq!(
+            cfg["alertmanager_storage"]["backend"].as_str(),
+            Some("local")
+        );
         assert_eq!(
             cfg["alertmanager_storage"]["s3"]["region"].as_str(),
             Some("common-region")
@@ -234,7 +251,10 @@ common:
             cfg["ruler_storage"]["s3"]["bucket_name"].as_str(),
             Some("ruler-bucket")
         );
-        assert_eq!(cfg["alertmanager_storage"]["backend"].as_str(), Some("local"));
+        assert_eq!(
+            cfg["alertmanager_storage"]["backend"].as_str(),
+            Some("local")
+        );
         assert_eq!(
             cfg["alertmanager_storage"]["s3"]["region"].as_str(),
             Some("common-region")
@@ -333,7 +353,10 @@ ruler_storage:
             cfg["ruler_storage"]["s3"]["bucket_name"].as_str(),
             Some("ruler-bucket")
         );
-        assert_eq!(cfg["alertmanager_storage"]["backend"].as_str(), Some("local"));
+        assert_eq!(
+            cfg["alertmanager_storage"]["backend"].as_str(),
+            Some("local")
+        );
         assert_eq!(
             cfg["alertmanager_storage"]["s3"]["region"].as_str(),
             Some("common-region")

@@ -167,7 +167,10 @@ impl Annotation {
 
     fn merge(&mut self, other: &Annotation) {
         // Go's annoErr.Merge returns the receiver: the newer annotation replaces the older one.
-        if matches!((&*self, other), (Self::Generic { .. }, Self::Generic { .. })) {
+        if matches!(
+            (&*self, other),
+            (Self::Generic { .. }, Self::Generic { .. })
+        ) {
             *self = other.clone();
             return;
         }

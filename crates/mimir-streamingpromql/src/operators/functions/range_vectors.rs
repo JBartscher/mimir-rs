@@ -366,17 +366,20 @@ pub fn sum_histograms(
             CounterResetHint::NotCounterReset => not_counter_reset_seen = true,
             _ => {}
         }
-        let (comp, _collision, reconciled) = match mimir_tsdb::chunkenc::FloatHistogram::kahan_add(&mut sum, &h, compensation) {
-            Ok(v) => v,
-            Err(err) if err.kind == mimir_tsdb::chunkenc::HistogramErrorKind::IncompatibleSchema => {
-                emit_metric_annotation(
-                    emit,
-                    crate::types::annotations::new_mixed_exponential_custom_histograms_warning,
-                );
-                return Ok(None);
-            }
-            Err(err) => return Err(err.into()),
-        };
+        let (comp, _collision, reconciled) =
+            match mimir_tsdb::chunkenc::FloatHistogram::kahan_add(&mut sum, &h, compensation) {
+                Ok(v) => v,
+                Err(err)
+                    if err.kind == mimir_tsdb::chunkenc::HistogramErrorKind::IncompatibleSchema =>
+                {
+                    emit_metric_annotation(
+                        emit,
+                        crate::types::annotations::new_mixed_exponential_custom_histograms_warning,
+                    );
+                    return Ok(None);
+                }
+                Err(err) => return Err(err.into()),
+            };
         compensation = Some(comp);
         reconciled_seen |= reconciled;
     }
@@ -389,7 +392,9 @@ pub fn sum_histograms(
     if let Some(comp) = compensation {
         match mimir_tsdb::chunkenc::FloatHistogram::add(&mut sum, &comp) {
             Ok(_) => {}
-            Err(err) if err.kind == mimir_tsdb::chunkenc::HistogramErrorKind::IncompatibleSchema => {
+            Err(err)
+                if err.kind == mimir_tsdb::chunkenc::HistogramErrorKind::IncompatibleSchema =>
+            {
                 emit_metric_annotation(
                     emit,
                     crate::types::annotations::new_mixed_exponential_custom_histograms_warning,
@@ -408,7 +413,8 @@ pub fn kahan_sum_histograms(
     head: &[HPoint],
     tail: &[HPoint],
     emit: &EmitAnnotation,
-) -> Result<(FloatHistogram, Option<FloatHistogram>), mimir_tsdb::chunkenc::HistogramValidationError> {
+) -> Result<(FloatHistogram, Option<FloatHistogram>), mimir_tsdb::chunkenc::HistogramValidationError>
+{
     let mut sum = head[0].h.as_deref().cloned().unwrap_or_default();
     let mut counter_reset_seen = false;
     let mut not_counter_reset_seen = false;
@@ -423,7 +429,8 @@ pub fn kahan_sum_histograms(
     for p in head[1..].iter().chain(tail) {
         let h = p.h.as_deref().cloned().unwrap_or_default();
         track(&h);
-        let (comp, _collision, reconciled) = mimir_tsdb::chunkenc::FloatHistogram::kahan_add(&mut sum, &h, compensation)?;
+        let (comp, _collision, reconciled) =
+            mimir_tsdb::chunkenc::FloatHistogram::kahan_add(&mut sum, &h, compensation)?;
         compensation = Some(comp);
         reconciled_seen |= reconciled;
     }
@@ -441,7 +448,8 @@ pub fn kahan_avg_histograms(
     head: &[HPoint],
     tail: &[HPoint],
     emit: &EmitAnnotation,
-) -> Result<(FloatHistogram, Option<FloatHistogram>), mimir_tsdb::chunkenc::HistogramValidationError> {
+) -> Result<(FloatHistogram, Option<FloatHistogram>), mimir_tsdb::chunkenc::HistogramValidationError>
+{
     let mut avg_so_far = head[0].h.as_deref().cloned().unwrap_or_default();
     let mut count = 1.0;
     let mut counter_reset_seen = false;
@@ -495,7 +503,9 @@ pub fn avg_over_time_definition() -> FunctionOverRangeVectorDefinition {
             if f_count > 0 {
                 let mut values = Vec::new();
                 for_each_float(step, |p| values.push(p.f));
-                return Ok(RangeVectorStepResult::float(avg_floats(values.iter().copied())));
+                return Ok(RangeVectorStepResult::float(avg_floats(
+                    values.iter().copied(),
+                )));
             }
             let (head, tail) = step
                 .histograms
@@ -582,18 +592,23 @@ fn avg_histograms(
         to_add = std::sync::Arc::new(to_add.as_ref().clone());
         std::sync::Arc::make_mut(&mut to_add).div(count);
         avg.mul(q);
-        let (comp, _collision, reconciled) =
-            match mimir_tsdb::chunkenc::FloatHistogram::kahan_add(&mut avg, &to_add, compensation) {
-                Ok(v) => v,
-                Err(err) if err.kind == mimir_tsdb::chunkenc::HistogramErrorKind::IncompatibleSchema => {
-                    emit_metric_annotation(
-                        emit,
-                        crate::types::annotations::new_mixed_exponential_custom_histograms_warning,
-                    );
-                    return Ok(None);
-                }
-                Err(err) => return Err(err.into()),
-            };
+        let (comp, _collision, reconciled) = match mimir_tsdb::chunkenc::FloatHistogram::kahan_add(
+            &mut avg,
+            &to_add,
+            compensation,
+        ) {
+            Ok(v) => v,
+            Err(err)
+                if err.kind == mimir_tsdb::chunkenc::HistogramErrorKind::IncompatibleSchema =>
+            {
+                emit_metric_annotation(
+                    emit,
+                    crate::types::annotations::new_mixed_exponential_custom_histograms_warning,
+                );
+                return Ok(None);
+            }
+            Err(err) => return Err(err.into()),
+        };
         compensation = Some(comp);
         reconciled_seen |= reconciled;
     }
@@ -606,7 +621,9 @@ fn avg_histograms(
     if let Some(comp) = compensation {
         match mimir_tsdb::chunkenc::FloatHistogram::add(&mut avg, &comp) {
             Ok(_) => {}
-            Err(err) if err.kind == mimir_tsdb::chunkenc::HistogramErrorKind::IncompatibleSchema => {
+            Err(err)
+                if err.kind == mimir_tsdb::chunkenc::HistogramErrorKind::IncompatibleSchema =>
+            {
                 emit_metric_annotation(
                     emit,
                     crate::types::annotations::new_mixed_exponential_custom_histograms_warning,

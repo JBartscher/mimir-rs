@@ -171,7 +171,11 @@ fn run_test_chunk(supports_st: bool) {
         }
 
         let exp_st = if supports_st { ts - 100 } else { 0 };
-        exp.push(Triple { st: exp_st, t: ts, v });
+        exp.push(Triple {
+            st: exp_st,
+            t: ts,
+            v,
+        });
     }
 
     let collect_all = |reset_first: bool| -> Vec<Triple> {
@@ -611,7 +615,11 @@ fn xor2_window_samples() -> Vec<Xor2SampleCase> {
     let mut r = GoPcg::new(10, 20);
     type PatternSpec = (&'static str, Vec<f64>, [[usize; 2]; 2]);
     let patterns: Vec<PatternSpec> = vec![
-        ("constant", (0..120).map(|_| 1e9).collect(), [[34, 217], [252, 435]]),
+        (
+            "constant",
+            (0..120).map(|_| 1e9).collect(),
+            [[34, 217], [252, 435]],
+        ),
         (
             "counter",
             (0..120).map(|i| 1e9 + i as f64).collect(),
@@ -948,10 +956,26 @@ fn test_xor2_large_dod() {
 #[test]
 fn test_xor2_large_dod_with_active_st() {
     require_xor2_samples(&[
-        Triple { st: 0, t: 0, v: 1.0 },
-        Triple { st: 900, t: 1000, v: 2.0 },
-        Triple { st: 1000, t: 2000, v: 3.0 },
-        Triple { st: 1_047_576, t: 1_050_576, v: 4.0 },
+        Triple {
+            st: 0,
+            t: 0,
+            v: 1.0,
+        },
+        Triple {
+            st: 900,
+            t: 1000,
+            v: 2.0,
+        },
+        Triple {
+            st: 1000,
+            t: 2000,
+            v: 3.0,
+        },
+        Triple {
+            st: 1_047_576,
+            t: 1_050_576,
+            v: 4.0,
+        },
     ]);
 }
 
@@ -959,11 +983,31 @@ fn test_xor2_large_dod_with_active_st() {
 #[test]
 fn test_xor2_active_st_fast_path_boundaries() {
     require_xor2_samples(&[
-        Triple { st: 0, t: 1000, v: 1.0 },
-        Triple { st: 1990, t: 2000, v: 1.0 },
-        Triple { st: 2986, t: 3000, v: 1.0 },
-        Triple { st: 3954, t: 4000, v: 1.0 },
-        Triple { st: 4698, t: 5000, v: 1.0 },
+        Triple {
+            st: 0,
+            t: 1000,
+            v: 1.0,
+        },
+        Triple {
+            st: 1990,
+            t: 2000,
+            v: 1.0,
+        },
+        Triple {
+            st: 2986,
+            t: 3000,
+            v: 1.0,
+        },
+        Triple {
+            st: 3954,
+            t: 4000,
+            v: 1.0,
+        },
+        Triple {
+            st: 4698,
+            t: 5000,
+            v: 1.0,
+        },
     ]);
 }
 
@@ -971,14 +1015,46 @@ fn test_xor2_active_st_fast_path_boundaries() {
 #[test]
 fn test_xor2_active_st_13bit_dod_value_unchanged_st_delta_branches() {
     require_xor2_samples(&[
-        Triple { st: 0, t: 1000, v: 1.0 },
-        Triple { st: 0, t: 2000, v: 1.0 },
-        Triple { st: 1500, t: 3000, v: 1.0 },
-        Triple { st: 2500, t: 4001, v: 1.0 },
-        Triple { st: 3497, t: 5003, v: 1.0 },
-        Triple { st: 4467, t: 6004, v: 1.0 },
-        Triple { st: 5212, t: 7007, v: 1.0 },
-        Triple { st: 5915, t: 8008, v: 1.0 },
+        Triple {
+            st: 0,
+            t: 1000,
+            v: 1.0,
+        },
+        Triple {
+            st: 0,
+            t: 2000,
+            v: 1.0,
+        },
+        Triple {
+            st: 1500,
+            t: 3000,
+            v: 1.0,
+        },
+        Triple {
+            st: 2500,
+            t: 4001,
+            v: 1.0,
+        },
+        Triple {
+            st: 3497,
+            t: 5003,
+            v: 1.0,
+        },
+        Triple {
+            st: 4467,
+            t: 6004,
+            v: 1.0,
+        },
+        Triple {
+            st: 5212,
+            t: 7007,
+            v: 1.0,
+        },
+        Triple {
+            st: 5915,
+            t: 8008,
+            v: 1.0,
+        },
     ]);
 }
 
@@ -986,10 +1062,26 @@ fn test_xor2_active_st_13bit_dod_value_unchanged_st_delta_branches() {
 #[test]
 fn test_xor2_encode_joint_value_unchanged_then_changed() {
     require_xor2_samples(&[
-        Triple { st: 0, t: 1000, v: 1.0 },
-        Triple { st: 0, t: 2000, v: 2.0 },
-        Triple { st: 0, t: 7096, v: 2.0 },
-        Triple { st: 0, t: 12192, v: 3.0 },
+        Triple {
+            st: 0,
+            t: 1000,
+            v: 1.0,
+        },
+        Triple {
+            st: 0,
+            t: 2000,
+            v: 2.0,
+        },
+        Triple {
+            st: 0,
+            t: 7096,
+            v: 2.0,
+        },
+        Triple {
+            st: 0,
+            t: 12192,
+            v: 3.0,
+        },
     ]);
 }
 
@@ -997,11 +1089,31 @@ fn test_xor2_encode_joint_value_unchanged_then_changed() {
 #[test]
 fn test_xor2_constant_non_zero_st_fast_path() {
     require_xor2_samples(&[
-        Triple { st: 500, t: 1000, v: 1.0 },
-        Triple { st: 500, t: 2000, v: 2.0 },
-        Triple { st: 500, t: 3000, v: 2.0 },
-        Triple { st: 500, t: 4050, v: 2.0 },
-        Triple { st: 500, t: 5100, v: 3.0 },
+        Triple {
+            st: 500,
+            t: 1000,
+            v: 1.0,
+        },
+        Triple {
+            st: 500,
+            t: 2000,
+            v: 2.0,
+        },
+        Triple {
+            st: 500,
+            t: 3000,
+            v: 2.0,
+        },
+        Triple {
+            st: 500,
+            t: 4050,
+            v: 2.0,
+        },
+        Triple {
+            st: 500,
+            t: 5100,
+            v: 3.0,
+        },
     ]);
 }
 
@@ -1009,10 +1121,26 @@ fn test_xor2_constant_non_zero_st_fast_path() {
 #[test]
 fn test_xor2_active_st_dod_zero_value_change() {
     require_xor2_samples(&[
-        Triple { st: 0, t: 1000, v: 1.0 },
-        Triple { st: 500, t: 2000, v: 2.0 },
-        Triple { st: 500, t: 3000, v: 3.0 },
-        Triple { st: 500, t: 4000, v: 4.0 },
+        Triple {
+            st: 0,
+            t: 1000,
+            v: 1.0,
+        },
+        Triple {
+            st: 500,
+            t: 2000,
+            v: 2.0,
+        },
+        Triple {
+            st: 500,
+            t: 3000,
+            v: 3.0,
+        },
+        Triple {
+            st: 500,
+            t: 4000,
+            v: 4.0,
+        },
     ]);
 }
 
@@ -1020,11 +1148,31 @@ fn test_xor2_active_st_dod_zero_value_change() {
 #[test]
 fn test_xor2_active_st_dod_zero_value_unchanged_zero_st_delta() {
     require_xor2_samples(&[
-        Triple { st: 0, t: 1000, v: 1.0 },
-        Triple { st: 0, t: 2000, v: 1.0 },
-        Triple { st: 1500, t: 3000, v: 1.0 },
-        Triple { st: 2500, t: 4000, v: 1.0 },
-        Triple { st: 3500, t: 5000, v: 1.0 },
+        Triple {
+            st: 0,
+            t: 1000,
+            v: 1.0,
+        },
+        Triple {
+            st: 0,
+            t: 2000,
+            v: 1.0,
+        },
+        Triple {
+            st: 1500,
+            t: 3000,
+            v: 1.0,
+        },
+        Triple {
+            st: 2500,
+            t: 4000,
+            v: 1.0,
+        },
+        Triple {
+            st: 3500,
+            t: 5000,
+            v: 1.0,
+        },
     ]);
 }
 
@@ -1032,13 +1180,41 @@ fn test_xor2_active_st_dod_zero_value_unchanged_zero_st_delta() {
 #[test]
 fn test_xor2_active_st_value_change_inline_st_delta_branches() {
     require_xor2_samples(&[
-        Triple { st: 0, t: 1000, v: 1.0 },
-        Triple { st: 0, t: 2000, v: 2.0 },
-        Triple { st: 1500, t: 3000, v: 3.0 },
-        Triple { st: 2500, t: 4000, v: 4.0 },
-        Triple { st: 3497, t: 5000, v: 5.0 },
-        Triple { st: 4466, t: 6000, v: 6.0 },
-        Triple { st: 5211, t: 7000, v: 7.0 },
+        Triple {
+            st: 0,
+            t: 1000,
+            v: 1.0,
+        },
+        Triple {
+            st: 0,
+            t: 2000,
+            v: 2.0,
+        },
+        Triple {
+            st: 1500,
+            t: 3000,
+            v: 3.0,
+        },
+        Triple {
+            st: 2500,
+            t: 4000,
+            v: 4.0,
+        },
+        Triple {
+            st: 3497,
+            t: 5000,
+            v: 5.0,
+        },
+        Triple {
+            st: 4466,
+            t: 6000,
+            v: 6.0,
+        },
+        Triple {
+            st: 5211,
+            t: 7000,
+            v: 7.0,
+        },
     ]);
 }
 
@@ -1084,10 +1260,26 @@ fn test_xor2_chunk_st() {
     };
 
     run_case(&[
-        Triple { st: 0, t: 1000, v: 1.5 },
-        Triple { st: 0, t: 2000, v: 2.5 },
-        Triple { st: 0, t: 3000, v: 3.5 },
-        Triple { st: 0, t: 4000, v: 4.5 },
+        Triple {
+            st: 0,
+            t: 1000,
+            v: 1.5,
+        },
+        Triple {
+            st: 0,
+            t: 2000,
+            v: 2.5,
+        },
+        Triple {
+            st: 0,
+            t: 3000,
+            v: 3.5,
+        },
+        Triple {
+            st: 0,
+            t: 4000,
+            v: 4.5,
+        },
     ]);
 
     let st_times = [0i64, 500, 1000, 1500, 2000, 2500, 3000, 3500, 4000];
@@ -1140,7 +1332,8 @@ fn test_xor2_chunk_more_than_127_samples() {
         {
             let mut app = chunk.appender().unwrap();
             for i in 0..after_max {
-                app.append(0, (i as i64) * 10 + 1, (i as f64) * 1.5).unwrap();
+                app.append(0, (i as i64) * 10 + 1, (i as f64) * 1.5)
+                    .unwrap();
             }
         }
         let mut it = chunk.iter();

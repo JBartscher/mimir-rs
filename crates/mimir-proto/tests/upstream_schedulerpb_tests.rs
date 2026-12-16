@@ -9,15 +9,27 @@ use mimir_proto::schedulerpb::{
 
 #[test]
 fn repeated_scheduler_payload_replaces_previous_request() {
-    use mimir_proto::schedulerpb::{frontend_to_scheduler, scheduler_to_querier, FrontendToScheduler, SchedulerToQuerier};
+    use mimir_proto::schedulerpb::{
+        frontend_to_scheduler, scheduler_to_querier, FrontendToScheduler, SchedulerToQuerier,
+    };
     use prost::Message;
 
     let Some(frontend_to_scheduler::Payload::HttpRequest(request)) =
-        FrontendToScheduler::decode(&[0x2a, 3, 0x12, 1, b'x', 0x2a, 3, 0x0a, 1, b'M'][..]).unwrap().payload else { panic!("expected HTTP request") };
+        FrontendToScheduler::decode(&[0x2a, 3, 0x12, 1, b'x', 0x2a, 3, 0x0a, 1, b'M'][..])
+            .unwrap()
+            .payload
+    else {
+        panic!("expected HTTP request")
+    };
     assert_eq!(request.method, "M");
     assert!(request.url.is_empty());
     let Some(scheduler_to_querier::Payload::HttpRequest(request)) =
-        SchedulerToQuerier::decode(&[0x12, 3, 0x12, 1, b'x', 0x12, 3, 0x0a, 1, b'M'][..]).unwrap().payload else { panic!("expected HTTP request") };
+        SchedulerToQuerier::decode(&[0x12, 3, 0x12, 1, b'x', 0x12, 3, 0x0a, 1, b'M'][..])
+            .unwrap()
+            .payload
+    else {
+        panic!("expected HTTP request")
+    };
     assert_eq!(request.method, "M");
     assert!(request.url.is_empty());
 }

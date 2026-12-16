@@ -288,9 +288,8 @@ mod harness {
         MockLimits, PrometheusInstantQueryRequest, PrometheusRangeQueryRequest,
     };
     use mimir_promql::engine::{
-        storage::SeriesSet,
-        Engine, EngineOpts, Querier, Queryable, StaticSeries, StorageSample, StorageSeries,
-        StorageSeriesTrait, Value,
+        storage::SeriesSet, Engine, EngineOpts, Querier, Queryable, StaticSeries, StorageSample,
+        StorageSeries, StorageSeriesTrait, Value,
     };
     use mimir_proto::{
         compat::LabelAdapter,
@@ -314,13 +313,21 @@ mod harness {
 
     impl Dataset {
         pub fn new(series: Vec<(Labels, Vec<(i64, f64)>)>) -> Self {
-            Self { series: Arc::new(series), shard_of: Arc::new(|l, n| l.hash() % n) }
+            Self {
+                series: Arc::new(series),
+                shard_of: Arc::new(|l, n| l.hash() % n),
+            }
         }
     }
 
     /// `count` samples starting at `from`, every `STEP`, with values `value(n)`.
     pub fn samples(from: i64, to: i64, value: impl Fn(i64) -> f64) -> Vec<(i64, f64)> {
-        (0..).map(|n| from + n * STEP).take_while(|t| *t <= to).enumerate().map(|(n, t)| (t, value(n as i64))).collect()
+        (0..)
+            .map(|n| from + n * STEP)
+            .take_while(|t| *t <= to)
+            .enumerate()
+            .map(|(n, t)| (t, value(n as i64)))
+            .collect()
     }
 
     struct ShardAware {
@@ -330,7 +337,10 @@ mod harness {
 
     impl Queryable for ShardAware {
         fn querier(&self, _mint: i64, _maxt: i64) -> Result<Box<dyn Querier>, String> {
-            Ok(Box::new(ShardAware { series: self.series.clone(), shard_of: self.shard_of.clone() }))
+            Ok(Box::new(ShardAware {
+                series: self.series.clone(),
+                shard_of: self.shard_of.clone(),
+            }))
         }
     }
 
@@ -342,22 +352,34 @@ mod harness {
                 if m.name == SHARD_LABEL {
                     shard = Some(parse_shard_id_label_value(&m.value).expect("shard id"));
                 } else {
-                    rest.push(LabelMatcher::new(m.match_type, m.name.clone(), m.value.clone()).unwrap());
+                    rest.push(
+                        LabelMatcher::new(m.match_type, m.name.clone(), m.value.clone()).unwrap(),
+                    );
                 }
             }
             let owned: Vec<Box<dyn StorageSeriesTrait>> = self
                 .series
                 .iter()
-                .filter(|(labels, _)| shard.is_none_or(|(index, count)| (self.shard_of)(labels, count) == index))
+                .filter(|(labels, _)| {
+                    shard.is_none_or(|(index, count)| (self.shard_of)(labels, count) == index)
+                })
                 .map(|(labels, points)| {
                     let samples = points
                         .iter()
-                        .map(|&(t, f)| StorageSample { t, f, ..Default::default() })
+                        .map(|&(t, f)| StorageSample {
+                            t,
+                            f,
+                            ..Default::default()
+                        })
                         .collect();
-                    Box::new(StorageSeries::new(labels.clone(), samples)) as Box<dyn StorageSeriesTrait>
+                    Box::new(StorageSeries::new(labels.clone(), samples))
+                        as Box<dyn StorageSeriesTrait>
                 })
                 .collect();
-            StaticSeries::new(owned).querier(0, 0).unwrap().select(sort_series, &rest)
+            StaticSeries::new(owned)
+                .querier(0, 0)
+                .unwrap()
+                .select(sort_series, &rest)
         }
     }
 
@@ -376,7 +398,10 @@ mod harness {
                     lookback_delta: Duration::from_millis(LOOKBACK as u64),
                     ..Default::default()
                 }),
-                queryable: Arc::new(ShardAware { series: dataset.series.clone(), shard_of: dataset.shard_of.clone() }),
+                queryable: Arc::new(ShardAware {
+                    series: dataset.series.clone(),
+                    shard_of: dataset.shard_of.clone(),
+                }),
                 calls: AtomicUsize::new(0),
                 jitter,
                 rng: AtomicU64::new(0x9E37_79B9_7F4A_7C15),
@@ -397,10 +422,18 @@ mod harness {
             }
             let text = req.get_query();
             let query = match req {
-                MetricsQueryRequest::Instant(r) => self.engine.new_instant_query(self.queryable.clone(), None, &text, r.time),
-                MetricsQueryRequest::Range(r) => {
-                    self.engine.new_range_query(self.queryable.clone(), None, &text, r.start, r.end, r.step)
+                MetricsQueryRequest::Instant(r) => {
+                    self.engine
+                        .new_instant_query(self.queryable.clone(), None, &text, r.time)
                 }
+                MetricsQueryRequest::Range(r) => self.engine.new_range_query(
+                    self.queryable.clone(),
+                    None,
+                    &text,
+                    r.start,
+                    r.end,
+                    r.step,
+                ),
                 _ => return Err(MiddlewareError::internal("unsupported request")),
             }
             .map_err(|e| MiddlewareError::bad_data(e.to_string()))?;
@@ -411,20 +444,38 @@ mod harness {
             }
             let value = result.value.expect("query result");
             let result_type = value.value_type().to_string();
-            let float = |timestamp_ms, value| FloatSample { timestamp_ms, value };
-            let labels = |l: Labels| l.to_vec().into_iter().map(|l| LabelAdapter::new(l.name, l.value)).collect();
+            let float = |timestamp_ms, value| FloatSample {
+                timestamp_ms,
+                value,
+            };
+            let labels = |l: Labels| {
+                l.to_vec()
+                    .into_iter()
+                    .map(|l| LabelAdapter::new(l.name, l.value))
+                    .collect()
+            };
             let streams = match value {
                 Value::Vector(v) => v
                     .into_iter()
                     .map(|s| {
-                        assert!(s.h.is_none(), "native histograms are not part of this dataset");
-                        SampleStream { labels: labels(s.metric), samples: vec![float(s.t, s.f)], ..Default::default() }
+                        assert!(
+                            s.h.is_none(),
+                            "native histograms are not part of this dataset"
+                        );
+                        SampleStream {
+                            labels: labels(s.metric),
+                            samples: vec![float(s.t, s.f)],
+                            ..Default::default()
+                        }
                     })
                     .collect(),
                 Value::Matrix(m) => m
                     .into_iter()
                     .map(|s| {
-                        assert!(s.histograms.is_empty(), "native histograms are not part of this dataset");
+                        assert!(
+                            s.histograms.is_empty(),
+                            "native histograms are not part of this dataset"
+                        );
                         SampleStream {
                             labels: labels(s.metric),
                             samples: s.floats.into_iter().map(|p| float(p.t, p.f)).collect(),
@@ -432,13 +483,23 @@ mod harness {
                         }
                     })
                     .collect(),
-                Value::Scalar(s) => vec![SampleStream { samples: vec![float(s.t, s.v)], ..Default::default() }],
-                Value::String(_) => return Err(MiddlewareError::internal("string results are not supported")),
+                Value::Scalar(s) => vec![SampleStream {
+                    samples: vec![float(s.t, s.v)],
+                    ..Default::default()
+                }],
+                Value::String(_) => {
+                    return Err(MiddlewareError::internal(
+                        "string results are not supported",
+                    ))
+                }
             };
             let (warnings, infos) = result.warnings.as_strings("", 0, 0);
             Ok(Response::Prometheus(PrometheusResponse {
                 status: "success".into(),
-                data: Some(PrometheusData { result_type, result: streams }),
+                data: Some(PrometheusData {
+                    result_type,
+                    result: streams,
+                }),
                 warnings,
                 infos,
                 ..Default::default()
@@ -474,28 +535,46 @@ mod harness {
     pub fn sharded(downstream: Arc<Downstream>, shards: usize) -> Sharded {
         let counters = Arc::new(parking_lot::Mutex::new(QueryShardingCounters::default()));
         let sharder = Arc::new(QuerySharder::new(
-            Arc::new(MockLimits { total_shards: shards, ..Default::default() }),
+            Arc::new(MockLimits {
+                total_shards: shards,
+                ..Default::default()
+            }),
             0,
             counters.clone(),
         ));
-        Sharded { handler: new_query_sharding_middleware(sharder).wrap(downstream), counters }
+        Sharded {
+            handler: new_query_sharding_middleware(sharder).wrap(downstream),
+            counters,
+        }
     }
 
-    pub fn run(handler: &dyn MetricsQueryHandler, req: &MetricsQueryRequest) -> Result<PrometheusResponse, String> {
+    pub fn run(
+        handler: &dyn MetricsQueryHandler,
+        req: &MetricsQueryRequest,
+    ) -> Result<PrometheusResponse, String> {
         handler
             .do_req(&Context::background().with_tenant("test"), req)
-            .map(|r| r.get_prometheus_response().expect("prometheus response").clone())
+            .map(|r| {
+                r.get_prometheus_response()
+                    .expect("prometheus response")
+                    .clone()
+            })
             .map_err(|e| e.to_string())
     }
 
     fn approx(a: f64, b: f64) -> bool {
-        (a.is_nan() && b.is_nan()) || a == b || (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
+        (a.is_nan() && b.is_nan())
+            || a == b
+            || (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
     }
 
     pub fn sorted_streams(mut response: PrometheusResponse) -> Vec<SampleStream> {
         let mut streams = response.data.take().map(|d| d.result).unwrap_or_default();
         streams.sort_by(|a, b| {
-            a.labels.iter().map(|l| (&l.name, &l.value)).cmp(b.labels.iter().map(|l| (&l.name, &l.value)))
+            a.labels
+                .iter()
+                .map(|l| (&l.name, &l.value))
+                .cmp(b.labels.iter().map(|l| (&l.name, &l.value)))
         });
         streams
     }
@@ -506,15 +585,41 @@ mod harness {
             got.data.as_ref().map(|d| d.result_type.clone()),
             "{what}: result type"
         );
-        let (want_streams, got_streams) = (sorted_streams(want.clone()), sorted_streams(got.clone()));
-        assert_eq!(want_streams.len(), got_streams.len(), "{what}: number of series");
+        let (want_streams, got_streams) =
+            (sorted_streams(want.clone()), sorted_streams(got.clone()));
+        assert_eq!(
+            want_streams.len(),
+            got_streams.len(),
+            "{what}: number of series"
+        );
         for (w, g) in want_streams.iter().zip(&got_streams) {
             assert_eq!(w.labels, g.labels, "{what}: labels");
-            assert_eq!(w.samples.len(), g.samples.len(), "{what}: samples of {:?}", w.labels);
-            assert_eq!(w.histograms.len(), g.histograms.len(), "{what}: histograms of {:?}", w.labels);
+            assert_eq!(
+                w.samples.len(),
+                g.samples.len(),
+                "{what}: samples of {:?}",
+                w.labels
+            );
+            assert_eq!(
+                w.histograms.len(),
+                g.histograms.len(),
+                "{what}: histograms of {:?}",
+                w.labels
+            );
             for (ws, gs) in w.samples.iter().zip(&g.samples) {
-                assert_eq!(ws.timestamp_ms, gs.timestamp_ms, "{what}: timestamp in {:?}", w.labels);
-                assert!(approx(ws.value, gs.value), "{what}: {:?} at {}: want {} got {}", w.labels, ws.timestamp_ms, ws.value, gs.value);
+                assert_eq!(
+                    ws.timestamp_ms, gs.timestamp_ms,
+                    "{what}: timestamp in {:?}",
+                    w.labels
+                );
+                assert!(
+                    approx(ws.value, gs.value),
+                    "{what}: {:?} at {}: want {} got {}",
+                    w.labels,
+                    ws.timestamp_ms,
+                    ws.value,
+                    gs.value
+                );
             }
         }
         let sorted = |v: &[String]| {
@@ -522,12 +627,20 @@ mod harness {
             v.sort();
             v
         };
-        assert_eq!(sorted(&want.warnings), sorted(&got.warnings), "{what}: warnings");
+        assert_eq!(
+            sorted(&want.warnings),
+            sorted(&got.warnings),
+            "{what}: warnings"
+        );
         assert_eq!(sorted(&want.infos), sorted(&got.infos), "{what}: infos");
     }
 
     pub fn has_valid_samples(response: &PrometheusResponse) -> bool {
-        response.data.iter().flat_map(|d| &d.result).any(|s| s.samples.iter().any(|p| !p.value.is_nan()))
+        response
+            .data
+            .iter()
+            .flat_map(|d| &d.result)
+            .any(|s| s.samples.iter().any(|p| !p.value.is_nan()))
     }
 
     pub fn series_labels(pairs: &[(&str, &str)]) -> Labels {
@@ -538,29 +651,51 @@ mod harness {
         let mut dataset = Dataset::new(series);
         let index: HashMap<String, u64> = HashMap::new();
         let _ = index;
-        dataset.shard_of = Arc::new(|labels, count| labels.get("shard").parse::<u64>().expect("shard label") % count);
+        dataset.shard_of = Arc::new(|labels, count| {
+            labels.get("shard").parse::<u64>().expect("shard label") % count
+        });
         dataset
     }
 }
 
 fn correctness_dataset() -> harness::Dataset {
-    use harness::{samples, series_labels, END, START, LOOKBACK, Dataset};
+    use harness::{samples, series_labels, Dataset, END, LOOKBACK, START};
     let from = START - LOOKBACK;
     let mut series = Vec::new();
     for pod in 0..24usize {
         let group = format!("g{}", pod % 4);
         let pod_name = format!("p{pod:02}");
         let labels = |name: &str| {
-            series_labels(&[("__name__", name), ("group", &group), ("pod", &pod_name), ("region", if pod % 2 == 0 { "eu" } else { "us" })])
+            series_labels(&[
+                ("__name__", name),
+                ("group", &group),
+                ("pod", &pod_name),
+                ("region", if pod % 2 == 0 { "eu" } else { "us" }),
+            ])
         };
         let k = (pod + 1) as f64;
-        series.push((labels("metric_counter"), samples(from, END, move |n| k * n as f64)));
-        series.push((labels("metric_gauge"), samples(from, END, move |n| k * 10.0 + ((n * 7 + pod as i64) % 11) as f64)));
-        series.push((labels("metric_other"), samples(from, END, move |n| (pod as f64) * 3.0 + (n % 5) as f64)));
+        series.push((
+            labels("metric_counter"),
+            samples(from, END, move |n| k * n as f64),
+        ));
+        series.push((
+            labels("metric_gauge"),
+            samples(from, END, move |n| {
+                k * 10.0 + ((n * 7 + pod as i64) % 11) as f64
+            }),
+        ));
+        series.push((
+            labels("metric_other"),
+            samples(from, END, move |n| (pod as f64) * 3.0 + (n % 5) as f64),
+        ));
     }
     for app in 0..12usize {
         for (le, factor) in [("1", 1.0), ("5", 2.0), ("10", 3.0), ("+Inf", 4.0)] {
-            let labels = series_labels(&[("__name__", "metric_histogram_bucket"), ("app", &app.to_string()), ("le", le)]);
+            let labels = series_labels(&[
+                ("__name__", "metric_histogram_bucket"),
+                ("app", &app.to_string()),
+                ("le", le),
+            ]);
             let k = (app + 1) as f64;
             series.push((labels, samples(from, END, move |n| k * factor * n as f64)));
         }
@@ -572,20 +707,38 @@ fn assert_sharded_matches_unsharded(query: &str, shards: usize, expect_sharded: 
     let dataset = correctness_dataset();
     let downstream = harness::Downstream::new(&dataset, false);
     for req in [harness::instant(query, harness::END), harness::range(query)] {
-        let what = format!("{query} shards={shards} {}", if matches!(req, MetricsQueryRequest::Instant(_)) { "instant" } else { "range" });
-        let want = harness::run(downstream.as_ref(), &req).unwrap_or_else(|e| panic!("{what}: unsharded query failed: {e}"));
-        assert!(harness::has_valid_samples(&want), "{what}: the query must produce some non-NaN samples");
+        let what = format!(
+            "{query} shards={shards} {}",
+            if matches!(req, MetricsQueryRequest::Instant(_)) {
+                "instant"
+            } else {
+                "range"
+            }
+        );
+        let want = harness::run(downstream.as_ref(), &req)
+            .unwrap_or_else(|e| panic!("{what}: unsharded query failed: {e}"));
+        assert!(
+            harness::has_valid_samples(&want),
+            "{what}: the query must produce some non-NaN samples"
+        );
 
         let sharded = harness::sharded(downstream.clone(), shards);
         let before = downstream.calls.load(std::sync::atomic::Ordering::SeqCst);
-        let got = harness::run(sharded.handler.as_ref(), &req).unwrap_or_else(|e| panic!("{what}: sharded query failed: {e}"));
+        let got = harness::run(sharded.handler.as_ref(), &req)
+            .unwrap_or_else(|e| panic!("{what}: sharded query failed: {e}"));
         harness::assert_same_results(&want, &got, &what);
 
         let sharded_queries = sharded.counters.lock().sharded_queries;
         let sent = downstream.calls.load(std::sync::atomic::Ordering::SeqCst) - before;
         if expect_sharded {
-            assert!(sharded_queries >= shards as u64, "{what}: expected at least {shards} sharded queries, got {sharded_queries}");
-            assert!(sent as u64 >= sharded_queries, "{what}: {sent} downstream requests for {sharded_queries} sharded queries");
+            assert!(
+                sharded_queries >= shards as u64,
+                "{what}: expected at least {shards} sharded queries, got {sharded_queries}"
+            );
+            assert!(
+                sent as u64 >= sharded_queries,
+                "{what}: {sent} downstream requests for {sharded_queries} sharded queries"
+            );
         } else {
             assert_eq!(0, sharded_queries, "{what}: must not be sharded");
         }
@@ -615,7 +768,10 @@ fn test_query_sharding_correctness() {
         ("stddev(metric_gauge)", false),
         ("quantile(0.5, metric_gauge)", false),
         ("count_values(\"v\", metric_other)", false),
-        ("histogram_quantile(0.9, sum by (le) (rate(metric_histogram_bucket[2m])))", true),
+        (
+            "histogram_quantile(0.9, sum by (le) (rate(metric_histogram_bucket[2m])))",
+            true,
+        ),
         ("sum(metric_counter * 2) + 1", true),
         ("vector(1)", false),
     ] {
@@ -627,7 +783,10 @@ fn test_query_sharding_correctness() {
                 let sharded = harness::sharded(downstream.clone(), shards);
                 harness::run(sharded.handler.as_ref(), &harness::range(query)).unwrap();
                 assert_eq!(0, sharded.counters.lock().sharded_queries);
-                assert_eq!(1, downstream.calls.load(std::sync::atomic::Ordering::SeqCst));
+                assert_eq!(
+                    1,
+                    downstream.calls.load(std::sync::atomic::Ordering::SeqCst)
+                );
                 continue;
             }
             assert_sharded_matches_unsharded(query, shards, expect_sharded);
@@ -638,13 +797,26 @@ fn test_query_sharding_correctness() {
 // Upstream: pkg/frontend/querymiddleware/querysharding_test.go::TestQuerySharding_NonMonotonicHistogramBuckets
 #[test]
 fn test_query_sharding_non_monotonic_histogram_buckets() {
-    use harness::{samples, series_labels, Dataset, LOOKBACK, START, END};
+    use harness::{samples, series_labels, Dataset, END, LOOKBACK, START};
     let query = "histogram_quantile(1, sum by(le) (rate(metric_histogram_bucket[1m])))";
     let mut series = Vec::new();
     for app in 0..100 {
-        for (le, step) in [("10", 1.0), ("20", 3.0), ("30", 3.0), ("40", 3.0), ("+Inf", 3.0)] {
-            let labels = series_labels(&[("__name__", "metric_histogram_bucket"), ("app", &app.to_string()), ("le", le)]);
-            series.push((labels, samples(START - LOOKBACK, END, move |n| step * n as f64)));
+        for (le, step) in [
+            ("10", 1.0),
+            ("20", 3.0),
+            ("30", 3.0),
+            ("40", 3.0),
+            ("+Inf", 3.0),
+        ] {
+            let labels = series_labels(&[
+                ("__name__", "metric_histogram_bucket"),
+                ("app", &app.to_string()),
+                ("le", le),
+            ]);
+            series.push((
+                labels,
+                samples(START - LOOKBACK, END, move |n| step * n as f64),
+            ));
         }
     }
     let dataset = Dataset::new(series);
@@ -653,13 +825,21 @@ fn test_query_sharding_non_monotonic_histogram_buckets() {
 
     let want = harness::run(downstream.as_ref(), &req).unwrap();
     assert!(harness::has_valid_samples(&want));
-    assert!(want.warnings.is_empty(), "the engine must not fix the bucket monotonicity: {:?}", want.warnings);
+    assert!(
+        want.warnings.is_empty(),
+        "the engine must not fix the bucket monotonicity: {:?}",
+        want.warnings
+    );
 
     for shards in [8, 16] {
         let sharded = harness::sharded(downstream.clone(), shards);
         let got = harness::run(sharded.handler.as_ref(), &req).unwrap();
         harness::assert_same_results(&want, &got, &format!("shards={shards}"));
-        assert!(got.warnings.is_empty(), "the bucket monotonicity warning must stay hidden: {:?}", got.warnings);
+        assert!(
+            got.warnings.is_empty(),
+            "the bucket monotonicity warning must stay hidden: {:?}",
+            got.warnings
+        );
         assert!(sharded.counters.lock().sharded_queries >= shards as u64);
     }
 }
@@ -701,7 +881,11 @@ fn test_querysharding_determinism() {
         let value = streams[0].samples[0].value;
         match first {
             None => first = Some(value),
-            Some(first) => assert_eq!(first.to_bits(), value.to_bits(), "value differs on query {i}"),
+            Some(first) => assert_eq!(
+                first.to_bits(),
+                value.to_bits(),
+                "value differs on query {i}"
+            ),
         }
     }
     assert_eq!(
@@ -754,9 +938,25 @@ fn test_query_sharding_function_correctness() {
 // Shard counts for the shardable query shapes; the correctness cases above compare the results.
 #[test]
 fn shard_counts_follow_the_tenant_limit() {
-    for query in ["sum(metric)", "sum(rate(metric[1m]))", "sum by (foo) (rate(metric[1m]))", "avg(metric)", "count(metric)", "min(metric)", "max(metric)", "topk(5, metric)"] {
+    for query in [
+        "sum(metric)",
+        "sum(rate(metric[1m]))",
+        "sum by (foo) (rate(metric[1m]))",
+        "avg(metric)",
+        "count(metric)",
+        "min(metric)",
+        "max(metric)",
+        "topk(5, metric)",
+    ] {
         assert_eq!(
-            shards_for(MockLimits { total_shards: 16, ..Default::default() }, query, Some((1, 0))),
+            shards_for(
+                MockLimits {
+                    total_shards: 16,
+                    ..Default::default()
+                },
+                query,
+                Some((1, 0))
+            ),
             16,
             "query {query}"
         );
@@ -1259,11 +1459,24 @@ fn query_sharding_metrics_count_attempts_successes_and_sharded_queries() {
     use mimir_frontend::querymiddleware::querysharding::QueryShardingMetrics;
     let registry = prometheus::Registry::new();
     let metrics = QueryShardingMetrics::new(&registry).unwrap();
-    let sharder = sharder(MockLimits { total_shards: 4, ..Default::default() }, 0).with_metrics(Some(metrics));
+    let sharder = sharder(
+        MockLimits {
+            total_shards: 4,
+            ..Default::default()
+        },
+        0,
+    )
+    .with_metrics(Some(metrics));
     let ctx = Context::background().with_tenant("test");
     let tenants = vec!["test".to_string()];
-    assert!(sharder.shard(&ctx, &tenants, &parse("sum(up)"), 0, None, 1).unwrap().is_some());
-    assert!(sharder.shard(&ctx, &tenants, &parse("vector(1)"), 0, None, 1).unwrap().is_none());
+    assert!(sharder
+        .shard(&ctx, &tenants, &parse("sum(up)"), 0, None, 1)
+        .unwrap()
+        .is_some());
+    assert!(sharder
+        .shard(&ctx, &tenants, &parse("vector(1)"), 0, None, 1)
+        .unwrap()
+        .is_none());
     let value = |name: &str| {
         registry
             .gather()
@@ -1273,13 +1486,36 @@ fn query_sharding_metrics_count_attempts_successes_and_sharded_queries() {
             .get_metric()[0]
             .clone()
     };
-    assert_eq!(value("cortex_frontend_query_sharding_rewrites_attempted_total").get_counter().get_value(), 2.0);
-    assert_eq!(value("cortex_frontend_query_sharding_rewrites_succeeded_total").get_counter().get_value(), 1.0);
-    assert_eq!(value("cortex_frontend_sharded_queries_total").get_counter().get_value(), 4.0);
+    assert_eq!(
+        value("cortex_frontend_query_sharding_rewrites_attempted_total")
+            .get_counter()
+            .get_value(),
+        2.0
+    );
+    assert_eq!(
+        value("cortex_frontend_query_sharding_rewrites_succeeded_total")
+            .get_counter()
+            .get_value(),
+        1.0
+    );
+    assert_eq!(
+        value("cortex_frontend_sharded_queries_total")
+            .get_counter()
+            .get_value(),
+        4.0
+    );
     let per_query = value("cortex_frontend_sharded_queries_per_query");
     assert_eq!(per_query.get_histogram().get_sample_count(), 1);
-    let bounds: Vec<f64> = per_query.get_histogram().get_bucket().iter().map(|b| b.get_upper_bound()).collect();
-    assert_eq!(bounds, vec![2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0]);
+    let bounds: Vec<f64> = per_query
+        .get_histogram()
+        .get_bucket()
+        .iter()
+        .map(|b| b.get_upper_bound())
+        .collect();
+    assert_eq!(
+        bounds,
+        vec![2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0]
+    );
 }
 
 fn max_in_flight_shard_requests(max_query_parallelism: usize) -> (usize, usize) {
@@ -1322,7 +1558,10 @@ fn max_in_flight_shard_requests(max_query_parallelism: usize) -> (usize, usize) 
     handler
         .do_req(&Context::background().with_tenant("test"), &request)
         .expect("sharded query");
-    (max_seen.load(Ordering::SeqCst), total.load(Ordering::SeqCst))
+    (
+        max_seen.load(Ordering::SeqCst),
+        total.load(Ordering::SeqCst),
+    )
 }
 
 // Go bounds every downstream request of a query by max_query_parallelism (limitedParallelismRoundTripper).

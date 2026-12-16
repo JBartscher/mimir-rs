@@ -26,8 +26,8 @@ use mimir_common::logging::{LogLevel, Logger};
 use mimir_config::{ServerConfig, TLSConfig};
 use mimir_storage::bucket::BucketClient;
 use prometheus::{Gauge, Registry};
-use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{RootCertStore, SignatureScheme};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -69,29 +69,85 @@ fn gen_ca_and_certs(dir: &Path, serial: u32) -> (PathBuf, PathBuf, PathBuf, Path
 
     let ser_hex = format!("0x{serial:02x}");
     run(&[
-        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-        "-nodes", "-keyout", ca_key.to_str().unwrap(), "-out", ca_crt.to_str().unwrap(),
-        "-days", "2", "-subj", &format!("/CN=w34-ca-{serial}"),
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        ca_key.to_str().unwrap(),
+        "-out",
+        ca_crt.to_str().unwrap(),
+        "-days",
+        "2",
+        "-subj",
+        &format!("/CN=w34-ca-{serial}"),
     ]);
     run(&[
-        "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
-        "-keyout", srv_key.to_str().unwrap(), "-out", srv_csr.to_str().unwrap(),
-        "-subj", "/CN=localhost",
+        "req",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        srv_key.to_str().unwrap(),
+        "-out",
+        srv_csr.to_str().unwrap(),
+        "-subj",
+        "/CN=localhost",
     ]);
     run(&[
-        "x509", "-req", "-in", srv_csr.to_str().unwrap(), "-CA", ca_crt.to_str().unwrap(),
-        "-CAkey", ca_key.to_str().unwrap(), "-set_serial", &ser_hex,
-        "-out", srv_crt.to_str().unwrap(), "-days", "2", "-extfile", ext.to_str().unwrap(),
+        "x509",
+        "-req",
+        "-in",
+        srv_csr.to_str().unwrap(),
+        "-CA",
+        ca_crt.to_str().unwrap(),
+        "-CAkey",
+        ca_key.to_str().unwrap(),
+        "-set_serial",
+        &ser_hex,
+        "-out",
+        srv_crt.to_str().unwrap(),
+        "-days",
+        "2",
+        "-extfile",
+        ext.to_str().unwrap(),
     ]);
     run(&[
-        "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
-        "-keyout", cli_key.to_str().unwrap(), "-out", cli_csr.to_str().unwrap(),
-        "-subj", &format!("/CN=client-{serial}"),
+        "req",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        cli_key.to_str().unwrap(),
+        "-out",
+        cli_csr.to_str().unwrap(),
+        "-subj",
+        &format!("/CN=client-{serial}"),
     ]);
     run(&[
-        "x509", "-req", "-in", cli_csr.to_str().unwrap(), "-CA", ca_crt.to_str().unwrap(),
-        "-CAkey", ca_key.to_str().unwrap(), "-set_serial", &format!("0x{:02x}", serial + 100),
-        "-out", cli_crt.to_str().unwrap(), "-days", "2", "-extfile", ext.to_str().unwrap(),
+        "x509",
+        "-req",
+        "-in",
+        cli_csr.to_str().unwrap(),
+        "-CA",
+        ca_crt.to_str().unwrap(),
+        "-CAkey",
+        ca_key.to_str().unwrap(),
+        "-set_serial",
+        &format!("0x{:02x}", serial + 100),
+        "-out",
+        cli_crt.to_str().unwrap(),
+        "-days",
+        "2",
+        "-extfile",
+        ext.to_str().unwrap(),
     ]);
     (ca_crt, srv_crt, srv_key, cli_crt, cli_key)
 }
@@ -266,10 +322,15 @@ async fn w34_http2_rst_stream_does_not_leak_inflight_requests() {
             }),
         )
         .route("/ok", get(|| async { "ok" }));
-    let running = srv.start(router, tonic::service::Routes::default()).unwrap();
+    let running = srv
+        .start(router, tonic::service::Routes::default())
+        .unwrap();
 
     let mut roots = RootCertStore::empty();
-    for c in CertificateDer::pem_file_iter(&ca_crt).unwrap().map(Result::unwrap) {
+    for c in CertificateDer::pem_file_iter(&ca_crt)
+        .unwrap()
+        .map(Result::unwrap)
+    {
         roots.add(c).unwrap();
     }
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -322,7 +383,8 @@ async fn w34_http2_rst_stream_does_not_leak_inflight_requests() {
 }
 
 #[tokio::test]
-async fn w34_tls_client_ca_reload_retains_last_good_on_zero_certs_and_clears_hints_after_rotation() {
+async fn w34_tls_client_ca_reload_retains_last_good_on_zero_certs_and_clears_hints_after_rotation()
+{
     let dir = TempDir::new().unwrap();
     let (ca1_crt, srv_crt, srv_key, cli1_crt, cli1_key) = gen_ca_and_certs(dir.path(), 1);
     let (ca2_crt, _srv2_crt, _srv2_key, cli2_crt, cli2_key) = gen_ca_and_certs(dir.path(), 2);
@@ -354,7 +416,10 @@ async fn w34_tls_client_ca_reload_retains_last_good_on_zero_certs_and_clears_hin
     });
 
     let mut srv_roots = RootCertStore::empty();
-    for c in CertificateDer::pem_file_iter(&ca1_crt).unwrap().map(Result::unwrap) {
+    for c in CertificateDer::pem_file_iter(&ca1_crt)
+        .unwrap()
+        .map(Result::unwrap)
+    {
         srv_roots.add(c).unwrap();
     }
     let srv_roots = Arc::new(srv_roots);
@@ -488,8 +553,15 @@ impl rustls::client::ResolvesClientCert for StrictHintFilterResolver {
             for c in CertificateDer::pem_slice_iter(pem).flatten() {
                 let _ = roots.add(c);
             }
-            let allowed: Vec<Vec<u8>> = roots.subjects().into_iter().map(|d| d.as_ref().to_vec()).collect();
-            if root_hint_subjects.iter().any(|h| allowed.iter().any(|a| a.as_slice() == *h)) {
+            let allowed: Vec<Vec<u8>> = roots
+                .subjects()
+                .into_iter()
+                .map(|d| d.as_ref().to_vec())
+                .collect();
+            if root_hint_subjects
+                .iter()
+                .any(|h| allowed.iter().any(|a| a.as_slice() == *h))
+            {
                 return Some(Arc::clone(&self.ck));
             }
             return None;
@@ -512,13 +584,10 @@ async fn w34_grpc_bounded_decompress_zstd_window_log_and_immediate_cardinality_v
     wire.extend_from_slice(&(zstd_128mib_window_frame.len() as u32).to_be_bytes());
     wire.extend_from_slice(&zstd_128mib_window_frame);
 
-    let err = drive_bounded_grpc_decompress_for_test(
-        vec![Bytes::from(wire)],
-        "zstd",
-        4 * 1024 * 1024,
-    )
-    .await
-    .unwrap_err();
+    let err =
+        drive_bounded_grpc_decompress_for_test(vec![Bytes::from(wire)], "zstd", 4 * 1024 * 1024)
+            .await
+            .unwrap_err();
     assert_eq!(err.code(), tonic::Code::Internal);
     assert!(
         err.message().contains("zstd decompression failed"),

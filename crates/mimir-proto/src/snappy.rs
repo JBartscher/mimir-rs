@@ -176,14 +176,15 @@ pub fn decompress_framed_into(input: &[u8], out: &mut Vec<u8>) -> std::io::Resul
 
 #[inline]
 fn decompress_raw_block(src: &[u8], dst: &mut [u8]) -> std::io::Result<usize> {
-    SNAPPY_RAW_DECODER.with(|cell| {
-        if let Ok(mut dec) = cell.try_borrow_mut() {
-            dec.decompress(src, dst)
-        } else {
-            snap::raw::Decoder::new().decompress(src, dst)
-        }
-    })
-    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    SNAPPY_RAW_DECODER
+        .with(|cell| {
+            if let Ok(mut dec) = cell.try_borrow_mut() {
+                dec.decompress(src, dst)
+            } else {
+                snap::raw::Decoder::new().decompress(src, dst)
+            }
+        })
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
 /// Decompresses Snappy framed stream bytes into `dst`, stopping BEFORE growing `dst` if more than
@@ -481,7 +482,8 @@ mod tests {
         let err = decompress_framed_bounded_into(&compressed, &mut dst, 4096).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(
-            err.get_ref().and_then(|e| e.downcast_ref::<DecompressLimitExceeded>()),
+            err.get_ref()
+                .and_then(|e| e.downcast_ref::<DecompressLimitExceeded>()),
             Some(&DecompressLimitExceeded { limit: 4096 })
         );
         // dst is restored to its pre-call length and never grew past max_len + 1 + prefix.
@@ -514,8 +516,11 @@ mod tests {
 
         // Verify byte-for-byte parity with snap::read::FrameDecoder AND our zero-alloc parser.
         let mut ref_out = Vec::new();
-        std::io::Read::read_to_end(&mut snap::read::FrameDecoder::new(&compressed[..]), &mut ref_out)
-            .unwrap();
+        std::io::Read::read_to_end(
+            &mut snap::read::FrameDecoder::new(&compressed[..]),
+            &mut ref_out,
+        )
+        .unwrap();
         assert_eq!(ref_out, input);
 
         let our_out = decompress_framed(&compressed).unwrap();
@@ -525,7 +530,8 @@ mod tests {
         let mut bad_unskippable = compressed.clone();
         bad_unskippable.extend_from_slice(&[0x42, 0x01, 0x00, 0x00, 0x00]);
         let mut dst = Vec::new();
-        let err = decompress_framed_bounded_into(&bad_unskippable, &mut dst, 1_000_000).unwrap_err();
+        let err =
+            decompress_framed_bounded_into(&bad_unskippable, &mut dst, 1_000_000).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert!(dst.is_empty());
 
@@ -546,8 +552,12 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 
         // Missing stream identifier must fail.
-        let err = decompress_framed_bounded_into(&[0x01, 0x05, 0x00, 0x00, 0, 0, 0, 0, b'a'], &mut dst, 1024)
-            .unwrap_err();
+        let err = decompress_framed_bounded_into(
+            &[0x01, 0x05, 0x00, 0x00, 0, 0, 0, 0, b'a'],
+            &mut dst,
+            1024,
+        )
+        .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 
         // Zip-bomb: dst with exact preallocated capacity 16 must NOT grow when chunk declares 64 KiB.
@@ -583,7 +593,11 @@ mod tests {
         }
         let mut out = BytesMut::new();
         compress_framed_bytes_mut(&input, &mut out).unwrap();
-        assert!(out.len() < input.len() - 40_000, "expected block 2 to compress: {}", out.len());
+        assert!(
+            out.len() < input.len() - 40_000,
+            "expected block 2 to compress: {}",
+            out.len()
+        );
         let mut ref_out = Vec::new();
         std::io::Read::read_to_end(&mut snap::read::FrameDecoder::new(&out[..]), &mut ref_out)
             .unwrap();
@@ -616,8 +630,11 @@ mod tests {
             exact_out.len()
         );
         let mut dec_exact = Vec::new();
-        std::io::Read::read_to_end(&mut snap::read::FrameDecoder::new(&exact_out[..]), &mut dec_exact)
-            .unwrap();
+        std::io::Read::read_to_end(
+            &mut snap::read::FrameDecoder::new(&exact_out[..]),
+            &mut dec_exact,
+        )
+        .unwrap();
         assert_eq!(dec_exact, adversarial);
         assert_eq!(decompress_framed(&exact_out).unwrap(), adversarial);
 

@@ -326,7 +326,10 @@ impl BucketIndexReader {
     /// Go: bucketIndexReader.preloadSeries + loadSeries. Series entries are looked up in the
     /// index cache first (`FetchMultiSeriesForRefs`); every entry read from the bucket is stored
     /// back (`StoreSeriesForRef`) with `indexcache.BlockTTL`.
-    pub fn preload_series_entries(&self, ids: &[SeriesRef]) -> Result<HashMap<SeriesRef, Vec<u8>>, String> {
+    pub fn preload_series_entries(
+        &self,
+        ids: &[SeriesRef],
+    ) -> Result<HashMap<SeriesRef, Vec<u8>>, String> {
         self.preload_series_entries_with_cancel(ids, &|| false)
     }
 
@@ -357,9 +360,13 @@ impl BucketIndexReader {
             self.block.meta.min_time,
             self.block.meta.max_time,
         );
-        let parts = self.block.partitioners.series.partition(missing.len(), &|i| {
-            (missing[i], missing[i].saturating_add(MAX_SERIES_SIZE))
-        });
+        let parts = self
+            .block
+            .partitioners
+            .series
+            .partition(missing.len(), &|i| {
+                (missing[i], missing[i].saturating_add(MAX_SERIES_SIZE))
+            });
         let fetched = run_parts(&parts, is_canceled, &|part, stop| {
             let part_ids = &missing[part.elem_rng[0]..part.elem_rng[1]];
             let mut out: Vec<(SeriesRef, Vec<u8>)> = Vec::with_capacity(part_ids.len());
@@ -403,7 +410,11 @@ impl BucketIndexReader {
             .map_err(|e| e.to_string())
     }
 
-    pub fn series_from_entry(&self, id: SeriesRef, entry: &[u8]) -> Result<(Labels, Vec<ChunkMeta>), String> {
+    pub fn series_from_entry(
+        &self,
+        id: SeriesRef,
+        entry: &[u8],
+    ) -> Result<(Labels, Vec<ChunkMeta>), String> {
         self.stats.update(|s| {
             s.series_processed += 1;
             s.series_processed_size_sum += entry.len();
@@ -614,7 +625,9 @@ impl BucketIndexReader {
                 }
             }
             if !labels.matches(matchers)
-                || !pending.iter().all(|m| labels.matches(std::slice::from_ref(m)))
+                || !pending
+                    .iter()
+                    .all(|m| labels.matches(std::slice::from_ref(m)))
             {
                 continue;
             }
@@ -926,10 +939,7 @@ impl BucketIndexReader {
                 let result = self.expanded_postings_with_pending_cancelable(matchers, is_canceled);
                 {
                     let mut promises = self.block.expanded_postings_promises.lock();
-                    if promises
-                        .get(&key)
-                        .is_some_and(|e| Arc::ptr_eq(e, &entry))
-                    {
+                    if promises.get(&key).is_some_and(|e| Arc::ptr_eq(e, &entry)) {
                         promises.remove(&key);
                     }
                 }
@@ -1176,9 +1186,16 @@ impl BucketIndexReader {
         stats.merge(&local);
 
         missing.sort_by_key(|(_, off)| off.start);
-        let parts = self.block.partitioners.postings.partition(missing.len(), &|i| {
-            (missing[i].1.start.max(0) as u64, missing[i].1.end.max(0) as u64)
-        });
+        let parts = self
+            .block
+            .partitioners
+            .postings
+            .partition(missing.len(), &|i| {
+                (
+                    missing[i].1.start.max(0) as u64,
+                    missing[i].1.end.max(0) as u64,
+                )
+            });
         let fetched = run_parts(&parts, is_canceled, &|part, stop| {
             check_canceled(stop)?;
             let begin = Instant::now();
@@ -1389,9 +1406,18 @@ impl BucketIndexReader {
         loaded: &mut BucketIndexLoadedSeries,
         stats: &SafeQueryStats,
     ) -> Result<(), String> {
-        self.load_series_inner(ids, refetch, start, end, None, &|| false, stats, &mut |id, entry| {
-            loaded.add_series(id, entry.to_vec());
-        })
+        self.load_series_inner(
+            ids,
+            refetch,
+            start,
+            end,
+            None,
+            &|| false,
+            stats,
+            &mut |id, entry| {
+                loaded.add_series(id, entry.to_vec());
+            },
+        )
     }
 
     /// Reads `[start, end)` once and hands every series entry of `ids` (sorted) to `sink`.
@@ -1410,7 +1436,14 @@ impl BucketIndexReader {
     ) -> Result<(), String> {
         let started = Instant::now();
         let result = self.load_series_range(
-            ids, refetch, start, end, index_size, is_canceled, stats, sink,
+            ids,
+            refetch,
+            start,
+            end,
+            index_size,
+            is_canceled,
+            stats,
+            sink,
         );
         stats.update(|s| {
             if refetch {
@@ -1914,7 +1947,6 @@ pub fn test_bucket_block(
     ))
 }
 
-
 #[cfg(test)]
 mod perf_w3_symbol_table_tests {
     use super::*;
@@ -1968,7 +2000,8 @@ mod perf_w3_symbol_table_tests {
         let (table, offsets) = SymbolTable::build(&[(2, 20), (11, 33)]).unwrap();
         assert_eq!(offsets, vec![2, 11, 20, 33]);
         let mut scratch = Vec::new();
-        let labels = BucketIndexReader::labels_from_symbols(&pairs, &table, &strs, &mut scratch).unwrap();
+        let labels =
+            BucketIndexReader::labels_from_symbols(&pairs, &table, &strs, &mut scratch).unwrap();
         let collected: Vec<(String, String)> = labels
             .iter()
             .map(|(n, v)| (n.to_string(), v.to_string()))

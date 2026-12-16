@@ -70,21 +70,31 @@ impl GoMetrics {
         Self::default()
     }
 
-    fn with_series(&self, name: String, kind: Kind, labels: &[(&str, &str)], f: impl FnOnce(&mut Series)) {
+    fn with_series(
+        &self,
+        name: String,
+        kind: Kind,
+        labels: &[(&str, &str)],
+        f: impl FnOnce(&mut Series),
+    ) {
         let mut fams = self.families.lock();
         let fam = fams.entry(name).or_insert_with(|| Family {
             kind,
             series: BTreeMap::new(),
         });
-        let mut key: Vec<(String, String)> =
-            labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let mut key: Vec<(String, String)> = labels
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         key.sort();
         f(fam.series.entry(key).or_default());
     }
 
     /// go-metrics `IncrCounterWithLabels`.
     pub fn incr_counter(&self, key: &[&str], val: f64, labels: &[(&str, &str)]) {
-        self.with_series(flatten("counter", key), Kind::Counter, labels, |s| s.value += val);
+        self.with_series(flatten("counter", key), Kind::Counter, labels, |s| {
+            s.value += val
+        });
     }
 
     /// go-metrics `SetGaugeWithLabels`.
@@ -138,8 +148,10 @@ impl GoMetrics {
     pub fn value(&self, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
         let fams = self.families.lock();
         let fam = fams.get(name)?;
-        let mut key: Vec<(String, String)> =
-            labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let mut key: Vec<(String, String)> = labels
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         key.sort();
         fam.series.get(&key).map(|s| s.value)
     }
@@ -212,7 +224,8 @@ impl Collector for GoMetricsCollector {
                             s.samples.pop_front();
                         }
                         let mut sorted: Vec<f64> = s.samples.iter().map(|(_, v)| *v).collect();
-                        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                        sorted
+                            .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                         let mut sum = Summary::default();
                         sum.set_sample_count(s.count);
                         sum.set_sample_sum(s.sum);
@@ -247,11 +260,23 @@ mod tests {
         let reg = prometheus::Registry::new();
         gm.register(&reg);
         gm.incr_counter(&["memberlist", "msg", "alive"], 1.0, &[]);
-        gm.incr_counter(&["memberlist", "compress", "attempts_total"], 1.0, &[("algo", "lzw")]);
-        gm.set_gauge(&["memberlist", "node", "instances"], 2.0, &[("node_state", "alive")]);
+        gm.incr_counter(
+            &["memberlist", "compress", "attempts_total"],
+            1.0,
+            &[("algo", "lzw")],
+        );
+        gm.set_gauge(
+            &["memberlist", "node", "instances"],
+            2.0,
+            &[("node_state", "alive")],
+        );
         gm.measure_since(&["memberlist", "probeNode"], Instant::now(), &[]);
         gm.add_sample(&["memberlist", "queue", "broadcasts"], 0.0, &[]);
-        let names: Vec<String> = reg.gather().iter().map(|f| f.get_name().to_string()).collect();
+        let names: Vec<String> = reg
+            .gather()
+            .iter()
+            .map(|f| f.get_name().to_string())
+            .collect();
         assert_eq!(
             names,
             vec![
@@ -296,7 +321,11 @@ mod tests {
                 .values()
                 .next()
                 .unwrap();
-            assert_eq!(s.samples.len(), 1, "expired samples must be pruned on observe");
+            assert_eq!(
+                s.samples.len(),
+                1,
+                "expired samples must be pruned on observe"
+            );
             assert_eq!(s.count, (OBSERVE_PRUNE_THRESHOLD + 1) as u64);
         }
 

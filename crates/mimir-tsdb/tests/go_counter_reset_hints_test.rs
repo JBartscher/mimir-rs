@@ -17,7 +17,10 @@ fn histogram(counter_reset_hint: CounterResetHint) -> FloatHistogram {
         zero_count: 1.0,
         count: 4.0,
         sum: 10.0,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 2,
+        }],
         positive_buckets: vec![1.0, 2.0],
         ..Default::default()
     }

@@ -33,18 +33,14 @@ use mimir_storage::ingest::{
     KafkaCompression, KafkaReaderClient, KafkaWriterClient, KafkaWriterClientOptions,
 };
 use mimir_usagetracker::config::Config;
-use mimir_usagetracker::partition_handler::{KafkaPartitionBroker, PartitionBroker};
 use mimir_usagetracker::kafka_metrics;
+use mimir_usagetracker::partition_handler::{KafkaPartitionBroker, PartitionBroker};
 use mimir_usagetracker::tracker::{
     new_instance_ring_client_with_registry, new_partition_ring_watcher_with_registry,
     BrokerFactory, UsageTracker,
 };
-use mimir_usagetracker::tracker_partition_ring::{
-    PARTITION_RING_KEY as UT_PARTITION_RING_KEY,
-};
-use mimir_usagetracker::usagetrackerpb::{
-    GetUsersCloseToLimitRequest, TrackSeriesBatchRequest,
-};
+use mimir_usagetracker::tracker_partition_ring::PARTITION_RING_KEY as UT_PARTITION_RING_KEY;
+use mimir_usagetracker::usagetrackerpb::{GetUsersCloseToLimitRequest, TrackSeriesBatchRequest};
 use prometheus::Registry;
 
 use crate::modules::ModuleStates;
@@ -94,12 +90,20 @@ pub(crate) fn init_instance_ring(
     memberlist: Option<Arc<MemberlistKv>>,
     registry: &Registry,
     runtime_config: Option<Arc<mimir_config::RuntimeConfigManager>>,
-) -> Result<(Arc<mimir_ring::ring::Ring>, Arc<ManagedBasicService>, Arc<dyn KvClient>)> {
+) -> Result<(
+    Arc<mimir_ring::ring::Ring>,
+    Arc<ManagedBasicService>,
+    Arc<dyn KvClient>,
+)> {
     let kv = build_kv_client_with_multi_config_provider(
         &ut_cfg.instance_ring.kvstore,
         ring_desc_codec(),
         memberlist,
-        registerer_with_kv_name(Some(&Registerer::new(registry).wrap_with_prefix("cortex_")), "usage-tracker-instance-ring").as_ref(),
+        registerer_with_kv_name(
+            Some(&Registerer::new(registry).wrap_with_prefix("cortex_")),
+            "usage-tracker-instance-ring",
+        )
+        .as_ref(),
         runtime_config.as_ref().map(runtime_config_provider),
     )
     .context("creating usage-tracker instance ring KV client")?;
@@ -120,20 +124,22 @@ pub(crate) fn init_partition_ring(
     memberlist: Option<Arc<MemberlistKv>>,
     registry: &Registry,
     runtime_config: Option<Arc<mimir_config::RuntimeConfigManager>>,
-) -> Result<
-    (
-        Arc<MultiPartitionInstanceRing>,
-        Arc<PartitionRingWatcher>,
-        Arc<ManagedBasicService>,
-        Arc<dyn KvClient>,
-        Arc<PartitionRingEditor>,
-    ),
-> {
+) -> Result<(
+    Arc<MultiPartitionInstanceRing>,
+    Arc<PartitionRingWatcher>,
+    Arc<ManagedBasicService>,
+    Arc<dyn KvClient>,
+    Arc<PartitionRingEditor>,
+)> {
     let watcher_kv = build_kv_client_with_multi_config_provider(
         &ut_cfg.partition_ring.kvstore,
         partition_ring_desc_codec(),
         memberlist.clone(),
-        registerer_with_kv_name(Some(&Registerer::new(registry).wrap_with_prefix("cortex_")), "usage-tracker-partitions-watcher").as_ref(),
+        registerer_with_kv_name(
+            Some(&Registerer::new(registry).wrap_with_prefix("cortex_")),
+            "usage-tracker-partitions-watcher",
+        )
+        .as_ref(),
         runtime_config.as_ref().map(runtime_config_provider),
     )
     .context("creating usage-tracker partition ring KV client")?;
@@ -152,7 +158,13 @@ pub(crate) fn init_partition_ring(
         UT_PARTITION_RING_KEY,
         Arc::clone(&watcher_kv),
     ));
-    Ok((Arc::new(multi), watcher, watcher_service, watcher_kv, editor))
+    Ok((
+        Arc::new(multi),
+        watcher,
+        watcher_service,
+        watcher_kv,
+        editor,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -277,7 +289,11 @@ pub(crate) async fn start(
     module_failed_tx: tokio::sync::mpsc::UnboundedSender<(String, String)>,
 ) -> Result<()> {
     // UsageTrackerInstanceRing -> MemberlistKV.
-    add_module(modules, "usage-tracker-instance-ring", &module.instance_ring_service);
+    add_module(
+        modules,
+        "usage-tracker-instance-ring",
+        &module.instance_ring_service,
+    );
     start_service(
         logger,
         "usage-tracker-instance-ring",
@@ -285,7 +301,11 @@ pub(crate) async fn start(
     )
     .await?;
     // UsageTrackerPartitionRing -> UsageTrackerInstanceRing.
-    add_module(modules, "usage-tracker-partition-ring", &module.partition_ring_service);
+    add_module(
+        modules,
+        "usage-tracker-partition-ring",
+        &module.partition_ring_service,
+    );
     start_service(
         logger,
         "usage-tracker-partition-ring",
@@ -328,17 +348,19 @@ pub(crate) fn index_links(module: &UsageTrackerModule) -> Vec<crate::http::Index
     links
 }
 
-pub(crate) fn router(
-    module: &UsageTrackerModule,
-    editor: Arc<PartitionRingEditor>,
-) -> Router {
+pub(crate) fn router(module: &UsageTrackerModule, editor: Arc<PartitionRingEditor>) -> Router {
     let instance_ring = Arc::clone(&module.instance_ring);
     let heartbeat_timeout = module.heartbeat_timeout;
     let partition_reader = Arc::clone(&module.partition_ring_watcher)
         as Arc<dyn mimir_ring::partition_ring::PartitionRingReader>;
     let partition_editor = editor;
 
-    let ring_router = ring_router(instance_ring, heartbeat_timeout, partition_reader, partition_editor);
+    let ring_router = ring_router(
+        instance_ring,
+        heartbeat_timeout,
+        partition_reader,
+        partition_editor,
+    );
     let Some(tracker) = module.tracker.clone() else {
         return ring_router;
     };
@@ -386,12 +408,7 @@ pub(crate) fn router(
                     ),
                     (
                         "partitions".to_string(),
-                        GoJson::Array(
-                            owned
-                                .iter()
-                                .map(|&p| GoJson::int(i128::from(p)))
-                                .collect(),
-                        ),
+                        GoJson::Array(owned.iter().map(|&p| GoJson::int(i128::from(p))).collect()),
                     ),
                 ])
                 .encode();
@@ -444,7 +461,8 @@ fn ring_router(
         move |req: Request| {
             let ring = Arc::clone(&ring);
             async move {
-                let handler = RingPageHandler::new(ring, heartbeat_timeout, StatusPageConfig::default());
+                let handler =
+                    RingPageHandler::new(ring, heartbeat_timeout, StatusPageConfig::default());
                 let headers = req.headers().clone();
                 let query = req.uri().query().map(str::to_string);
                 handler.handle_get(&headers, query.as_deref()).await
@@ -456,7 +474,8 @@ fn ring_router(
         move |req: Request| {
             let ring = Arc::clone(&ring);
             async move {
-                let handler = RingPageHandler::new(ring, heartbeat_timeout, StatusPageConfig::default());
+                let handler =
+                    RingPageHandler::new(ring, heartbeat_timeout, StatusPageConfig::default());
                 handler.handle_post(req).await
             }
         }
@@ -521,14 +540,14 @@ pub(crate) fn grpc_service(module: &UsageTrackerModule) -> Option<UsageTrackerGr
 }
 
 #[async_trait::async_trait]
-impl mimir_usagetracker::usagetrackerpb::usage_tracker_server::UsageTracker
-    for UsageTrackerGrpc
-{
+impl mimir_usagetracker::usagetrackerpb::usage_tracker_server::UsageTracker for UsageTrackerGrpc {
     async fn track_series_batch(
         &self,
         request: tonic::Request<TrackSeriesBatchRequest>,
-    ) -> Result<tonic::Response<mimir_usagetracker::usagetrackerpb::TrackSeriesBatchResponse>, tonic::Status>
-    {
+    ) -> Result<
+        tonic::Response<mimir_usagetracker::usagetrackerpb::TrackSeriesBatchResponse>,
+        tonic::Status,
+    > {
         self.tracker
             .track_series_batch(request.into_inner())
             .await
@@ -594,9 +613,13 @@ mod tests {
             "snapshots-metadata.writer",
             "snapshots-metadata.reader",
         ] {
-            a.push(format!("-usage-tracker.{block}.address=default.example.com:9092"));
+            a.push(format!(
+                "-usage-tracker.{block}.address=default.example.com:9092"
+            ));
             a.push(format!("-usage-tracker.{block}.topic=default-topic"));
-            a.push(format!("-usage-tracker.{block}.auto-create-topic-enabled=false"));
+            a.push(format!(
+                "-usage-tracker.{block}.auto-create-topic-enabled=false"
+            ));
         }
         a.extend(args.iter().map(|s| s.to_string()));
         let outcome = crate::cli::parse_cli_for_run("mimir", &a);
@@ -616,8 +639,14 @@ mod tests {
         ]);
         let c = build_config_checked(&cfg).unwrap();
         assert_eq!(c.snapshots_storage.backend_cfg.backend, "s3");
-        assert_eq!(c.snapshots_storage.backend_cfg.s3.bucket_name, "snapshots-bucket");
-        assert_eq!(c.snapshots_storage.backend_cfg.s3.endpoint, "s3.example.com");
+        assert_eq!(
+            c.snapshots_storage.backend_cfg.s3.bucket_name,
+            "snapshots-bucket"
+        );
+        assert_eq!(
+            c.snapshots_storage.backend_cfg.s3.endpoint,
+            "s3.example.com"
+        );
         assert_eq!(c.snapshots_storage.storage_prefix, "tenanta");
     }
 
@@ -631,11 +660,17 @@ mod tests {
         ]);
         let c = build_config_checked(&cfg).unwrap();
         assert_eq!(c.snapshots_storage.backend_cfg.backend, "s3");
-        assert_eq!(c.snapshots_storage.backend_cfg.s3.bucket_name, "common-bucket");
+        assert_eq!(
+            c.snapshots_storage.backend_cfg.s3.bucket_name,
+            "common-bucket"
+        );
 
         let c = build_config_checked(&cfg_from(&[])).unwrap();
         assert_eq!(c.snapshots_storage.backend_cfg.backend, "filesystem");
-        assert_eq!(c.snapshots_storage.backend_cfg.filesystem.dir, "usagetrackersnapshots");
+        assert_eq!(
+            c.snapshots_storage.backend_cfg.filesystem.dir,
+            "usagetrackersnapshots"
+        );
     }
 
     #[test]
@@ -685,25 +720,46 @@ mod tests {
         let c = build_config_checked(&cfg).unwrap();
         assert_eq!(c.instance_ring.kvstore.store, "consul");
         assert_eq!(c.instance_ring.kvstore.prefix, "ir/");
-        assert_eq!(c.instance_ring.kvstore.consul.host, "consul-a.example.com:8500");
+        assert_eq!(
+            c.instance_ring.kvstore.consul.host,
+            "consul-a.example.com:8500"
+        );
         assert_eq!(c.partition_ring.kvstore.store, "etcd");
         assert_eq!(
             c.partition_ring.kvstore.etcd.endpoints,
             vec!["etcd-a.example.com:2379".to_string()]
         );
-        assert_eq!(c.events_storage_writer.address.0, vec!["ew.example.com:9092".to_string()]);
+        assert_eq!(
+            c.events_storage_writer.address.0,
+            vec!["ew.example.com:9092".to_string()]
+        );
         assert_eq!(c.events_storage_writer.topic, "events");
-        assert_eq!(c.events_storage_reader.address.0, vec!["er.example.com:9092".to_string()]);
-        assert_eq!(c.snapshots_metadata_writer.address.0, vec!["sw.example.com:9092".to_string()]);
-        assert_eq!(c.snapshots_metadata_reader.address.0, vec!["sr.example.com:9092".to_string()]);
+        assert_eq!(
+            c.events_storage_reader.address.0,
+            vec!["er.example.com:9092".to_string()]
+        );
+        assert_eq!(
+            c.snapshots_metadata_writer.address.0,
+            vec!["sw.example.com:9092".to_string()]
+        );
+        assert_eq!(
+            c.snapshots_metadata_reader.address.0,
+            vec!["sr.example.com:9092".to_string()]
+        );
         assert_eq!(c.partitions, 32);
         assert_eq!(c.partition_reconcile_interval, Duration::from_secs(11));
-        assert_eq!(c.lost_partitions_shutdown_grace_period, Duration::from_secs(12));
+        assert_eq!(
+            c.lost_partitions_shutdown_grace_period,
+            Duration::from_secs(12)
+        );
         assert_eq!(c.max_partitions_to_create_per_reconcile, 3);
         assert_eq!(c.idle_timeout, Duration::from_secs(21 * 60));
         assert_eq!(c.max_pending_created_series_events, 77);
         assert_eq!(c.created_series_events_max_batch_size_bytes, 2048);
-        assert_eq!(c.created_series_events_batch_ttl, Duration::from_millis(300));
+        assert_eq!(
+            c.created_series_events_batch_ttl,
+            Duration::from_millis(300)
+        );
         assert_eq!(c.created_series_events_publish_concurrency, 4);
         assert_eq!(c.snapshot_interval_jitter, 0.2);
         assert_eq!(c.target_snapshot_file_size_bytes, 4096);

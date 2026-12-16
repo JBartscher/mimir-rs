@@ -204,7 +204,12 @@ async fn test_new_index_page_handler() {
     );
 
     let resp = app
-        .oneshot(Request::builder().uri("/").body(axum::body::Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
@@ -306,7 +311,8 @@ fn test_router_compartments_for_matchers() {
     let r = new_test_router(NUM_COMPARTMENTS);
 
     let eq = |name: &str, value: &str| LabelMatcher::new(MatchType::Equal, name, value).unwrap();
-    let re = |name: &str, value: &str| LabelMatcher::new(MatchType::RegexMatch, name, value).unwrap();
+    let re =
+        |name: &str, value: &str| LabelMatcher::new(MatchType::RegexMatch, name, value).unwrap();
     let neq =
         |name: &str, value: &str| LabelMatcher::new(MatchType::NotEqual, name, value).unwrap();
 
@@ -382,7 +388,10 @@ fn test_router_topic_for_metric() {
                 break;
             }
         }
-        assert!(differ, "expected the tenant to affect the compartment assignment");
+        assert!(
+            differ,
+            "expected the tenant to affect the compartment assignment"
+        );
     }
 
     // all compartments are used given enough distinct metrics
@@ -445,14 +454,26 @@ fn test_tenant_id_with_read_compartment() {
 fn test_base_tenant_id() {
     let cases = [
         ("read compartment without metadata", "tenant/rc/1", "tenant"),
-        ("read compartment with metadata", "tenant/rc/1:source=x", "tenant"),
+        (
+            "read compartment with metadata",
+            "tenant/rc/1:source=x",
+            "tenant",
+        ),
         ("compartment zero", "user/rc/0", "user"),
         ("no read compartment", "tenant", "tenant"),
         ("metadata only", "tenant:source=x", "tenant"),
-        ("malformed non-digit compartment", "tenant/rc/x", "tenant/rc/x"),
+        (
+            "malformed non-digit compartment",
+            "tenant/rc/x",
+            "tenant/rc/x",
+        ),
         ("malformed empty compartment", "tenant/rc/", "tenant/rc/"),
         ("malformed wrong infix", "tenant/foo/1", "tenant/foo/1"),
-        ("malformed non-digit compartment with metadata", "tenant/rc/x:source=x", "tenant/rc/x"),
+        (
+            "malformed non-digit compartment with metadata",
+            "tenant/rc/x:source=x",
+            "tenant/rc/x",
+        ),
     ];
 
     for (name, input, expected) in cases {
@@ -465,9 +486,19 @@ fn test_base_tenant_id() {
 fn test_parse_tenant_id_with_metadata() {
     let ok_cases = [
         ("without read compartment", "tenant", "tenant", ""),
-        ("without read compartment, with metadata", "tenant:source=x", "tenant", ":source=x"),
+        (
+            "without read compartment, with metadata",
+            "tenant:source=x",
+            "tenant",
+            ":source=x",
+        ),
         ("with read compartment", "tenant/rc/1", "tenant/rc/1", ""),
-        ("with read compartment and metadata", "tenant/rc/1:source=x", "tenant/rc/1", ":source=x"),
+        (
+            "with read compartment and metadata",
+            "tenant/rc/1:source=x",
+            "tenant/rc/1",
+            ":source=x",
+        ),
     ];
     for (name, input, exp_id, exp_meta) in ok_cases {
         let (tid, meta) = parse_tenant_id_with_metadata(input).expect(name);
@@ -494,7 +525,9 @@ fn test_parse_tenant_id_with_metadata() {
         (
             "invalid metadata with read compartment",
             b"tenant/rc/1:source=\xb5",
-            valid_metadata_bytes(b":source=\xb5").unwrap_err().to_string(),
+            valid_metadata_bytes(b":source=\xb5")
+                .unwrap_err()
+                .to_string(),
         ),
     ];
     for (name, input, expected_err) in err_cases {
@@ -530,12 +563,7 @@ impl SeedBucket for StorageSeedBucket {
     }
 
     fn put_object<'a>(&'a self, name: &'a str, data: Vec<u8>) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            self.0
-                .upload(name, data)
-                .await
-                .map_err(|e| e.to_string())
-        })
+        Box::pin(async move { self.0.upload(name, data).await.map_err(|e| e.to_string()) })
     }
 }
 
@@ -598,7 +626,11 @@ impl SeedBucket for MockSeedBucket {
         })
     }
 
-    fn put_object<'a>(&'a self, _name: &'a str, _data: Vec<u8>) -> BoxFuture<'a, Result<(), String>> {
+    fn put_object<'a>(
+        &'a self,
+        _name: &'a str,
+        _data: Vec<u8>,
+    ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move { self.put_res.lock().unwrap().clone().unwrap_or(Ok(())) })
     }
 }
@@ -708,10 +740,16 @@ async fn test_usagestats_send_report() {
                 server_url: format!("http://{addr}/success"),
                 ..Default::default()
             },
-            Arc::new(StorageSeedBucket(client.with_prefix(MIMIR_INTERNALS_PREFIX))),
+            Arc::new(StorageSeedBucket(
+                client.with_prefix(MIMIR_INTERNALS_PREFIX),
+            )),
             Some(&reg),
         );
-        let report = build_report(&new_cluster_seed(), SystemTime::now(), Duration::from_secs(3600));
+        let report = build_report(
+            &new_cluster_seed(),
+            SystemTime::now(),
+            Duration::from_secs(3600),
+        );
         reporter.send_report(&report).await.unwrap();
         assert!(server_invoked.load(Ordering::SeqCst));
         assert_eq!(reporter.requests_total.get(), 1.0);
@@ -728,10 +766,16 @@ async fn test_usagestats_send_report() {
                 server_url: format!("http://{addr}/failure"),
                 ..Default::default()
             },
-            Arc::new(StorageSeedBucket(client.with_prefix(MIMIR_INTERNALS_PREFIX))),
+            Arc::new(StorageSeedBucket(
+                client.with_prefix(MIMIR_INTERNALS_PREFIX),
+            )),
             Some(&reg),
         );
-        let report = build_report(&new_cluster_seed(), SystemTime::now(), Duration::from_secs(3600));
+        let report = build_report(
+            &new_cluster_seed(),
+            SystemTime::now(),
+            Duration::from_secs(3600),
+        );
         let err = reporter.send_report(&report).await.unwrap_err();
         assert!(err.contains("received status code: 503"), "got: {err}");
         assert!(server_invoked.load(Ordering::SeqCst));
@@ -754,10 +798,16 @@ async fn test_usagestats_send_report() {
                 server_url: format!("http://{closed_addr}"),
                 ..Default::default()
             },
-            Arc::new(StorageSeedBucket(client.with_prefix(MIMIR_INTERNALS_PREFIX))),
+            Arc::new(StorageSeedBucket(
+                client.with_prefix(MIMIR_INTERNALS_PREFIX),
+            )),
             Some(&reg),
         );
-        let report = build_report(&new_cluster_seed(), SystemTime::now(), Duration::from_secs(3600));
+        let report = build_report(
+            &new_cluster_seed(),
+            SystemTime::now(),
+            Duration::from_secs(3600),
+        );
         let err = reporter.send_report(&report).await.unwrap_err();
         assert!(err.contains("connection refused"), "got: {err}");
         assert!(!server_invoked.load(Ordering::SeqCst));
@@ -836,7 +886,9 @@ async fn test_reporter_send_report_periodically() {
             Some(&reg),
         );
         let svc = reporter.into_service();
-        start_and_await_running(ServiceContext::background(), &*svc).await.unwrap();
+        start_and_await_running(ServiceContext::background(), &*svc)
+            .await
+            .unwrap();
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -850,7 +902,9 @@ async fn test_reporter_send_report_periodically() {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
 
-        stop_and_await_terminated(ServiceContext::background(), &*svc).await.unwrap();
+        stop_and_await_terminated(ServiceContext::background(), &*svc)
+            .await
+            .unwrap();
         server_task.abort();
 
         let accepted = reports_accepted.lock().unwrap();
@@ -926,7 +980,9 @@ async fn test_reporter_send_report_should_skip_to_next_report_on_long_failure() 
         Some(&reg),
     );
     let svc = reporter.into_service();
-    start_and_await_running(ServiceContext::background(), &*svc).await.unwrap();
+    start_and_await_running(ServiceContext::background(), &*svc)
+        .await
+        .unwrap();
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -940,7 +996,9 @@ async fn test_reporter_send_report_should_skip_to_next_report_on_long_failure() 
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    stop_and_await_terminated(ServiceContext::background(), &*svc).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), &*svc)
+        .await
+        .unwrap();
     server_task.abort();
 
     let got = reports.lock().unwrap();
@@ -955,7 +1013,8 @@ async fn test_reporter_send_report_should_skip_to_next_report_on_long_failure() 
 // Upstream: pkg/usagestats/seed_test.go::TestReadSeedFile
 #[tokio::test]
 async fn test_read_seed_file() {
-    let expected_ts = mimir_common::usagestats::parse_rfc3339("2006-01-02T15:04:05.999999999Z").unwrap();
+    let expected_ts =
+        mimir_common::usagestats::parse_rfc3339("2006-01-02T15:04:05.999999999Z").unwrap();
 
     // the seed file does not exist
     {
@@ -968,7 +1027,10 @@ async fn test_read_seed_file() {
     // an error occurred while reading the seed file
     {
         let bucket = MockSeedBucket::default();
-        bucket.mock_get("{}", Some(SeedBucketError::Other("read failure".to_string())));
+        bucket.mock_get(
+            "{}",
+            Some(SeedBucketError::Other("read failure".to_string())),
+        );
         let err = read_seed_file(&bucket).await.unwrap_err().to_string();
         assert!(err.contains("read failure"), "got: {err}");
     }
@@ -978,7 +1040,10 @@ async fn test_read_seed_file() {
         let bucket = MockSeedBucket::default();
         bucket.mock_get("xxx", None);
         let err = read_seed_file(&bucket).await.unwrap_err().to_string();
-        assert!(err.contains("the cluster seed file is corrupted"), "got: {err}");
+        assert!(
+            err.contains("the cluster seed file is corrupted"),
+            "got: {err}"
+        );
     }
 
     // the seed file is read successfully
@@ -1063,8 +1128,16 @@ async fn test_wait_seed_file_stability() {
             .unwrap();
         assert_eq!(actual.uid, old_seed.uid);
         assert_eq!(
-            actual.created_at.duration_since(UNIX_EPOCH).unwrap().as_secs(),
-            old_seed.created_at.duration_since(UNIX_EPOCH).unwrap().as_secs()
+            actual
+                .created_at
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+            old_seed
+                .created_at
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
         );
     }
 
@@ -1135,7 +1208,10 @@ async fn test_init_seed_file() {
     // exists and corrupted -> recreates and waits
     {
         let (_dir, client) = prepare_local_bucket_client();
-        client.upload(CLUSTER_SEED_FILE_NAME, b"xxx".to_vec()).await.unwrap();
+        client
+            .upload(CLUSTER_SEED_FILE_NAME, b"xxx".to_vec())
+            .await
+            .unwrap();
         let bucket = StorageSeedBucket(client);
         let start = tokio::time::Instant::now();
         let actual = init_seed_file(&ctx, &bucket, MIN_STABILITY).await.unwrap();

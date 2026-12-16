@@ -39,9 +39,7 @@ use mimir_tsdb::postings_cache::{
     next_postings_cache_source_id, shared_cache_key_string, PagedMetricVersions,
     PostingsForMatchersCache, PostingsForMatchersCacheConfig, PostingsForMatchersCacheMetrics,
 };
-use mimir_tsdb::querier::{
-    DeletedIterator, QuerierError, TsdbChunkQuerier, TsdbQuerier,
-};
+use mimir_tsdb::querier::{DeletedIterator, QuerierError, TsdbChunkQuerier, TsdbQuerier};
 use mimir_tsdb::search::{SearchHints, SearchOrdering};
 use mimir_tsdb::tombstones::{write_tombstones_file, Interval, MemTombstones};
 
@@ -76,7 +74,10 @@ fn gen_hist(v: i64) -> Histogram {
         zero_count: z,
         count: z + 4,
         sum: (v as f64) * 2.5,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 2,
+        }],
         negative_spans: vec![],
         positive_buckets: vec![1, 2],
         negative_buckets: vec![],
@@ -93,7 +94,10 @@ fn gen_fhist(v: i64) -> FloatHistogram {
         zero_count: z,
         count: z + 3.0,
         sum: (v as f64) * 2.5,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 2,
+        }],
         negative_spans: vec![],
         positive_buckets: vec![1.0, 2.0],
         negative_buckets: vec![],
@@ -106,34 +110,88 @@ fn mk_block_testdata(dir: &Path) -> Arc<Block> {
         CompactionSeries {
             labels: Labels::from_pairs([("a", "a")]),
             chunks: vec![
-                ChunkMeta { ref_id: 0, min_time: 1, max_time: 3, chunk: Some(xor_chunk_samples(&[(0, 1, 2.0), (0, 2, 3.0), (0, 3, 4.0)], false)) },
-                ChunkMeta { ref_id: 1, min_time: 5, max_time: 7, chunk: Some(xor_chunk_samples(&[(0, 5, 2.0), (0, 6, 3.0), (0, 7, 4.0)], false)) },
+                ChunkMeta {
+                    ref_id: 0,
+                    min_time: 1,
+                    max_time: 3,
+                    chunk: Some(xor_chunk_samples(
+                        &[(0, 1, 2.0), (0, 2, 3.0), (0, 3, 4.0)],
+                        false,
+                    )),
+                },
+                ChunkMeta {
+                    ref_id: 1,
+                    min_time: 5,
+                    max_time: 7,
+                    chunk: Some(xor_chunk_samples(
+                        &[(0, 5, 2.0), (0, 6, 3.0), (0, 7, 4.0)],
+                        false,
+                    )),
+                },
             ],
             tombstones: Vec::new(),
         },
         CompactionSeries {
             labels: Labels::from_pairs([("a", "a"), ("b", "b")]),
             chunks: vec![
-                ChunkMeta { ref_id: 0, min_time: 1, max_time: 3, chunk: Some(xor_chunk_samples(&[(0, 1, 1.0), (0, 2, 2.0), (0, 3, 3.0)], false)) },
-                ChunkMeta { ref_id: 1, min_time: 5, max_time: 6, chunk: Some(xor_chunk_samples(&[(0, 5, 3.0), (0, 6, 6.0)], false)) },
+                ChunkMeta {
+                    ref_id: 0,
+                    min_time: 1,
+                    max_time: 3,
+                    chunk: Some(xor_chunk_samples(
+                        &[(0, 1, 1.0), (0, 2, 2.0), (0, 3, 3.0)],
+                        false,
+                    )),
+                },
+                ChunkMeta {
+                    ref_id: 1,
+                    min_time: 5,
+                    max_time: 6,
+                    chunk: Some(xor_chunk_samples(&[(0, 5, 3.0), (0, 6, 6.0)], false)),
+                },
             ],
             tombstones: Vec::new(),
         },
         CompactionSeries {
             labels: Labels::from_pairs([("b", "b")]),
             chunks: vec![
-                ChunkMeta { ref_id: 0, min_time: 1, max_time: 3, chunk: Some(xor_chunk_samples(&[(0, 1, 3.0), (0, 2, 2.0), (0, 3, 6.0)], false)) },
-                ChunkMeta { ref_id: 1, min_time: 5, max_time: 7, chunk: Some(xor_chunk_samples(&[(0, 5, 1.0), (0, 6, 7.0), (0, 7, 2.0)], false)) },
+                ChunkMeta {
+                    ref_id: 0,
+                    min_time: 1,
+                    max_time: 3,
+                    chunk: Some(xor_chunk_samples(
+                        &[(0, 1, 3.0), (0, 2, 2.0), (0, 3, 6.0)],
+                        false,
+                    )),
+                },
+                ChunkMeta {
+                    ref_id: 1,
+                    min_time: 5,
+                    max_time: 7,
+                    chunk: Some(xor_chunk_samples(
+                        &[(0, 5, 1.0), (0, 6, 7.0), (0, 7, 2.0)],
+                        false,
+                    )),
+                },
             ],
             tombstones: Vec::new(),
         },
     ];
-    let meta = write_block_from_series(dir, 0, 10, series, BlockMetaCompaction::default(), false, 0).unwrap().unwrap();
+    let meta =
+        write_block_from_series(dir, 0, 10, series, BlockMetaCompaction::default(), false, 0)
+            .unwrap()
+            .unwrap();
     Arc::new(Block::open(dir.join(meta.ulid.to_string())).unwrap())
 }
 
 fn float_pairs(samples: &[DecodedSample]) -> Vec<(i64, f64)> {
-    samples.iter().map(|s| match s.value { SampleValue::Float(v) => (s.t, v), _ => panic!() }).collect()
+    samples
+        .iter()
+        .map(|s| match s.value {
+            SampleValue::Float(v) => (s.t, v),
+            _ => panic!(),
+        })
+        .collect()
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/querier_test.go::TestBlockQuerier
@@ -141,25 +199,75 @@ fn float_pairs(samples: &[DecodedSample]) -> Vec<(i64, f64)> {
 fn test_block_querier() {
     let dir = tempfile::tempdir().unwrap();
     let blk = mk_block_testdata(dir.path());
-    assert!(TsdbQuerier::new(None, vec![Arc::clone(&blk)], 0, 0).select(true, &[]).unwrap().is_empty());
-    assert!(TsdbQuerier::new(None, vec![Arc::clone(&blk)], 0, 0).select(true, &[LabelMatcher::new(MatchType::Equal, "a", "a").unwrap()]).unwrap().is_empty());
-    assert!(TsdbQuerier::new(None, vec![Arc::clone(&blk)], 1, 0).select(true, &[LabelMatcher::new(MatchType::Equal, "a", "a").unwrap()]).unwrap().is_empty());
-    assert!(TsdbQuerier::new(None, vec![Arc::clone(&blk)], i64::MIN, i64::MAX).select(true, &[LabelMatcher::new(MatchType::Equal, "a", "x").unwrap()]).unwrap().is_empty());
+    assert!(TsdbQuerier::new(None, vec![Arc::clone(&blk)], 0, 0)
+        .select(true, &[])
+        .unwrap()
+        .is_empty());
+    assert!(TsdbQuerier::new(None, vec![Arc::clone(&blk)], 0, 0)
+        .select(
+            true,
+            &[LabelMatcher::new(MatchType::Equal, "a", "a").unwrap()]
+        )
+        .unwrap()
+        .is_empty());
+    assert!(TsdbQuerier::new(None, vec![Arc::clone(&blk)], 1, 0)
+        .select(
+            true,
+            &[LabelMatcher::new(MatchType::Equal, "a", "a").unwrap()]
+        )
+        .unwrap()
+        .is_empty());
+    assert!(
+        TsdbQuerier::new(None, vec![Arc::clone(&blk)], i64::MIN, i64::MAX)
+            .select(
+                true,
+                &[LabelMatcher::new(MatchType::Equal, "a", "x").unwrap()]
+            )
+            .unwrap()
+            .is_empty()
+    );
 
-    let all = TsdbQuerier::new(None, vec![Arc::clone(&blk)], i64::MIN, i64::MAX).select(true, &[LabelMatcher::new(MatchType::RegexMatch, "a", ".*").unwrap()]).unwrap();
+    let all = TsdbQuerier::new(None, vec![Arc::clone(&blk)], i64::MIN, i64::MAX)
+        .select(
+            true,
+            &[LabelMatcher::new(MatchType::RegexMatch, "a", ".*").unwrap()],
+        )
+        .unwrap();
     assert_eq!(all.len(), 3);
-    assert_eq!(float_pairs(&all[0].samples), vec![(1, 2.0), (2, 3.0), (3, 4.0), (5, 2.0), (6, 3.0), (7, 4.0)]);
+    assert_eq!(
+        float_pairs(&all[0].samples),
+        vec![(1, 2.0), (2, 3.0), (3, 4.0), (5, 2.0), (6, 3.0), (7, 4.0)]
+    );
 
-    let sub = TsdbQuerier::new(None, vec![Arc::clone(&blk)], 2, 6).select(true, &[LabelMatcher::new(MatchType::Equal, "a", "a").unwrap()]).unwrap();
+    let sub = TsdbQuerier::new(None, vec![Arc::clone(&blk)], 2, 6)
+        .select(
+            true,
+            &[LabelMatcher::new(MatchType::Equal, "a", "a").unwrap()],
+        )
+        .unwrap();
     assert_eq!(sub.len(), 2);
-    assert_eq!(float_pairs(&sub[0].samples), vec![(2, 3.0), (3, 4.0), (5, 2.0), (6, 3.0)]);
-    assert_eq!(float_pairs(&sub[1].samples), vec![(2, 2.0), (3, 3.0), (5, 3.0), (6, 6.0)]);
+    assert_eq!(
+        float_pairs(&sub[0].samples),
+        vec![(2, 3.0), (3, 4.0), (5, 2.0), (6, 3.0)]
+    );
+    assert_eq!(
+        float_pairs(&sub[1].samples),
+        vec![(2, 2.0), (3, 3.0), (5, 3.0), (6, 6.0)]
+    );
 
     // ChunkQuerier returns untrimmed chunks overlapping [mint, maxt].
-    let chks = TsdbChunkQuerier::new(None, vec![blk], 5, 6).select(true, &[LabelMatcher::new(MatchType::Equal, "a", "a").unwrap()]).unwrap();
+    let chks = TsdbChunkQuerier::new(None, vec![blk], 5, 6)
+        .select(
+            true,
+            &[LabelMatcher::new(MatchType::Equal, "a", "a").unwrap()],
+        )
+        .unwrap();
     assert_eq!(chks.len(), 2);
     assert_eq!(chks[0].chunks.len(), 1);
-    assert_eq!(float_pairs(&decode_chunk_samples(chks[0].chunks[0].chunk.as_ref().unwrap()).unwrap()), vec![(5, 2.0), (6, 3.0), (7, 4.0)]);
+    assert_eq!(
+        float_pairs(&decode_chunk_samples(chks[0].chunks[0].chunk.as_ref().unwrap()).unwrap()),
+        vec![(5, 2.0), (6, 3.0), (7, 4.0)]
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/querier_test.go::TestBlockBaseQuerier_LabelNamesLimit
@@ -168,40 +276,84 @@ fn test_block_base_querier_label_names_limit() {
     let dir = tempfile::tempdir().unwrap();
     let s = vec![CompactionSeries {
         labels: Labels::from_pairs([("aaa", "1"), ("bbb", "2"), ("ccc", "3")]),
-        chunks: vec![ChunkMeta { ref_id: 0, min_time: 1, max_time: 1, chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)) }],
+        chunks: vec![ChunkMeta {
+            ref_id: 0,
+            min_time: 1,
+            max_time: 1,
+            chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)),
+        }],
         tombstones: Vec::new(),
     }];
-    let meta = write_block_from_series(dir.path(), 0, 10, s, BlockMetaCompaction::default(), false, 0).unwrap().unwrap();
+    let meta = write_block_from_series(
+        dir.path(),
+        0,
+        10,
+        s,
+        BlockMetaCompaction::default(),
+        false,
+        0,
+    )
+    .unwrap()
+    .unwrap();
     let blk = Arc::new(Block::open(dir.path().join(meta.ulid.to_string())).unwrap());
     let q = TsdbQuerier::new(None, vec![blk], 0, 10);
     assert_eq!(q.label_names(&[]).unwrap(), vec!["aaa", "bbb", "ccc"]);
-    assert_eq!(q.label_names_with_limit(Some(2), &[]).unwrap(), vec!["aaa", "bbb"]);
-    assert_eq!(q.label_names_with_limit(Some(10), &[]).unwrap(), vec!["aaa", "bbb", "ccc"]);
-    assert_eq!(q.label_names_with_limit(Some(0), &[]).unwrap(), vec!["aaa", "bbb", "ccc"]);
+    assert_eq!(
+        q.label_names_with_limit(Some(2), &[]).unwrap(),
+        vec!["aaa", "bbb"]
+    );
+    assert_eq!(
+        q.label_names_with_limit(Some(10), &[]).unwrap(),
+        vec!["aaa", "bbb", "ccc"]
+    );
+    assert_eq!(
+        q.label_names_with_limit(Some(0), &[]).unwrap(),
+        vec!["aaa", "bbb", "ccc"]
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/querier_test.go::TestBlockQuerier_AgainstHeadWithOpenChunks
 #[test]
 fn test_block_querier_against_head_with_open_chunks() {
     let dir = tempfile::tempdir().unwrap();
-    let head = Head::open(dir.path(), HeadOptions { chunk_range_ms: 7_200_000, ..HeadOptions::default() }, i64::MIN).unwrap();
+    let head = Head::open(
+        dir.path(),
+        HeadOptions {
+            chunk_range_ms: 7_200_000,
+            ..HeadOptions::default()
+        },
+        i64::MIN,
+    )
+    .unwrap();
     {
         let mut app = head.appender();
         for (t, v) in [(1, 2.0), (2, 3.0), (3, 4.0), (5, 2.0), (6, 3.0), (7, 4.0)] {
             app.append_float(None, &[("a", "a")], t, v).unwrap();
         }
         for (t, v) in [(1, 1.0), (2, 2.0), (3, 3.0), (5, 3.0), (6, 6.0)] {
-            app.append_float(None, &[("a", "a"), ("b", "b")], t, v).unwrap();
+            app.append_float(None, &[("a", "a"), ("b", "b")], t, v)
+                .unwrap();
         }
         for (t, v) in [(1, 3.0), (2, 2.0), (3, 6.0), (5, 1.0), (6, 7.0), (7, 2.0)] {
             app.append_float(None, &[("b", "b")], t, v).unwrap();
         }
         app.commit().unwrap();
     }
-    let sub = TsdbQuerier::new(Some(&head), Vec::new(), 2, 6).select(true, &[LabelMatcher::new(MatchType::Equal, "a", "a").unwrap()]).unwrap();
+    let sub = TsdbQuerier::new(Some(&head), Vec::new(), 2, 6)
+        .select(
+            true,
+            &[LabelMatcher::new(MatchType::Equal, "a", "a").unwrap()],
+        )
+        .unwrap();
     assert_eq!(sub.len(), 2);
-    assert_eq!(float_pairs(&sub[0].samples), vec![(2, 3.0), (3, 4.0), (5, 2.0), (6, 3.0)]);
-    assert_eq!(float_pairs(&sub[1].samples), vec![(2, 2.0), (3, 3.0), (5, 3.0), (6, 6.0)]);
+    assert_eq!(
+        float_pairs(&sub[0].samples),
+        vec![(2, 3.0), (3, 4.0), (5, 2.0), (6, 3.0)]
+    );
+    assert_eq!(
+        float_pairs(&sub[1].samples),
+        vec![(2, 2.0), (3, 3.0), (5, 3.0), (6, 6.0)]
+    );
     head.close().unwrap();
 }
 
@@ -210,12 +362,27 @@ fn test_block_querier_against_head_with_open_chunks() {
 fn test_block_querier_trimming_does_not_modify_original_tombstones() {
     let dir = tempfile::tempdir().unwrap();
     let blk = mk_block_testdata(dir.path());
-    blk.delete(1, 2, &[LabelMatcher::new(MatchType::RegexMatch, "a", "a").unwrap()]).unwrap();
-    let refs = blk.postings_for_matchers(&[LabelMatcher::new(MatchType::RegexMatch, "a", "a").unwrap()]).unwrap();
+    blk.delete(
+        1,
+        2,
+        &[LabelMatcher::new(MatchType::RegexMatch, "a", "a").unwrap()],
+    )
+    .unwrap();
+    let refs = blk
+        .postings_for_matchers(&[LabelMatcher::new(MatchType::RegexMatch, "a", "a").unwrap()])
+        .unwrap();
     let before: Vec<_> = refs.iter().map(|&r| blk.tombstones().get(r)).collect();
     let q = TsdbQuerier::new(None, vec![Arc::clone(&blk)], 2, 6);
-    let res = q.select(true, &[LabelMatcher::new(MatchType::RegexMatch, "a", "a").unwrap()]).unwrap();
-    assert_eq!(float_pairs(&res[0].samples), vec![(3, 4.0), (5, 2.0), (6, 3.0)]);
+    let res = q
+        .select(
+            true,
+            &[LabelMatcher::new(MatchType::RegexMatch, "a", "a").unwrap()],
+        )
+        .unwrap();
+    assert_eq!(
+        float_pairs(&res[0].samples),
+        vec![(3, 4.0), (5, 2.0), (6, 3.0)]
+    );
     let after: Vec<_> = refs.iter().map(|&r| blk.tombstones().get(r)).collect();
     assert_eq!(before, after);
 }
@@ -225,7 +392,9 @@ fn test_block_querier_trimming_does_not_modify_original_tombstones() {
 fn test_block_querier_delete() {
     let dir = tempfile::tempdir().unwrap();
     let blk = mk_block_testdata(dir.path());
-    let refs = blk.postings_for_matchers(&[LabelMatcher::new(MatchType::RegexMatch, "", ".+").unwrap()]).unwrap();
+    let refs = blk
+        .postings_for_matchers(&[LabelMatcher::new(MatchType::RegexMatch, "", ".+").unwrap()])
+        .unwrap();
     assert_eq!(refs.len(), 3);
     let tombs = MemTombstones::new();
     tombs.add_interval(refs[0], Interval::new(1, 3));
@@ -236,12 +405,21 @@ fn test_block_querier_delete() {
     let blk = Arc::new(Block::open(blk.dir()).unwrap());
 
     let res = TsdbQuerier::new(None, vec![Arc::clone(&blk)], i64::MIN, i64::MAX)
-        .select(true, &[LabelMatcher::new(MatchType::RegexMatch, "a", ".*").unwrap()])
+        .select(
+            true,
+            &[LabelMatcher::new(MatchType::RegexMatch, "a", ".*").unwrap()],
+        )
         .unwrap();
     assert_eq!(res.len(), 3);
-    assert_eq!(float_pairs(&res[0].samples), vec![(5, 2.0), (6, 3.0), (7, 4.0)]);
+    assert_eq!(
+        float_pairs(&res[0].samples),
+        vec![(5, 2.0), (6, 3.0), (7, 4.0)]
+    );
     assert_eq!(float_pairs(&res[1].samples), vec![(5, 3.0)]);
-    assert_eq!(float_pairs(&res[2].samples), vec![(1, 3.0), (2, 2.0), (3, 6.0), (5, 1.0)]);
+    assert_eq!(
+        float_pairs(&res[2].samples),
+        vec![(1, 3.0), (2, 2.0), (3, 6.0), (5, 1.0)]
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/querier_test.go::TestPopulateWithTombSeriesIterators
@@ -258,16 +436,47 @@ fn test_populate_with_tomb_series_iterators() {
                 ref_id: c as u64,
                 min_time: base,
                 max_time: base + 2,
-                chunk: Some(xor_chunk_samples(&[(0, base, base as f64), (0, base + 1, (base + 1) as f64), (0, base + 2, (base + 2) as f64)], false)),
+                chunk: Some(xor_chunk_samples(
+                    &[
+                        (0, base, base as f64),
+                        (0, base + 1, (base + 1) as f64),
+                        (0, base + 2, (base + 2) as f64),
+                    ],
+                    false,
+                )),
             });
         }
-        series.push(CompactionSeries { labels: lbl, chunks: chks, tombstones: Vec::new() });
+        series.push(CompactionSeries {
+            labels: lbl,
+            chunks: chks,
+            tombstones: Vec::new(),
+        });
     }
-    let meta = write_block_from_series(dir.path(), 0, 40, series, BlockMetaCompaction::default(), false, 0).unwrap().unwrap();
+    let meta = write_block_from_series(
+        dir.path(),
+        0,
+        40,
+        series,
+        BlockMetaCompaction::default(),
+        false,
+        0,
+    )
+    .unwrap()
+    .unwrap();
     let blk = Block::open(dir.path().join(meta.ulid.to_string())).unwrap();
-    blk.delete(10, 22, &[LabelMatcher::new(MatchType::Equal, "a", "1").unwrap()]).unwrap();
+    blk.delete(
+        10,
+        22,
+        &[LabelMatcher::new(MatchType::Equal, "a", "1").unwrap()],
+    )
+    .unwrap();
     let q = TsdbQuerier::new(None, vec![Arc::new(blk)], 0, 40);
-    let res = q.select(true, &[LabelMatcher::new(MatchType::Equal, "a", "1").unwrap()]).unwrap();
+    let res = q
+        .select(
+            true,
+            &[LabelMatcher::new(MatchType::Equal, "a", "1").unwrap()],
+        )
+        .unwrap();
     assert_eq!(res.len(), 1);
     let ts: Vec<i64> = res[0].samples.iter().map(|s| s.t).collect();
     assert_eq!(ts, vec![1, 2, 3, 23]);
@@ -296,7 +505,11 @@ fn test_populate_with_del_series_iterator_seek_in_current_chunk() {
 #[test]
 fn test_populate_with_del_series_iterator_seek_with_min_time() {
     let chk = xor_chunk_samples(&[(0, 1, 6.0), (0, 5, 6.0), (0, 6, 8.0)], false);
-    let mut it = DeletedIterator::new(&chk, vec![Interval::new(i64::MIN, 2), Interval::new(4, i64::MAX)]).unwrap();
+    let mut it = DeletedIterator::new(
+        &chk,
+        vec![Interval::new(i64::MIN, 2), Interval::new(4, i64::MAX)],
+    )
+    .unwrap();
     assert!(it.seek(1).is_none());
 }
 
@@ -304,33 +517,57 @@ fn test_populate_with_del_series_iterator_seek_with_min_time() {
 #[test]
 fn test_populate_with_del_series_iterator_next_with_min_time() {
     let chk = xor_chunk_samples(&[(0, 1, 6.0), (0, 5, 6.0), (0, 7, 8.0)], false);
-    let mut it = DeletedIterator::new(&chk, vec![Interval::new(i64::MIN, 2), Interval::new(4, i64::MAX)]).unwrap();
+    let mut it = DeletedIterator::new(
+        &chk,
+        vec![Interval::new(i64::MIN, 2), Interval::new(4, i64::MAX)],
+    )
+    .unwrap();
     assert!(it.next_sample().is_none());
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/querier_test.go::TestPopulateWithDelSeriesIterator_WithST
 #[test]
 fn test_populate_with_del_series_iterator_with_st() {
-    let chk = xor_chunk_samples(&[(0, 1000, 1.0), (1500, 1500, 1.5), (1900, 2000, 2.0), (500, 3000, 3.0)], true);
+    let chk = xor_chunk_samples(
+        &[
+            (0, 1000, 1.0),
+            (1500, 1500, 1.5),
+            (1900, 2000, 2.0),
+            (500, 3000, 3.0),
+        ],
+        true,
+    );
     let mut it = DeletedIterator::new(&chk, Vec::new()).unwrap();
     let mut got = Vec::new();
     while let Some(s) = it.next_sample() {
         got.push((s.st, s.t));
     }
-    assert_eq!(got, vec![(0, 1000), (1500, 1500), (1900, 2000), (500, 3000)]);
+    assert_eq!(
+        got,
+        vec![(0, 1000), (1500, 1500), (1900, 2000), (500, 3000)]
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/querier_test.go::TestPopulateWithDelChunkSeriesIterator_WithST
 #[test]
 fn test_populate_with_del_chunk_series_iterator_with_st() {
-    let chk = xor_chunk_samples(&[(100, 1000, 1.0), (200, 2000, 2.0), (300, 3000, 3.0)], true);
+    let chk = xor_chunk_samples(
+        &[(100, 1000, 1.0), (200, 2000, 2.0), (300, 3000, 3.0)],
+        true,
+    );
     let trimmed = trim_and_merge_chunks(
-        vec![ChunkMeta { ref_id: 0, min_time: 1000, max_time: 3000, chunk: Some(chk) }],
+        vec![ChunkMeta {
+            ref_id: 0,
+            min_time: 1000,
+            max_time: 3000,
+            chunk: Some(chk),
+        }],
         &[Interval::new(1500, 2500)],
         1000,
         3000,
         120,
-    ).unwrap();
+    )
+    .unwrap();
     assert_eq!(trimmed.len(), 1);
     let ds = decode_chunk_samples(trimmed[0].chunk.as_ref().unwrap()).unwrap();
     let got: Vec<(i64, i64)> = ds.iter().map(|s| (s.st, s.t)).collect();
@@ -344,8 +581,17 @@ fn test_deleted_iterator() {
     let chk = xor_chunk_samples(&samples, true);
     let iv_sets = vec![
         vec![Interval::new(1, 20)],
-        vec![Interval::new(1, 10), Interval::new(12, 20), Interval::new(21, 23), Interval::new(25, 30)],
-        vec![Interval::new(1, 10), Interval::new(12, 23), Interval::new(25, 30)],
+        vec![
+            Interval::new(1, 10),
+            Interval::new(12, 20),
+            Interval::new(21, 23),
+            Interval::new(25, 30),
+        ],
+        vec![
+            Interval::new(1, 10),
+            Interval::new(12, 23),
+            Interval::new(25, 30),
+        ],
         vec![Interval::new(0, 2000)],
         vec![Interval::new(500, 2000)],
         vec![Interval::new(1000, 20000)],
@@ -358,7 +604,9 @@ fn test_deleted_iterator() {
             assert_eq!(s.st, s.t / 2);
             got.push(s.t);
         }
-        let exp: Vec<i64> = (0..1000).filter(|&t| !ivs.iter().any(|iv| iv.in_bounds(t))).collect();
+        let exp: Vec<i64> = (0..1000)
+            .filter(|&t| !ivs.iter().any(|iv| iv.in_bounds(t)))
+            .collect();
         assert_eq!(got, exp);
     }
 }
@@ -386,29 +634,79 @@ fn test_deleted_iterator_with_seek() {
 #[test]
 fn test_postings_for_matchers() {
     let dir = tempfile::tempdir().unwrap();
-    let head = Head::open(dir.path(), HeadOptions { chunk_range_ms: 1000, ..HeadOptions::default() }, i64::MIN).unwrap();
+    let head = Head::open(
+        dir.path(),
+        HeadOptions {
+            chunk_range_ms: 1000,
+            ..HeadOptions::default()
+        },
+        i64::MIN,
+    )
+    .unwrap();
     {
         let mut app = head.appender();
         app.append_float(None, &[("n", "1")], 0, 0.0).unwrap();
-        app.append_float(None, &[("n", "1"), ("i", "a")], 0, 0.0).unwrap();
-        app.append_float(None, &[("n", "1"), ("i", "b")], 0, 0.0).unwrap();
-        app.append_float(None, &[("n", "1"), ("i", "\n")], 0, 0.0).unwrap();
+        app.append_float(None, &[("n", "1"), ("i", "a")], 0, 0.0)
+            .unwrap();
+        app.append_float(None, &[("n", "1"), ("i", "b")], 0, 0.0)
+            .unwrap();
+        app.append_float(None, &[("n", "1"), ("i", "\n")], 0, 0.0)
+            .unwrap();
         app.append_float(None, &[("n", "2")], 0, 0.0).unwrap();
         app.append_float(None, &[("n", "2.5")], 0, 0.0).unwrap();
         app.commit().unwrap();
     }
     let q = TsdbQuerier::new(Some(&head), Vec::new(), 0, 10);
     let cases = [
-        (vec![LabelMatcher::new(MatchType::Equal, "n", "1").unwrap()], 4),
-        (vec![LabelMatcher::new(MatchType::Equal, "n", "1").unwrap(), LabelMatcher::new(MatchType::Equal, "i", "a").unwrap()], 1),
-        (vec![LabelMatcher::new(MatchType::Equal, "n", "1").unwrap(), LabelMatcher::new(MatchType::Equal, "i", "missing").unwrap()], 0),
-        (vec![LabelMatcher::new(MatchType::Equal, "missing", "").unwrap()], 6),
-        (vec![LabelMatcher::new(MatchType::NotEqual, "n", "1").unwrap()], 2),
-        (vec![LabelMatcher::new(MatchType::NotEqual, "i", "").unwrap()], 3),
-        (vec![LabelMatcher::new(MatchType::NotEqual, "missing", "").unwrap()], 0),
-        (vec![LabelMatcher::new(MatchType::Equal, "n", "1").unwrap(), LabelMatcher::new(MatchType::NotEqual, "i", "a").unwrap()], 3),
-        (vec![LabelMatcher::new(MatchType::RegexMatch, "n", "^1$").unwrap()], 4),
-        (vec![LabelMatcher::new(MatchType::RegexMatch, "i", "^$").unwrap()], 3),
+        (
+            vec![LabelMatcher::new(MatchType::Equal, "n", "1").unwrap()],
+            4,
+        ),
+        (
+            vec![
+                LabelMatcher::new(MatchType::Equal, "n", "1").unwrap(),
+                LabelMatcher::new(MatchType::Equal, "i", "a").unwrap(),
+            ],
+            1,
+        ),
+        (
+            vec![
+                LabelMatcher::new(MatchType::Equal, "n", "1").unwrap(),
+                LabelMatcher::new(MatchType::Equal, "i", "missing").unwrap(),
+            ],
+            0,
+        ),
+        (
+            vec![LabelMatcher::new(MatchType::Equal, "missing", "").unwrap()],
+            6,
+        ),
+        (
+            vec![LabelMatcher::new(MatchType::NotEqual, "n", "1").unwrap()],
+            2,
+        ),
+        (
+            vec![LabelMatcher::new(MatchType::NotEqual, "i", "").unwrap()],
+            3,
+        ),
+        (
+            vec![LabelMatcher::new(MatchType::NotEqual, "missing", "").unwrap()],
+            0,
+        ),
+        (
+            vec![
+                LabelMatcher::new(MatchType::Equal, "n", "1").unwrap(),
+                LabelMatcher::new(MatchType::NotEqual, "i", "a").unwrap(),
+            ],
+            3,
+        ),
+        (
+            vec![LabelMatcher::new(MatchType::RegexMatch, "n", "^1$").unwrap()],
+            4,
+        ),
+        (
+            vec![LabelMatcher::new(MatchType::RegexMatch, "i", "^$").unwrap()],
+            3,
+        ),
     ];
     for (ms, exp_len) in cases {
         assert_eq!(q.select(true, &ms).unwrap().len(), exp_len);
@@ -429,7 +727,13 @@ fn test_querier_index_queries_race() {
         while !stop_w.load(Ordering::Acquire) {
             let mut app = db_w.appender();
             let seq = i.to_string();
-            app.append_float(None, &[("__name__", "metric"), ("seq", &seq), ("always_0", "0")], 0, 0.0).unwrap();
+            app.append_float(
+                None,
+                &[("__name__", "metric"), ("seq", &seq), ("always_0", "0")],
+                0,
+                0.0,
+            )
+            .unwrap();
             app.commit().unwrap();
             i += 1;
         }
@@ -456,7 +760,10 @@ fn test_close() {
     let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
     db.close().unwrap();
     assert!(db.is_closed());
-    assert!(matches!(db.querier(0, 20).select(false, &[]), Err(QuerierError::Closed)));
+    assert!(matches!(
+        db.querier(0, 20).select(false, &[]),
+        Err(QuerierError::Closed)
+    ));
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/querier_test.go::TestPostingsForMatcher
@@ -473,14 +780,30 @@ fn test_postings_for_matcher() {
         fn postings_for_all_values(&self, _name: &str) -> Result<Vec<u64>, PostingsError> {
             Err(PostingsError::Index("label_values error".into()))
         }
-        fn postings_for_label_matching(&self, _name: &str, _pred: &mut dyn FnMut(&str) -> bool) -> Result<Vec<u64>, PostingsError> {
+        fn postings_for_label_matching(
+            &self,
+            _name: &str,
+            _pred: &mut dyn FnMut(&str) -> bool,
+        ) -> Result<Vec<u64>, PostingsError> {
             Err(PostingsError::Index("label_values error".into()))
         }
     }
     let src = FailingLvalsSource;
-    assert!(postings_for_matchers(&src, &[LabelMatcher::new(MatchType::Equal, "test", "test").unwrap()]).is_ok());
-    assert!(postings_for_matchers(&src, &[LabelMatcher::new(MatchType::RegexMatch, "test", "a|b").unwrap()]).is_ok());
-    assert!(postings_for_matchers(&src, &[LabelMatcher::new(MatchType::RegexMatch, "test", "^(?:a|b)$").unwrap()]).is_ok());
+    assert!(postings_for_matchers(
+        &src,
+        &[LabelMatcher::new(MatchType::Equal, "test", "test").unwrap()]
+    )
+    .is_ok());
+    assert!(postings_for_matchers(
+        &src,
+        &[LabelMatcher::new(MatchType::RegexMatch, "test", "a|b").unwrap()]
+    )
+    .is_ok());
+    assert!(postings_for_matchers(
+        &src,
+        &[LabelMatcher::new(MatchType::RegexMatch, "test", "^(?:a|b)$").unwrap()]
+    )
+    .is_ok());
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/querier_test.go::TestBlockBaseSeriesSet
@@ -488,14 +811,56 @@ fn test_postings_for_matcher() {
 fn test_block_base_series_set() {
     let dir = tempfile::tempdir().unwrap();
     let series = vec![
-        CompactionSeries { labels: Labels::from_pairs([("a", "a")]), chunks: vec![ChunkMeta { ref_id: 0, min_time: 1, max_time: 1, chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)) }], tombstones: Vec::new() },
-        CompactionSeries { labels: Labels::from_pairs([("a", "a"), ("b", "b")]), chunks: vec![ChunkMeta { ref_id: 0, min_time: 1, max_time: 1, chunk: Some(xor_chunk_samples(&[(0, 1, 2.0)], false)) }], tombstones: Vec::new() },
-        CompactionSeries { labels: Labels::from_pairs([("b", "b")]), chunks: vec![ChunkMeta { ref_id: 0, min_time: 1, max_time: 1, chunk: Some(xor_chunk_samples(&[(0, 1, 3.0)], false)) }], tombstones: Vec::new() },
+        CompactionSeries {
+            labels: Labels::from_pairs([("a", "a")]),
+            chunks: vec![ChunkMeta {
+                ref_id: 0,
+                min_time: 1,
+                max_time: 1,
+                chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)),
+            }],
+            tombstones: Vec::new(),
+        },
+        CompactionSeries {
+            labels: Labels::from_pairs([("a", "a"), ("b", "b")]),
+            chunks: vec![ChunkMeta {
+                ref_id: 0,
+                min_time: 1,
+                max_time: 1,
+                chunk: Some(xor_chunk_samples(&[(0, 1, 2.0)], false)),
+            }],
+            tombstones: Vec::new(),
+        },
+        CompactionSeries {
+            labels: Labels::from_pairs([("b", "b")]),
+            chunks: vec![ChunkMeta {
+                ref_id: 0,
+                min_time: 1,
+                max_time: 1,
+                chunk: Some(xor_chunk_samples(&[(0, 1, 3.0)], false)),
+            }],
+            tombstones: Vec::new(),
+        },
     ];
-    let meta = write_block_from_series(dir.path(), 0, 10, series, BlockMetaCompaction::default(), false, 0).unwrap().unwrap();
+    let meta = write_block_from_series(
+        dir.path(),
+        0,
+        10,
+        series,
+        BlockMetaCompaction::default(),
+        false,
+        0,
+    )
+    .unwrap()
+    .unwrap();
     let blk = Arc::new(Block::open(dir.path().join(meta.ulid.to_string())).unwrap());
     let q = TsdbQuerier::new(None, vec![blk], 0, 10);
-    let res = q.select(true, &[LabelMatcher::new(MatchType::Equal, "a", "a").unwrap()]).unwrap();
+    let res = q
+        .select(
+            true,
+            &[LabelMatcher::new(MatchType::Equal, "a", "a").unwrap()],
+        )
+        .unwrap();
     assert_eq!(res.len(), 2);
     assert_eq!(res[0].labels, Labels::from_pairs([("a", "a")]));
     assert_eq!(res[1].labels, Labels::from_pairs([("a", "a"), ("b", "b")]));
@@ -511,9 +876,23 @@ fn test_query_with_deleted_histograms() {
             let mut app = db.appender();
             for i in 0..100i64 {
                 if is_float {
-                    app.append_float_histogram(None, &[("__name__", "test"), ("type", &format!("t{idx}"))], 0, i, gen_fhist(i)).unwrap();
+                    app.append_float_histogram(
+                        None,
+                        &[("__name__", "test"), ("type", &format!("t{idx}"))],
+                        0,
+                        i,
+                        gen_fhist(i),
+                    )
+                    .unwrap();
                 } else {
-                    app.append_histogram(None, &[("__name__", "test"), ("type", &format!("t{idx}"))], 0, i, gen_hist(i)).unwrap();
+                    app.append_histogram(
+                        None,
+                        &[("__name__", "test"), ("type", &format!("t{idx}"))],
+                        0,
+                        i,
+                        gen_hist(i),
+                    )
+                    .unwrap();
                 }
             }
             app.commit().unwrap();
@@ -522,7 +901,15 @@ fn test_query_with_deleted_histograms() {
         db.delete(80, 100, &m).unwrap();
         let res = db.chunk_querier(0, 100).select(false, &m).unwrap();
         assert_eq!(res.len(), 1);
-        let sample_count: usize = res[0].chunks.iter().map(|c| decode_chunk_samples(c.chunk.as_ref().unwrap()).unwrap().len()).sum();
+        let sample_count: usize = res[0]
+            .chunks
+            .iter()
+            .map(|c| {
+                decode_chunk_samples(c.chunk.as_ref().unwrap())
+                    .unwrap()
+                    .len()
+            })
+            .sum();
         assert_eq!(sample_count, 80);
         db.close().unwrap();
     }
@@ -534,7 +921,10 @@ fn test_prepend_postings() {
     let mut empty = PrependPostings::new(Vec::new(), Box::new(EmptyPostingsIter));
     assert!(!empty.next());
 
-    let mut p = PrependPostings::new(vec![10, 20, 30], Box::new(ListPostings::new(vec![200, 300, 500])));
+    let mut p = PrependPostings::new(
+        vec![10, 20, 30],
+        Box::new(ListPostings::new(vec![200, 300, 500])),
+    );
     for exp in [10, 20, 30, 200, 300, 500] {
         assert!(p.next());
         assert_eq!(p.at(), exp);
@@ -542,11 +932,18 @@ fn test_prepend_postings() {
     }
     assert!(!p.next());
 
-    let mut p2 = PrependPostings::new(vec![10, 20, 30], Box::new(ListPostings::new(vec![200, 300, 500])));
-    assert!(p2.seek(5)); assert_eq!(p2.at(), 10);
-    assert!(p2.seek(15)); assert_eq!(p2.at(), 20);
-    assert!(p2.seek(20)); assert_eq!(p2.at(), 20);
-    assert!(p2.seek(50)); assert_eq!(p2.at(), 200);
+    let mut p2 = PrependPostings::new(
+        vec![10, 20, 30],
+        Box::new(ListPostings::new(vec![200, 300, 500])),
+    );
+    assert!(p2.seek(5));
+    assert_eq!(p2.at(), 10);
+    assert!(p2.seek(15));
+    assert_eq!(p2.at(), 20);
+    assert!(p2.seek(20));
+    assert_eq!(p2.at(), 20);
+    assert!(p2.seek(50));
+    assert_eq!(p2.at(), 200);
     assert!(!p2.seek(1000));
     assert!(!p2.next());
 }
@@ -557,7 +954,13 @@ fn test_labels_values_with_matchers_optimization() {
     let dir = tempfile::tempdir().unwrap();
     let blk = mk_block_testdata(dir.path());
     let q = TsdbQuerier::new(None, vec![blk], 0, 10);
-    let vals = q.label_values("b", None, &[LabelMatcher::new(MatchType::Equal, "a", "a").unwrap()]).unwrap();
+    let vals = q
+        .label_values(
+            "b",
+            None,
+            &[LabelMatcher::new(MatchType::Equal, "a", "a").unwrap()],
+        )
+        .unwrap();
     assert_eq!(vals, vec!["b"]);
 }
 
@@ -569,13 +972,16 @@ fn test_query_with_one_chunk_completely_deleted() {
     {
         let mut app = db.appender();
         for i in 0..20i64 {
-            app.append_histogram(None, &[("__name__", "test")], 0, i, gen_hist(1)).unwrap();
+            app.append_histogram(None, &[("__name__", "test")], 0, i, gen_hist(1))
+                .unwrap();
         }
         for i in 30..40i64 {
-            app.append_histogram(None, &[("__name__", "test")], 0, i, gen_hist(1)).unwrap();
+            app.append_histogram(None, &[("__name__", "test")], 0, i, gen_hist(1))
+                .unwrap();
         }
         for i in 60..100i64 {
-            app.append_float_histogram(None, &[("__name__", "test")], 0, i, gen_fhist(1)).unwrap();
+            app.append_float_histogram(None, &[("__name__", "test")], 0, i, gen_fhist(1))
+                .unwrap();
         }
         app.commit().unwrap();
     }
@@ -609,17 +1015,28 @@ fn test_chunk_querier_overlapping_in_order_and_ooo_chunks() {
                     ooo_cap_max: OOO_CAP,
                     ooo_time_window_ms: 86_400_000,
                     enable_st_storage: store_st,
-                    float_chunk_encoding: if store_st { Encoding::Xor2 } else { Encoding::Xor },
+                    float_chunk_encoding: if store_st {
+                        Encoding::Xor2
+                    } else {
+                        Encoding::Xor
+                    },
                     ..HeadOptions::default()
                 },
                 ..TsdbOptions::default()
             };
             let db = Tsdb::open(dir.path(), opts).unwrap();
-            let append_s = |app: &mut mimir_tsdb::head::HeadAppender<'_>, ts: i64| {
-                match kind {
-                    0 => { app.append_float(None, &[("foo", "bar")], ts, ts as f64).unwrap(); }
-                    1 => { app.append_histogram(None, &[("foo", "bar")], 0, ts, gen_hist(ts)).unwrap(); }
-                    _ => { app.append_float_histogram(None, &[("foo", "bar")], 0, ts, gen_fhist(ts)).unwrap(); }
+            let append_s = |app: &mut mimir_tsdb::head::HeadAppender<'_>, ts: i64| match kind {
+                0 => {
+                    app.append_float(None, &[("foo", "bar")], ts, ts as f64)
+                        .unwrap();
+                }
+                1 => {
+                    app.append_histogram(None, &[("foo", "bar")], 0, ts, gen_hist(ts))
+                        .unwrap();
+                }
+                _ => {
+                    app.append_float_histogram(None, &[("foo", "bar")], 0, ts, gen_fhist(ts))
+                        .unwrap();
                 }
             };
             {
@@ -636,7 +1053,10 @@ fn test_chunk_querier_overlapping_in_order_and_ooo_chunks() {
                 app.commit().unwrap();
             }
             let m = [LabelMatcher::new(MatchType::Equal, "foo", "bar").unwrap()];
-            let res = db.chunk_querier(i64::MIN, i64::MAX).select(false, &m).unwrap();
+            let res = db
+                .chunk_querier(i64::MIN, i64::MAX)
+                .select(false, &m)
+                .unwrap();
             assert_eq!(res.len(), 1);
             let mut last_ts = i64::MIN;
             let mut count = 0i64;
@@ -656,11 +1076,18 @@ fn test_chunk_querier_overlapping_in_order_and_ooo_chunks() {
 // Upstream: github.com/prometheus/prometheus/tsdb/querier_test.go::TestReader_PostingsForLabelMatchingHonorsContextCancel
 #[test]
 fn test_reader_postings_for_label_matching_honors_context_cancel() {
-    struct CtxAfter { cnt: AtomicUsize, fail_after: usize }
+    struct CtxAfter {
+        cnt: AtomicUsize,
+        fail_after: usize,
+    }
     impl ContextCheck for CtxAfter {
         fn err(&self) -> Option<String> {
             let n = self.cnt.fetch_add(1, Ordering::Relaxed) + 1;
-            if n > self.fail_after { Some("context canceled".into()) } else { None }
+            if n > self.fail_after {
+                Some("context canceled".into())
+            } else {
+                None
+            }
         }
     }
     let dir = tempfile::tempdir().unwrap();
@@ -669,14 +1096,34 @@ fn test_reader_postings_for_label_matching_honors_context_cancel() {
         let v = format!("v_{i:04}");
         series.push(CompactionSeries {
             labels: Labels::from_pairs([("__name__", v.as_str())]),
-            chunks: vec![ChunkMeta { ref_id: 0, min_time: 1, max_time: 1, chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)) }],
+            chunks: vec![ChunkMeta {
+                ref_id: 0,
+                min_time: 1,
+                max_time: 1,
+                chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)),
+            }],
             tombstones: Vec::new(),
         });
     }
-    let meta = write_block_from_series(dir.path(), 0, 10, series, BlockMetaCompaction::default(), false, 0).unwrap().unwrap();
+    let meta = write_block_from_series(
+        dir.path(),
+        0,
+        10,
+        series,
+        BlockMetaCompaction::default(),
+        false,
+        0,
+    )
+    .unwrap()
+    .unwrap();
     let blk = Block::open(dir.path().join(meta.ulid.to_string())).unwrap();
-    let ctx = CtxAfter { cnt: AtomicUsize::new(0), fail_after: 1 };
-    let mut it = blk.index().postings_for_label_matching_iter_ctx(&ctx, "__name__", &mut |_| true);
+    let ctx = CtxAfter {
+        cnt: AtomicUsize::new(0),
+        fail_after: 1,
+    };
+    let mut it = blk
+        .index()
+        .postings_for_label_matching_iter_ctx(&ctx, "__name__", &mut |_| true);
     while it.next() {}
     assert!(it.err().is_some());
 }
@@ -706,18 +1153,79 @@ fn test_merge_querier_concurrent_select_matchers() {
 fn test_block_base_querier_search_label_names() {
     let dir = tempfile::tempdir().unwrap();
     let series = vec![
-        CompactionSeries { labels: Labels::from_pairs([("env", "prod"), ("job", "api")]), chunks: vec![ChunkMeta { ref_id: 0, min_time: 1, max_time: 1, chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)) }], tombstones: Vec::new() },
-        CompactionSeries { labels: Labels::from_pairs([("env", "dev"), ("job", "api")]), chunks: vec![ChunkMeta { ref_id: 0, min_time: 1, max_time: 1, chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)) }], tombstones: Vec::new() },
-        CompactionSeries { labels: Labels::from_pairs([("region", "eu")]), chunks: vec![ChunkMeta { ref_id: 0, min_time: 1, max_time: 1, chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)) }], tombstones: Vec::new() },
+        CompactionSeries {
+            labels: Labels::from_pairs([("env", "prod"), ("job", "api")]),
+            chunks: vec![ChunkMeta {
+                ref_id: 0,
+                min_time: 1,
+                max_time: 1,
+                chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)),
+            }],
+            tombstones: Vec::new(),
+        },
+        CompactionSeries {
+            labels: Labels::from_pairs([("env", "dev"), ("job", "api")]),
+            chunks: vec![ChunkMeta {
+                ref_id: 0,
+                min_time: 1,
+                max_time: 1,
+                chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)),
+            }],
+            tombstones: Vec::new(),
+        },
+        CompactionSeries {
+            labels: Labels::from_pairs([("region", "eu")]),
+            chunks: vec![ChunkMeta {
+                ref_id: 0,
+                min_time: 1,
+                max_time: 1,
+                chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)),
+            }],
+            tombstones: Vec::new(),
+        },
     ];
-    let meta = write_block_from_series(dir.path(), 0, 10, series, BlockMetaCompaction::default(), false, 0).unwrap().unwrap();
+    let meta = write_block_from_series(
+        dir.path(),
+        0,
+        10,
+        series,
+        BlockMetaCompaction::default(),
+        false,
+        0,
+    )
+    .unwrap()
+    .unwrap();
     let blk = Arc::new(Block::open(dir.path().join(meta.ulid.to_string())).unwrap());
     let q = TsdbQuerier::new(None, vec![blk], 0, 10);
-    let all: Vec<String> = q.search_label_names(&SearchHints::default(), &[]).unwrap().into_iter().map(|r| r.value).collect();
+    let all: Vec<String> = q
+        .search_label_names(&SearchHints::default(), &[])
+        .unwrap()
+        .into_iter()
+        .map(|r| r.value)
+        .collect();
     assert_eq!(all, vec!["env", "job", "region"]);
-    let filtered: Vec<String> = q.search_label_names(&SearchHints { terms: vec!["e".into()], ..SearchHints::default() }, &[]).unwrap().into_iter().map(|r| r.value).collect();
+    let filtered: Vec<String> = q
+        .search_label_names(
+            &SearchHints {
+                terms: vec!["e".into()],
+                ..SearchHints::default()
+            },
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| r.value)
+        .collect();
     assert_eq!(filtered, vec!["env", "region"]);
-    let lim = q.search_label_names(&SearchHints { limit: 1, ..SearchHints::default() }, &[]).unwrap();
+    let lim = q
+        .search_label_names(
+            &SearchHints {
+                limit: 1,
+                ..SearchHints::default()
+            },
+            &[],
+        )
+        .unwrap();
     assert_eq!(lim.len(), 1);
 }
 
@@ -725,20 +1233,67 @@ fn test_block_base_querier_search_label_names() {
 #[test]
 fn test_block_base_querier_search_label_values() {
     let dir = tempfile::tempdir().unwrap();
-    let series: Vec<_> = ["prod", "dev", "staging"].into_iter().map(|e| CompactionSeries {
-        labels: Labels::from_pairs([("env", e)]),
-        chunks: vec![ChunkMeta { ref_id: 0, min_time: 1, max_time: 1, chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)) }],
-        tombstones: Vec::new(),
-    }).collect();
-    let meta = write_block_from_series(dir.path(), 0, 10, series, BlockMetaCompaction::default(), false, 0).unwrap().unwrap();
+    let series: Vec<_> = ["prod", "dev", "staging"]
+        .into_iter()
+        .map(|e| CompactionSeries {
+            labels: Labels::from_pairs([("env", e)]),
+            chunks: vec![ChunkMeta {
+                ref_id: 0,
+                min_time: 1,
+                max_time: 1,
+                chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)),
+            }],
+            tombstones: Vec::new(),
+        })
+        .collect();
+    let meta = write_block_from_series(
+        dir.path(),
+        0,
+        10,
+        series,
+        BlockMetaCompaction::default(),
+        false,
+        0,
+    )
+    .unwrap()
+    .unwrap();
     let blk = Arc::new(Block::open(dir.path().join(meta.ulid.to_string())).unwrap());
     let q = TsdbQuerier::new(None, vec![blk], 0, 10);
-    let all: Vec<String> = q.search_label_values("env", &SearchHints::default(), &[]).unwrap().into_iter().map(|r| r.value).collect();
+    let all: Vec<String> = q
+        .search_label_values("env", &SearchHints::default(), &[])
+        .unwrap()
+        .into_iter()
+        .map(|r| r.value)
+        .collect();
     assert_eq!(all, vec!["dev", "prod", "staging"]);
-    let lim = q.search_label_values("env", &SearchHints { limit: 2, ..SearchHints::default() }, &[]).unwrap();
+    let lim = q
+        .search_label_values(
+            "env",
+            &SearchHints {
+                limit: 2,
+                ..SearchHints::default()
+            },
+            &[],
+        )
+        .unwrap();
     assert_eq!(lim.len(), 2);
-    assert!(q.search_label_values("unknown", &SearchHints::default(), &[]).unwrap().is_empty());
-    let desc: Vec<String> = q.search_label_values("env", &SearchHints { order_by: SearchOrdering::ValueDesc, ..SearchHints::default() }, &[]).unwrap().into_iter().map(|r| r.value).collect();
+    assert!(q
+        .search_label_values("unknown", &SearchHints::default(), &[])
+        .unwrap()
+        .is_empty());
+    let desc: Vec<String> = q
+        .search_label_values(
+            "env",
+            &SearchHints {
+                order_by: SearchOrdering::ValueDesc,
+                ..SearchHints::default()
+            },
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| r.value)
+        .collect();
     assert_eq!(desc, vec!["staging", "prod", "dev"]);
 }
 
@@ -749,20 +1304,69 @@ fn test_search_label_values_limit_applied_after_ordering() {
     let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
     {
         let mut app = db.appender();
-        for (m, p) in [("z_metric", "z_pod"), ("m_metric", "m_pod"), ("a_metric", "a_pod")] {
-            app.append_float(None, &[("__name__", m), ("job", "api"), ("pod", p)], 2100, 1.0).unwrap();
+        for (m, p) in [
+            ("z_metric", "z_pod"),
+            ("m_metric", "m_pod"),
+            ("a_metric", "a_pod"),
+        ] {
+            app.append_float(
+                None,
+                &[("__name__", m), ("job", "api"), ("pod", p)],
+                2100,
+                1.0,
+            )
+            .unwrap();
         }
         app.commit().unwrap();
     }
     let q = db.querier(1500, 2500);
     let job_api = [LabelMatcher::new(MatchType::Equal, "job", "api").unwrap()];
     for lim in 1..=3 {
-        let got: Vec<String> = q.search_label_values("__name__", &SearchHints { order_by: SearchOrdering::ValueAsc, limit: lim, ..SearchHints::default() }, &[]).unwrap().into_iter().map(|r| r.value).collect();
+        let got: Vec<String> = q
+            .search_label_values(
+                "__name__",
+                &SearchHints {
+                    order_by: SearchOrdering::ValueAsc,
+                    limit: lim,
+                    ..SearchHints::default()
+                },
+                &[],
+            )
+            .unwrap()
+            .into_iter()
+            .map(|r| r.value)
+            .collect();
         assert_eq!(got, vec!["a_metric", "m_metric", "z_metric"][..lim]);
-        let pods: Vec<String> = q.search_label_values("pod", &SearchHints { order_by: SearchOrdering::ValueAsc, limit: lim, ..SearchHints::default() }, &job_api).unwrap().into_iter().map(|r| r.value).collect();
+        let pods: Vec<String> = q
+            .search_label_values(
+                "pod",
+                &SearchHints {
+                    order_by: SearchOrdering::ValueAsc,
+                    limit: lim,
+                    ..SearchHints::default()
+                },
+                &job_api,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|r| r.value)
+            .collect();
         assert_eq!(pods, vec!["a_pod", "m_pod", "z_pod"][..lim]);
     }
-    let desc: Vec<String> = q.search_label_values("__name__", &SearchHints { order_by: SearchOrdering::ValueDesc, limit: 2, ..SearchHints::default() }, &[]).unwrap().into_iter().map(|r| r.value).collect();
+    let desc: Vec<String> = q
+        .search_label_values(
+            "__name__",
+            &SearchHints {
+                order_by: SearchOrdering::ValueDesc,
+                limit: 2,
+                ..SearchHints::default()
+            },
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| r.value)
+        .collect();
     assert_eq!(desc, vec!["z_metric", "m_metric"]);
     db.close().unwrap();
 }
@@ -771,12 +1375,30 @@ fn test_search_label_values_limit_applied_after_ordering() {
 #[test]
 fn test_search_label_values_limit_across_merged_queriers() {
     let blk_dir = tempfile::tempdir().unwrap();
-    let blk_series = ["n_metric", "p_metric", "r_metric"].into_iter().map(|m| CompactionSeries {
-        labels: Labels::from_pairs([("__name__", m), ("job", "api")]),
-        chunks: vec![ChunkMeta { ref_id: 0, min_time: 2100, max_time: 2100, chunk: Some(xor_chunk_samples(&[(0, 2100, 1.0)], false)) }],
-        tombstones: Vec::new(),
-    }).collect();
-    let meta = write_block_from_series(blk_dir.path(), 2000, 3000, blk_series, BlockMetaCompaction::default(), false, 0).unwrap().unwrap();
+    let blk_series = ["n_metric", "p_metric", "r_metric"]
+        .into_iter()
+        .map(|m| CompactionSeries {
+            labels: Labels::from_pairs([("__name__", m), ("job", "api")]),
+            chunks: vec![ChunkMeta {
+                ref_id: 0,
+                min_time: 2100,
+                max_time: 2100,
+                chunk: Some(xor_chunk_samples(&[(0, 2100, 1.0)], false)),
+            }],
+            tombstones: Vec::new(),
+        })
+        .collect();
+    let meta = write_block_from_series(
+        blk_dir.path(),
+        2000,
+        3000,
+        blk_series,
+        BlockMetaCompaction::default(),
+        false,
+        0,
+    )
+    .unwrap()
+    .unwrap();
     let blk = Arc::new(Block::open(blk_dir.path().join(meta.ulid.to_string())).unwrap());
 
     let head_dir = tempfile::tempdir().unwrap();
@@ -784,12 +1406,26 @@ fn test_search_label_values_limit_across_merged_queriers() {
     {
         let mut app = head.appender();
         for m in ["z_metric", "m_metric", "a_metric"] {
-            app.append_float(None, &[("__name__", m), ("job", "api")], 2100, 1.0).unwrap();
+            app.append_float(None, &[("__name__", m), ("job", "api")], 2100, 1.0)
+                .unwrap();
         }
         app.commit().unwrap();
     }
     let q = TsdbQuerier::new(Some(&head), vec![blk], 1500, 2500);
-    let got: Vec<String> = q.search_label_values("__name__", &SearchHints { order_by: SearchOrdering::ValueAsc, limit: 2, ..SearchHints::default() }, &[]).unwrap().into_iter().map(|r| r.value).collect();
+    let got: Vec<String> = q
+        .search_label_values(
+            "__name__",
+            &SearchHints {
+                order_by: SearchOrdering::ValueAsc,
+                limit: 2,
+                ..SearchHints::default()
+            },
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| r.value)
+        .collect();
     assert_eq!(got, vec!["a_metric", "m_metric"]);
     head.close().unwrap();
 }
@@ -811,26 +1447,44 @@ fn test_validate_exemplar() {
     };
     es.validate_exemplar(&l, &e2).unwrap();
     es.add_exemplar(&l, e2.clone()).unwrap();
-    assert_eq!(es.validate_exemplar(&l, &e2), Err(ExemplarError::DuplicateExemplar));
+    assert_eq!(
+        es.validate_exemplar(&l, &e2),
+        Err(ExemplarError::DuplicateExemplar)
+    );
 
     let mut e3 = e2.clone();
     e3.timestamp_ms = 3;
-    assert_eq!(es.validate_exemplar(&l, &e3), Err(ExemplarError::DuplicateExemplar));
+    assert_eq!(
+        es.validate_exemplar(&l, &e3),
+        Err(ExemplarError::DuplicateExemplar)
+    );
     e3.timestamp_ms = 1;
     e3.value = 0.3;
-    assert_eq!(es.validate_exemplar(&l, &e3), Err(ExemplarError::OutOfOrderExemplar));
+    assert_eq!(
+        es.validate_exemplar(&l, &e3),
+        Err(ExemplarError::OutOfOrderExemplar)
+    );
 
     let long_v = "b".repeat(EXEMPLAR_MAX_LABEL_SET_LENGTH);
     let e4 = Exemplar::new(Labels::from_pairs([("a", long_v.as_str())]), 0.1, 2);
-    assert_eq!(es.validate_exemplar(&l, &e4), Err(ExemplarError::LabelLengthExceeded));
+    assert_eq!(
+        es.validate_exemplar(&l, &e4),
+        Err(ExemplarError::LabelLengthExceeded)
+    );
 
     let mut raw = Vec::new();
     append_stringlabel_pair(&mut raw, b"trace_id", b"aaaa");
     append_stringlabel_pair(&mut raw, b"trace_id", b"bbbb");
     let dup_lbls = Labels::from_raw_stringlabels_bytes(raw.into());
     let e5 = Exemplar::new(dup_lbls, 0.1, 4);
-    assert!(matches!(es.validate_exemplar(&l, &e5), Err(ExemplarError::DuplicateLabelName(_))));
-    assert!(matches!(es.add_exemplar(&l, e5), Err(ExemplarError::DuplicateLabelName(_))));
+    assert!(matches!(
+        es.validate_exemplar(&l, &e5),
+        Err(ExemplarError::DuplicateLabelName(_))
+    ));
+    assert!(matches!(
+        es.add_exemplar(&l, e5),
+        Err(ExemplarError::DuplicateLabelName(_))
+    ));
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/exemplar_test.go::TestCircularExemplarStorage_AddExemplar
@@ -843,8 +1497,10 @@ fn test_circular_exemplar_storage_add_exemplar() {
     // Insert after newest.
     {
         let es = CircularExemplarStorage::new(3, 0);
-        es.add_exemplar(&s1, Exemplar::new(s1.clone(), 0.1, 1)).unwrap();
-        es.add_exemplar(&s1, Exemplar::new(s1.clone(), 0.2, 2)).unwrap();
+        es.add_exemplar(&s1, Exemplar::new(s1.clone(), 0.1, 1))
+            .unwrap();
+        es.add_exemplar(&s1, Exemplar::new(s1.clone(), 0.2, 2))
+            .unwrap();
         let got = es.select(0, 10, &[&m1]);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].exemplars.len(), 2);
@@ -852,17 +1508,31 @@ fn test_circular_exemplar_storage_add_exemplar() {
     // Out of order rejected when ooo window is 0.
     {
         let es = CircularExemplarStorage::new(3, 0);
-        es.add_exemplar(&s1, Exemplar::new(s1.clone(), 0.1, 2)).unwrap();
-        assert_eq!(es.add_exemplar(&s1, Exemplar::new(s1.clone(), 0.2, 1)), Err(ExemplarError::OutOfOrderExemplar));
+        es.add_exemplar(&s1, Exemplar::new(s1.clone(), 0.1, 2))
+            .unwrap();
+        assert_eq!(
+            es.add_exemplar(&s1, Exemplar::new(s1.clone(), 0.2, 1)),
+            Err(ExemplarError::OutOfOrderExemplar)
+        );
     }
     // Out of order accepted within ooo window.
     {
         let es = CircularExemplarStorage::new(3, 100);
-        es.add_exemplar(&s1, Exemplar::new(s1.clone(), 0.1, 50)).unwrap();
-        es.add_exemplar(&s1, Exemplar::new(s1.clone(), 0.2, 20)).unwrap();
-        es.add_exemplar(&s2, Exemplar::new(s2.clone(), 0.3, 60)).unwrap();
+        es.add_exemplar(&s1, Exemplar::new(s1.clone(), 0.1, 50))
+            .unwrap();
+        es.add_exemplar(&s1, Exemplar::new(s1.clone(), 0.2, 20))
+            .unwrap();
+        es.add_exemplar(&s2, Exemplar::new(s2.clone(), 0.3, 60))
+            .unwrap();
         let got = es.select(0, 100, &[&m1]);
-        assert_eq!(got[0].exemplars.iter().map(|e| e.timestamp_ms).collect::<Vec<_>>(), vec![20, 50]);
+        assert_eq!(
+            got[0]
+                .exemplars
+                .iter()
+                .map(|e| e.timestamp_ms)
+                .collect::<Vec<_>>(),
+            vec![20, 50]
+        );
     }
 }
 
@@ -873,13 +1543,28 @@ fn test_circular_exemplar_storage_resize() {
     let l = Labels::from_pairs([("service", "asdf")]);
     for i in 0..5i64 {
         let tid = format!("{i}");
-        es.add_exemplar(&l, Exemplar::new(Labels::from_pairs([("trace_id", tid.as_str())]), 0.1, 100 + i)).unwrap();
+        es.add_exemplar(
+            &l,
+            Exemplar::new(
+                Labels::from_pairs([("trace_id", tid.as_str())]),
+                0.1,
+                100 + i,
+            ),
+        )
+        .unwrap();
     }
     assert_eq!(es.resize(3), 3);
     assert_eq!(es.capacity(), 3);
     let m = [LabelMatcher::new(MatchType::Equal, "service", "asdf").unwrap()];
     let got = es.select(0, 200, &[&m]);
-    assert_eq!(got[0].exemplars.iter().map(|e| e.timestamp_ms).collect::<Vec<_>>(), vec![102, 103, 104]);
+    assert_eq!(
+        got[0]
+            .exemplars
+            .iter()
+            .map(|e| e.timestamp_ms)
+            .collect::<Vec<_>>(),
+        vec![102, 103, 104]
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/exemplar_test.go::TestStorageOverflow
@@ -889,7 +1574,11 @@ fn test_storage_overflow() {
     let l = Labels::from_pairs([("service", "asdf")]);
     let mut added = Vec::new();
     for i in 0..6i64 {
-        let e = Exemplar::new(Labels::from_pairs([("trace_id", "a")]), (i + 1) as f64 / 10.0, 101 + i);
+        let e = Exemplar::new(
+            Labels::from_pairs([("trace_id", "a")]),
+            (i + 1) as f64 / 10.0,
+            101 + i,
+        );
         es.add_exemplar(&l, e.clone()).unwrap();
         added.push(e);
     }
@@ -919,8 +1608,24 @@ fn test_select_exemplar_multi_series() {
     let l1 = Labels::from_pairs([("__name__", "test_metric"), ("service", "asdf")]);
     let l2 = Labels::from_pairs([("__name__", "test_metric2"), ("service", "qwer")]);
     for i in 0..5i64 {
-        es.add_exemplar(&l1, Exemplar::new(Labels::from_pairs([("trace_id", "a")]), (i + 1) as f64 / 10.0, 101 + i)).unwrap();
-        es.add_exemplar(&l2, Exemplar::new(Labels::from_pairs([("trace_id", "b")]), (i + 1) as f64 / 10.0, 101 + i)).unwrap();
+        es.add_exemplar(
+            &l1,
+            Exemplar::new(
+                Labels::from_pairs([("trace_id", "a")]),
+                (i + 1) as f64 / 10.0,
+                101 + i,
+            ),
+        )
+        .unwrap();
+        es.add_exemplar(
+            &l2,
+            Exemplar::new(
+                Labels::from_pairs([("trace_id", "b")]),
+                (i + 1) as f64 / 10.0,
+                101 + i,
+            ),
+        )
+        .unwrap();
     }
     let m2 = [LabelMatcher::new(MatchType::Equal, "__name__", "test_metric2").unwrap()];
     let m1 = [LabelMatcher::new(MatchType::Equal, "__name__", "test_metric").unwrap()];
@@ -935,7 +1640,15 @@ fn test_select_exemplar_time_range() {
     let l = Labels::from_pairs([("service", "asdf")]);
     for i in 0..5i64 {
         let tid = i.to_string();
-        es.add_exemplar(&l, Exemplar::new(Labels::from_pairs([("trace_id", tid.as_str())]), 0.1, 101 + i)).unwrap();
+        es.add_exemplar(
+            &l,
+            Exemplar::new(
+                Labels::from_pairs([("trace_id", tid.as_str())]),
+                0.1,
+                101 + i,
+            ),
+        )
+        .unwrap();
     }
     let m = [LabelMatcher::new(MatchType::Equal, "service", "asdf").unwrap()];
     let ret = es.select(102, 104, &[&m]);
@@ -962,14 +1675,18 @@ fn test_index_overwrite() {
     let es = CircularExemplarStorage::new(2, 0);
     let l1 = Labels::from_pairs([("service", "asdf")]);
     let l2 = Labels::from_pairs([("service", "qwer")]);
-    es.add_exemplar(&l1, Exemplar::new(Labels::empty(), 1.0, 1)).unwrap();
-    es.add_exemplar(&l2, Exemplar::new(Labels::empty(), 2.0, 2)).unwrap();
-    es.add_exemplar(&l2, Exemplar::new(Labels::empty(), 3.0, 3)).unwrap();
+    es.add_exemplar(&l1, Exemplar::new(Labels::empty(), 1.0, 1))
+        .unwrap();
+    es.add_exemplar(&l2, Exemplar::new(Labels::empty(), 2.0, 2))
+        .unwrap();
+    es.add_exemplar(&l2, Exemplar::new(Labels::empty(), 3.0, 3))
+        .unwrap();
     let m1 = [LabelMatcher::new(MatchType::Equal, "service", "asdf").unwrap()];
     let m2 = [LabelMatcher::new(MatchType::Equal, "service", "qwer").unwrap()];
     assert!(es.select(0, 10, &[&m1]).is_empty());
     assert_eq!(es.select(0, 10, &[&m2])[0].exemplars.len(), 2);
-    es.add_exemplar(&l1, Exemplar::new(Labels::empty(), 4.0, 4)).unwrap();
+    es.add_exemplar(&l1, Exemplar::new(Labels::empty(), 4.0, 4))
+        .unwrap();
     assert_eq!(es.select(0, 10, &[&m1])[0].exemplars.len(), 1);
     assert_eq!(es.select(0, 10, &[&m2])[0].exemplars.len(), 1);
 }
@@ -988,7 +1705,8 @@ fn test_resize() {
         for i in 0..start_sz {
             let s = i.to_string();
             let l = Labels::from_pairs([("s", s.as_str())]);
-            es.add_exemplar(&l, Exemplar::new(Labels::empty(), i as f64, i as i64)).unwrap();
+            es.add_exemplar(&l, Exemplar::new(Labels::empty(), i as f64, i as i64))
+                .unwrap();
         }
         assert_eq!(es.resize(new_sz), exp_migrated);
         let mut seen = HashSet::new();
@@ -1055,22 +1773,28 @@ fn test_postings_for_matchers_cache() {
     let src = next_postings_cache_source_id();
     let m = [LabelMatcher::new(MatchType::Equal, "__name__", "foo").unwrap()];
     let calls = AtomicUsize::new(0);
-    let p1 = cache.get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
-        calls.fetch_add(1, Ordering::Relaxed);
-        Ok(vec![1, 2, 3])
-    }).unwrap();
-    let p2 = cache.get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
-        calls.fetch_add(1, Ordering::Relaxed);
-        Ok(vec![9])
-    }).unwrap();
+    let p1 = cache
+        .get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(vec![1, 2, 3])
+        })
+        .unwrap();
+    let p2 = cache
+        .get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(vec![9])
+        })
+        .unwrap();
     assert_eq!(&*p1, &[1, 2, 3]);
     assert_eq!(&*p2, &[1, 2, 3]);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     cache.invalidate_metric_for_source(src, "foo");
-    let p3 = cache.get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
-        calls.fetch_add(1, Ordering::Relaxed);
-        Ok(vec![4, 5])
-    }).unwrap();
+    let p3 = cache
+        .get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(vec![4, 5])
+        })
+        .unwrap();
     assert_eq!(&*p3, &[4, 5]);
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
@@ -1078,28 +1802,40 @@ fn test_postings_for_matchers_cache() {
 // Upstream: github.com/prometheus/prometheus/tsdb/postings_for_matchers_cache_test.go::TestPostingsForMatchersCache_ShouldNotReturnStaleEntriesWhileAnotherGoroutineIsEvictingTheCache
 #[test]
 fn test_postings_for_matchers_cache_no_stale_during_eviction() {
-    let cache = Arc::new(PostingsForMatchersCache::new(PostingsForMatchersCacheConfig {
-        ttl: Duration::from_millis(20),
-        max_items: 1000,
-        max_bytes: 1024 * 1024,
-        ..PostingsForMatchersCacheConfig::default()
-    }));
+    let cache = Arc::new(PostingsForMatchersCache::new(
+        PostingsForMatchersCacheConfig {
+            ttl: Duration::from_millis(20),
+            max_items: 1000,
+            max_bytes: 1024 * 1024,
+            ..PostingsForMatchersCacheConfig::default()
+        },
+    ));
     cache.set_eligibility(true, false);
     let src = next_postings_cache_source_id();
     let m = [LabelMatcher::new(MatchType::Equal, "foo", "bar").unwrap()];
     let call_id = Arc::new(AtomicUsize::new(0));
-    let v1 = cache.get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
-        Ok(vec![call_id.fetch_add(1, Ordering::Relaxed) as u64 + 1])
-    }).unwrap();
+    let v1 = cache
+        .get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
+            Ok(vec![call_id.fetch_add(1, Ordering::Relaxed) as u64 + 1])
+        })
+        .unwrap();
     assert_eq!(&*v1, &[1]);
     std::thread::sleep(Duration::from_millis(30));
     let (r1, r2) = std::thread::scope(|s| {
-        let h1 = s.spawn(|| cache.get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
-            Ok(vec![call_id.fetch_add(1, Ordering::Relaxed) as u64 + 1])
-        }).unwrap());
-        let h2 = s.spawn(|| cache.get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
-            Ok(vec![call_id.fetch_add(1, Ordering::Relaxed) as u64 + 1])
-        }).unwrap());
+        let h1 = s.spawn(|| {
+            cache
+                .get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
+                    Ok(vec![call_id.fetch_add(1, Ordering::Relaxed) as u64 + 1])
+                })
+                .unwrap()
+        });
+        let h2 = s.spawn(|| {
+            cache
+                .get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
+                    Ok(vec![call_id.fetch_add(1, Ordering::Relaxed) as u64 + 1])
+                })
+                .unwrap()
+        });
         (h1.join().unwrap(), h2.join().unwrap())
     });
     assert!(r1[0] >= 2 && r2[0] >= 2);
@@ -1108,25 +1844,30 @@ fn test_postings_for_matchers_cache_no_stale_during_eviction() {
 // Upstream: github.com/prometheus/prometheus/tsdb/postings_for_matchers_cache_test.go::TestPostingsForMatchersCache_RaceConditionBetweenExecutionContextCancellationAndNewRequest
 #[test]
 fn test_postings_for_matchers_cache_race_between_cancel_and_new_request() {
-    let cache = Arc::new(PostingsForMatchersCache::new(PostingsForMatchersCacheConfig {
-        ttl: Duration::from_secs(60),
-        max_items: 8,
-        max_bytes: 1024,
-        ..PostingsForMatchersCacheConfig::default()
-    }));
+    let cache = Arc::new(PostingsForMatchersCache::new(
+        PostingsForMatchersCacheConfig {
+            ttl: Duration::from_secs(60),
+            max_items: 8,
+            max_bytes: 1024,
+            ..PostingsForMatchersCacheConfig::default()
+        },
+    ));
     cache.set_eligibility(true, false);
     let src = next_postings_cache_source_id();
     let m = [LabelMatcher::new(MatchType::Equal, "foo", "bar").unwrap()];
     let calls = Arc::new(AtomicUsize::new(0));
-    let r_err = cache.get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
-        calls.fetch_add(1, Ordering::Relaxed);
-        Err(PostingsError::Index("canceled".into()))
-    });
+    let r_err =
+        cache.get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Err(PostingsError::Index("canceled".into()))
+        });
     assert!(r_err.is_err());
-    let r_ok = cache.get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
-        calls.fetch_add(1, Ordering::Relaxed);
-        Ok(vec![1, 2, 3])
-    }).unwrap();
+    let r_ok = cache
+        .get_or_compute_for_source(src, &m, true, || -> Result<Vec<u64>, PostingsError> {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(vec![1, 2, 3])
+        })
+        .unwrap();
     assert_eq!(&*r_ok, &[1, 2, 3]);
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
@@ -1139,7 +1880,10 @@ fn test_shared_cache_key() {
         LabelMatcher::new(MatchType::Equal, "__name__", "foo").unwrap(),
     ];
     let key = shared_cache_key_string(0, "user", "0000000000XXXXXXXXXXXXHEAD", &ms);
-    assert_eq!(key, "0\x00user\x000000000000XXXXXXXXXXXXHEAD\x00__name__=foo\x00bar=baz");
+    assert_eq!(
+        key,
+        "0\x00user\x000000000000XXXXXXXXXXXXHEAD\x00__name__=foo\x00bar=baz"
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/postings_for_matchers_cache_test.go::TestMetricVersions
@@ -1164,7 +1908,10 @@ fn run_lookup_planner_cases(chunk_mode: bool) {
         scan_matchers: Vec<LabelMatcher>,
     }
     impl IndexLookupPlanner for MockPlanner {
-        fn plan_index_lookup(&self, _plan: &dyn LookupPlan) -> Result<ConcreteLookupPlan, IndexError> {
+        fn plan_index_lookup(
+            &self,
+            _plan: &dyn LookupPlan,
+        ) -> Result<ConcreteLookupPlan, IndexError> {
             if self.return_error {
                 return Err(IndexError::Corrupt("test planner error".into()));
             }
@@ -1176,24 +1923,116 @@ fn run_lookup_planner_cases(chunk_mode: bool) {
     }
     let dir = tempfile::tempdir().unwrap();
     let series = vec![
-        CompactionSeries { labels: Labels::from_pairs([("__name__", "metric1"), ("job", "test"), ("instance", "a")]), chunks: vec![ChunkMeta { ref_id: 0, min_time: 1, max_time: 1, chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)) }], tombstones: Vec::new() },
-        CompactionSeries { labels: Labels::from_pairs([("__name__", "metric1"), ("job", "test"), ("instance", "b")]), chunks: vec![ChunkMeta { ref_id: 0, min_time: 1, max_time: 1, chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)) }], tombstones: Vec::new() },
-        CompactionSeries { labels: Labels::from_pairs([("__name__", "metric2"), ("job", "prod"), ("instance", "a")]), chunks: vec![ChunkMeta { ref_id: 0, min_time: 1, max_time: 1, chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)) }], tombstones: Vec::new() },
-        CompactionSeries { labels: Labels::from_pairs([("__name__", "metric2"), ("job", "prod"), ("instance", "b")]), chunks: vec![ChunkMeta { ref_id: 0, min_time: 1, max_time: 1, chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)) }], tombstones: Vec::new() },
-        CompactionSeries { labels: Labels::from_pairs([("__name__", "metric3"), ("instance", "a")]), chunks: vec![ChunkMeta { ref_id: 0, min_time: 1, max_time: 1, chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)) }], tombstones: Vec::new() },
+        CompactionSeries {
+            labels: Labels::from_pairs([
+                ("__name__", "metric1"),
+                ("job", "test"),
+                ("instance", "a"),
+            ]),
+            chunks: vec![ChunkMeta {
+                ref_id: 0,
+                min_time: 1,
+                max_time: 1,
+                chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)),
+            }],
+            tombstones: Vec::new(),
+        },
+        CompactionSeries {
+            labels: Labels::from_pairs([
+                ("__name__", "metric1"),
+                ("job", "test"),
+                ("instance", "b"),
+            ]),
+            chunks: vec![ChunkMeta {
+                ref_id: 0,
+                min_time: 1,
+                max_time: 1,
+                chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)),
+            }],
+            tombstones: Vec::new(),
+        },
+        CompactionSeries {
+            labels: Labels::from_pairs([
+                ("__name__", "metric2"),
+                ("job", "prod"),
+                ("instance", "a"),
+            ]),
+            chunks: vec![ChunkMeta {
+                ref_id: 0,
+                min_time: 1,
+                max_time: 1,
+                chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)),
+            }],
+            tombstones: Vec::new(),
+        },
+        CompactionSeries {
+            labels: Labels::from_pairs([
+                ("__name__", "metric2"),
+                ("job", "prod"),
+                ("instance", "b"),
+            ]),
+            chunks: vec![ChunkMeta {
+                ref_id: 0,
+                min_time: 1,
+                max_time: 1,
+                chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)),
+            }],
+            tombstones: Vec::new(),
+        },
+        CompactionSeries {
+            labels: Labels::from_pairs([("__name__", "metric3"), ("instance", "a")]),
+            chunks: vec![ChunkMeta {
+                ref_id: 0,
+                min_time: 1,
+                max_time: 1,
+                chunk: Some(xor_chunk_samples(&[(0, 1, 1.0)], false)),
+            }],
+            tombstones: Vec::new(),
+        },
     ];
-    let meta = write_block_from_series(dir.path(), 0, 100, series, BlockMetaCompaction::default(), false, 0).unwrap().unwrap();
+    let meta = write_block_from_series(
+        dir.path(),
+        0,
+        100,
+        series,
+        BlockMetaCompaction::default(),
+        false,
+        0,
+    )
+    .unwrap()
+    .unwrap();
     let blk = Arc::new(Block::open(dir.path().join(meta.ulid.to_string())).unwrap());
     let run = |ms: &[LabelMatcher], p: &dyn IndexLookupPlanner| -> Vec<Labels> {
         if chunk_mode {
-            TsdbChunkQuerier::new(None, vec![Arc::clone(&blk)], 0, 100).select_with_planner(false, ms, p).unwrap().into_iter().map(|s| s.labels).collect()
+            TsdbChunkQuerier::new(None, vec![Arc::clone(&blk)], 0, 100)
+                .select_with_planner(false, ms, p)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.labels)
+                .collect()
         } else {
-            TsdbQuerier::new(None, vec![Arc::clone(&blk)], 0, 100).select_with_planner(false, ms, p).unwrap().into_iter().map(|s| s.labels).collect()
+            TsdbQuerier::new(None, vec![Arc::clone(&blk)], 0, 100)
+                .select_with_planner(false, ms, p)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.labels)
+                .collect()
         }
     };
     // Planner error falls back to all matchers.
-    let p_err = MockPlanner { return_error: true, index_matchers: vec![], scan_matchers: vec![] };
-    assert_eq!(run(&[LabelMatcher::new(MatchType::Equal, "__name__", "metric1").unwrap()], &p_err).len(), 2);
+    let p_err = MockPlanner {
+        return_error: true,
+        index_matchers: vec![],
+        scan_matchers: vec![],
+    };
+    assert_eq!(
+        run(
+            &[LabelMatcher::new(MatchType::Equal, "__name__", "metric1").unwrap()],
+            &p_err
+        )
+        .len(),
+        2
+    );
 
     // Planner splits index + scan matchers.
     let p_split = MockPlanner {
@@ -1201,9 +2040,22 @@ fn run_lookup_planner_cases(chunk_mode: bool) {
         index_matchers: vec![LabelMatcher::new(MatchType::Equal, "job", "test").unwrap()],
         scan_matchers: vec![LabelMatcher::new(MatchType::Equal, "instance", "a").unwrap()],
     };
-    let got = run(&[LabelMatcher::new(MatchType::Equal, "job", "test").unwrap(), LabelMatcher::new(MatchType::Equal, "instance", "a").unwrap()], &p_split);
+    let got = run(
+        &[
+            LabelMatcher::new(MatchType::Equal, "job", "test").unwrap(),
+            LabelMatcher::new(MatchType::Equal, "instance", "a").unwrap(),
+        ],
+        &p_split,
+    );
     assert_eq!(got.len(), 1);
-    assert_eq!((got[0].get("__name__"), got[0].get("job"), got[0].get("instance")), ("metric1", "test", "a"));
+    assert_eq!(
+        (
+            got[0].get("__name__"),
+            got[0].get("job"),
+            got[0].get("instance")
+        ),
+        ("metric1", "test", "a")
+    );
 
     // Empty string scan matcher filters correctly.
     let p_empty = MockPlanner {
@@ -1211,9 +2063,22 @@ fn run_lookup_planner_cases(chunk_mode: bool) {
         index_matchers: vec![LabelMatcher::new(MatchType::Equal, "__name__", "metric3").unwrap()],
         scan_matchers: vec![LabelMatcher::new(MatchType::Equal, "job", "").unwrap()],
     };
-    let got_empty = run(&[LabelMatcher::new(MatchType::Equal, "__name__", "metric3").unwrap(), LabelMatcher::new(MatchType::Equal, "job", "").unwrap()], &p_empty);
+    let got_empty = run(
+        &[
+            LabelMatcher::new(MatchType::Equal, "__name__", "metric3").unwrap(),
+            LabelMatcher::new(MatchType::Equal, "job", "").unwrap(),
+        ],
+        &p_empty,
+    );
     assert_eq!(got_empty.len(), 1);
-    assert_eq!((got_empty[0].get("__name__"), got_empty[0].get("job"), got_empty[0].get("instance")), ("metric3", "", "a"));
+    assert_eq!(
+        (
+            got_empty[0].get("__name__"),
+            got_empty[0].get("job"),
+            got_empty[0].get("instance")
+        ),
+        ("metric3", "", "a")
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/querier_lookup_planner_test.go::TestSelectSeriesSetWithIndexLookupPlanner
@@ -1245,18 +2110,40 @@ fn test_db_cost_sampling_queryable() {
         for (a, b) in blocks {
             let s = vec![CompactionSeries {
                 labels: Labels::from_pairs([("__name__", "0")]),
-                chunks: vec![ChunkMeta { ref_id: 0, min_time: a, max_time: b - 1, chunk: Some(xor_chunk_samples(&[(0, a, 1.0)], false)) }],
+                chunks: vec![ChunkMeta {
+                    ref_id: 0,
+                    min_time: a,
+                    max_time: b - 1,
+                    chunk: Some(xor_chunk_samples(&[(0, a, 1.0)], false)),
+                }],
                 tombstones: Vec::new(),
             }];
-            write_block_from_series(dir.path(), a, b, s, BlockMetaCompaction::default(), false, 0).unwrap();
+            write_block_from_series(
+                dir.path(),
+                a,
+                b,
+                s,
+                BlockMetaCompaction::default(),
+                false,
+                0,
+            )
+            .unwrap();
         }
-        let opts = TsdbOptions { head: HeadOptions { ooo_time_window_ms: 1000, ..HeadOptions::default() }, ..TsdbOptions::default() };
+        let opts = TsdbOptions {
+            head: HeadOptions {
+                ooo_time_window_ms: 1000,
+                ..HeadOptions::default()
+            },
+            ..TsdbOptions::default()
+        };
         let db = Tsdb::open(dir.path(), opts).unwrap();
         if head {
             let mut app = db.appender();
-            app.append_float(None, &[("__name__", "0")], 80, 1.0).unwrap();
+            app.append_float(None, &[("__name__", "0")], 80, 1.0)
+                .unwrap();
             if ooo {
-                app.append_float(None, &[("__name__", "0")], 40, 2.0).unwrap();
+                app.append_float(None, &[("__name__", "0")], 40, 2.0)
+                    .unwrap();
             }
             app.commit().unwrap();
         }
@@ -1276,24 +2163,43 @@ fn test_db_cost_sampling_queryable() {
 
     // Layout changes: pinned querier remains usable while new openings reject OOO.
     let dir = tempfile::tempdir().unwrap();
-    let opts = TsdbOptions { head: HeadOptions { ooo_time_window_ms: 1000, ..HeadOptions::default() }, ..TsdbOptions::default() };
+    let opts = TsdbOptions {
+        head: HeadOptions {
+            ooo_time_window_ms: 1000,
+            ..HeadOptions::default()
+        },
+        ..TsdbOptions::default()
+    };
     let db = Tsdb::open(dir.path(), opts).unwrap();
     {
         let mut app = db.appender();
-        app.append_float(None, &[("__name__", "0")], 20, 1.0).unwrap();
-        app.append_float(None, &[("__name__", "0")], 80, 2.0).unwrap();
+        app.append_float(None, &[("__name__", "0")], 20, 1.0)
+            .unwrap();
+        app.append_float(None, &[("__name__", "0")], 80, 2.0)
+            .unwrap();
         app.commit().unwrap();
     }
     let (source, _) = db.cost_sampling_queryable();
     let pinned = source.chunk_querier(25, 75).unwrap();
     {
         let mut app = db.appender();
-        app.append_float(None, &[("__name__", "0")], 40, 3.0).unwrap();
+        app.append_float(None, &[("__name__", "0")], 40, 3.0)
+            .unwrap();
         app.commit().unwrap();
     }
-    let _ = pinned.select(false, &[LabelMatcher::new(MatchType::Equal, "__name__", "0").unwrap()]).unwrap();
-    assert!(matches!(source.chunk_querier(25, 75), Err(QuerierError::CostSamplingUnsupported)));
-    assert!(matches!(source.querier(25, 75), Err(QuerierError::CostSamplingUnsupported)));
+    let _ = pinned
+        .select(
+            false,
+            &[LabelMatcher::new(MatchType::Equal, "__name__", "0").unwrap()],
+        )
+        .unwrap();
+    assert!(matches!(
+        source.chunk_querier(25, 75),
+        Err(QuerierError::CostSamplingUnsupported)
+    ));
+    assert!(matches!(
+        source.querier(25, 75),
+        Err(QuerierError::CostSamplingUnsupported)
+    ));
     db.close().unwrap();
 }
-

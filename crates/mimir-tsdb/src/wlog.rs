@@ -73,34 +73,33 @@ pub fn compress_wal_record(
         CompressionType::Snappy => {
             let max_len = snap::raw::max_compress_len(rec.len());
             out.clear();
-            let is_smaller = TLS_SNAPPY_ENCODER
-                .with(|cell| -> Result<bool, WlogError> {
-                    if let Ok(mut guard) = cell.try_borrow_mut() {
-                        let (enc, scratch) = &mut *guard;
-                        if scratch.len() < max_len {
-                            scratch.resize(max_len, 0);
-                        }
-                        let n = enc
-                            .compress(rec, &mut scratch[..max_len])
-                            .map_err(|e| WlogError::Compression(e.to_string()))?;
-                        let smaller = n < rec.len();
-                        if smaller {
-                            out.extend_from_slice(&scratch[..n]);
-                        }
-                        if scratch.len() > 4 * 1024 * 1024 {
-                            scratch.truncate(256 * 1024);
-                            scratch.shrink_to_fit();
-                        }
-                        Ok(smaller)
-                    } else {
-                        out.resize(max_len, 0);
-                        let n = snap::raw::Encoder::new()
-                            .compress(rec, &mut out[..max_len])
-                            .map_err(|e| WlogError::Compression(e.to_string()))?;
-                        out.truncate(n);
-                        Ok(n < rec.len())
+            let is_smaller = TLS_SNAPPY_ENCODER.with(|cell| -> Result<bool, WlogError> {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    let (enc, scratch) = &mut *guard;
+                    if scratch.len() < max_len {
+                        scratch.resize(max_len, 0);
                     }
-                })?;
+                    let n = enc
+                        .compress(rec, &mut scratch[..max_len])
+                        .map_err(|e| WlogError::Compression(e.to_string()))?;
+                    let smaller = n < rec.len();
+                    if smaller {
+                        out.extend_from_slice(&scratch[..n]);
+                    }
+                    if scratch.len() > 4 * 1024 * 1024 {
+                        scratch.truncate(256 * 1024);
+                        scratch.shrink_to_fit();
+                    }
+                    Ok(smaller)
+                } else {
+                    out.resize(max_len, 0);
+                    let n = snap::raw::Encoder::new()
+                        .compress(rec, &mut out[..max_len])
+                        .map_err(|e| WlogError::Compression(e.to_string()))?;
+                    out.truncate(n);
+                    Ok(n < rec.len())
+                }
+            })?;
             return Ok(is_smaller);
         }
         CompressionType::Zstd => {
@@ -301,7 +300,10 @@ pub fn segments_range(dir: &Path) -> Result<Option<(usize, usize)>, WlogError> {
     if refs.is_empty() {
         Ok(None)
     } else {
-        Ok(Some((refs.first().unwrap().index, refs.last().unwrap().index)))
+        Ok(Some((
+            refs.first().unwrap().index,
+            refs.last().unwrap().index,
+        )))
     }
 }
 
@@ -460,10 +462,7 @@ impl WlogWriter {
 
     fn create_segment(dir: &Path, index: usize) -> Result<OpenSegment, WlogError> {
         let path = segment_name(dir, index);
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
+        let file = OpenOptions::new().create(true).append(true).open(&path)?;
         let file_len = file.metadata()?.len();
         Ok(OpenSegment {
             file,
@@ -623,12 +622,14 @@ impl WlogWriter {
         let next_idx = {
             let prev = self.segment.as_ref().ok_or(WlogError::Closed)?;
             Self::fsync_file(self.metrics.as_ref(), &prev.file)?;
-            prev.index.checked_add(1).ok_or_else(|| WlogError::Corruption {
-                dir: Some(self.dir.clone()),
-                segment: Some(prev.index),
-                offset: 0,
-                message: "segment index overflow".to_string(),
-            })?
+            prev.index
+                .checked_add(1)
+                .ok_or_else(|| WlogError::Corruption {
+                    dir: Some(self.dir.clone()),
+                    segment: Some(prev.index),
+                    offset: 0,
+                    message: "segment index overflow".to_string(),
+                })?
         };
 
         let next = Self::create_segment(&self.dir, next_idx)?;
@@ -1009,7 +1010,11 @@ impl WlogWriter {
     /// the active one), rewrites `corrupt_segment` with the records that end before
     /// `corrupt_offset`, pads it to a full page and makes a fresh `corrupt_segment + 1`
     /// the active segment.
-    pub fn repair(&mut self, corrupt_segment: usize, corrupt_offset: usize) -> Result<(), WlogError> {
+    pub fn repair(
+        &mut self,
+        corrupt_segment: usize,
+        corrupt_offset: usize,
+    ) -> Result<(), WlogError> {
         if self.closed {
             return Err(WlogError::Closed);
         }
@@ -1047,8 +1052,9 @@ impl WlogWriter {
         self.page.reset();
 
         {
-            let f = File::open(&tmp_path)
-                .map_err(|e| WlogError::Io(io::Error::new(e.kind(), format!("open segment: {e}"))))?;
+            let f = File::open(&tmp_path).map_err(|e| {
+                WlogError::Io(io::Error::new(e.kind(), format!("open segment: {e}")))
+            })?;
             let mut reader = WlogReader::from_reader(BufReader::new(f));
             // We expect an error from the reader at the corruption: nothing to handle.
             while reader.next_record().ok().flatten().is_some() {
@@ -1068,12 +1074,14 @@ impl WlogWriter {
         fs::remove_file(&tmp_path)?;
 
         // Always start writing to a new segment rather than the repaired one.
-        let next_segment = corrupt_segment.checked_add(1).ok_or_else(|| WlogError::Corruption {
-            dir: Some(self.dir.clone()),
-            segment: Some(corrupt_segment),
-            offset: corrupt_offset,
-            message: "segment index overflow during repair".to_string(),
-        })?;
+        let next_segment = corrupt_segment
+            .checked_add(1)
+            .ok_or_else(|| WlogError::Corruption {
+                dir: Some(self.dir.clone()),
+                segment: Some(corrupt_segment),
+                offset: corrupt_offset,
+                message: "segment index overflow during repair".to_string(),
+            })?;
         let next = Self::create_segment(&self.dir, next_segment)?;
         self.done_pages = (next.file.metadata()?.len() as usize) / PAGE_SIZE;
         self.segment = Some(next);
@@ -1421,7 +1429,9 @@ impl<R: Read + SegmentTracker> WlogReader<R> {
                 let pad = &mut self.page_buf[..k];
                 if let Err(e) = self.rdr.read_exact(pad) {
                     if e.kind() == io::ErrorKind::UnexpectedEof {
-                        return Err(self.make_corruption("unexpected EOF while reading page padding"));
+                        return Err(
+                            self.make_corruption("unexpected EOF while reading page padding")
+                        );
                     }
                     return Err(WlogError::Io(e));
                 }
@@ -1529,8 +1539,7 @@ pub fn decompress_record_into(
                 return Ok(());
             }
             dst.clear();
-            let dec = zstd::stream::Decoder::new(src)
-                .map_err(|e| format!("zstd decoder: {e}"))?;
+            let dec = zstd::stream::Decoder::new(src).map_err(|e| format!("zstd decoder: {e}"))?;
             let mut limited = io::Read::take(dec, (MAX_WAL_RECORD_DECOMPRESSED_BYTES + 1) as u64);
             io::Read::read_to_end(&mut limited, dst)
                 .map_err(|e| format!("zstd decompress: {e}"))?;
@@ -1822,7 +1831,8 @@ where
                             batch.push(encoded);
                         }
                         if !leftover.is_empty() {
-                            let cb_enc = enc.custom_buckets_histogram_samples(&leftover, Vec::new());
+                            let cb_enc =
+                                enc.custom_buckets_histogram_samples(&leftover, Vec::new());
                             batch_bytes += cb_enc.len();
                             batch.push(cb_enc);
                         }
@@ -1873,8 +1883,7 @@ where
                     stats.dropped_samples += n - fhists_buf.len();
                     if !fhists_buf.is_empty() {
                         let refs: Vec<_> = fhists_buf.iter().collect();
-                        let encoded =
-                            enc.custom_buckets_float_histogram_samples(&refs, Vec::new());
+                        let encoded = enc.custom_buckets_float_histogram_samples(&refs, Vec::new());
                         batch_bytes += encoded.len();
                         batch.push(encoded);
                     }
@@ -1972,7 +1981,11 @@ where
 pub fn create_segment_file(dir: &Path, index: usize) -> Result<File, WlogError> {
     fs::create_dir_all(dir)?;
     let path = segment_name(dir, index);
-    Ok(OpenOptions::new().create(true).truncate(true).write(true).open(path)?)
+    Ok(OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(path)?)
 }
 
 // ============================================================================
@@ -2108,9 +2121,8 @@ impl<R: Read> LiveReader<R> {
             if self.write_index != PAGE_SIZE {
                 match self.fill_buffer() {
                     Ok(0) => {
-                        self.err = Some(WlogError::Io(io::Error::from(
-                            io::ErrorKind::UnexpectedEof,
-                        )));
+                        self.err =
+                            Some(WlogError::Io(io::Error::from(io::ErrorKind::UnexpectedEof)));
                         return false;
                     }
                     Ok(_) => {}
@@ -2127,9 +2139,7 @@ impl<R: Read> LiveReader<R> {
         if self.buf[self.read_index] == REC_PAGE_TERM {
             let remaining = PAGE_SIZE - (self.total % PAGE_SIZE);
             if self.read_index + remaining > self.write_index {
-                return Err(WlogError::Io(io::Error::from(
-                    io::ErrorKind::UnexpectedEof,
-                )));
+                return Err(WlogError::Io(io::Error::from(io::ErrorKind::UnexpectedEof)));
             }
             if self.buf[self.read_index..self.read_index + remaining]
                 .iter()
@@ -2148,9 +2158,7 @@ impl<R: Read> LiveReader<R> {
         }
 
         if self.write_index - self.read_index < RECORD_HEADER_SIZE {
-            return Err(WlogError::Io(io::Error::from(
-                io::ErrorKind::UnexpectedEof,
-            )));
+            return Err(WlogError::Io(io::Error::from(io::ErrorKind::UnexpectedEof)));
         }
         self.hdr
             .copy_from_slice(&self.buf[self.read_index..self.read_index + RECORD_HEADER_SIZE]);
@@ -2188,9 +2196,7 @@ impl<R: Read> LiveReader<R> {
             });
         }
         if self.read_index + RECORD_HEADER_SIZE + length > self.write_index {
-            return Err(WlogError::Io(io::Error::from(
-                io::ErrorKind::UnexpectedEof,
-            )));
+            return Err(WlogError::Io(io::Error::from(io::ErrorKind::UnexpectedEof)));
         }
 
         let rec_slice = &self.buf
@@ -2265,8 +2271,10 @@ pub trait WriteTo: Send + Sync {
     fn append(&self, samples: &[crate::record::RefSample]) -> bool;
     fn append_exemplars(&self, exemplars: &[crate::record::RefExemplar]) -> bool;
     fn append_histograms(&self, histograms: &[crate::record::RefHistogramSample]) -> bool;
-    fn append_float_histograms(&self, float_histograms: &[crate::record::RefFloatHistogramSample])
-        -> bool;
+    fn append_float_histograms(
+        &self,
+        float_histograms: &[crate::record::RefFloatHistogramSample],
+    ) -> bool;
     fn store_series(&self, series: &[crate::record::RefSeries], index: usize);
     fn store_metadata(&self, meta: &[crate::record::RefMetadata]);
     fn update_series_segment(&self, series: &[crate::record::RefSeries], index: usize);
@@ -2490,7 +2498,9 @@ impl<W: WriteTo + 'static> Watcher<W> {
             }
             let mut g = self.ctrl.lock();
             if !g.quit {
-                let _ = self.cvar.wait_for(&mut g, std::time::Duration::from_secs(5));
+                let _ = self
+                    .cvar
+                    .wait_for(&mut g, std::time::Duration::from_secs(5));
             }
         }
     }
@@ -2724,11 +2734,8 @@ impl<W: WriteTo + 'static> Watcher<W> {
                     samples.clear();
                     dec.samples_into(rec, &mut samples)?;
                     let start_ts = self.state.lock().start_timestamp;
-                    let to_send: Vec<_> = samples
-                        .iter()
-                        .copied()
-                        .filter(|s| s.t > start_ts)
-                        .collect();
+                    let to_send: Vec<_> =
+                        samples.iter().copied().filter(|s| s.t > start_ts).collect();
                     if !to_send.is_empty() {
                         self.state.lock().send_samples = true;
                         self.writer.append(&to_send);
@@ -2812,7 +2819,11 @@ impl<W: WriteTo + 'static> Watcher<W> {
         Ok(())
     }
 
-    fn read_segment_for_gc<R: Read>(&self, r: &mut LiveReader<R>, segment_num: usize) -> Result<(), WlogError> {
+    fn read_segment_for_gc<R: Read>(
+        &self,
+        r: &mut LiveReader<R>,
+        segment_num: usize,
+    ) -> Result<(), WlogError> {
         let dec = RecordDecoder::new();
         let mut series = Vec::with_capacity(512);
         while r.next_record() && !self.is_quit() {
@@ -3068,7 +3079,11 @@ mod tests {
     fn wal_zstd_oversized_record_returns_corruption() {
         let mut dst = Vec::new();
         // Corrupt/truncated zstd stream or invalid header returns Err, not panic.
-        let err = decompress_record_into(CompressionType::Zstd, &[0x28, 0xb5, 0x2f, 0xfd, 0x00], &mut dst);
+        let err = decompress_record_into(
+            CompressionType::Zstd,
+            &[0x28, 0xb5, 0x2f, 0xfd, 0x00],
+            &mut dst,
+        );
         assert!(err.is_err());
     }
 
@@ -3230,7 +3245,8 @@ mod tests {
     fn wal_batch_enospc_rolls_back_entire_batch_across_segment_rotation() {
         let dir = tempfile::tempdir().unwrap();
         let seg_size = PAGE_SIZE * 2; // 64 KiB segments
-        let mut w = WlogWriter::with_segment_size(dir.path(), seg_size, CompressionType::None).unwrap();
+        let mut w =
+            WlogWriter::with_segment_size(dir.path(), seg_size, CompressionType::None).unwrap();
 
         // Commit an initial valid batch so WAL is non-empty.
         let rec_init = vec![0xAAu8; 1024];
@@ -3255,7 +3271,10 @@ mod tests {
         })));
 
         let err = w.log(&[&rec0, &rec1, &rec2]).unwrap_err();
-        assert!(matches!(err, WlogError::Io(_)), "expected IO error, got {err:?}");
+        assert!(
+            matches!(err, WlogError::Io(_)),
+            "expected IO error, got {err:?}"
+        );
         w.set_write_fault_hook(None);
 
         // Segment 1 created mid-batch must be cleaned up, and segment 0 must contain ONLY rec_init.
@@ -3276,7 +3295,8 @@ mod tests {
     fn wal_exact_last_page_fill_rotates_to_next_segment() {
         let dir = tempfile::tempdir().unwrap();
         let seg_size = PAGE_SIZE; // 1 page per segment
-        let mut w = WlogWriter::with_segment_size(dir.path(), seg_size, CompressionType::None).unwrap();
+        let mut w =
+            WlogWriter::with_segment_size(dir.path(), seg_size, CompressionType::None).unwrap();
 
         // Fill the single page within < RECORD_HEADER_SIZE bytes so flush_page(true) completes
         // and done_pages == pages_per_segment() == 1.
@@ -3319,6 +3339,9 @@ mod tests {
             CompressionType::None,
         )
         .unwrap_err();
-        assert!(matches!(cp_err, WlogError::Corruption { .. }), "got {cp_err:?}");
+        assert!(
+            matches!(cp_err, WlogError::Corruption { .. }),
+            "got {cp_err:?}"
+        );
     }
 }

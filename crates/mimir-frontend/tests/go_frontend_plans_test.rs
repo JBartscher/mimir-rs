@@ -7,7 +7,9 @@
 use std::sync::Arc;
 
 use mimir_frontend::querymiddleware::limits::MockLimits;
-use mimir_frontend::querymiddleware::mqe_sharding::{CardinalityEstimator, ShardingOptimizationPass};
+use mimir_frontend::querymiddleware::mqe_sharding::{
+    CardinalityEstimator, ShardingOptimizationPass,
+};
 use mimir_frontend::querymiddleware::mqe_subqueryspinoff::SubquerySpinOffOptimizationPass;
 use mimir_frontend::querymiddleware::querysharding::QuerySharder;
 use mimir_frontend::querymiddleware::roundtrip::Context;
@@ -126,7 +128,9 @@ fn rust_frontend_plans_remote_execution_like_go() {
             );
             if let Some(go_error) = entry["error"].as_str() {
                 if let Ok(plan) = result {
-                    failures.push(format!("{context}: Go failed with {go_error:?}, Rust planned:\n{plan}"));
+                    failures.push(format!(
+                        "{context}: Go failed with {go_error:?}, Rust planned:\n{plan}"
+                    ));
                 }
                 continue;
             }
@@ -139,7 +143,9 @@ fn rust_frontend_plans_remote_execution_like_go() {
             };
             let go_plan = entry["plan"].as_str().unwrap();
             if plan.to_string() != go_plan {
-                failures.push(format!("{context}: plan differs\n--- Go\n{go_plan}\n--- Rust\n{plan}"));
+                failures.push(format!(
+                    "{context}: plan differs\n--- Go\n{go_plan}\n--- Rust\n{plan}"
+                ));
                 continue;
             }
             if plan.version.0 != entry["version"].as_u64().unwrap() {
@@ -165,6 +171,11 @@ fn rust_frontend_plans_remote_execution_like_go() {
         failures.is_empty(),
         "{} of {checked} plans differ from Go:\n\n{}",
         failures.len(),
-        failures.iter().take(10).cloned().collect::<Vec<_>>().join("\n\n")
+        failures
+            .iter()
+            .take(10)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n\n")
     );
 }

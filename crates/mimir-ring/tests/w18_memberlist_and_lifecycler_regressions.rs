@@ -13,7 +13,9 @@ use mimir_proto::ringpb::{Desc, InstanceDesc, InstanceState};
 use mimir_ring::kv::inmemory::InMemoryKv;
 use mimir_ring::kv::memberlist::client::{MemberlistKv, MemberlistKvClient};
 use mimir_ring::kv::memberlist::tcp_transport::TcpTransport;
-use mimir_ring::kv::memberlist::wire::{add_label_header, compress_payload, CompressionType, MessageType};
+use mimir_ring::kv::memberlist::wire::{
+    add_label_header, compress_payload, CompressionType, MessageType,
+};
 use mimir_ring::kv::{BoxFuture, CasFn, KvClient, KvError, StringCodec};
 use mimir_ring::lifecycler::{Lifecycler, LifecyclerConfig, LifecyclerError, NoopFlushTransferer};
 use mimir_ring::ring::model::{ring_desc_codec, InstanceDescExt};
@@ -130,7 +132,10 @@ async fn w18_sr_02_change_state_no_rollback_on_cas_failure_and_heartbeat_publish
                 break;
             }
         }
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for ACTIVE");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for ACTIVE"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
@@ -140,7 +145,10 @@ async fn w18_sr_02_change_state_no_rollback_on_cas_failure_and_heartbeat_publish
         .change_state(InstanceState::Leaving)
         .await
         .expect_err("CAS failure must still return Err");
-    assert!(matches!(err, LifecyclerError::Kv(_)), "unexpected err: {err}");
+    assert!(
+        matches!(err, LifecyclerError::Kv(_)),
+        "unexpected err: {err}"
+    );
 
     // Local state MUST remain LEAVING (not rolled back to ACTIVE).
     assert_eq!(lc.get_state(), InstanceState::Leaving);
@@ -200,7 +208,10 @@ async fn w18_sr_02_joining_to_active_and_read_only_keep_local_state_on_cas_failu
         if lc.get_state() == InstanceState::Joining {
             break;
         }
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for JOINING");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for JOINING"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
@@ -292,7 +303,10 @@ async fn w18_sr_08_classic_lifecycler_check_ready_formats_min_ready_duration_lik
                     break;
                 }
             }
-            assert!(tokio::time::Instant::now() < deadline, "timed out waiting for ACTIVE + tokens");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for ACTIVE + tokens"
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
@@ -470,14 +484,23 @@ async fn w18_km_12_stream_decompress_metrics_and_clean_eof_after_has_label() {
     drop(cb);
     let addr_b = format!("127.0.0.1:{}", node_b.listening_port());
 
-    let before_snappy_attempts =
-        counter_value(&reg, "counter_memberlist_decompress_attempts_total", "snappy");
+    let before_snappy_attempts = counter_value(
+        &reg,
+        "counter_memberlist_decompress_attempts_total",
+        "snappy",
+    );
     let before_snappy_errors =
         counter_value(&reg, "counter_memberlist_decompress_errors_total", "snappy");
-    let before_unknown_attempts =
-        counter_value(&reg, "counter_memberlist_decompress_attempts_total", "unknown");
-    let before_unknown_errors =
-        counter_value(&reg, "counter_memberlist_decompress_errors_total", "unknown");
+    let before_unknown_attempts = counter_value(
+        &reg,
+        "counter_memberlist_decompress_attempts_total",
+        "unknown",
+    );
+    let before_unknown_errors = counter_value(
+        &reg,
+        "counter_memberlist_decompress_errors_total",
+        "unknown",
+    );
 
     // 1. Compressed PushPull sync between node A and node B increments attempts_total{algo="snappy"}.
     let cfg_a = MemberlistConfig {
@@ -500,8 +523,11 @@ async fn w18_km_12_stream_decompress_metrics_and_clean_eof_after_has_label() {
     )
     .await
     .unwrap();
-    let after_sync_attempts =
-        counter_value(&reg, "counter_memberlist_decompress_attempts_total", "snappy");
+    let after_sync_attempts = counter_value(
+        &reg,
+        "counter_memberlist_decompress_attempts_total",
+        "snappy",
+    );
     assert!(
         after_sync_attempts > before_snappy_attempts,
         "expected snappy decompress_attempts_total to increment on compressed PushPull sync (before={before_snappy_attempts}, after={after_sync_attempts})"
@@ -537,8 +563,11 @@ async fn w18_km_12_stream_decompress_metrics_and_clean_eof_after_has_label() {
         let mut reply = vec![0u8; 256];
         let _ = tokio::time::timeout(Duration::from_secs(2), s.read(&mut reply)).await;
     }
-    let after_err_attempts =
-        counter_value(&reg, "counter_memberlist_decompress_attempts_total", "snappy");
+    let after_err_attempts = counter_value(
+        &reg,
+        "counter_memberlist_decompress_attempts_total",
+        "snappy",
+    );
     let after_err_errors =
         counter_value(&reg, "counter_memberlist_decompress_errors_total", "snappy");
     assert!(after_err_attempts > after_sync_attempts);
@@ -556,10 +585,16 @@ async fn w18_km_12_stream_decompress_metrics_and_clean_eof_after_has_label() {
         let mut reply = vec![0u8; 256];
         let _ = tokio::time::timeout(Duration::from_secs(2), s.read(&mut reply)).await;
     }
-    let after_unk_attempts =
-        counter_value(&reg, "counter_memberlist_decompress_attempts_total", "unknown");
-    let after_unk_errors =
-        counter_value(&reg, "counter_memberlist_decompress_errors_total", "unknown");
+    let after_unk_attempts = counter_value(
+        &reg,
+        "counter_memberlist_decompress_attempts_total",
+        "unknown",
+    );
+    let after_unk_errors = counter_value(
+        &reg,
+        "counter_memberlist_decompress_errors_total",
+        "unknown",
+    );
     assert!(after_unk_attempts > before_unknown_attempts);
     assert!(after_unk_errors > before_unknown_errors);
 
@@ -581,9 +616,15 @@ fn w18_km_13_memberlist_kv_new_rejects_non_positive_watch_prefix_buffer_size() {
             watch_prefix_buffer_size: bad,
             ..Default::default()
         };
-        let err = MemberlistKv::new(cfg, vec![Arc::new(StringCodec)], "", None, Default::default())
-            .err()
-            .expect("must reject non-positive watch_prefix_buffer_size");
+        let err = MemberlistKv::new(
+            cfg,
+            vec![Arc::new(StringCodec)],
+            "",
+            None,
+            Default::default(),
+        )
+        .err()
+        .expect("must reject non-positive watch_prefix_buffer_size");
         assert_eq!(
             err.to_string(),
             "invalid KV store config: invalid WatchPrefixBufferSize: must be greater than 0"

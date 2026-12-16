@@ -464,8 +464,14 @@ fn test_cache_operator_partial_hit_sort_warning_matches_upstream_duplicate() {
         (annotations, operator.hashed_key().to_string())
     };
 
-    let (_, key) = run(QueryTimeRange::new_range(10 * MINUTE, 20 * MINUTE, MINUTE), 1);
-    let (annotations, key2) = run(QueryTimeRange::new_range(10 * MINUTE, 30 * MINUTE, MINUTE), 1);
+    let (_, key) = run(
+        QueryTimeRange::new_range(10 * MINUTE, 20 * MINUTE, MINUTE),
+        1,
+    );
+    let (annotations, key2) = run(
+        QueryTimeRange::new_range(10 * MINUTE, 30 * MINUTE, MINUTE),
+        1,
+    );
     assert_eq!(key, key2);
 
     let (warnings, _) = annotations.as_strings("the_original_expression{}", 0, 0);

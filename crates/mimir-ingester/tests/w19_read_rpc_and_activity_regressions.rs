@@ -17,7 +17,9 @@ use std::task::{Context, Poll};
 
 use axum::http;
 use bytes::Bytes;
-use mimir_common::activitytracker::{load_unfinished_entries, ActivityTracker, ActivityTrackerConfig};
+use mimir_common::activitytracker::{
+    load_unfinished_entries, ActivityTracker, ActivityTrackerConfig,
+};
 use mimir_config::{ModelDuration, Overrides};
 use mimir_ingester::activity::{request_activity, ActivityRequest};
 use mimir_ingester::query::remove_shard_from_matchers;
@@ -115,7 +117,9 @@ async fn grpc_unary_call<Req: Message, Resp: Message + Default>(
         .header("content-type", "application/grpc")
         .header("te", "trailers")
         .header("x-scope-orgid", tenant)
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(grpc_frame(req)))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+            grpc_frame(req),
+        ))))
         .unwrap();
     let resp = svc.oneshot(http_req).await.unwrap();
     let (_, status, data) = collect_grpc_http_resp(resp).await;
@@ -142,7 +146,9 @@ async fn grpc_stream_call<Req: Message, Resp: Message + Default>(
         .header("content-type", "application/grpc")
         .header("te", "trailers")
         .header("x-scope-orgid", tenant)
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(grpc_frame(req)))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+            grpc_frame(req),
+        ))))
         .unwrap();
     let resp = svc.oneshot(http_req).await.unwrap();
     let (_, status, data) = collect_grpc_http_resp(resp).await;
@@ -231,7 +237,11 @@ async fn w19_rpc_01_reversed_time_range_query_stream_and_metrics_for_label_match
         &ingesterpb::QueryRequest {
             start_timestamp_ms: 1_800,
             end_timestamp_ms: 1_200,
-            matchers: vec![proto_matcher(ingesterpb::MatchType::Equal, "__name__", "up")],
+            matchers: vec![proto_matcher(
+                ingesterpb::MatchType::Equal,
+                "__name__",
+                "up",
+            )],
             streaming_chunks_batch_size: 16,
         },
     )
@@ -242,7 +252,10 @@ async fn w19_rpc_01_reversed_time_range_query_stream_and_metrics_for_label_match
         .iter()
         .map(|f| f.streaming_series_chunks.len())
         .sum();
-    assert_eq!(series_count, 1, "QueryStream must return in-order Head series on overlapping reversed range");
+    assert_eq!(
+        series_count, 1,
+        "QueryStream must return in-order Head series on overlapping reversed range"
+    );
     assert_eq!(chunk_series_count, 1);
 
     // MetricsForLabelMatchers with reversed range start=1800 > end=1200.
@@ -254,7 +267,11 @@ async fn w19_rpc_01_reversed_time_range_query_stream_and_metrics_for_label_match
             start_timestamp_ms: 1_800,
             end_timestamp_ms: 1_200,
             matchers_set: vec![ingesterpb::LabelMatchers {
-                matchers: vec![proto_matcher(ingesterpb::MatchType::Equal, "__name__", "up")],
+                matchers: vec![proto_matcher(
+                    ingesterpb::MatchType::Equal,
+                    "__name__",
+                    "up",
+                )],
             }],
             limit: 0,
         },
@@ -298,7 +315,11 @@ async fn w19_rpc_02_query_stream_past_head_max_time_and_empty_head_records_metri
         &ingesterpb::QueryRequest {
             start_timestamp_ms: 0,
             end_timestamp_ms: i64::MAX,
-            matchers: vec![proto_matcher(ingesterpb::MatchType::Equal, "__name__", "up")],
+            matchers: vec![proto_matcher(
+                ingesterpb::MatchType::Equal,
+                "__name__",
+                "up",
+            )],
             streaming_chunks_batch_size: 16,
         },
     )
@@ -306,12 +327,20 @@ async fn w19_rpc_02_query_stream_past_head_max_time_and_empty_head_records_metri
     .unwrap();
     assert!(frames_empty.iter().all(|f| f.streaming_series.is_empty()));
     assert_eq!(
-        metric_value(&reg, "cortex_ingester_queried_blocks_total", &[("generation", "0")]),
+        metric_value(
+            &reg,
+            "cortex_ingester_queried_blocks_total",
+            &[("generation", "0")]
+        ),
         Some(1.0),
         "empty Head with end=i64::MAX must still query Head and increment queried_blocks_total"
     );
     assert_eq!(
-        hist_sample_count(&reg, "cortex_ingester_queried_series", &[("stage", "single_block_index")]),
+        hist_sample_count(
+            &reg,
+            "cortex_ingester_queried_series",
+            &[("stage", "single_block_index")]
+        ),
         1
     );
 
@@ -327,7 +356,11 @@ async fn w19_rpc_02_query_stream_past_head_max_time_and_empty_head_records_metri
         &ingesterpb::QueryRequest {
             start_timestamp_ms: 2_000,
             end_timestamp_ms: 5_000,
-            matchers: vec![proto_matcher(ingesterpb::MatchType::Equal, "__name__", "up")],
+            matchers: vec![proto_matcher(
+                ingesterpb::MatchType::Equal,
+                "__name__",
+                "up",
+            )],
             streaming_chunks_batch_size: 16,
         },
     )
@@ -335,12 +368,20 @@ async fn w19_rpc_02_query_stream_past_head_max_time_and_empty_head_records_metri
     .unwrap();
     assert!(frames_future.iter().all(|f| f.streaming_series.is_empty()));
     assert_eq!(
-        metric_value(&reg, "cortex_ingester_queried_blocks_total", &[("generation", "0")]),
+        metric_value(
+            &reg,
+            "cortex_ingester_queried_blocks_total",
+            &[("generation", "0")]
+        ),
         Some(2.0),
         "start > head.max_time() must still query Head and increment queried_blocks_total"
     );
     assert_eq!(
-        hist_sample_count(&reg, "cortex_ingester_queried_series", &[("stage", "single_block_filter")]),
+        hist_sample_count(
+            &reg,
+            "cortex_ingester_queried_series",
+            &[("stage", "single_block_filter")]
+        ),
         2
     );
 
@@ -375,7 +416,11 @@ async fn w19_rpc_03_query_stream_huge_batch_size_no_spurious_empty_frame() {
             &ingesterpb::QueryRequest {
                 start_timestamp_ms: 0,
                 end_timestamp_ms: 10_000,
-                matchers: vec![proto_matcher(ingesterpb::MatchType::Equal, "__name__", "up")],
+                matchers: vec![proto_matcher(
+                    ingesterpb::MatchType::Equal,
+                    "__name__",
+                    "up",
+                )],
                 streaming_chunks_batch_size: batch_size,
             },
         )
@@ -522,7 +567,10 @@ async fn w19_rpc_05_shard_leading_plus_mirrored_close_and_threshold_msg() {
     // "selecting series from ChunkQuerier: " prefix; SearchLabelNames invalid threshold msg.
     let dir = TempDir::new().unwrap();
     let (cfg, mut blocks_cfg, ingest_cfg) = default_ingester_test_config(dir.path());
-    blocks_cfg.tsdb.index_lookup_planning.index_lookup_planning_comparison_portion = 1.0;
+    blocks_cfg
+        .tsdb
+        .index_lookup_planning
+        .index_lookup_planning_comparison_portion = 1.0;
     let reg = Registry::new();
     let (ing, _, _) = prepare_ingester_with_blocks_storage(
         dir.path(),
@@ -561,7 +609,9 @@ async fn w19_rpc_05_shard_leading_plus_mirrored_close_and_threshold_msg() {
     .expect_err("QueryStream with [{}, job=\"api\"] must fail");
     assert_eq!(err_qs.code(), tonic::Code::Internal);
     assert!(
-        err_qs.message().starts_with("selecting series from ChunkQuerier: "),
+        err_qs
+            .message()
+            .starts_with("selecting series from ChunkQuerier: "),
         "unexpected prefix: {}",
         err_qs.message()
     );
@@ -834,15 +884,11 @@ async fn w19_mod_04_update_usage_stats_subsecond_ooo_window() {
         HashMap::from([("tenant-a".to_string(), tenant_a_limits)]),
     );
 
-    let kv: Arc<dyn mimir_ring::kv::KvClient> =
-        Arc::new(mimir_ring::kv::inmemory::InMemoryKv::new(mimir_ring::ring::ring_desc_codec()));
+    let kv: Arc<dyn mimir_ring::kv::KvClient> = Arc::new(
+        mimir_ring::kv::inmemory::InMemoryKv::new(mimir_ring::ring::ring_desc_codec()),
+    );
     let (ing, _) = common::prepare_ingester_with_kv_and_overrides(
-        cfg,
-        blocks_cfg,
-        ingest_cfg,
-        overrides,
-        kv,
-        None,
+        cfg, blocks_cfg, ingest_cfg, overrides, kv, None,
     );
     start_and_wait_healthy(&ing).await;
 

@@ -138,8 +138,9 @@ impl Config {
             }
         }
         if self.client_factory.is_none() {
-            super::grpc_client_pool::grpc_client_settings(&self.grpc.grpc)
-                .map_err(|e| format!("invalid distributor.usage-tracker-client gRPC config: {e}"))?;
+            super::grpc_client_pool::grpc_client_settings(&self.grpc.grpc).map_err(|e| {
+                format!("invalid distributor.usage-tracker-client gRPC config: {e}")
+            })?;
         }
         Ok(())
     }

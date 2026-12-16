@@ -64,13 +64,28 @@ pub(crate) fn extra_csv(cfg: &MimirConfig, yaml: &[&str], flag: &str) -> Vec<Str
 pub(crate) fn grpc_client(cfg: &MimirConfig, section: &[&str], prefix: &str) -> GRPCClientConfig {
     let d = GRPCClientConfig::default();
     let s = |key: &str, flag: &str, default: &str| {
-        extra_str(cfg, &path(section, &[key]), &format!("{prefix}.{flag}"), default)
+        extra_str(
+            cfg,
+            &path(section, &[key]),
+            &format!("{prefix}.{flag}"),
+            default,
+        )
     };
     let b = |key: &str, flag: &str, default: bool| {
-        extra_bool(cfg, &path(section, &[key]), &format!("{prefix}.{flag}"), default)
+        extra_bool(
+            cfg,
+            &path(section, &[key]),
+            &format!("{prefix}.{flag}"),
+            default,
+        )
     };
     let i = |key: &str, flag: &str, default: i64| {
-        extra_i64(cfg, &path(section, &[key]), &format!("{prefix}.{flag}"), default)
+        extra_i64(
+            cfg,
+            &path(section, &[key]),
+            &format!("{prefix}.{flag}"),
+            default,
+        )
     };
     let dur = |yaml: &[&str], flag: &str, default: GoDuration| {
         go_duration(extra_duration(
@@ -81,14 +96,43 @@ pub(crate) fn grpc_client(cfg: &MimirConfig, section: &[&str], prefix: &str) -> 
         ))
     };
     let mut g = d.clone();
-    g.max_recv_msg_size = i("max_recv_msg_size", "grpc-max-recv-msg-size", d.max_recv_msg_size);
-    g.max_send_msg_size = i("max_send_msg_size", "grpc-max-send-msg-size", d.max_send_msg_size);
+    g.max_recv_msg_size = i(
+        "max_recv_msg_size",
+        "grpc-max-recv-msg-size",
+        d.max_recv_msg_size,
+    );
+    g.max_send_msg_size = i(
+        "max_send_msg_size",
+        "grpc-max-send-msg-size",
+        d.max_send_msg_size,
+    );
     g.grpc_compression = s("grpc_compression", "grpc-compression", &d.grpc_compression);
-    g.rate_limit = extra_f64(cfg, &path(section, &["rate_limit"]), &format!("{prefix}.grpc-client-rate-limit"), d.rate_limit);
-    g.rate_limit_burst = i("rate_limit_burst", "grpc-client-rate-limit-burst", d.rate_limit_burst);
-    g.backoff_on_ratelimits = b("backoff_on_ratelimits", "backoff-on-ratelimits", d.backoff_on_ratelimits);
-    g.backoff_config.min_period = dur(&["backoff_config", "min_period"], "backoff-min-period", d.backoff_config.min_period);
-    g.backoff_config.max_period = dur(&["backoff_config", "max_period"], "backoff-max-period", d.backoff_config.max_period);
+    g.rate_limit = extra_f64(
+        cfg,
+        &path(section, &["rate_limit"]),
+        &format!("{prefix}.grpc-client-rate-limit"),
+        d.rate_limit,
+    );
+    g.rate_limit_burst = i(
+        "rate_limit_burst",
+        "grpc-client-rate-limit-burst",
+        d.rate_limit_burst,
+    );
+    g.backoff_on_ratelimits = b(
+        "backoff_on_ratelimits",
+        "backoff-on-ratelimits",
+        d.backoff_on_ratelimits,
+    );
+    g.backoff_config.min_period = dur(
+        &["backoff_config", "min_period"],
+        "backoff-min-period",
+        d.backoff_config.min_period,
+    );
+    g.backoff_config.max_period = dur(
+        &["backoff_config", "max_period"],
+        "backoff-max-period",
+        d.backoff_config.max_period,
+    );
     g.backoff_config.max_retries = extra_i64(
         cfg,
         &path(section, &["backoff_config", "max_retries"]),
@@ -117,14 +161,30 @@ pub(crate) fn grpc_client(cfg: &MimirConfig, section: &[&str], prefix: &str) -> 
     g.tls_key_path = s("tls_key_path", "tls-key-path", "");
     g.tls_ca_path = s("tls_ca_path", "tls-ca-path", "");
     g.tls_server_name = s("tls_server_name", "tls-server-name", "");
-    g.tls_insecure_skip_verify = b("tls_insecure_skip_verify", "tls-insecure-skip-verify", false);
+    g.tls_insecure_skip_verify = b(
+        "tls_insecure_skip_verify",
+        "tls-insecure-skip-verify",
+        false,
+    );
     g.tls_cipher_suites = s("tls_cipher_suites", "tls-cipher-suites", "");
     g.tls_min_version = s("tls_min_version", "tls-min-version", "");
     g.connect_timeout = dur(&["connect_timeout"], "connect-timeout", d.connect_timeout);
-    g.connect_backoff_base_delay = dur(&["connect_backoff_base_delay"], "connect-backoff-base-delay", d.connect_backoff_base_delay);
-    g.connect_backoff_max_delay = dur(&["connect_backoff_max_delay"], "connect-backoff-max-delay", d.connect_backoff_max_delay);
+    g.connect_backoff_base_delay = dur(
+        &["connect_backoff_base_delay"],
+        "connect-backoff-base-delay",
+        d.connect_backoff_base_delay,
+    );
+    g.connect_backoff_max_delay = dur(
+        &["connect_backoff_max_delay"],
+        "connect-backoff-max-delay",
+        d.connect_backoff_max_delay,
+    );
     g.keepalive_time = dur(&["keepalive_time"], "keepalive-time", d.keepalive_time);
-    g.keepalive_timeout = dur(&["keepalive_timeout"], "keepalive-timeout", d.keepalive_timeout);
+    g.keepalive_timeout = dur(
+        &["keepalive_timeout"],
+        "keepalive-timeout",
+        d.keepalive_timeout,
+    );
     g.cluster_validation.label = extra_str(
         cfg,
         &path(section, &["cluster_validation", "label"]),
@@ -147,8 +207,16 @@ pub(crate) fn proto_grpc_client(
         rate_limit: g.rate_limit,
         rate_limit_burst: g.rate_limit_burst.max(0) as usize,
         backoff_on_ratelimits: g.backoff_on_ratelimits,
-        backoff_min_period: g.backoff_config.min_period.as_std().unwrap_or(d.backoff_min_period),
-        backoff_max_period: g.backoff_config.max_period.as_std().unwrap_or(d.backoff_max_period),
+        backoff_min_period: g
+            .backoff_config
+            .min_period
+            .as_std()
+            .unwrap_or(d.backoff_min_period),
+        backoff_max_period: g
+            .backoff_config
+            .max_period
+            .as_std()
+            .unwrap_or(d.backoff_max_period),
         backoff_max_retries: g.backoff_config.max_retries.max(0) as usize,
         initial_stream_window_size: g.initial_stream_window_size.0,
         initial_connection_window_size: g.initial_connection_window_size.0,
@@ -185,10 +253,20 @@ pub(crate) fn kvstore(
 ) -> KVStoreConfig {
     let mut kv = KVStoreConfig::default();
     let s = |yaml: &[&str], flag: &str, default: &str| {
-        extra_str(cfg, &path(section, yaml), &format!("{flag_prefix}{flag}"), default)
+        extra_str(
+            cfg,
+            &path(section, yaml),
+            &format!("{flag_prefix}{flag}"),
+            default,
+        )
     };
     let b = |yaml: &[&str], flag: &str, default: bool| {
-        extra_bool(cfg, &path(section, yaml), &format!("{flag_prefix}{flag}"), default)
+        extra_bool(
+            cfg,
+            &path(section, yaml),
+            &format!("{flag_prefix}{flag}"),
+            default,
+        )
     };
     let dur = |yaml: &[&str], flag: &str, default: GoDuration| {
         go_duration(extra_duration(
@@ -203,8 +281,16 @@ pub(crate) fn kvstore(
     let c = kv.consul.clone();
     kv.consul.host = s(&["consul", "host"], "consul.hostname", &c.host);
     kv.consul.acl_token = s(&["consul", "acl_token"], "consul.acl-token", &c.acl_token);
-    kv.consul.http_client_timeout = dur(&["consul", "http_client_timeout"], "consul.client-timeout", c.http_client_timeout);
-    kv.consul.consistent_reads = b(&["consul", "consistent_reads"], "consul.consistent-reads", c.consistent_reads);
+    kv.consul.http_client_timeout = dur(
+        &["consul", "http_client_timeout"],
+        "consul.client-timeout",
+        c.http_client_timeout,
+    );
+    kv.consul.consistent_reads = b(
+        &["consul", "consistent_reads"],
+        "consul.consistent-reads",
+        c.consistent_reads,
+    );
     kv.consul.watch_rate_limit = extra_f64(
         cfg,
         &path(section, &["consul", "watch_rate_limit"]),
@@ -217,10 +303,22 @@ pub(crate) fn kvstore(
         &format!("{flag_prefix}consul.watch-burst-size"),
         c.watch_burst_size,
     );
-    kv.consul.cas_retry_delay = dur(&["consul", "cas_retry_delay"], "consul.cas-retry-delay", c.cas_retry_delay);
+    kv.consul.cas_retry_delay = dur(
+        &["consul", "cas_retry_delay"],
+        "consul.cas-retry-delay",
+        c.cas_retry_delay,
+    );
     let e = kv.etcd.clone();
-    kv.etcd.endpoints = extra_csv(cfg, &path(section, &["etcd", "endpoints"]), &format!("{flag_prefix}etcd.endpoints"));
-    kv.etcd.dial_timeout = dur(&["etcd", "dial_timeout"], "etcd.dial-timeout", e.dial_timeout);
+    kv.etcd.endpoints = extra_csv(
+        cfg,
+        &path(section, &["etcd", "endpoints"]),
+        &format!("{flag_prefix}etcd.endpoints"),
+    );
+    kv.etcd.dial_timeout = dur(
+        &["etcd", "dial_timeout"],
+        "etcd.dial-timeout",
+        e.dial_timeout,
+    );
     kv.etcd.max_retries = extra_i64(
         cfg,
         &path(section, &["etcd", "max_retries"]),
@@ -232,7 +330,11 @@ pub(crate) fn kvstore(
     kv.etcd.tls_key_path = s(&["etcd", "tls_key_path"], "etcd.tls-key-path", "");
     kv.etcd.tls_ca_path = s(&["etcd", "tls_ca_path"], "etcd.tls-ca-path", "");
     kv.etcd.tls_server_name = s(&["etcd", "tls_server_name"], "etcd.tls-server-name", "");
-    kv.etcd.tls_insecure_skip_verify = b(&["etcd", "tls_insecure_skip_verify"], "etcd.tls-insecure-skip-verify", false);
+    kv.etcd.tls_insecure_skip_verify = b(
+        &["etcd", "tls_insecure_skip_verify"],
+        "etcd.tls-insecure-skip-verify",
+        false,
+    );
     kv.etcd.tls_cipher_suites = s(&["etcd", "tls_cipher_suites"], "etcd.tls-cipher-suites", "");
     kv.etcd.tls_min_version = s(&["etcd", "tls_min_version"], "etcd.tls-min-version", "");
     kv.etcd.username = s(&["etcd", "username"], "etcd.username", "");
@@ -240,8 +342,16 @@ pub(crate) fn kvstore(
     let m = kv.multi.clone();
     kv.multi.primary = s(&["multi", "primary"], "multi.primary", &m.primary);
     kv.multi.secondary = s(&["multi", "secondary"], "multi.secondary", &m.secondary);
-    kv.multi.mirror_enabled = b(&["multi", "mirror_enabled"], "multi.mirror-enabled", m.mirror_enabled);
-    kv.multi.mirror_timeout = dur(&["multi", "mirror_timeout"], "multi.mirror-timeout", m.mirror_timeout);
+    kv.multi.mirror_enabled = b(
+        &["multi", "mirror_enabled"],
+        "multi.mirror-enabled",
+        m.mirror_enabled,
+    );
+    kv.multi.mirror_timeout = dur(
+        &["multi", "mirror_timeout"],
+        "multi.mirror-timeout",
+        m.mirror_timeout,
+    );
     kv
 }
 
@@ -260,7 +370,12 @@ fn query_scheduler_discovery(cfg: &MimirConfig) -> mimir_scheduler::schedulerdis
         0,
     );
     let r = &mut c.ring;
-    r.kvstore = kvstore(cfg, &["query_scheduler", "ring", "kvstore"], "query-scheduler.ring.", "collectors/");
+    r.kvstore = kvstore(
+        cfg,
+        &["query_scheduler", "ring", "kvstore"],
+        "query-scheduler.ring.",
+        "collectors/",
+    );
     r.heartbeat_period = go_duration(extra_duration(
         cfg,
         &["query_scheduler", "ring", "heartbeat_period"],
@@ -293,8 +408,18 @@ fn query_scheduler_discovery(cfg: &MimirConfig) -> mimir_scheduler::schedulerdis
     if !interfaces.is_empty() {
         r.instance_interface_names = interfaces;
     }
-    r.instance_port = extra_i64(cfg, &["query_scheduler", "ring", "instance_port"], "query-scheduler.ring.instance-port", 0);
-    r.instance_addr = extra_str(cfg, &["query_scheduler", "ring", "instance_addr"], "query-scheduler.ring.instance-addr", "");
+    r.instance_port = extra_i64(
+        cfg,
+        &["query_scheduler", "ring", "instance_port"],
+        "query-scheduler.ring.instance-port",
+        0,
+    );
+    r.instance_addr = extra_str(
+        cfg,
+        &["query_scheduler", "ring", "instance_addr"],
+        "query-scheduler.ring.instance-addr",
+        "",
+    );
     r.instance_enable_ipv6 = extra_bool(
         cfg,
         &["query_scheduler", "ring", "instance_enable_ipv6"],
@@ -308,7 +433,12 @@ fn query_scheduler_discovery(cfg: &MimirConfig) -> mimir_scheduler::schedulerdis
 /// `QuerySchedulerDiscovery` injected like `initQuerier` (pkg/mimir/modules.go).
 pub(crate) fn worker_config(cfg: &MimirConfig) -> Result<WorkerConfig> {
     let mut w = WorkerConfig::default();
-    w.scheduler_address = extra_str(cfg, &["frontend_worker", "scheduler_address"], "querier.scheduler-address", "");
+    w.scheduler_address = extra_str(
+        cfg,
+        &["frontend_worker", "scheduler_address"],
+        "querier.scheduler-address",
+        "",
+    );
     w.dns_lookup_period = extra_duration(
         cfg,
         &["frontend_worker", "dns_lookup_duration"],
@@ -316,12 +446,24 @@ pub(crate) fn worker_config(cfg: &MimirConfig) -> Result<WorkerConfig> {
         Duration::from_secs(10),
     );
     w.querier_id = extra_str(cfg, &["frontend_worker", "id"], "querier.id", "");
-    let frontend = grpc_client(cfg, &["frontend_worker", "grpc_client_config"], "querier.frontend-client");
-    w.query_frontend_grpc_client_config.config = proto_grpc_client(&frontend, "querier.frontend-client")?;
-    w.query_frontend_grpc_client_config.config.custom_compressors = vec!["s2".to_string()];
-    w.query_frontend_grpc_client_config.health_check_grace_period = extra_duration(
+    let frontend = grpc_client(
         cfg,
-        &["frontend_worker", "grpc_client_config", "health_check_grace_period"],
+        &["frontend_worker", "grpc_client_config"],
+        "querier.frontend-client",
+    );
+    w.query_frontend_grpc_client_config.config =
+        proto_grpc_client(&frontend, "querier.frontend-client")?;
+    w.query_frontend_grpc_client_config
+        .config
+        .custom_compressors = vec!["s2".to_string()];
+    w.query_frontend_grpc_client_config
+        .health_check_grace_period = extra_duration(
+        cfg,
+        &[
+            "frontend_worker",
+            "grpc_client_config",
+            "health_check_grace_period",
+        ],
         "querier.frontend-client.health-check-grace-period",
         Duration::ZERO,
     );
@@ -330,24 +472,40 @@ pub(crate) fn worker_config(cfg: &MimirConfig) -> Result<WorkerConfig> {
         &["frontend_worker", "query_scheduler_grpc_client_config"],
         "querier.scheduler-client",
     );
-    w.query_scheduler_grpc_client_config = proto_grpc_client(&scheduler, "querier.scheduler-client")?;
+    w.query_scheduler_grpc_client_config =
+        proto_grpc_client(&scheduler, "querier.scheduler-client")?;
     w.query_scheduler_grpc_client_config.custom_compressors = vec!["s2".to_string()];
-    w.max_concurrent_requests = extra_i64(cfg, &["querier", "max_concurrent"], "querier.max-concurrent", 8).max(0) as usize;
+    w.max_concurrent_requests = extra_i64(
+        cfg,
+        &["querier", "max_concurrent"],
+        "querier.max-concurrent",
+        8,
+    )
+    .max(0) as usize;
     w.query_scheduler_discovery = query_scheduler_discovery(cfg);
     w.query_scheduler_discovery
         .validate()
         .map_err(|e| anyhow!("invalid query-scheduler service discovery config: {e}"))?;
-    w.validate().map_err(|e| anyhow!("invalid frontend worker config: {e}"))?;
+    w.validate()
+        .map_err(|e| anyhow!("invalid frontend worker config: {e}"))?;
     Ok(w)
 }
 
 pub(crate) fn store_gateway_client_config(cfg: &MimirConfig) -> Result<StoreGatewayClientConfig> {
-    let g = grpc_client(cfg, &["querier", "store_gateway_client"], "querier.store-gateway-client");
+    let g = grpc_client(
+        cfg,
+        &["querier", "store_gateway_client"],
+        "querier.store-gateway-client",
+    );
     Ok(StoreGatewayClientConfig {
         grpc: proto_grpc_client(&g, "querier.store-gateway-client")?,
         health_check_grace_period: extra_duration(
             cfg,
-            &["querier", "store_gateway_client", "health_check_grace_period"],
+            &[
+                "querier",
+                "store_gateway_client",
+                "health_check_grace_period",
+            ],
             "querier.store-gateway-client.health-check-grace-period",
             Duration::ZERO,
         ),

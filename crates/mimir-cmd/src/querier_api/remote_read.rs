@@ -8,8 +8,8 @@ use axum::body::{Body, Bytes};
 use axum::http::HeaderValue;
 use axum::response::Response;
 use mimir_querier::remote_read::{
-    RemoteChunkMeta, RemoteChunkSeries, RemoteChunkSeriesSet, RemoteReadChunkQuerier, RemoteReadQuerier,
-    RemoteReadQueryable, MAX_REMOTE_READ_FRAME_BYTES,
+    RemoteChunkMeta, RemoteChunkSeries, RemoteChunkSeriesSet, RemoteReadChunkQuerier,
+    RemoteReadQuerier, RemoteReadQueryable, MAX_REMOTE_READ_FRAME_BYTES,
 };
 use mimir_storage::lazyquery::{Context as LazyContext, Querier, Queryable, SelectHints};
 use mimir_storage::series::{Series, SeriesSet, ValueType};
@@ -18,7 +18,9 @@ use mimir_tsdb::labels::Labels;
 use mimir_tsdb::matcher::LabelMatcher;
 
 use super::{http_error, response, ApiRequest};
-use crate::targets_querier::{block_on, prom_float_histogram_to_tsdb, with_query_context, QuerierModule};
+use crate::targets_querier::{
+    block_on, prom_float_histogram_to_tsdb, with_query_context, QuerierModule,
+};
 
 struct TenantQueryable {
     inner: Arc<dyn Queryable>,
@@ -41,8 +43,14 @@ struct TenantQuerier {
 }
 
 impl RemoteReadQuerier for TenantQuerier {
-    fn select(&self, sort_series: bool, hints: &SelectHints, matchers: &[LabelMatcher]) -> Box<dyn SeriesSet> {
-        self.inner.select(&self.ctx, sort_series, Some(hints), matchers)
+    fn select(
+        &self,
+        sort_series: bool,
+        hints: &SelectHints,
+        matchers: &[LabelMatcher],
+    ) -> Box<dyn SeriesSet> {
+        self.inner
+            .select(&self.ctx, sort_series, Some(hints), matchers)
     }
 
     fn close(&self) -> Result<(), String> {
@@ -77,7 +85,11 @@ impl RemoteReadQueryable for TenantQueryable {
         }))
     }
 
-    fn chunk_querier(&self, mint: i64, maxt: i64) -> Result<Box<dyn RemoteReadChunkQuerier>, String> {
+    fn chunk_querier(
+        &self,
+        mint: i64,
+        maxt: i64,
+    ) -> Result<Box<dyn RemoteReadChunkQuerier>, String> {
         Ok(Box::new(TenantChunkQuerier(TenantQuerier {
             inner: self.inner.querier(mint, maxt)?,
             ctx: self.ctx(),
@@ -157,7 +169,9 @@ impl RemoteChunkSeries for EncodedSeries {
     }
 }
 
-fn prom_histogram_to_tsdb(h: &mimir_proto::compat::PromHistogram) -> mimir_tsdb::chunkenc::Histogram {
+fn prom_histogram_to_tsdb(
+    h: &mimir_proto::compat::PromHistogram,
+) -> mimir_tsdb::chunkenc::Histogram {
     use mimir_tsdb::chunkenc::{CounterResetHint, Histogram, HistogramSpan};
     let spans = |spans: &[mimir_proto::compat::PromSpan]| {
         spans
@@ -202,7 +216,11 @@ fn max_concurrency(module: &QuerierModule) -> usize {
     }
 }
 
-pub(crate) fn handle_remote_read(module: &Arc<QuerierModule>, tenant: &str, request: &ApiRequest) -> Response {
+pub(crate) fn handle_remote_read(
+    module: &Arc<QuerierModule>,
+    tenant: &str,
+    request: &ApiRequest,
+) -> Response {
     let queryable = TenantQueryable {
         inner: Arc::clone(&module.queryable),
         tenant_id: tenant.to_string(),
@@ -223,7 +241,10 @@ pub(crate) fn handle_remote_read(module: &Arc<QuerierModule>, tenant: &str, requ
     }));
     if result.status != 200 {
         let message = String::from_utf8_lossy(&result.body).into_owned();
-        return http_error(result.status, message.strip_suffix('\n').unwrap_or(&message));
+        return http_error(
+            result.status,
+            message.strip_suffix('\n').unwrap_or(&message),
+        );
     }
     let body = if let Some(stream_body) = result.body_stream.take() {
         let trace_ctx = mimir_common::tracing::current_propagation_context();

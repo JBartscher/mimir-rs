@@ -57,7 +57,9 @@ pub fn runtime_config_provider(manager: &Arc<RuntimeConfigManager>) -> MultiConf
     Arc::new(move || {
         let (out_tx, out_rx) = mpsc::channel(1);
         // Push the initial config.
-        let _ = out_tx.try_send(MultiRuntimeConfig::from(&manager.get_config().multi_kv_config));
+        let _ = out_tx.try_send(MultiRuntimeConfig::from(
+            &manager.get_config().multi_kv_config,
+        ));
 
         let mut ch = manager.create_listener_channel(1);
         let forward = async move {
@@ -226,7 +228,10 @@ impl MultiKv {
 
         if let Some(provider) = config_provider {
             let rx = provider();
-            spawn_background("multikv-watch-config", Self::watch_config_channel(Arc::downgrade(&m), rx));
+            spawn_background(
+                "multikv-watch-config",
+                Self::watch_config_channel(Arc::downgrade(&m), rx),
+            );
         }
         m
     }
@@ -333,7 +338,13 @@ impl MultiKv {
         let mut guard = self.in_progress.lock();
         let pid = self.primary_id.load(Ordering::Acquire);
         let id = self.in_progress_cnt.fetch_add(1, Ordering::Relaxed) + 1;
-        guard.insert(id, InProgressWatch { client_idx: pid, ctx });
+        guard.insert(
+            id,
+            InProgressWatch {
+                client_idx: pid,
+                ctx,
+            },
+        );
         (id, &self.clients[pid])
     }
 
@@ -387,11 +398,7 @@ impl MultiKv {
     }
 
     /// CAS helper that can mirror a known-clonable value to secondary stores when mirroring is enabled.
-    pub async fn cas_with_mirror_clone<T, F>(
-        &self,
-        key: &str,
-        mut f: F,
-    ) -> Result<(), KvError>
+    pub async fn cas_with_mirror_clone<T, F>(&self, key: &str, mut f: F) -> Result<(), KvError>
     where
         T: Clone + Send + Sync + 'static,
         F: FnMut(Option<&T>) -> Result<Option<T>, CasCallbackError> + Send + 'static,
@@ -403,10 +410,9 @@ impl MultiKv {
         let cb: CasFn = Box::new(move |cur| {
             let typed = match cur {
                 None => None,
-                Some(a) => Some(
-                    a.downcast_ref::<T>()
-                        .ok_or_else(|| CasCallbackError::fatal(KvError::InvalidType("mismatch".into())))?,
-                ),
+                Some(a) => Some(a.downcast_ref::<T>().ok_or_else(|| {
+                    CasCallbackError::fatal(KvError::InvalidType("mismatch".into()))
+                })?),
             };
             match f(typed)? {
                 None => {
@@ -432,7 +438,8 @@ impl MultiKv {
                     }
                     self.metrics.mirror_writes.inc();
                     let v_clone = val.clone();
-                    let sec_cb: CasFn = Box::new(move |_| Ok(CasOutcome::UpdateOnce(Box::new(v_clone.clone()))));
+                    let sec_cb: CasFn =
+                        Box::new(move |_| Ok(CasOutcome::UpdateOnce(Box::new(v_clone.clone()))));
                     let fut = kv.client.cas(key, sec_cb);
                     let r = match deadline {
                         Some(dl) => match tokio::time::timeout_at(dl, fut).await {
@@ -730,14 +737,20 @@ mod tests {
         // Pre-seed secondary with identical state so secondary merge produces new_ver == 0.
         let d_sec = d.clone();
         secondary
-            .cas("ring", Box::new(move |_| Ok(CasOutcome::Update(Box::new(d_sec.clone())))))
+            .cas(
+                "ring",
+                Box::new(move |_| Ok(CasOutcome::Update(Box::new(d_sec.clone())))),
+            )
             .await
             .unwrap();
 
         let started = std::time::Instant::now();
         let d_pri = d.clone();
         multi
-            .cas("ring", Box::new(move |_| Ok(CasOutcome::Update(Box::new(d_pri.clone())))))
+            .cas(
+                "ring",
+                Box::new(move |_| Ok(CasOutcome::Update(Box::new(d_pri.clone())))),
+            )
             .await
             .unwrap();
         assert!(

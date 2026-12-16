@@ -232,8 +232,10 @@ pub fn execute_namespace_changes_with_logger(
     logger: &crate::log::Logger,
 ) -> Result<(), String> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    let ops: Vec<NamespaceChangeOperation> =
-        changes.iter().flat_map(|change| change.to_operations()).collect();
+    let ops: Vec<NamespaceChangeOperation> = changes
+        .iter()
+        .flat_map(|change| change.to_operations())
+        .collect();
     if ops.is_empty() {
         return Ok(());
     }

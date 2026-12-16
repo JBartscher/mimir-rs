@@ -112,7 +112,9 @@ enum Event<'a> {
     StreamEnd,
     DocumentStart,
     DocumentEnd,
-    SequenceStart { flow: bool },
+    SequenceStart {
+        flow: bool,
+    },
     SequenceEnd,
     MappingStart,
     MappingEnd,
@@ -200,7 +202,11 @@ fn is_flow_sequence_field(parent_key: Option<&str>, field_key: Option<&str>) -> 
 }
 
 /// encode.go `marshal`.
-fn marshal<'a>(value: &'a Value, order: KeyOrder, events: &mut Vec<Event<'a>>) -> Result<(), String> {
+fn marshal<'a>(
+    value: &'a Value,
+    order: KeyOrder,
+    events: &mut Vec<Event<'a>>,
+) -> Result<(), String> {
     marshal_with_parent(value, order, None, false, events)
 }
 
@@ -1281,7 +1287,9 @@ fn go_time_parse_format(layout: &[TimeTok], mut value: &[u8]) -> Option<String> 
         Err(_) => "",
     };
     if trimmed.is_empty() {
-        Some(format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}{tz}"))
+        Some(format!(
+            "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}{tz}"
+        ))
     } else {
         Some(format!(
             "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{trimmed}{tz}"
@@ -1760,11 +1768,12 @@ impl Emitter {
         match &events[head] {
             Event::Scalar { value, style } => self.emit_scalar(value.as_bytes(), *style),
             Event::SequenceStart { flow } => {
-                self.state = if *flow || self.flow_level > 0 || self.check_empty_sequence(events, head) {
-                    State::FlowSequenceFirstItem
-                } else {
-                    State::BlockSequenceFirstItem
-                };
+                self.state =
+                    if *flow || self.flow_level > 0 || self.check_empty_sequence(events, head) {
+                        State::FlowSequenceFirstItem
+                    } else {
+                        State::BlockSequenceFirstItem
+                    };
                 Ok(())
             }
             Event::MappingStart => {

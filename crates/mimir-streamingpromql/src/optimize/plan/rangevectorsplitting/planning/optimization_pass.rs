@@ -82,7 +82,9 @@ impl OptimizationPass {
             self.function_nodes_inspected.inc();
             match self.try_split_function(function_call, time_range, enable_subquery_splitting) {
                 Err(err) => {
-                    self.function_nodes_unsplit.with_label_values(&["error"]).inc();
+                    self.function_nodes_unsplit
+                        .with_label_values(&["error"])
+                        .inc();
                     return Err(err);
                 }
                 Ok(Err(reason)) => {
@@ -91,7 +93,9 @@ impl OptimizationPass {
                         reason,
                         "range vector splitting not applied to function"
                     );
-                    self.function_nodes_unsplit.with_label_values(&[reason]).inc();
+                    self.function_nodes_unsplit
+                        .with_label_values(&[reason])
+                        .inc();
                 }
                 Ok(Ok(wrapped)) => {
                     tracing::debug!(
@@ -207,8 +211,8 @@ impl QueryPlanOptimizationPass for OptimizationPass {
         }
         // Splitting a subquery requires all queriers to support SplitFunctionCall nodes that wrap a
         // Subquery, which is only guaranteed from V21 onwards.
-        let enable_subquery_splitting =
-            self.enable_subquery_splitting && maximum_supported_query_plan_version >= QUERY_PLAN_V21;
+        let enable_subquery_splitting = self.enable_subquery_splitting
+            && maximum_supported_query_plan_version >= QUERY_PLAN_V21;
         let time_range = plan
             .parameters
             .as_ref()

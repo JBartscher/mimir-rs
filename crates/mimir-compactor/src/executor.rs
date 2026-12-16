@@ -5,9 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::batch_caching_meta_fetcher::{
-    BatchCachingMetaFetcher, BatchCachingMetaFetcherError,
-};
+use crate::batch_caching_meta_fetcher::{BatchCachingMetaFetcher, BatchCachingMetaFetcherError};
 use async_trait::async_trait;
 use mimir_common::grpc::GrpcClientSettings;
 use mimir_common::services::ServiceContext;
@@ -296,7 +294,13 @@ pub async fn get_job_metas(
 /// gRPC-backed scheduler client. The channel connects lazily so an unreachable scheduler
 /// does not prevent the compactor from starting, matching Go grpc.Dial().
 pub struct GrpcSchedulerClient {
-    inner: Arc<tokio::sync::Mutex<mimir_proto::compactorschedulerpb::compactor_scheduler_client::CompactorSchedulerClient<mimir_common::grpc_compression::GrpcCompressionChannel>>>,
+    inner: Arc<
+        tokio::sync::Mutex<
+            mimir_proto::compactorschedulerpb::compactor_scheduler_client::CompactorSchedulerClient<
+                mimir_common::grpc_compression::GrpcCompressionChannel,
+            >,
+        >,
+    >,
     cluster_validation_label: String,
 }
 
@@ -780,10 +784,8 @@ impl SchedulerExecutor {
                     this.run_worker(worker_ctx, client, executor, worker_dir, req)
                         .await;
                 } else {
-                    this.run_worker_without_cleanup(
-                        worker_ctx, client, executor, worker_dir, req,
-                    )
-                    .await;
+                    this.run_worker_without_cleanup(worker_ctx, client, executor, worker_dir, req)
+                        .await;
                 }
             });
         }

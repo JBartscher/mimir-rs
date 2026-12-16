@@ -39,11 +39,16 @@ struct PathElement {
 
 type Path = Vec<PathElement>;
 
-fn node_at_offset_from_leaf(path: &Path, offset: usize) -> Result<(NodeRef, QueryTimeRange), String> {
-    let idx = path
-        .len()
-        .checked_sub(offset + 1)
-        .ok_or_else(|| format!("path of length {} has no node at offset {offset} from leaf", path.len()))?;
+fn node_at_offset_from_leaf(
+    path: &Path,
+    offset: usize,
+) -> Result<(NodeRef, QueryTimeRange), String> {
+    let idx = path.len().checked_sub(offset + 1).ok_or_else(|| {
+        format!(
+            "path of length {} has no node at offset {offset} from leaf",
+            path.len()
+        )
+    })?;
     let element = path[idx];
     Ok((element.node, element.time_range))
 }
@@ -247,7 +252,9 @@ impl OptimizationPass {
                 counters
                     .duplication_nodes_introduced
                     .inc_by(duplication_nodes_introduced as f64);
-                counters.selectors_inspected.inc_by(selectors_inspected as f64);
+                counters
+                    .selectors_inspected
+                    .inc_by(selectors_inspected as f64);
                 counters
                     .duplicate_selectors_eliminated
                     .inc_by(stats.duplicate_selectors_eliminated as f64);
@@ -395,7 +402,9 @@ fn accumulate_path(graph: &PlanGraph, mut so_far: Path) -> Vec<Path> {
 pub fn should_skip_child(node: &dyn Node, child_idx: usize) -> bool {
     node.as_any()
         .downcast_ref::<FunctionCall>()
-        .is_some_and(|call| call.details.function == Function::FUNCTION_INFO as i32 && child_idx == 1)
+        .is_some_and(|call| {
+            call.details.function == Function::FUNCTION_INFO as i32 && child_idx == 1
+        })
 }
 
 pub fn count_regex_matches(matchers: &[LabelMatcherProto]) -> usize {
@@ -430,7 +439,9 @@ fn group_paths_for_subsequent_iteration(
             if leaf == other_leaf {
                 continue;
             }
-            if !equivalent_nodes(graph, leaf, other_leaf, None) || leaf_time_range != other_time_range {
+            if !equivalent_nodes(graph, leaf, other_leaf, None)
+                || leaf_time_range != other_time_range
+            {
                 continue;
             }
             if group.len() == 0 {
@@ -544,8 +555,12 @@ impl Run<'_> {
         range_query_range_vector_elimination_enabled: bool,
         scalar_elimination_enabled: bool,
     ) -> Result<DeduplicationStats, String> {
-        let duplicate_path_length =
-            find_common_subexpression_length(self.graph, group, offset + 1, delayed_name_removal_enabled)?;
+        let duplicate_path_length = find_common_subexpression_length(
+            self.graph,
+            group,
+            offset + 1,
+            delayed_name_removal_enabled,
+        )?;
 
         let first_path = &group.paths[0];
         let (duplicated_expression, time_range) =
@@ -558,7 +573,8 @@ impl Run<'_> {
 
         match result_type {
             ValueType::Vector => {
-                skip_longer_expressions = self.introduce_duplicate_node(group, duplicate_path_length)?;
+                skip_longer_expressions =
+                    self.introduce_duplicate_node(group, duplicate_path_length)?;
             }
             ValueType::Scalar => {
                 if scalar_elimination_enabled {
@@ -656,7 +672,8 @@ impl Run<'_> {
             if !filters.is_empty() {
                 let (selector, _) = path_selector(self.graph, path)?;
                 let all_matchers = selector_matchers(self.graph.node(selector)).to_vec();
-                let subset_index = self.find_or_add_subset_to_selector(leaf, all_matchers, filters)?;
+                let subset_index =
+                    self.find_or_add_subset_to_selector(leaf, all_matchers, filters)?;
                 new_child = self.graph.add(
                     Box::new(DuplicateFilter::new(
                         filters.to_vec(),
@@ -690,13 +707,15 @@ impl Run<'_> {
         let node = self.graph.node(target_selector);
         if let Some(selector) = node.as_any().downcast_ref::<VectorSelector>() {
             let mut selector = selector.clone();
-            let idx = find_or_add_subset_to_list(&mut selector.details.subsets, all_matchers, subset);
+            let idx =
+                find_or_add_subset_to_list(&mut selector.details.subsets, all_matchers, subset);
             self.graph.set_node(target_selector, Box::new(selector));
             return Ok(idx);
         }
         if let Some(selector) = node.as_any().downcast_ref::<MatrixSelector>() {
             let mut selector = selector.clone();
-            let idx = find_or_add_subset_to_list(&mut selector.details.subsets, all_matchers, subset);
+            let idx =
+                find_or_add_subset_to_list(&mut selector.details.subsets, all_matchers, subset);
             self.graph.set_node(target_selector, Box::new(selector));
             return Ok(idx);
         }
@@ -740,7 +759,12 @@ fn find_common_subexpression_length(
         let (first_selector, _) = node_at_offset_from_leaf(first_path, 0)?;
 
         if group.has_subset_selectors()
-            && !is_safe_to_apply_filtering_after(graph, first_node, group, delayed_name_removal_enabled)?
+            && !is_safe_to_apply_filtering_after(
+                graph,
+                first_node,
+                group,
+                delayed_name_removal_enabled,
+            )?
         {
             return Ok(length);
         }
@@ -754,8 +778,12 @@ fn find_common_subexpression_length(
                 return Ok(length);
             }
             let (other_selector, _) = node_at_offset_from_leaf(path, 0)?;
-            if !equivalent_nodes(graph, first_node, other_node, Some((first_selector, other_selector)))
-                || first_node_time_range != other_node_time_range
+            if !equivalent_nodes(
+                graph,
+                first_node,
+                other_node,
+                Some((first_selector, other_selector)),
+            ) || first_node_time_range != other_node_time_range
             {
                 return Ok(length);
             }
@@ -815,7 +843,9 @@ fn is_safe_to_apply_filtering_after(
         );
     }
     if any.is::<UnaryExpression>() {
-        return Ok(delayed_name_removal_enabled || !group.have_any_filters_for_label(METRIC_NAME_LABEL));
+        return Ok(
+            delayed_name_removal_enabled || !group.have_any_filters_for_label(METRIC_NAME_LABEL)
+        );
     }
     if let Some(aggregate) = any.downcast_ref::<AggregateExpression>() {
         if aggregate.details.without {
@@ -916,7 +946,9 @@ fn is_safe_to_apply_filtering_after_function(
         F::FUNCTION_TS_OF_MIN_OVER_TIME,
         F::FUNCTION_YEAR,
     ]) {
-        return Ok(delayed_name_removal_enabled || !group.have_any_filters_for_label(METRIC_NAME_LABEL));
+        return Ok(
+            delayed_name_removal_enabled || !group.have_any_filters_for_label(METRIC_NAME_LABEL)
+        );
     }
 
     if is(&[
@@ -948,7 +980,10 @@ fn is_safe_to_apply_filtering_after_function(
         return Ok(!group.have_any_filters_for_label(&destination_label));
     }
 
-    if is(&[F::FUNCTION_HISTOGRAM_FRACTION, F::FUNCTION_HISTOGRAM_QUANTILE]) {
+    if is(&[
+        F::FUNCTION_HISTOGRAM_FRACTION,
+        F::FUNCTION_HISTOGRAM_QUANTILE,
+    ]) {
         if group.have_any_filters_for_label(BUCKET_LABEL) {
             return Ok(false);
         }
@@ -1011,12 +1046,18 @@ fn extract_destination_label(graph: &PlanGraph, call_ref: NodeRef) -> Result<Str
     Ok(literal.details.value.clone())
 }
 
-fn merge_hints(graph: &mut PlanGraph, retained: NodeRef, eliminated: NodeRef) -> Result<(), String> {
+fn merge_hints(
+    graph: &mut PlanGraph,
+    retained: NodeRef,
+    eliminated: NodeRef,
+) -> Result<(), String> {
     if graph.node(retained).as_any().is::<Duplicate>() {
         return Ok(());
     }
     let eliminated_node = graph.node(eliminated).clone_box();
-    graph.node_mut(retained).merge_hints(eliminated_node.as_ref())?;
+    graph
+        .node_mut(retained)
+        .merge_hints(eliminated_node.as_ref())?;
 
     let retained_child_count = graph.child_count(retained);
     let eliminated_child_count = graph.child_count(eliminated);
@@ -1026,7 +1067,8 @@ fn merge_hints(graph: &mut PlanGraph, retained: NodeRef, eliminated: NodeRef) ->
         ));
     }
     for idx in 0..retained_child_count {
-        let (retained_child, eliminated_child) = (graph.child(retained, idx), graph.child(eliminated, idx));
+        let (retained_child, eliminated_child) =
+            (graph.child(retained, idx), graph.child(eliminated, idx));
         merge_hints(graph, retained_child, eliminated_child)?;
     }
     Ok(())
@@ -1058,9 +1100,8 @@ fn equivalent_nodes(
     if a_child_count != graph.child_count(b) {
         return false;
     }
-    (0..a_child_count).all(|idx| {
-        equivalent_nodes(graph, graph.child(a, idx), graph.child(b, idx), selectors)
-    })
+    (0..a_child_count)
+        .all(|idx| equivalent_nodes(graph, graph.child(a, idx), graph.child(b, idx), selectors))
 }
 
 fn binary_expression_fill_values_have_same_bits(a: &dyn Node, b: &dyn Node) -> bool {

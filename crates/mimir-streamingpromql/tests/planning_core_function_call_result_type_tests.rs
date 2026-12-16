@@ -22,7 +22,10 @@ fn call(function: i32) -> FunctionCall {
 
 #[test]
 fn sharding_functions_return_instant_vectors() {
-    for function in [Function::FUNCTION_SHARDING_CONCAT, Function::FUNCTION_SHARDING_AVG] {
+    for function in [
+        Function::FUNCTION_SHARDING_CONCAT,
+        Function::FUNCTION_SHARDING_AVG,
+    ] {
         assert_eq!(
             ValueType::Vector,
             call(function as i32).result_type().unwrap(),

@@ -25,8 +25,8 @@ fn collect_block_file_stats(dir: &str) -> Result<BucketBlockStats, String> {
             .unwrap_or_default();
         files.push((name, header.info.len() as i64));
     }
-    let sparse = std::path::Path::new(dir)
-        .join(mimir_storage::indexheader::SPARSE_INDEX_HEADER_FILENAME);
+    let sparse =
+        std::path::Path::new(dir).join(mimir_storage::indexheader::SPARSE_INDEX_HEADER_FILENAME);
     if let Ok(info) = std::fs::metadata(&sparse) {
         files.push((
             mimir_storage::indexheader::SPARSE_INDEX_HEADER_FILENAME.to_string(),
@@ -210,7 +210,8 @@ impl BucketStore {
                 Default::default()
             })
         };
-        self.sync_blocks().map_err(|err| format!("sync block: {err}"))?;
+        self.sync_blocks()
+            .map_err(|err| format!("sync block: {err}"))?;
         if self.index_header_cfg.lazy_loading_enabled {
             self.eager_load_blocks(&previously_loaded);
         }

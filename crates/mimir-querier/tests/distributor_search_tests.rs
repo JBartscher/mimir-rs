@@ -103,7 +103,11 @@ impl Distributor for MockDistributor {
         _: Option<&SearchHints>,
         _: &[PromLabelMatcher],
     ) -> Box<dyn SearchResultSet> {
-        self.state.search_values_calls.lock().unwrap().push(name.to_string());
+        self.state
+            .search_values_calls
+            .lock()
+            .unwrap()
+            .push(name.to_string());
         self.state.search_from.lock().unwrap().push(from);
         new_search_result_set_from_slice(
             vec![SearchResult {
@@ -120,7 +124,11 @@ impl Distributor for MockDistributor {
         _: &Context,
         request: &MetricsMetadataRequest,
     ) -> Result<Vec<ScrapeMetadata>, QueryError> {
-        self.state.metadata_requests.lock().unwrap().push(request.clone());
+        self.state
+            .metadata_requests
+            .lock()
+            .unwrap()
+            .push(request.clone());
         match &self.metadata_err {
             Some(err) => Err(QueryError::message(err.clone())),
             None => Ok(self.metadata.clone()),
@@ -137,7 +145,10 @@ impl DistributorConfigProvider for Within {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
 }
 
 const HOUR_MS: i64 = 3_600_000;
@@ -162,12 +173,21 @@ type Invoke = fn(&dyn mimir_storage::lazyquery::SearchQuerier) -> Box<dyn Search
 
 fn invocations() -> Vec<(&'static str, Invoke)> {
     vec![
-        ("SearchLabelNames", |q| q.search_label_names(&ctx(), None, None, &[])),
-        ("SearchLabelValues", |q| q.search_label_values(&ctx(), "env", None, None, &[])),
+        ("SearchLabelNames", |q| {
+            q.search_label_names(&ctx(), None, None, &[])
+        }),
+        ("SearchLabelValues", |q| {
+            q.search_label_values(&ctx(), "env", None, None, &[])
+        }),
     ]
 }
 
-fn new_querier(dist: MockDistributor, within: Duration, mint: i64, maxt: i64) -> Box<dyn mimir_storage::lazyquery::Querier> {
+fn new_querier(
+    dist: MockDistributor,
+    within: Duration,
+    mint: i64,
+    maxt: i64,
+) -> Box<dyn mimir_storage::lazyquery::Querier> {
     queryable(dist, within).querier(mint, maxt).unwrap()
 }
 
@@ -178,11 +198,22 @@ fn test_distributor_querier_search_out_of_retention_window() {
     for (name, invoke) in invocations() {
         let dist = MockDistributor::default();
         let state = Arc::clone(&dist.state);
-        let q = new_querier(dist, Duration::from_secs(3600), now - 3 * HOUR_MS, now - 2 * HOUR_MS);
-        let rs = invoke(q.as_search_querier().expect("distributorQuerier implements search"));
+        let q = new_querier(
+            dist,
+            Duration::from_secs(3600),
+            now - 3 * HOUR_MS,
+            now - 2 * HOUR_MS,
+        );
+        let rs = invoke(
+            q.as_search_querier()
+                .expect("distributorQuerier implements search"),
+        );
         assert!(!rs.next(), "{name}");
         assert!(rs.err().is_none(), "{name}");
-        assert!(state.search_from.lock().unwrap().is_empty(), "{name}: distributor must not be called when outside retention");
+        assert!(
+            state.search_from.lock().unwrap().is_empty(),
+            "{name}: distributor must not be called when outside retention"
+        );
     }
 }
 
@@ -194,12 +225,20 @@ fn test_distributor_querier_search_clamps_min_time() {
     for (name, invoke) in invocations() {
         let dist = MockDistributor::default();
         let state = Arc::clone(&dist.state);
-        let q = new_querier(dist, Duration::from_secs(3600), now - 3 * HOUR_MS, now + HOUR_MS);
+        let q = new_querier(
+            dist,
+            Duration::from_secs(3600),
+            now - 3 * HOUR_MS,
+            now + HOUR_MS,
+        );
         let rs = invoke(q.as_search_querier().unwrap());
         let _ = rs.next();
         let from = state.search_from.lock().unwrap().clone();
         assert_eq!(from.len(), 1, "{name}");
-        assert!((from[0] - expected).abs() <= 1000, "{name}: minT must be clamped upward to now-QueryIngestersWithin");
+        assert!(
+            (from[0] - expected).abs() <= 1000,
+            "{name}: minT must be clamped upward to now-QueryIngestersWithin"
+        );
     }
 }
 
@@ -213,13 +252,19 @@ fn test_distributor_querier_search_label_values_passes_label_name() {
         limit: 10,
         ..SearchHints::default()
     };
-    let rs = q.as_search_querier().unwrap().search_label_values(&ctx(), "env", None, Some(&hints), &[]);
+    let rs =
+        q.as_search_querier()
+            .unwrap()
+            .search_label_values(&ctx(), "env", None, Some(&hints), &[]);
     let mut got = Vec::new();
     while rs.next() {
         got.push(rs.at());
     }
     assert!(rs.err().is_none());
-    assert_eq!(*state.search_values_calls.lock().unwrap(), vec!["env".to_string()]);
+    assert_eq!(
+        *state.search_values_calls.lock().unwrap(),
+        vec!["env".to_string()]
+    );
     assert_eq!(
         got,
         vec![SearchResult {
@@ -232,8 +277,16 @@ fn test_distributor_querier_search_label_values_passes_label_name() {
 
 #[test]
 fn test_distributor_querier_search_requires_a_tenant() {
-    let q = new_querier(MockDistributor::default(), Duration::from_secs(3600), 0, now_ms());
-    let rs = q.as_search_querier().unwrap().search_label_names(&Context::default(), None, None, &[]);
+    let q = new_querier(
+        MockDistributor::default(),
+        Duration::from_secs(3600),
+        0,
+        now_ms(),
+    );
+    let rs =
+        q.as_search_querier()
+            .unwrap()
+            .search_label_names(&Context::default(), None, None, &[]);
     assert!(!rs.next());
     assert_eq!(rs.err().as_deref(), Some("no org id"));
 }
@@ -271,7 +324,10 @@ fn test_distributor_querier_fetch_metric_metadata() {
     let requests = state.metadata_requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].metric_names, vec!["a", "b"]);
-    assert_eq!(requests[0].limit, 2, "Limit bounds the response to the number of requested names");
+    assert_eq!(
+        requests[0].limit, 2,
+        "Limit bounds the response to the number of requested names"
+    );
     assert_eq!(requests[0].limit_per_metric, 1);
     assert!(requests[0].metric.is_empty());
 
@@ -280,6 +336,10 @@ fn test_distributor_querier_fetch_metric_metadata() {
         ..MockDistributor::default()
     };
     let q = new_querier(failing, Duration::from_secs(3600), 0, now_ms());
-    let err = q.as_metadata_fetcher().unwrap().fetch_metric_metadata(&ctx(), &["a".into()], &[]).unwrap_err();
+    let err = q
+        .as_metadata_fetcher()
+        .unwrap()
+        .fetch_metric_metadata(&ctx(), &["a".into()], &[])
+        .unwrap_err();
     assert_eq!(err, "boom");
 }

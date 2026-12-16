@@ -5,11 +5,7 @@ use std::sync::Arc;
 
 use mimir_proto::client::streaming::MemoryConsumptionTracker;
 
-use crate::types::{
-    operator::Error,
-    pool::get_series_metadata_slice,
-    SeriesMetadata,
-};
+use crate::types::{operator::Error, pool::get_series_metadata_slice, SeriesMetadata};
 
 use super::storage::StorageSeries;
 

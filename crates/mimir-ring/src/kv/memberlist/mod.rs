@@ -22,7 +22,9 @@ pub mod tcp_transport;
 pub mod wire;
 pub mod zone_aware;
 
-pub use client::{KvOptions, MemberlistKv, MemberlistKvClient, NodeState, RingBroadcast, ValueDesc};
+pub use client::{
+    KvOptions, MemberlistKv, MemberlistKvClient, NodeState, RingBroadcast, ValueDesc,
+};
 pub use mergeable::Mergeable;
 pub use node_meta::{encode_node_metadata, EncodedNodeMetadata, NodeRole};
 pub use propagation_tracker::{

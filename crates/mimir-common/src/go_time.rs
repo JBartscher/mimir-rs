@@ -61,14 +61,18 @@ fn jan_feb(ayday: u32) -> u32 {
 }
 
 fn go_year(s: &Split, jf: u32) -> i64 {
-    (s.century.wrapping_mul(100).wrapping_sub(ABSOLUTE_YEARS_U64)) as i64 + s.cyear as i64 + jf as i64
+    (s.century.wrapping_mul(100).wrapping_sub(ABSOLUTE_YEARS_U64)) as i64
+        + s.cyear as i64
+        + jf as i64
 }
 
 /// Go dateToAbsDays.
 fn date_to_abs_days(year: i64, month: u32, day: i64) -> u64 {
     let jf = u32::from(month < 3);
     let amonth = month + 12 * jf;
-    let y = (year as u64).wrapping_sub(jf as u64).wrapping_add(ABSOLUTE_YEARS_U64);
+    let y = (year as u64)
+        .wrapping_sub(jf as u64)
+        .wrapping_add(ABSOLUTE_YEARS_U64);
     let ayday = (979 * amonth - 2919) >> 5;
     let century = y / 100;
     let cyear = (y % 100) as u32;
@@ -121,7 +125,8 @@ impl GoUtc {
     pub fn year_day(self) -> u32 {
         let s = split_days(self.days());
         let jf = jan_feb(s.ayday);
-        let leap = u32::from(s.cyear.is_multiple_of(4) && (s.cyear != 0 || s.century.is_multiple_of(4)));
+        let leap =
+            u32::from(s.cyear.is_multiple_of(4) && (s.cyear != 0 || s.century.is_multiple_of(4)));
         (s.ayday as i64 + 60 + (leap & !jf) as i64 - 365 * jf as i64) as u32
     }
 
@@ -142,16 +147,25 @@ mod tests {
     #[test]
     fn epoch_and_leap_day() {
         let t = GoUtc::from_unix(0);
-        assert_eq!((t.year(), t.month(), t.day(), t.weekday(), t.year_day()), (1970, 1, 1, 4, 1));
+        assert_eq!(
+            (t.year(), t.month(), t.day(), t.weekday(), t.year_day()),
+            (1970, 1, 1, 4, 1)
+        );
         let t = GoUtc::from_unix(951_782_400 + 3600 * 5 + 60 * 7);
-        assert_eq!((t.year(), t.month(), t.day(), t.hour(), t.minute()), (2000, 2, 29, 5, 7));
+        assert_eq!(
+            (t.year(), t.month(), t.day(), t.hour(), t.minute()),
+            (2000, 2, 29, 5, 7)
+        );
         assert_eq!((t.year_day(), t.days_in_month()), (60, 29));
     }
 
     #[test]
     fn before_epoch() {
         let t = GoUtc::from_unix(-1);
-        assert_eq!((t.year(), t.month(), t.day(), t.hour(), t.minute()), (1969, 12, 31, 23, 59));
+        assert_eq!(
+            (t.year(), t.month(), t.day(), t.hour(), t.minute()),
+            (1969, 12, 31, 23, 59)
+        );
     }
 
     #[test]

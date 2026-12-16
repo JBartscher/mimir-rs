@@ -90,7 +90,9 @@ fn main() {
                     Ok(_) => span_exporter_handle = handle,
                     Err(err) => {
                         if let Some(handle) = handle {
-                            handle.shutdown(std::time::Duration::from_secs(5), logger.as_ref()).await;
+                            handle
+                                .shutdown(std::time::Duration::from_secs(5), logger.as_ref())
+                                .await;
                         }
                         mimir_query_tee::logging::log(
                             logger.as_ref(),
@@ -145,7 +147,9 @@ fn main() {
         }
         proxy.await_done().await;
         if let Some(handle) = span_exporter_handle {
-            handle.shutdown(std::time::Duration::from_secs(5), logger.as_ref()).await;
+            handle
+                .shutdown(std::time::Duration::from_secs(5), logger.as_ref())
+                .await;
         }
     });
 }

@@ -43,8 +43,7 @@ impl MimirQueryEngineConfig {
                     .into(),
             );
         }
-        if self.enable_range_query_range_vector_cse
-            && !self.enable_common_subexpression_elimination
+        if self.enable_range_query_range_vector_cse && !self.enable_common_subexpression_elimination
         {
             return Err("cannot enable range query range vector common subexpression elimination without common subexpression elimination".into());
         }

@@ -125,9 +125,12 @@ impl EngineOptions {
             return Ok(());
         }
         if self.range_vector_splitting.split_interval.is_zero() {
-            return Err("range vector splitting is enabled but split interval is not greater than 0".into());
+            return Err(
+                "range vector splitting is enabled but split interval is not greater than 0".into(),
+            );
         }
-        if self.enable_common_subexpression_elimination && !self.enable_range_query_range_vector_cse {
+        if self.enable_common_subexpression_elimination && !self.enable_range_query_range_vector_cse
+        {
             return Err("range vector splitting and common subexpression elimination are enabled but range query range vector common subexpression elimination is not enabled".into());
         }
         if self.range_vector_splitting.enable_subquery_splitting
@@ -1625,7 +1628,9 @@ fn are_series_unique_drop_name_proto(node: &dyn Node, path_delta: i32) -> bool {
             let delta = node
                 .as_any()
                 .downcast_ref::<FunctionCall>()
-                .map_or(0, |fc| i32::from(is_label_modifying_function_proto(fc.details.function)));
+                .map_or(0, |fc| {
+                    i32::from(is_label_modifying_function_proto(fc.details.function))
+                });
             (0..node.child_count()).all(|idx| {
                 node.child(idx)
                     .is_none_or(|c| are_series_unique_drop_name_proto(c, path_delta + delta))
@@ -1691,9 +1696,9 @@ fn can_eliminate_dedup_immediate(node: &dyn Node) -> bool {
                 .iter()
                 .all(|arg| can_eliminate_dedup_immediate(arg.as_ref()))
         }
-        NodeType::Subquery | NodeType::UnaryExpression | NodeType::StepInvariantExpression => node
-            .child(0)
-            .is_some_and(can_eliminate_dedup_immediate),
+        NodeType::Subquery | NodeType::UnaryExpression | NodeType::StepInvariantExpression => {
+            node.child(0).is_some_and(can_eliminate_dedup_immediate)
+        }
         NodeType::DeduplicateAndMerge | NodeType::AggregateExpression => true,
         NodeType::BinaryExpression => {
             let Some(b) = node.as_any().downcast_ref::<BinaryExpression>() else {
@@ -1721,7 +1726,11 @@ fn apply_eliminate_deduplicate_and_merge(
     let children: Vec<Box<dyn Node>> = (0..node.child_count())
         .filter_map(|idx| {
             node.child(idx).map(|c| {
-                apply_eliminate_deduplicate_and_merge(c.clone_box(), delayed_name_removal, eliminated)
+                apply_eliminate_deduplicate_and_merge(
+                    c.clone_box(),
+                    delayed_name_removal,
+                    eliminated,
+                )
             })
         })
         .collect();
@@ -1768,7 +1777,10 @@ fn has_conflicting_eq_matchers_proto(
     false
 }
 
-fn apply_remove_statically_empty_expressions(mut node: Box<dyn Node>, modified: &mut bool) -> Box<dyn Node> {
+fn apply_remove_statically_empty_expressions(
+    mut node: Box<dyn Node>,
+    modified: &mut bool,
+) -> Box<dyn Node> {
     let children: Vec<Box<dyn Node>> = (0..node.child_count())
         .filter_map(|idx| {
             node.child(idx)
@@ -1863,15 +1875,9 @@ fn apply_narrow_binary_selectors(mut node: Box<dyn Node>) -> Box<dyn Node> {
 
     if node.node_type() == NodeType::BinaryExpression {
         if let Some(bin) = node.as_any().downcast_ref::<BinaryExpression>() {
-            let lhs_vec = bin
-                .lhs
-                .as_deref()
-                .and_then(|n| n.result_type().ok())
+            let lhs_vec = bin.lhs.as_deref().and_then(|n| n.result_type().ok())
                 == Some(mimir_promql::ValueType::Vector);
-            let rhs_vec = bin
-                .rhs
-                .as_deref()
-                .and_then(|n| n.result_type().ok())
+            let rhs_vec = bin.rhs.as_deref().and_then(|n| n.result_type().ok())
                 == Some(mimir_promql::ValueType::Vector);
             if lhs_vec
                 && rhs_vec
@@ -1995,7 +2001,9 @@ pub fn build_plan_with_extensions(
     let maximum_supported_plan_version = match &extensions.version_provider {
         Some(provider) => provider
             .get_maximum_supported_query_plan_version(ctx)
-            .map_err(|err| format!("could not determine maximum supported query plan version: {err}"))?,
+            .map_err(|err| {
+                format!("could not determine maximum supported query plan version: {err}")
+            })?,
         None => options.maximum_supported_plan_version,
     };
     let parameters = QueryParameters {
@@ -2023,7 +2031,8 @@ pub fn build_plan_with_extensions(
     let mut expr = parse_expression(expression)?;
     on_stage("ast", "Parsing", t0.elapsed());
 
-    if !time_range.is_instant && !matches!(expr.value_type(), ValueType::Vector | ValueType::Scalar) {
+    if !time_range.is_instant && !matches!(expr.value_type(), ValueType::Vector | ValueType::Scalar)
+    {
         return Err(format!(
             "query expression produces a {}, but expression for range queries must produce an instant vector or scalar",
             mimir_promql::documented_type(expr.value_type())
@@ -2097,7 +2106,11 @@ pub fn build_plan_with_extensions(
     if options.enable_eliminate_deduplicate_and_merge {
         let t0 = std::time::Instant::now();
         let mut eliminated = 0usize;
-        root = apply_eliminate_deduplicate_and_merge(root, enable_delayed_name_removal, &mut eliminated);
+        root = apply_eliminate_deduplicate_and_merge(
+            root,
+            enable_delayed_name_removal,
+            &mut eliminated,
+        );
         crate::planning::metrics::with_optimization_pass_metrics(|m| {
             if let Some(counters) = &m.eliminate_dedupe {
                 counters.record(eliminated > 0);
@@ -2144,7 +2157,10 @@ pub fn build_plan_with_extensions(
             t0.elapsed(),
         );
     }
-    let mut root = plan.root.take().ok_or_else(|| "query plan has no root node".to_string())?;
+    let mut root = plan
+        .root
+        .take()
+        .ok_or_else(|| "query plan has no root node".to_string())?;
     let parameters = plan
         .parameters
         .take()
@@ -2156,10 +2172,11 @@ pub fn build_plan_with_extensions(
 
     if options.enable_common_subexpression_elimination {
         let t0 = std::time::Instant::now();
-        let pass = crate::optimize::plan::commonsubexpressionelimination::plan_pass::OptimizationPass::new(
-            options.enable_subset_selector_elimination,
-            options.enable_range_query_range_vector_cse,
-        );
+        let pass =
+            crate::optimize::plan::commonsubexpressionelimination::plan_pass::OptimizationPass::new(
+                options.enable_subset_selector_elimination,
+                options.enable_range_query_range_vector_cse,
+            );
         root = apply_builtin_plan_pass(&pass, root, &parameters, maximum_supported_plan_version)?;
         on_stage("planning", pass.name(), t0.elapsed());
     }

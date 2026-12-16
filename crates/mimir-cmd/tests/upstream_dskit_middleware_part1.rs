@@ -28,7 +28,9 @@ use mimir_cmd::server::http_middleware::{
 use mimir_cmd::server::http_server::{
     serve as serve_http, HttpServerConfig, ServedOverHttp, SharedWriteDeadline,
 };
-use mimir_cmd::server::listener::{AcceptOptions, Acceptor, CountingListener, NetConn, NetListener};
+use mimir_cmd::server::listener::{
+    AcceptOptions, Acceptor, CountingListener, NetConn, NetListener,
+};
 use mimir_cmd::server::metrics::{
     apply_instrumentation_options, error_to_grpc_status_code,
     instrumentation_status_code_to_string, InstrumentationOption, InstrumentedClientStream,
@@ -36,12 +38,14 @@ use mimir_cmd::server::metrics::{
 };
 use mimir_common::errors::DoNotLogError;
 use mimir_common::grpc_log::{GrpcErrorLog, GrpcErrorLogEntry};
-use mimir_common::logging::{LogFormat, LogLevel, LogSink, Logger, OptionalLogging, SampledError, Sampler};
-use mimir_proto::grpcutilpb::{
-    status_with_grpcutil_error_details, ErrorCause, ErrorDetails,
+use mimir_common::logging::{
+    LogFormat, LogLevel, LogSink, Logger, OptionalLogging, SampledError, Sampler,
 };
+use mimir_common::native_histogram::{
+    HistogramOpts as NativeHistOpts, HistogramVec as NativeHistVec,
+};
+use mimir_proto::grpcutilpb::{status_with_grpcutil_error_details, ErrorCause, ErrorDetails};
 use parking_lot::Mutex;
-use mimir_common::native_histogram::{HistogramOpts as NativeHistOpts, HistogramVec as NativeHistVec};
 use prometheus::{Gauge, Opts, Registry};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -70,7 +74,11 @@ impl CaptureLogger {
                 Ok(())
             }
         }
-        let sink = LogSink::new(LogFormat::Logfmt, level, Box::new(BufWriter(Arc::clone(&buf))));
+        let sink = LogSink::new(
+            LogFormat::Logfmt,
+            level,
+            Box::new(BufWriter(Arc::clone(&buf))),
+        );
         Self {
             buf,
             sink: Some(sink),
@@ -280,9 +288,14 @@ fn test_cluster_unary_client_interceptor() {
     // 3. Wrong cluster error translated to Internal + reported + metric incremented.
     let logger = Arc::new(CaptureLogger::new(LogLevel::Warn));
     let reg = Registry::new();
-    let counter =
-        prometheus::IntCounterVec::new(Opts::new("test_request_invalid_cluster_validation_labels_total", "help"), &["method"])
-            .unwrap();
+    let counter = prometheus::IntCounterVec::new(
+        Opts::new(
+            "test_request_invalid_cluster_validation_labels_total",
+            "help",
+        ),
+        &["method"],
+    )
+    .unwrap();
     reg.register(Box::new(counter.clone())).unwrap();
     let l_c = Arc::clone(&logger);
     let c_c = counter.clone();
@@ -363,7 +376,9 @@ fn test_cluster_unary_server_interceptor() {
         );
         let mut md = MetadataMap::new();
         md.insert("x-cluster", "cluster".parse().unwrap());
-        assert!(interceptor.check(&md, "/Test/Me", false, None, None).is_ok());
+        assert!(interceptor
+            .check(&md, "/Test/Me", false, None, None)
+            .is_ok());
         assert!(logger.text().is_empty());
 
         // Wrong cluster.
@@ -392,7 +407,9 @@ fn test_cluster_unary_server_interceptor() {
                 .get(),
             1
         );
-        assert!(logger.text().contains("request with wrong cluster validation label"));
+        assert!(logger
+            .text()
+            .contains("request with wrong cluster validation label"));
 
         // Empty or missing cluster.
         for empty_md in [
@@ -426,7 +443,9 @@ fn test_cluster_unary_server_interceptor() {
                     .get(),
                 1
             );
-            assert!(logger.text().contains("request with no cluster validation label"));
+            assert!(logger
+                .text()
+                .contains("request with no cluster validation label"));
         }
 
         // Multiple cluster values.
@@ -474,9 +493,15 @@ fn test_cluster_unary_server_interceptor_with_health_server() {
     md.insert("x-cluster", "bad-cluster".parse().unwrap());
 
     assert!(interceptor.check(&md, "/Test/Me", true, None, None).is_ok());
-    assert!(gather_counter(&reg, "test_server_invalid_cluster_validation_label_requests_total").is_empty());
+    assert!(gather_counter(
+        &reg,
+        "test_server_invalid_cluster_validation_label_requests_total"
+    )
+    .is_empty());
 
-    let st = interceptor.check(&md, "/Test/Me", false, None, None).unwrap_err();
+    let st = interceptor
+        .check(&md, "/Test/Me", false, None, None)
+        .unwrap_err();
     assert_eq!(st.code(), Code::FailedPrecondition);
     assert_eq!(
         counter
@@ -508,9 +533,19 @@ fn test_instrumentation_label_status_code_to_string() {
         (Code::Internal as i32, false, "error", "error"),
         (Code::Unavailable as i32, true, "Unavailable", "Unavailable"),
         (Code::Unavailable as i32, false, "error", "error"),
-        (Code::FailedPrecondition as i32, true, "FailedPrecondition", "FailedPrecondition"),
+        (
+            Code::FailedPrecondition as i32,
+            true,
+            "FailedPrecondition",
+            "FailedPrecondition",
+        ),
         (Code::FailedPrecondition as i32, false, "error", "error"),
-        (Code::ResourceExhausted as i32, true, "ResourceExhausted", "ResourceExhausted"),
+        (
+            Code::ResourceExhausted as i32,
+            true,
+            "ResourceExhausted",
+            "ResourceExhausted",
+        ),
         (Code::ResourceExhausted as i32, false, "error", "error"),
         (Code::Cancelled as i32, true, "Canceled", "Canceled"),
         (Code::Cancelled as i32, false, "cancel", "cancel"),
@@ -557,7 +592,10 @@ fn test_instrumentation_label_error_to_status_code() {
 
     assert_eq!(error_to_grpc_status_code(None), Code::Ok as i32);
     let st_internal = Status::internal("fail");
-    assert_eq!(error_to_grpc_status_code(Some(&st_internal)), Code::Internal as i32);
+    assert_eq!(
+        error_to_grpc_status_code(Some(&st_internal)),
+        Code::Internal as i32
+    );
     let wrapped_fp = WrappedErr("wrapped", Box::new(Status::failed_precondition("fail")));
     assert_eq!(
         error_to_grpc_status_code(Some(&wrapped_fp)),
@@ -790,7 +828,11 @@ fn test_stream_client_instrument_interceptor_context_cancelled() {
     let (mut stream, reg) = setup_stream_test(true);
     stream.cancel();
     assert_eq!(
-        gather_histogram_count(&reg, "client_request_duration_seconds", ("result", "cancel")),
+        gather_histogram_count(
+            &reg,
+            "client_request_duration_seconds",
+            ("result", "cancel")
+        ),
         1
     );
     assert_does_not_increment_after_completion(&mut stream, &reg, "cancel");
@@ -813,7 +855,8 @@ async fn test_grpc_logging() {
     impl tower::Service<http::Request<tonic::body::BoxBody>> for LoggingTestSvc {
         type Response = http::Response<tonic::body::BoxBody>;
         type Error = std::convert::Infallible;
-        type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>;
+        type Future =
+            Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>;
         fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
             Poll::Ready(Ok(()))
         }
@@ -846,10 +889,7 @@ async fn test_grpc_logging() {
                     }
                     "/test.Logging/SampledLog" => {
                         let sampler = Sampler::new(10);
-                        let se = SampledError::new(
-                            std::io::Error::other("yolo"),
-                            sampler,
-                        );
+                        let se = SampledError::new(std::io::Error::other("yolo"), sampler);
                         let (keep, reason) = se.should_log();
                         if let Some(l) = log {
                             l.set(GrpcErrorLogEntry {
@@ -863,11 +903,9 @@ async fn test_grpc_logging() {
                     "/test.Logging/SampledDrop" => {
                         let sampler = Sampler::new(10);
                         // Advance sampler once so next call is dropped (2nd of 10).
-                        let _ = SampledError::new(std::io::Error::other("skip"), sampler.clone()).should_log();
-                        let se = SampledError::new(
-                            std::io::Error::other("yolo"),
-                            sampler,
-                        );
+                        let _ = SampledError::new(std::io::Error::other("skip"), sampler.clone())
+                            .should_log();
+                        let se = SampledError::new(std::io::Error::other("yolo"), sampler);
                         let (keep, reason) = se.should_log();
                         if let Some(l) = log {
                             l.set(GrpcErrorLogEntry {
@@ -960,7 +998,11 @@ async fn test_grpc_logging() {
     logger.clear();
     let _ = raw_unary(&channel, "/test.Logging/DoNotLog").await;
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert!(logger.text().is_empty(), "expected empty log, got: {}", logger.text());
+    assert!(
+        logger.text().is_empty(),
+        "expected empty log, got: {}",
+        logger.text()
+    );
 
     logger.clear();
     let st = raw_unary(&channel, "/test.Logging/SampledLog").await;
@@ -973,7 +1015,11 @@ async fn test_grpc_logging() {
     let st = raw_unary(&channel, "/test.Logging/SampledDrop").await;
     assert!(st.message().contains("(sampled 1/10)"));
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert!(logger.text().is_empty(), "expected empty log, got: {}", logger.text());
+    assert!(
+        logger.text().is_empty(),
+        "expected empty log, got: {}",
+        logger.text()
+    );
 
     let _ = shutdown_tx.send(true);
     let _ = srv_handle.await;
@@ -999,7 +1045,8 @@ impl tonic::server::NamedService for MockHealthSvc {
 impl tower::Service<http::Request<tonic::body::BoxBody>> for MockHealthSvc {
     type Response = http::Response<tonic::body::BoxBody>;
     type Error = std::convert::Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>;
+    type Future =
+        Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>;
     fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
     }
@@ -1009,14 +1056,25 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for MockHealthSvc {
                 struct Check;
                 impl tonic::server::UnaryService<mimir_cmd::grpc::HealthCheckRequest> for Check {
                     type Response = mimir_cmd::grpc::HealthCheckResponse;
-                    type Future = Pin<Box<dyn Future<Output = Result<tonic::Response<Self::Response>, Status>> + Send + 'static>>;
-                    fn call(&mut self, req: tonic::Request<mimir_cmd::grpc::HealthCheckRequest>) -> Self::Future {
+                    type Future = Pin<
+                        Box<
+                            dyn Future<Output = Result<tonic::Response<Self::Response>, Status>>
+                                + Send
+                                + 'static,
+                        >,
+                    >;
+                    fn call(
+                        &mut self,
+                        req: tonic::Request<mimir_cmd::grpc::HealthCheckRequest>,
+                    ) -> Self::Future {
                         let svc = req.into_inner().service;
                         Box::pin(async move {
                             if !svc.is_empty() {
                                 return Err(Status::not_found("unknown service"));
                             }
-                            Ok(tonic::Response::new(mimir_cmd::grpc::HealthCheckResponse { status: 1 }))
+                            Ok(tonic::Response::new(mimir_cmd::grpc::HealthCheckResponse {
+                                status: 1,
+                            }))
                         })
                     }
                 }
@@ -1042,7 +1100,8 @@ impl tonic::server::NamedService for HealthAndEchoSvc {
 impl tower::Service<http::Request<tonic::body::BoxBody>> for HealthAndEchoSvc {
     type Response = http::Response<tonic::body::BoxBody>;
     type Error = std::convert::Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>;
+    type Future =
+        Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>;
     fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
     }
@@ -1055,14 +1114,25 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for HealthAndEchoSvc {
                     struct Check;
                     impl tonic::server::UnaryService<mimir_cmd::grpc::HealthCheckRequest> for Check {
                         type Response = mimir_cmd::grpc::HealthCheckResponse;
-                        type Future = Pin<Box<dyn Future<Output = Result<tonic::Response<Self::Response>, Status>> + Send + 'static>>;
-                        fn call(&mut self, req: tonic::Request<mimir_cmd::grpc::HealthCheckRequest>) -> Self::Future {
+                        type Future = Pin<
+                            Box<
+                                dyn Future<Output = Result<tonic::Response<Self::Response>, Status>>
+                                    + Send
+                                    + 'static,
+                            >,
+                        >;
+                        fn call(
+                            &mut self,
+                            req: tonic::Request<mimir_cmd::grpc::HealthCheckRequest>,
+                        ) -> Self::Future {
                             let svc = req.into_inner().service;
                             Box::pin(async move {
                                 if !svc.is_empty() {
                                     return Err(Status::not_found("unknown service"));
                                 }
-                                Ok(tonic::Response::new(mimir_cmd::grpc::HealthCheckResponse { status: 1 }))
+                                Ok(tonic::Response::new(mimir_cmd::grpc::HealthCheckResponse {
+                                    status: 1,
+                                }))
                             })
                         }
                     }
@@ -1074,21 +1144,47 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for HealthAndEchoSvc {
                     struct EchoProc(Duration);
                     impl tonic::server::StreamingService<EchoMsg> for EchoProc {
                         type Response = EchoMsg;
-                        type ResponseStream = Pin<Box<dyn tokio_stream::Stream<Item = Result<EchoMsg, Status>> + Send + 'static>>;
-                        type Future = Pin<Box<dyn Future<Output = Result<tonic::Response<Self::ResponseStream>, Status>> + Send + 'static>>;
-                        fn call(&mut self, req: tonic::Request<tonic::Streaming<EchoMsg>>) -> Self::Future {
+                        type ResponseStream = Pin<
+                            Box<
+                                dyn tokio_stream::Stream<Item = Result<EchoMsg, Status>>
+                                    + Send
+                                    + 'static,
+                            >,
+                        >;
+                        type Future = Pin<
+                            Box<
+                                dyn Future<
+                                        Output = Result<
+                                            tonic::Response<Self::ResponseStream>,
+                                            Status,
+                                        >,
+                                    > + Send
+                                    + 'static,
+                            >,
+                        >;
+                        fn call(
+                            &mut self,
+                            req: tonic::Request<tonic::Streaming<EchoMsg>>,
+                        ) -> Self::Future {
                             let delay = self.0;
                             let mut inbound = req.into_inner();
-                            let (out_tx, out_rx) = tokio::sync::mpsc::channel::<Result<EchoMsg, Status>>(8);
+                            let (out_tx, out_rx) =
+                                tokio::sync::mpsc::channel::<Result<EchoMsg, Status>>(8);
                             tokio::spawn(async move {
-                                while let Some(res) = tokio_stream::StreamExt::next(&mut inbound).await {
+                                while let Some(res) =
+                                    tokio_stream::StreamExt::next(&mut inbound).await
+                                {
                                     match res {
                                         Ok(msg) => {
                                             if !delay.is_zero() {
                                                 tokio::time::sleep(delay).await;
                                             }
                                             let half = msg.body.slice(..msg.body.len() / 2);
-                                            if out_tx.send(Ok(EchoMsg { body: half })).await.is_err() {
+                                            if out_tx
+                                                .send(Ok(EchoMsg { body: half }))
+                                                .await
+                                                .is_err()
+                                            {
                                                 break;
                                             }
                                         }
@@ -1120,7 +1216,12 @@ async fn start_stats_grpc_server(
     stats_tracking: bool,
     collect_max_streams_by_conn: bool,
     echo_delay: Duration,
-) -> (SocketAddr, Registry, watch::Sender<bool>, tokio::task::JoinHandle<()>) {
+) -> (
+    SocketAddr,
+    Registry,
+    watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+) {
     let reg = Registry::new();
     let metrics = ServerMetrics::new(&reg, stats_tracking, collect_max_streams_by_conn).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1135,7 +1236,8 @@ async fn start_stats_grpc_server(
             proxy_header_timeout: Duration::ZERO,
         },
     );
-    let routes = tonic::service::Routes::new(HealthAndEchoSvc { echo_delay }).add_service(MockHealthSvc);
+    let routes =
+        tonic::service::Routes::new(HealthAndEchoSvc { echo_delay }).add_service(MockHealthSvc);
     let cfg = GrpcServerConfig {
         max_concurrent_streams: 0,
         keepalive_time: None,
@@ -1169,7 +1271,8 @@ async fn start_stats_grpc_server(
 // Upstream: github.com/grafana/dskit/middleware/grpc_stats_test.go::TestGrpcStats
 #[tokio::test]
 async fn test_grpc_stats() {
-    let (addr, reg, shutdown_tx, handle) = start_stats_grpc_server(true, true, Duration::ZERO).await;
+    let (addr, reg, shutdown_tx, handle) =
+        start_stats_grpc_server(true, true, Duration::ZERO).await;
     let ch = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
         .unwrap()
         .connect()
@@ -1235,7 +1338,8 @@ async fn test_grpc_stats() {
 // Upstream: github.com/grafana/dskit/middleware/grpc_stats_test.go::TestGrpcStatsStreaming
 #[tokio::test]
 async fn test_grpc_stats_streaming() {
-    let (addr, reg, shutdown_tx, handle) = start_stats_grpc_server(true, true, Duration::ZERO).await;
+    let (addr, reg, shutdown_tx, handle) =
+        start_stats_grpc_server(true, true, Duration::ZERO).await;
     let ch = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
         .unwrap()
         .connect()
@@ -1262,7 +1366,11 @@ async fn test_grpc_stats_streaming() {
         let reply = resp_stream.message().await.unwrap().unwrap();
         assert_eq!(reply.body.len(), (ix + 1) * 1024 * 1024 / 2);
         assert_eq!(
-            gather_gauge(&reg, "cortex_inflight_requests", Some("/middleware.EchoServer/Process")),
+            gather_gauge(
+                &reg,
+                "cortex_inflight_requests",
+                Some("/middleware.EchoServer/Process")
+            ),
             Some(1.0)
         );
     }
@@ -1271,7 +1379,11 @@ async fn test_grpc_stats_streaming() {
 
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
-        gather_gauge(&reg, "cortex_inflight_requests", Some("/middleware.EchoServer/Process")),
+        gather_gauge(
+            &reg,
+            "cortex_inflight_requests",
+            Some("/middleware.EchoServer/Process")
+        ),
         Some(0.0)
     );
     assert_eq!(
@@ -1298,7 +1410,10 @@ async fn test_grpc_stats_streaming() {
 async fn open_n_echo_streams(
     addr: SocketAddr,
     n: usize,
-) -> Vec<(tokio::sync::mpsc::Sender<EchoMsg>, tonic::Streaming<EchoMsg>)> {
+) -> Vec<(
+    tokio::sync::mpsc::Sender<EchoMsg>,
+    tonic::Streaming<EchoMsg>,
+)> {
     let ch = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
         .unwrap()
         .connect()
@@ -1486,12 +1601,17 @@ async fn test_cluster_validation_round_tripper() {
                     Some("cluster")
                 );
                 match mode_srv.load(Ordering::Relaxed) {
-                    0 => (StatusCode::OK, [(header::CONTENT_TYPE, "text/plain")], "".to_string()),
+                    0 => (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "text/plain")],
+                        "".to_string(),
+                    ),
                     1 => (
                         StatusCode::NETWORK_AUTHENTICATION_REQUIRED,
                         [(header::CONTENT_TYPE, "application/json")],
                         serde_json::to_string(&ClusterValidationErrorBody {
-                            cluster_validation_error_message: "this is a cluster validation error".into(),
+                            cluster_validation_error_message: "this is a cluster validation error"
+                                .into(),
                             route: "test_argument".into(),
                         })
                         .unwrap(),
@@ -1500,7 +1620,8 @@ async fn test_cluster_validation_round_tripper() {
                         StatusCode::NETWORK_AUTHENTICATION_REQUIRED,
                         [(header::CONTENT_TYPE, "application/json")],
                         serde_json::to_string(&ClusterValidationErrorBody {
-                            cluster_validation_error_message: "this is a cluster validation error".into(),
+                            cluster_validation_error_message: "this is a cluster validation error"
+                                .into(),
                             route: "<unknown-route>".into(),
                         })
                         .unwrap(),
@@ -1528,7 +1649,10 @@ async fn test_cluster_validation_round_tripper() {
 
     let logger = Arc::new(CaptureLogger::new(LogLevel::Warn));
     let counter = prometheus::IntCounterVec::new(
-        Opts::new("test_request_invalid_cluster_validation_labels_total", "help"),
+        Opts::new(
+            "test_request_invalid_cluster_validation_labels_total",
+            "help",
+        ),
         &["method"],
     )
     .unwrap();
@@ -1560,7 +1684,10 @@ async fn test_cluster_validation_round_tripper() {
 
     // 1: 511 JSON with route
     mode.store(1, Ordering::Relaxed);
-    let err = rt.send(client.get(&url).build().unwrap()).await.unwrap_err();
+    let err = rt
+        .send(client.get(&url).build().unwrap())
+        .await
+        .unwrap_err();
     assert!(err.contains("request rejected by the server: this is a cluster validation error"));
     assert_eq!(counter.with_label_values(&["test_argument"]).get(), 1);
     assert!(logger.text().contains("method=test_argument"));
@@ -1568,7 +1695,10 @@ async fn test_cluster_validation_round_tripper() {
     // 2: 511 JSON with <unknown-route>
     logger.clear();
     mode.store(2, Ordering::Relaxed);
-    let err = rt.send(client.get(&url).build().unwrap()).await.unwrap_err();
+    let err = rt
+        .send(client.get(&url).build().unwrap())
+        .await
+        .unwrap_err();
     assert!(err.contains("request rejected by the server: this is a cluster validation error"));
     assert_eq!(counter.with_label_values(&["<unknown-route>"]).get(), 1);
     assert!(logger.text().contains("method=<unknown-route>"));
@@ -1613,7 +1743,10 @@ fn build_http_mw_app(
     Router::new()
         .route("/Test/:argument", get(|| async { StatusCode::OK }))
         .route("/metrics", get(|| async { StatusCode::OK }))
-        .layer(axum::middleware::from_fn_with_state(cfg, dskit_http_middleware))
+        .layer(axum::middleware::from_fn_with_state(
+            cfg,
+            dskit_http_middleware,
+        ))
 }
 
 // Upstream: github.com/grafana/dskit/middleware/http_cluster_test.go::TestClusterValidationMiddleware
@@ -1660,9 +1793,13 @@ async fn test_cluster_validation_middleware() {
             let body = resp.into_body().collect().await.unwrap().to_bytes();
             let parsed: ClusterValidationErrorBody = serde_json::from_slice(&body).unwrap();
             assert_eq!(parsed.route, "test_argument");
-            assert!(parsed.cluster_validation_error_message.contains("wrong-cluster"));
+            assert!(parsed
+                .cluster_validation_error_message
+                .contains("wrong-cluster"));
         }
-        assert!(logger.text().contains("request with wrong cluster validation label"));
+        assert!(logger
+            .text()
+            .contains("request with wrong cluster validation label"));
 
         // Multiple cluster values.
         let reg = Registry::new();
@@ -1717,7 +1854,8 @@ async fn test_cluster_validation_middleware_with_excluded_paths() {
     ] {
         let reg = Registry::new();
         let logger = Arc::new(CaptureLogger::new(LogLevel::Warn));
-        let cv = HttpClusterValidation::new(vec!["server-cluster".into()], soft, &excl, &[]).unwrap();
+        let cv =
+            HttpClusterValidation::new(vec!["server-cluster".into()], soft, &excl, &[]).unwrap();
         let app = build_http_mw_app(Some(cv), &reg, logger);
         let mut req = HttpRequest::builder()
             .uri(path)
@@ -1740,13 +1878,16 @@ async fn test_cluster_validation_middleware_with_excluded_user_agents() {
         (true, "curl/8.7.1", StatusCode::OK),
         (false, "curl/8.7.1", StatusCode::OK),
         (true, "Mozilla/5.0", StatusCode::OK),
-        (false, "Mozilla/5.0", StatusCode::NETWORK_AUTHENTICATION_REQUIRED),
+        (
+            false,
+            "Mozilla/5.0",
+            StatusCode::NETWORK_AUTHENTICATION_REQUIRED,
+        ),
     ] {
         let reg = Registry::new();
         let logger = Arc::new(CaptureLogger::new(LogLevel::Warn));
-        let cv =
-            HttpClusterValidation::new(vec!["server-cluster".into()], soft, &[], &excl_uas)
-                .unwrap();
+        let cv = HttpClusterValidation::new(vec!["server-cluster".into()], soft, &[], &excl_uas)
+            .unwrap();
         let app = build_http_mw_app(Some(cv), &reg, logger);
         let mut req = HttpRequest::builder()
             .uri("/Test/Me")
@@ -1897,8 +2038,14 @@ async fn test_zero_response_logger() {
     }
     tokio::time::sleep(Duration::from_millis(50)).await;
     let t = logger.text();
-    assert!(t.contains("read timeout, connection closed with no response"), "{t}");
-    assert!(t.contains(r#"GET / HTTP/1.1\\r\\nHost: somehost:12345\\r\\n"#), "{t}");
+    assert!(
+        t.contains("read timeout, connection closed with no response"),
+        "{t}"
+    );
+    assert!(
+        t.contains(r#"GET / HTTP/1.1\\r\\nHost: somehost:12345\\r\\n"#),
+        "{t}"
+    );
     assert!(t.contains("remote="), "{t}");
 
     // Slow request with multiple writes.
@@ -1914,7 +2061,10 @@ async fn test_zero_response_logger() {
     }
     tokio::time::sleep(Duration::from_millis(50)).await;
     let t = logger.text();
-    assert!(t.contains("read timeout, connection closed with no response"), "{t}");
+    assert!(
+        t.contains("read timeout, connection closed with no response"),
+        "{t}"
+    );
     assert!(
         t.contains(r#"GET / HTTP/1.1\\r\\nX-Org-ScopeID: 54321\\r\\nHost: somehost:12345\\r\\n"#),
         "{t}"
@@ -1935,9 +2085,14 @@ async fn test_zero_response_logger() {
     }
     tokio::time::sleep(Duration::from_millis(50)).await;
     let t = logger.text();
-    assert!(t.contains("read timeout, connection closed with no response"), "{t}");
     assert!(
-        t.contains(r#"GET / HTTP/1.1\\r\\nX-Org-ScopeID: 54321\\r\\nAuthorization: Basic ***\\r\\n"#),
+        t.contains("read timeout, connection closed with no response"),
+        "{t}"
+    );
+    assert!(
+        t.contains(
+            r#"GET / HTTP/1.1\\r\\nX-Org-ScopeID: 54321\\r\\nAuthorization: Basic ***\\r\\n"#
+        ),
         "{t}"
     );
 

@@ -10,8 +10,8 @@ use mimir_proto::symbols::{
 };
 use mimir_proto::zerocopy::WriteRequestScratch;
 use mimir_storage::ingest::{
-    deserialize_record_content, parse_record_version, record_version_header_raw,
-    RecordSerializer, RecordVersion,
+    deserialize_record_content, parse_record_version, record_version_header_raw, RecordSerializer,
+    RecordVersion,
 };
 
 // Upstream: pkg/storage/ingest/version_test.go::TestV2SymbolsCompat
@@ -415,12 +415,7 @@ fn test_record_serializer() {
     assert_eq!(record.topic, "test");
     assert_eq!(record.partition, 1234);
     assert_eq!(
-        parse_record_version(
-            record
-                .headers
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_ref()))
-        ),
+        parse_record_version(record.headers.iter().map(|(k, v)| (k.as_str(), v.as_ref()))),
         2
     );
 

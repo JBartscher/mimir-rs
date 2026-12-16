@@ -165,7 +165,11 @@ pub fn smtp_path_address(address: &str) -> String {
         return address.to_string();
     };
     let (local, domain) = address.split_at(at);
-    if !local.is_empty() && local.split('.').all(|part| !part.is_empty() && part.chars().all(|c| is_atext(c, false))) {
+    if !local.is_empty()
+        && local
+            .split('.')
+            .all(|part| !part.is_empty() && part.chars().all(|c| is_atext(c, false)))
+    {
         return address.to_string();
     }
     let mut out = String::with_capacity(address.len() + 2);
@@ -406,7 +410,8 @@ impl<'a> AddrParser<'a> {
             let word = if self.peek() == Some('"') {
                 self.consume_quoted_string()
             } else {
-                self.consume_atom(true, true).and_then(|w| check_encoded_word(&w).map(|()| w))
+                self.consume_atom(true, true)
+                    .and_then(|w| check_encoded_word(&w).map(|()| w))
             };
             match word {
                 Ok(w) => words.push(w),
@@ -497,7 +502,9 @@ impl<'a> AddrParser<'a> {
         }
         if let Some(addr) = dtext.strip_prefix("IPv6:") {
             if addr.parse::<std::net::IpAddr>().is_err() {
-                return Err(format!("mail: invalid IPv6 address in domain-literal: {dtext:?}"));
+                return Err(format!(
+                    "mail: invalid IPv6 address in domain-literal: {dtext:?}"
+                ));
             }
         } else {
             let v4 = match dtext.parse::<std::net::IpAddr>() {
@@ -506,7 +513,9 @@ impl<'a> AddrParser<'a> {
                 Err(_) => false,
             };
             if !v4 {
-                return Err(format!("mail: invalid IP address in domain-literal: {dtext:?}"));
+                return Err(format!(
+                    "mail: invalid IP address in domain-literal: {dtext:?}"
+                ));
             }
         }
         Ok(format!("[{dtext}]"))
@@ -556,7 +565,10 @@ mod tests {
 
     #[test]
     fn q_encoding_matches_go() {
-        assert_eq!(q_encode_header("plain subject [FIRING:1]"), "plain subject [FIRING:1]");
+        assert_eq!(
+            q_encode_header("plain subject [FIRING:1]"),
+            "plain subject [FIRING:1]"
+        );
         assert_eq!(
             q_encode_header("[FIRING:3] WtAlert Ünï"),
             "=?utf-8?q?[FIRING:3]_WtAlert_=C3=9Cn=C3=AF?="
@@ -569,7 +581,10 @@ mod tests {
     fn q_encoding_splits_long_words_without_breaking_runes() {
         let encoded = q_encode_header(&"ü".repeat(40));
         for word in encoded.split(' ') {
-            assert!(word.starts_with("=?utf-8?q?") && word.ends_with("?="), "{word}");
+            assert!(
+                word.starts_with("=?utf-8?q?") && word.ends_with("?="),
+                "{word}"
+            );
             assert!(word.len() <= 75, "{word}");
         }
         assert!(encoded.contains("?= =?utf-8?q?"));
@@ -589,8 +604,10 @@ mod tests {
     #[test]
     fn address_list_extracts_bare_addresses() {
         assert_eq!(
-            parse_address_list("Ops <ops@example.com>, \"Ü, nï\" <u@example.com>, plain@example.com,")
-                .unwrap(),
+            parse_address_list(
+                "Ops <ops@example.com>, \"Ü, nï\" <u@example.com>, plain@example.com,"
+            )
+            .unwrap(),
             vec!["ops@example.com", "u@example.com", "plain@example.com"]
         );
         assert_eq!(
@@ -620,7 +637,11 @@ mod tests {
         ] {
             assert_eq!(smtp_path_address(decoded), path, "{decoded}");
         }
-        for source in ["\"a b\"@example.com", "\"a\\\"b\"@example.com", "\"a,b\"@example.com"] {
+        for source in [
+            "\"a b\"@example.com",
+            "\"a\\\"b\"@example.com",
+            "\"a,b\"@example.com",
+        ] {
             let decoded = parse_address_list(source).unwrap();
             assert_eq!(smtp_path_address(&decoded[0]), source);
         }
@@ -637,7 +658,10 @@ mod tests {
                 .unwrap(),
             vec!["a b@example.com", "one@example.com", "two@example.com", "last@example.com"]
         );
-        assert_eq!(parse_address_list("Empty:;, x@example.com").unwrap(), vec!["x@example.com"]);
+        assert_eq!(
+            parse_address_list("Empty:;, x@example.com").unwrap(),
+            vec!["x@example.com"]
+        );
         assert_eq!(
             parse_address_list("u@[192.0.2.1], <v@example.com>").unwrap(),
             vec!["u@[192.0.2.1]", "v@example.com"]

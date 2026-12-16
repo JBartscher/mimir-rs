@@ -35,8 +35,11 @@ use crate::types::{Error, InstantVectorOperator};
 
 /// Go `SplitGenerateFunc`: `hasValue` is false when the series has no data in the range, so it is
 /// left out of the cache entry.
-pub type SplitGenerateFunc<T> =
-    fn(&RangeVectorStepData, &EmitAnnotation, &MemoryConsumptionTracker) -> Result<(T, bool), Error>;
+pub type SplitGenerateFunc<T> = fn(
+    &RangeVectorStepData,
+    &EmitAnnotation,
+    &MemoryConsumptionTracker,
+) -> Result<(T, bool), Error>;
 
 /// Go `SplitCombineFunc`.
 pub type SplitCombineFunc<T> = fn(
@@ -48,7 +51,8 @@ pub type SplitCombineFunc<T> = fn(
 ) -> Result<(f64, bool, Option<FloatHistogram>), Error>;
 
 /// Go `SplitOperatorFactory`.
-pub type SplitOperatorFactory = fn(SplitOperatorArgs) -> Result<Box<dyn InstantVectorOperator>, Error>;
+pub type SplitOperatorFactory =
+    fn(SplitOperatorArgs) -> Result<Box<dyn InstantVectorOperator>, Error>;
 
 /// Go `SplitFunctionRegistry`.
 pub fn split_operator_factory(function: Function) -> Option<SplitOperatorFactory> {
@@ -89,7 +93,9 @@ macro_rules! list_codec {
     ($codec:ident, $t:ty, $list:ty, $what:literal) => {
         pub struct $codec;
 
-        impl $crate::optimize::plan::rangevectorsplitting::planning::cache::SplitCodec<$t> for $codec {
+        impl $crate::optimize::plan::rangevectorsplitting::planning::cache::SplitCodec<$t>
+            for $codec
+        {
             fn marshal(&self, results: &[$t]) -> Result<Vec<u8>, String> {
                 type List = $list;
                 Ok(List {
@@ -108,11 +114,36 @@ macro_rules! list_codec {
 }
 pub(super) use list_codec;
 
-list_codec!(SumOverTimeCodec, SumOverTimeIntermediate, SumOverTimeIntermediateList, "sum_over_time");
-list_codec!(CountOverTimeCodec, CountOverTimeIntermediate, CountOverTimeIntermediateList, "count_over_time");
-list_codec!(MinMaxOverTimeCodec, MinMaxOverTimeIntermediate, MinMaxOverTimeIntermediateList, "min/max_over_time");
-list_codec!(FirstLastOverTimeCodec, FirstLastOverTimeIntermediate, FirstLastOverTimeIntermediateList, "first/last_over_time");
-list_codec!(PresentOverTimeCodec, PresentOverTimeIntermediate, PresentOverTimeIntermediateList, "present_over_time");
+list_codec!(
+    SumOverTimeCodec,
+    SumOverTimeIntermediate,
+    SumOverTimeIntermediateList,
+    "sum_over_time"
+);
+list_codec!(
+    CountOverTimeCodec,
+    CountOverTimeIntermediate,
+    CountOverTimeIntermediateList,
+    "count_over_time"
+);
+list_codec!(
+    MinMaxOverTimeCodec,
+    MinMaxOverTimeIntermediate,
+    MinMaxOverTimeIntermediateList,
+    "min/max_over_time"
+);
+list_codec!(
+    FirstLastOverTimeCodec,
+    FirstLastOverTimeIntermediate,
+    FirstLastOverTimeIntermediateList,
+    "first/last_over_time"
+);
+list_codec!(
+    PresentOverTimeCodec,
+    PresentOverTimeIntermediate,
+    PresentOverTimeIntermediateList,
+    "present_over_time"
+);
 
 static COUNT_OVER_TIME: LazyLock<FunctionOverRangeVectorDefinition> =
     LazyLock::new(count_over_time_definition);
@@ -128,11 +159,17 @@ static LAST_OVER_TIME: LazyLock<FunctionOverRangeVectorDefinition> =
 pub(super) fn emit_annotation_noop(_: crate::operators::functions::common::AnnotationGenerator) {}
 
 pub(super) fn float_points(step: &RangeVectorStepData) -> (&[FPoint], &[FPoint]) {
-    step.floats.as_ref().map(|v| v.points()).unwrap_or((&[], &[]))
+    step.floats
+        .as_ref()
+        .map(|v| v.points())
+        .unwrap_or((&[], &[]))
 }
 
 pub(super) fn histogram_points(step: &RangeVectorStepData) -> (&[HPoint], &[HPoint]) {
-    step.histograms.as_ref().map(|v| v.points()).unwrap_or((&[], &[]))
+    step.histograms
+        .as_ref()
+        .map(|v| v.points())
+        .unwrap_or((&[], &[]))
 }
 
 fn step_func(
@@ -145,7 +182,13 @@ fn step_func(
         .step_func
         .as_ref()
         .ok_or_else(|| Error::Message("missing range vector step function".into()))?;
-    f(&step.as_view(), &[], QueryTimeRange::default(), emit, tracker)
+    f(
+        &step.as_view(),
+        &[],
+        QueryTimeRange::default(),
+        emit,
+        tracker,
+    )
 }
 
 /// Go `mimirpb.FromFloatHistogramToHistogramProto(0, h)`.
@@ -295,16 +338,18 @@ fn sum_over_time_combine(
     let mut comp_h: Option<FloatHistogram> = None;
     let mut nhcb_bounds_reconciled_seen = false;
 
-    let mut add_to_sum_h = |h: FloatHistogram| -> Result<(), mimir_tsdb::chunkenc::HistogramValidationError> {
-        let Some(sum) = sum_h.as_mut() else {
-            sum_h = Some(h);
-            return Ok(());
+    let mut add_to_sum_h =
+        |h: FloatHistogram| -> Result<(), mimir_tsdb::chunkenc::HistogramValidationError> {
+            let Some(sum) = sum_h.as_mut() else {
+                sum_h = Some(h);
+                return Ok(());
+            };
+            let (new_comp, _, reconciled) =
+                mimir_tsdb::chunkenc::FloatHistogram::kahan_add(sum, &h, comp_h.take())?;
+            comp_h = Some(new_comp);
+            nhcb_bounds_reconciled_seen |= reconciled;
+            Ok(())
         };
-        let (new_comp, _, reconciled) = mimir_tsdb::chunkenc::FloatHistogram::kahan_add(sum, &h, comp_h.take())?;
-        comp_h = Some(new_comp);
-        nhcb_bounds_reconciled_seen |= reconciled;
-        Ok(())
-    };
 
     for p in pieces {
         if p.force_empty_result {
@@ -553,7 +598,9 @@ fn last_over_time_generate(
     first_last_over_time_generate(&LAST_OVER_TIME, step, tracker)
 }
 
-fn first_last_piece(p: &FirstLastOverTimeIntermediate) -> Option<(f64, bool, Option<FloatHistogram>)> {
+fn first_last_piece(
+    p: &FirstLastOverTimeIntermediate,
+) -> Option<(f64, bool, Option<FloatHistogram>)> {
     if p.has_float {
         return Some((p.f, true, None));
     }
@@ -588,7 +635,9 @@ fn last_over_time_combine(
         .unwrap_or((0.0, false, None)))
 }
 
-fn split_present_over_time(args: SplitOperatorArgs) -> Result<Box<dyn InstantVectorOperator>, Error> {
+fn split_present_over_time(
+    args: SplitOperatorArgs,
+) -> Result<Box<dyn InstantVectorOperator>, Error> {
     new_split_operator(
         args,
         present_over_time_generate,

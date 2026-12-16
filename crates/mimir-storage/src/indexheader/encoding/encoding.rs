@@ -591,11 +591,7 @@ impl std::fmt::Debug for Decbuf {
     }
 }
 
-fn read_into_vec_incremental(
-    r: &mut dyn BufReader,
-    len: usize,
-    out: &mut Vec<u8>,
-) -> Result<()> {
+fn read_into_vec_incremental(r: &mut dyn BufReader, len: usize, out: &mut Vec<u8>) -> Result<()> {
     if len > r.len() {
         return Err(EncodingError::InvalidSize);
     }
@@ -687,7 +683,10 @@ mod section_bounds_tests {
             Ok(Bytes::copy_from_slice(&self.0[start..end]))
         }
 
-        async fn attributes(&self, _name: &str) -> std::result::Result<ObjectAttributes, BucketError> {
+        async fn attributes(
+            &self,
+            _name: &str,
+        ) -> std::result::Result<ObjectAttributes, BucketError> {
             Ok(ObjectAttributes {
                 size: self.0.len() as u64,
                 last_modified_unix_secs: 0,

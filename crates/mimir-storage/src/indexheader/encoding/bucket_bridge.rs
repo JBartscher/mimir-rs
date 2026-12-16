@@ -305,13 +305,14 @@ mod tests {
     }
 
     #[test]
-    fn dyn_bucket_read_routes_attributes_content_subrange_and_expected_not_found_through_caching_bucket() {
-        use std::sync::Arc;
-        use std::time::Duration;
+    fn dyn_bucket_read_routes_attributes_content_subrange_and_expected_not_found_through_caching_bucket(
+    ) {
         use crate::tsdb_blocks::bucketcache::{
             CacheHandle, CachingBucket, CachingBucketConfig, MockRemoteCache,
         };
         use crate::BucketClient;
+        use std::sync::Arc;
+        use std::time::Duration;
 
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
@@ -356,7 +357,11 @@ mod tests {
 
             // Cold + warm calls for attributes, get, get_range, and through with_expected_not_found().
             let a1 = reader.attributes(path).await.unwrap();
-            let a2 = reader.with_expected_not_found().attributes(path).await.unwrap();
+            let a2 = reader
+                .with_expected_not_found()
+                .attributes(path)
+                .await
+                .unwrap();
             assert_eq!(a1.size, payload.len() as u64);
             assert_eq!(a2.size, payload.len() as u64);
 
@@ -366,7 +371,11 @@ mod tests {
             assert_eq!(g2.as_ref(), payload.as_slice());
 
             let r1 = reader.get_range(path, 4, 4).await.unwrap();
-            let r2 = reader.with_expected_not_found().get_range(path, 4, 4).await.unwrap();
+            let r2 = reader
+                .with_expected_not_found()
+                .get_range(path, 4, 4)
+                .await
+                .unwrap();
             assert_eq!(r1.as_ref(), b"4567");
             assert_eq!(r2.as_ref(), b"4567");
 
@@ -388,15 +397,24 @@ mod tests {
                 }
             }
             assert!(
-                hits.get(&("attrs".to_string(), "attributes".to_string())).copied().unwrap_or(0.0) >= 1.0,
+                hits.get(&("attrs".to_string(), "attributes".to_string()))
+                    .copied()
+                    .unwrap_or(0.0)
+                    >= 1.0,
                 "expected attributes cache hit, got {hits:?}"
             );
             assert!(
-                hits.get(&("content".to_string(), "get".to_string())).copied().unwrap_or(0.0) >= 1.0,
+                hits.get(&("content".to_string(), "get".to_string()))
+                    .copied()
+                    .unwrap_or(0.0)
+                    >= 1.0,
                 "expected content get cache hit, got {hits:?}"
             );
             assert!(
-                hits.get(&("subrange".to_string(), "get_range".to_string())).copied().unwrap_or(0.0) >= 1.0,
+                hits.get(&("subrange".to_string(), "get_range".to_string()))
+                    .copied()
+                    .unwrap_or(0.0)
+                    >= 1.0,
                 "expected subrange get_range cache hit, got {hits:?}"
             );
         });

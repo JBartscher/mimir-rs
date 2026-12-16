@@ -64,14 +64,20 @@ rules:
         assert_eq!(roundtrip.namespace, "namespace");
         roundtrip.user.clear();
         roundtrip.namespace.clear();
-        assert_eq!(parse_rule_group(&format_rule_group(&roundtrip)).unwrap().group, roundtrip);
+        assert_eq!(
+            parse_rule_group(&format_rule_group(&roundtrip))
+                .unwrap()
+                .group,
+            roundtrip
+        );
     }
 }
 
 // Upstream: pkg/ruler/rulespb/compat_test.go::TestToProto
 #[test]
 fn test_to_proto() {
-    let parsed = parse_rule_group("name: group
+    let parsed = parse_rule_group(
+        "name: group
 interval: 1m
 labels:
   groupKey: groupValue
@@ -87,7 +93,10 @@ rules:
     alertKey: alertValue
   annotations:
     summary: hello
-").unwrap().group;
+",
+    )
+    .unwrap()
+    .group;
     let desc = to_proto("user-1", "namespace", &parsed);
     assert_eq!(desc.user, "user-1");
     assert_eq!(desc.namespace, "namespace");
@@ -112,7 +121,10 @@ fn test_from_proto() {
         interval: mimir_proto::well_known::GoDuration(60_000_000_000),
         ..Default::default()
     };
-    desc.labels.push(mimir_proto::compat::LabelAdapter { name: "groupKey".into(), value: "groupValue".into() });
+    desc.labels.push(mimir_proto::compat::LabelAdapter {
+        name: "groupKey".into(),
+        value: "groupValue".into(),
+    });
     let formatted = from_proto(&desc);
     assert_eq!(formatted.name, "group");
     assert_eq!(formatted.labels[0].name, "groupKey");

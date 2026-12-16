@@ -11,7 +11,6 @@ use crate::kingpin::Context;
 
 use super::blocks::list::block_on;
 
-
 pub fn run(ctx: &Context, _env: &EnvVarNames) -> Result<()> {
     let object_count = if ctx.has("object-count") {
         ctx.int("object-count")

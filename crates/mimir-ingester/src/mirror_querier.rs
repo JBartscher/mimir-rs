@@ -387,8 +387,7 @@ impl MirroredChunkQuerier {
             match primary_labels[i].cmp(sec_lbls) {
                 std::cmp::Ordering::Equal => {
                     i += 1;
-                    secondary_current =
-                        advance_secondary(secondary, &mut secondary_series_count);
+                    secondary_current = advance_secondary(secondary, &mut secondary_series_count);
                 }
                 std::cmp::Ordering::Less => {
                     extra_series.push(primary_labels[i].to_string());
@@ -396,8 +395,7 @@ impl MirroredChunkQuerier {
                 }
                 std::cmp::Ordering::Greater => {
                     missing_series.push(sec_lbls.to_string());
-                    secondary_current =
-                        advance_secondary(secondary, &mut secondary_series_count);
+                    secondary_current = advance_secondary(secondary, &mut secondary_series_count);
                 }
             }
         }
@@ -481,7 +479,10 @@ impl MirroredChunkQuerier {
             .get_metric_with_label_values(&[outcome, &self.user_id])
         {
             m.inc();
-        } else if let Ok(m) = self.comparison_outcomes.get_metric_with_label_values(&[outcome]) {
+        } else if let Ok(m) = self
+            .comparison_outcomes
+            .get_metric_with_label_values(&[outcome])
+        {
             m.inc();
         }
     }

@@ -25,9 +25,8 @@ use mimir_common::labels_hash::{
     EXEMPLAR_MAX_LABEL_SET_LENGTH, STALE_NAN_BITS,
 };
 use mimir_common::limiter::{
-    InflightLimitError, InflightLimiter, LimiterRingStrategy,
-    RateLimiter, ReactiveLimitError, ReactiveLimiter, ReactiveLimiterConfig,
-    RingScaledRateLimiterStrategy,
+    InflightLimitError, InflightLimiter, LimiterRingStrategy, RateLimiter, ReactiveLimitError,
+    ReactiveLimiter, ReactiveLimiterConfig, RingScaledRateLimiterStrategy,
 };
 use mimir_common::logging::{
     drop_unsafe_chars, escape_unsafe_chars, format_json_line, format_logfmt_line,
@@ -60,18 +59,9 @@ fn prom_labels_hash_matches_go_oracle_across_110_plus_cases() {
 
     // 2. Single label variants (note: Prometheus Builder drops empty-value labels;
     // we verify without_empty() separately below)
-    cases.push((
-        "single_metric",
-        vec![("__name__".into(), "up".into())],
-    ));
-    cases.push((
-        "single_custom",
-        vec![("job".into(), "prometheus".into())],
-    ));
-    cases.push((
-        "single_space_value",
-        vec![("space".into(), " ".into())],
-    ));
+    cases.push(("single_metric", vec![("__name__".into(), "up".into())]));
+    cases.push(("single_custom", vec![("job".into(), "prometheus".into())]));
+    cases.push(("single_space_value", vec![("space".into(), " ".into())]));
 
     // 3. Sorted vs unsorted orders
     cases.push((
@@ -157,7 +147,10 @@ fn prom_labels_hash_matches_go_oracle_across_110_plus_cases() {
 
     // 7. Many diverse multi-label series (varying cardinality & label counts)
     for n in 1..=60 {
-        let mut lbls = vec![("__name__".to_string(), format!("series_cardinality_test_{n}"))];
+        let mut lbls = vec![(
+            "__name__".to_string(),
+            format!("series_cardinality_test_{n}"),
+        )];
         for j in 0..((n % 15) + 1) {
             let k = format!("label_{j}_{}", (n * 7 + j) % 13);
             let v = if (n + j) % 11 == 0 {
@@ -201,8 +194,10 @@ fn prom_labels_hash_matches_go_oracle_across_110_plus_cases() {
         )
         .unwrap_or_else(|e| panic!("oracle hash-series failed at case #{idx} ({tag}): {e}"));
 
-        let pair_refs: Vec<(&str, &str)> =
-            pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let pair_refs: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
 
         let rust_hash = prom_labels_hash(&pair_refs);
         let lb = LabelsBytes::from_labels(&pair_refs);
@@ -240,7 +235,9 @@ fn prom_labels_hash_matches_go_oracle_across_110_plus_cases() {
     )
     .expect("oracle empty value");
     assert_eq!(
-        LabelsBytes::from_labels(&[("empty", "")]).without_empty().hash(),
+        LabelsBytes::from_labels(&[("empty", "")])
+            .without_empty()
+            .hash(),
         resp_empty.prom_labels_hash
     );
 }
@@ -262,8 +259,14 @@ fn labels_hash_helpers_and_validation() {
 
     assert_eq!(EXEMPLAR_MAX_LABEL_SET_LENGTH, 128);
     assert!(are_label_names_sorted_and_unique(&[("a", "1"), ("b", "2")]));
-    assert!(!are_label_names_sorted_and_unique(&[("b", "1"), ("a", "2")]));
-    assert!(!are_label_names_sorted_and_unique(&[("a", "1"), ("a", "2")]));
+    assert!(!are_label_names_sorted_and_unique(&[
+        ("b", "1"),
+        ("a", "2")
+    ]));
+    assert!(!are_label_names_sorted_and_unique(&[
+        ("a", "1"),
+        ("a", "2")
+    ]));
 
     let sorted = [
         ("__name__", "up"),
@@ -307,14 +310,8 @@ fn tenant_id_validation_parsing_and_headers() {
         }
     }
 
-    assert_eq!(
-        valid_tenant_id(".."),
-        Err(TenantError::UnsafeTenantId)
-    );
-    assert_eq!(
-        valid_tenant_id(&"x".repeat(151)),
-        Err(TenantError::TooLong)
-    );
+    assert_eq!(valid_tenant_id(".."), Err(TenantError::UnsafeTenantId));
+    assert_eq!(valid_tenant_id(&"x".repeat(151)), Err(TenantError::TooLong));
     assert!(valid_tenant_id(&"x".repeat(150)).is_ok());
 
     assert_eq!(
@@ -338,10 +335,7 @@ fn tenant_id_validation_parsing_and_headers() {
 
     let resolver = MultiResolver::new();
     assert_eq!(resolver.tenant_id(None), Err(TenantError::NoOrgID));
-    assert_eq!(
-        resolver.tenant_ids(Some("z|a|z")).unwrap(),
-        vec!["a", "z"]
-    );
+    assert_eq!(resolver.tenant_ids(Some("z|a|z")).unwrap(), vec!["a", "z"]);
 
     let (tid, meta) = parse_with_metadata("org1:env=prod:team=core").unwrap();
     assert_eq!(tid, "org1");
@@ -424,7 +418,12 @@ fn services_fsm_and_manager_conformance() {
         let recorded = transitions.lock().unwrap().clone();
         assert_eq!(
             recorded,
-            vec!["Starting", "Running", "Stopping:Running", "Terminated:Stopping"]
+            vec![
+                "Starting",
+                "Running",
+                "Stopping:Running",
+                "Terminated:Stopping"
+            ]
         );
 
         // 2. StopAsync on New service goes straight to Terminated
@@ -444,7 +443,9 @@ fn services_fsm_and_manager_conformance() {
                     Ok(())
                 })
             })),
-            Some(Box::new(|_| Box::pin(async { panic!("should not reach Running") }))),
+            Some(Box::new(|_| {
+                Box::pin(async { panic!("should not reach Running") })
+            })),
             None,
         );
         let cancel_ctx = ServiceContext::background();
@@ -701,8 +702,12 @@ fn errors_and_logging_conformance() {
 
     let buf = Arc::new(Mutex::new(Vec::new()));
     let base = Arc::new(
-        StructuredLogger::new(LogFormat::Logfmt, LogLevel::Info, Box::new(MemWriter(buf.clone())))
-            .with_clock(Arc::new(|| UNIX_EPOCH)),
+        StructuredLogger::new(
+            LogFormat::Logfmt,
+            LogLevel::Info,
+            Box::new(MemWriter(buf.clone())),
+        )
+        .with_clock(Arc::new(|| UNIX_EPOCH)),
     );
     let tb_rl = TokenBucketRateLimitedLogger::new(base.clone(), 1.0, 2, None);
     let t0 = Instant::now();
@@ -719,14 +724,30 @@ fn errors_and_logging_conformance() {
 
     let buf2 = Arc::new(Mutex::new(Vec::new()));
     let base2 = Arc::new(
-        StructuredLogger::new(LogFormat::Logfmt, LogLevel::Info, Box::new(MemWriter(buf2.clone())))
-            .with_clock(Arc::new(|| UNIX_EPOCH)),
+        StructuredLogger::new(
+            LogFormat::Logfmt,
+            LogLevel::Info,
+            Box::new(MemWriter(buf2.clone())),
+        )
+        .with_clock(Arc::new(|| UNIX_EPOCH)),
     );
     let iv_rl = IntervalRateLimitedLogger::new(Duration::from_secs(1), base2);
     let t_start = Instant::now();
-    iv_rl.log_at(t_start + Duration::from_millis(1), LogLevel::Info, &[("msg", "a")]);
-    iv_rl.log_at(t_start + Duration::from_millis(2), LogLevel::Info, &[("msg", "b")]);
-    iv_rl.log_at(t_start + Duration::from_secs(2), LogLevel::Info, &[("msg", "c")]);
+    iv_rl.log_at(
+        t_start + Duration::from_millis(1),
+        LogLevel::Info,
+        &[("msg", "a")],
+    );
+    iv_rl.log_at(
+        t_start + Duration::from_millis(2),
+        LogLevel::Info,
+        &[("msg", "b")],
+    );
+    iv_rl.log_at(
+        t_start + Duration::from_secs(2),
+        LogLevel::Info,
+        &[("msg", "c")],
+    );
     assert_eq!(
         String::from_utf8(buf2.lock().unwrap().clone())
             .unwrap()

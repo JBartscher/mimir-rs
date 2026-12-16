@@ -79,10 +79,19 @@ impl std::fmt::Display for DelayStore {
 
 #[async_trait]
 impl ObjectStore for DelayStore {
-    async fn put_opts(&self, l: &ObjPath, p: PutPayload, o: PutOptions) -> object_store::Result<PutResult> {
+    async fn put_opts(
+        &self,
+        l: &ObjPath,
+        p: PutPayload,
+        o: PutOptions,
+    ) -> object_store::Result<PutResult> {
         self.inner.put_opts(l, p, o).await
     }
-    async fn put_multipart_opts(&self, l: &ObjPath, o: PutMultipartOpts) -> object_store::Result<Box<dyn MultipartUpload>> {
+    async fn put_multipart_opts(
+        &self,
+        l: &ObjPath,
+        o: PutMultipartOpts,
+    ) -> object_store::Result<Box<dyn MultipartUpload>> {
         self.inner.put_multipart_opts(l, o).await
     }
     async fn get_opts(&self, l: &ObjPath, o: GetOptions) -> object_store::Result<GetResult> {
@@ -114,7 +123,13 @@ fn delayed_stores(
     series: usize,
     registry: Option<&prometheus::Registry>,
     max_concurrent: i64,
-) -> (BucketStores, Arc<DelayStore>, tempfile::TempDir, tempfile::TempDir, StagedBlock) {
+) -> (
+    BucketStores,
+    Arc<DelayStore>,
+    tempfile::TempDir,
+    tempfile::TempDir,
+    StagedBlock,
+) {
     let delay_store = DelayStore::new();
     let bucket = BucketClient::from_object_store(delay_store.clone(), "test", "INMEMORY");
     let stage = tempfile::tempdir().unwrap();
@@ -134,7 +149,10 @@ fn delayed_stores(
     stores.initial_sync().unwrap();
     // Load the lazy index-header without touching the cache entries the tests rely on.
     let warm = stores
-        .series(TENANT, &series_request("warmup-no-such-metric", 0, 400, false, 0))
+        .series(
+            TENANT,
+            &series_request("warmup-no-such-metric", 0, 400, false, 0),
+        )
         .unwrap();
     assert!(decode_series(&warm).is_empty());
     (stores, delay_store, stage, sync, block)
@@ -174,7 +192,10 @@ fn concurrent_series_and_block_unload_never_hits_lazy_reader_closed() {
             answered += 1;
         }
     }
-    assert!(answered >= 1, "at least one query must have been pinned before the removal");
+    assert!(
+        answered >= 1,
+        "at least one query must have been pinned before the removal"
+    );
     assert!(
         remove_took >= Duration::from_millis(40),
         "remove_block must wait for the running queries, returned after {remove_took:?}"
@@ -189,7 +210,11 @@ fn gate_in_flight(registry: &prometheus::Registry) -> f64 {
         .iter()
         .filter(|family| family.get_name() == "cortex_bucket_stores_gate_queries_in_flight")
         .flat_map(|family| family.get_metric().iter())
-        .filter(|m| m.get_label().iter().any(|l| l.get_name() == "gate" && l.get_value() == "query"))
+        .filter(|m| {
+            m.get_label()
+                .iter()
+                .any(|l| l.get_name() == "gate" && l.get_value() == "query")
+        })
         .map(|m| m.get_gauge().get_value())
         .sum()
 }
@@ -207,7 +232,11 @@ fn series_stream_cancels_promptly_on_client_drop_and_releases_query_gate() {
 
     let (exit_after_drop, in_flight_while_running) = rt.block_on(async {
         let mut stream = stores.series_stream(TENANT, series_request("metric", 0, 400, false, 0));
-        let first = stream.next().await.expect("hints frame").expect("hints frame is ok");
+        let first = stream
+            .next()
+            .await
+            .expect("hints frame")
+            .expect("hints frame is ok");
         assert!(matches!(
             first.result,
             Some(mimir_proto::storepb::series_response::Result::ResponseHints(_))
@@ -216,12 +245,18 @@ fn series_stream_cancels_promptly_on_client_drop_and_releases_query_gate() {
         drop(stream);
         let dropped = Instant::now();
         while gate_in_flight(&registry) > 0.0 {
-            assert!(dropped.elapsed() < Duration::from_secs(5), "the query gate was never released");
+            assert!(
+                dropped.elapsed() < Duration::from_secs(5),
+                "the query gate was never released"
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         (dropped.elapsed(), in_flight)
     });
-    assert_eq!(1.0, in_flight_while_running, "the query must hold the gate while it runs");
+    assert_eq!(
+        1.0, in_flight_while_running,
+        "the query must hold the gate while it runs"
+    );
     assert!(
         exit_after_drop < Duration::from_millis(500),
         "the query kept running {exit_after_drop:?} after its client went away"
@@ -229,7 +264,9 @@ fn series_stream_cancels_promptly_on_client_drop_and_releases_query_gate() {
 
     // The gate has a single slot: the next query only succeeds if the first one released it.
     delay_store.delay_ms.store(0, Ordering::SeqCst);
-    let responses = stores.series(TENANT, &series_request("metric", 0, 400, false, 0)).unwrap();
+    let responses = stores
+        .series(TENANT, &series_request("metric", 0, 400, false, 0))
+        .unwrap();
     assert_eq!(50, decode_series(&responses).len());
     stores.close_all().unwrap();
 }
@@ -259,8 +296,15 @@ fn series_stream_with_stalled_client_stops_on_close_all_and_drains_to_unavailabl
     );
 
     let items: Vec<_> = futures::executor::block_on(stream.collect::<Vec<_>>());
-    assert!(items.len() >= 2, "buffered responses are delivered before the terminal error");
-    let last = items.last().unwrap().as_ref().expect_err("a canceled stream must not end cleanly");
+    assert!(
+        items.len() >= 2,
+        "buffered responses are delivered before the terminal error"
+    );
+    let last = items
+        .last()
+        .unwrap()
+        .as_ref()
+        .expect_err("a canceled stream must not end cleanly");
     assert_eq!(tonic::Code::Unavailable, last.code());
 }
 
@@ -314,7 +358,9 @@ impl BucketReader for CountingReader {
     }
 }
 
-fn stage_objects(blocks: &[&StagedBlock]) -> (HashMap<String, Vec<u8>>, Vec<(ShipperBlockMeta, Vec<u8>)>) {
+fn stage_objects(
+    blocks: &[&StagedBlock],
+) -> (HashMap<String, Vec<u8>>, Vec<(ShipperBlockMeta, Vec<u8>)>) {
     let mut objects = HashMap::new();
     let mut staged = Vec::new();
     for block in blocks {
@@ -323,7 +369,10 @@ fn stage_objects(blocks: &[&StagedBlock]) -> (HashMap<String, Vec<u8>>, Vec<(Shi
         for entry in std::fs::read_dir(block.dir.join("chunks")).unwrap() {
             let entry = entry.unwrap();
             let name = entry.file_name().to_string_lossy().into_owned();
-            objects.insert(format!("{}/chunks/{name}", block.id), std::fs::read(entry.path()).unwrap());
+            objects.insert(
+                format!("{}/chunks/{name}", block.id),
+                std::fs::read(entry.path()).unwrap(),
+            );
             segments.push(name);
         }
         segments.sort();
@@ -349,7 +398,12 @@ fn new_block(
         "unused".to_string(),
         cache,
         Arc::new(IndexBytesHeaderReader::new(index).unwrap()),
-        mimir_storegateway::partitioner::new_gap_based_partitioners(512 * 1024, 512 * 1024, 512 * 1024, None),
+        mimir_storegateway::partitioner::new_gap_based_partitioners(
+            512 * 1024,
+            512 * 1024,
+            512 * 1024,
+            None,
+        ),
     )
 }
 
@@ -363,7 +417,12 @@ fn family_samples(
     let mut count = 0;
     for family in registry.gather().iter().filter(|f| f.get_name() == name) {
         for m in family.get_metric() {
-            let label = |n: &str| m.get_label().iter().find(|l| l.get_name() == n).map(|l| l.get_value());
+            let label = |n: &str| {
+                m.get_label()
+                    .iter()
+                    .find(|l| l.get_name() == n)
+                    .map(|l| l.get_value())
+            };
             if label("data_type") != Some(data_type) {
                 continue;
             }
@@ -388,7 +447,13 @@ fn preload_series_coalesces_ranges_populates_index_cache_and_observes_series_byt
     let registry = prometheus::Registry::new();
     let metrics = Arc::new(BucketStoreMetrics::new(Some(&registry)));
     let cache = Arc::new(RemoteIndexCache::new(Arc::new(MockRemoteCache::new()), None).unwrap());
-    let store = BucketStore::new(TENANT, reader.clone(), "unused", metrics, Default::default());
+    let store = BucketStore::new(
+        TENANT,
+        reader.clone(),
+        "unused",
+        metrics,
+        Default::default(),
+    );
     for (meta, index) in staged {
         let bucket: Arc<dyn BucketReader> = reader.clone();
         store
@@ -411,10 +476,26 @@ fn preload_series_coalesces_ranges_populates_index_cache_and_observes_series_byt
         "cold query must coalesce chunk reads, made {chunk_reads}"
     );
 
-    let (series_bytes, _) = family_samples(&registry, "cortex_bucket_store_series_data_size_fetched_bytes", "series", None);
-    assert!(series_bytes > 0.0, "series-bytes must be observed, got {series_bytes}");
-    let (fetched, _) = family_samples(&registry, "cortex_bucket_store_series_data_fetched", "series", Some(""));
-    assert_eq!(200.0, fetched, "every series is fetched from the bucket exactly once");
+    let (series_bytes, _) = family_samples(
+        &registry,
+        "cortex_bucket_store_series_data_size_fetched_bytes",
+        "series",
+        None,
+    );
+    assert!(
+        series_bytes > 0.0,
+        "series-bytes must be observed, got {series_bytes}"
+    );
+    let (fetched, _) = family_samples(
+        &registry,
+        "cortex_bucket_store_series_data_fetched",
+        "series",
+        Some(""),
+    );
+    assert_eq!(
+        200.0, fetched,
+        "every series is fetched from the bucket exactly once"
+    );
 
     let totals = |cache: &RemoteIndexCache| {
         ALL_CACHE_TYPES.iter().fold((0.0, 0.0), |(req, hit), typ| {
@@ -425,11 +506,18 @@ fn preload_series_coalesces_ranges_populates_index_cache_and_observes_series_byt
     reader.reset();
     let warm = decode_series(&store.series(&req).unwrap());
     assert_eq!(200, warm.len());
-    assert_eq!((0, chunk_reads), reader.reads(), "a warm query reads no index bytes");
+    assert_eq!(
+        (0, chunk_reads),
+        reader.reads(),
+        "a warm query reads no index bytes"
+    );
     let (requests_after, hits_after) = totals(&cache);
     let requests = requests_after - requests_before;
     let hit_rate = (hits_after - hits_before) / requests;
-    assert!(requests > 0.0 && hit_rate >= 0.95, "warm index cache hit rate {hit_rate}");
+    assert!(
+        requests > 0.0 && hit_rate >= 0.95,
+        "warm index cache hit rate {hit_rate}"
+    );
 }
 
 #[test]
@@ -442,11 +530,15 @@ fn postings_cache_uses_snappy_codec_and_deduplicates_concurrent_expanded_posting
     let make_block = |cache: Arc<dyn IndexCache>| {
         let reader = CountingReader::new(objects.clone());
         let bucket: Arc<dyn BucketReader> = reader.clone();
-        (new_block(meta.clone(), index.clone(), bucket, cache), reader)
+        (
+            new_block(meta.clone(), index.clone(), bucket, cache),
+            reader,
+        )
     };
 
     // Baseline: what a single expansion costs.
-    let (baseline_block, baseline_reader) = make_block(mimir_storegateway::bucket::new_noop_index_cache());
+    let (baseline_block, baseline_reader) =
+        make_block(mimir_storegateway::bucket::new_noop_index_cache());
     let stats = SafeQueryStats::new();
     let (expected_refs, _) = baseline_block
         .index_reader(strategy())
@@ -475,7 +567,10 @@ fn postings_cache_uses_snappy_codec_and_deduplicates_concurrent_expanded_posting
                     let index = block.index_reader(strategy());
                     barrier.wait();
                     let stats = SafeQueryStats::new();
-                    index.expanded_postings_promise(&matchers, &stats).unwrap().0
+                    index
+                        .expanded_postings_promise(&matchers, &stats)
+                        .unwrap()
+                        .0
                 })
             })
             .collect();
@@ -490,33 +585,46 @@ fn postings_cache_uses_snappy_codec_and_deduplicates_concurrent_expanded_posting
 
     // Postings and expanded postings are cached with the upstream snappy codec.
     let label = Label::new("__name__", "metric");
-    let mut cached = cache.FetchMultiPostings(&(), TENANT, block.meta.ulid, std::slice::from_ref(&label));
+    let mut cached =
+        cache.FetchMultiPostings(&(), TENANT, block.meta.ulid, std::slice::from_ref(&label));
     let (bytes, hit) = cached.next();
     let bytes = bytes.filter(|_| hit).expect("postings must be cached");
     assert!(postings_codec::is_diff_varint_snappy_with_matchers_encoded_postings(&bytes));
-    let (mut postings, key, pending) = postings_codec::diff_varint_snappy_matchers_decode(&bytes).unwrap();
+    let (mut postings, key, pending) =
+        postings_codec::diff_varint_snappy_matchers_decode(&bytes).unwrap();
     assert_eq!("__name__=metric", key);
     assert!(pending.is_empty());
     let raw = postings_codec::expand_postings(&mut postings).unwrap();
     assert_eq!(50, raw.len());
     assert!(raw.iter().map(|r| r * 16).eq(expected_refs.iter().copied()));
 
-    let key = canonical_label_matchers_key(&[mimir_storage::tsdb_blocks::indexcache::LabelMatcher::new(
-        mimir_storage::tsdb_blocks::indexcache::MatchType::Equal,
-        "__name__",
-        "metric",
-    )]);
-    let (data, hit) = cache.FetchExpandedPostings(&(), TENANT, block.meta.ulid, key.clone(), strategy().name());
-    let data = data.filter(|_| hit).expect("expanded postings must be cached");
+    let key =
+        canonical_label_matchers_key(&[mimir_storage::tsdb_blocks::indexcache::LabelMatcher::new(
+            mimir_storage::tsdb_blocks::indexcache::MatchType::Equal,
+            "__name__",
+            "metric",
+        )]);
+    let (data, hit) =
+        cache.FetchExpandedPostings(&(), TENANT, block.meta.ulid, key.clone(), strategy().name());
+    let data = data
+        .filter(|_| hit)
+        .expect("expanded postings must be cached");
     assert!(postings_codec::is_diff_varint_snappy_with_matchers_encoded_postings(&data));
-    let (mut postings, cached_key, _) = postings_codec::diff_varint_snappy_matchers_decode(&data).unwrap();
+    let (mut postings, cached_key, _) =
+        postings_codec::diff_varint_snappy_matchers_decode(&data).unwrap();
     assert_eq!(key, cached_key);
-    assert_eq!(expected_refs, postings_codec::expand_postings(&mut postings).unwrap());
+    assert_eq!(
+        expected_refs,
+        postings_codec::expand_postings(&mut postings).unwrap()
+    );
 
     // A later query is served from the cache without touching the bucket.
     reader.reset();
     let stats = SafeQueryStats::new();
-    let (refs, _) = block.index_reader(strategy()).expanded_postings_promise(&matchers, &stats).unwrap();
+    let (refs, _) = block
+        .index_reader(strategy())
+        .expanded_postings_promise(&matchers, &stats)
+        .unwrap();
     assert_eq!(expected_refs, refs);
     assert_eq!((0, 0), reader.reads());
 }
@@ -546,12 +654,21 @@ fn block_pins_delay_close_and_readers_never_leak_pending_counts() {
     };
     let deadline = Instant::now() + Duration::from_secs(5);
     while !block.closed.load(Ordering::SeqCst) {
-        assert!(Instant::now() < deadline, "close_and_wait never marked the block closed");
+        assert!(
+            Instant::now() < deadline,
+            "close_and_wait never marked the block closed"
+        );
         std::thread::sleep(Duration::from_millis(2));
     }
     std::thread::sleep(Duration::from_millis(100));
-    assert!(!closed.load(Ordering::SeqCst), "close_and_wait returned while a query held a pin");
-    assert!(block.try_pin().is_none(), "a closing block must refuse new pins");
+    assert!(
+        !closed.load(Ordering::SeqCst),
+        "close_and_wait returned while a query held a pin"
+    );
+    assert!(
+        block.try_pin().is_none(),
+        "a closing block must refuse new pins"
+    );
     drop(pin);
     closer.join().unwrap();
     assert!(closed.load(Ordering::SeqCst));
@@ -563,19 +680,32 @@ fn block_pins_delay_close_and_readers_never_leak_pending_counts() {
         let (objects, staged) = stage_objects(&[&staged_block]);
         let (meta, index) = staged.into_iter().next().unwrap();
         let reader: Arc<dyn BucketReader> = CountingReader::new(objects);
-        Arc::new(new_block(meta, index, reader, mimir_storegateway::bucket::new_noop_index_cache()))
+        Arc::new(new_block(
+            meta,
+            index,
+            reader,
+            mimir_storegateway::bucket::new_noop_index_cache(),
+        ))
     };
     {
         let _chunks = fresh.chunk_reader();
         assert_eq!(1, fresh.pending_readers.load(Ordering::SeqCst));
     }
-    assert_eq!(0, fresh.pending_readers.load(Ordering::SeqCst), "a dropped chunk reader must release its count");
+    assert_eq!(
+        0,
+        fresh.pending_readers.load(Ordering::SeqCst),
+        "a dropped chunk reader must release its count"
+    );
 
     let first = fresh.index_reader(strategy());
     let second = fresh.index_reader(strategy());
     first.close();
     drop(first);
-    assert_eq!(1, fresh.pending_readers.load(Ordering::SeqCst), "close followed by drop must release once");
+    assert_eq!(
+        1,
+        fresh.pending_readers.load(Ordering::SeqCst),
+        "close followed by drop must release once"
+    );
     drop(second);
     assert_eq!(0, fresh.pending_readers.load(Ordering::SeqCst));
 }

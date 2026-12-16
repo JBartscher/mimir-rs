@@ -425,12 +425,24 @@ mod tests {
         };
 
         assert_eq!(
-            store.add_str("http_requests_total", MetricType::Counter, "Total HTTP", "requests", limits),
+            store.add_str(
+                "http_requests_total",
+                MetricType::Counter,
+                "Total HTTP",
+                "requests",
+                limits
+            ),
             Ok(true)
         );
         // Fast-path refresh returns Ok(false) without inserting duplicate
         assert_eq!(
-            store.add_borrowed("http_requests_total", MetricType::Counter, "Total HTTP", "requests", limits),
+            store.add_borrowed(
+                "http_requests_total",
+                MetricType::Counter,
+                "Total HTTP",
+                "requests",
+                limits
+            ),
             Ok(false)
         );
         assert_eq!(store.num_entries(), 1);

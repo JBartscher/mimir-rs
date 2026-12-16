@@ -547,8 +547,15 @@ impl<D: Distributor + Send + Sync + 'static> SearchQuerier for DistributorQuerie
             Ok(matchers) => matchers,
             Err(err) => return new_err_search_result_set(err),
         };
-        self.distributor
-            .search_label_values(ctx, mint, self.maxt, name, params, hints, &prom_matchers)
+        self.distributor.search_label_values(
+            ctx,
+            mint,
+            self.maxt,
+            name,
+            params,
+            hints,
+            &prom_matchers,
+        )
     }
 }
 
@@ -823,7 +830,6 @@ impl<D> DistributorQuerier<D> {
     }
 }
 
-
 pub struct DistributorExemplarQueryable<D> {
     distributor: Arc<D>,
 }
@@ -864,7 +870,8 @@ impl<D: Distributor> DistributorExemplarQuerier<D> {
     }
 }
 
-impl<D: Distributor + Send + Sync> crate::tenantfederation::merge_exemplar_queryable::ExemplarQuerier
+impl<D: Distributor + Send + Sync>
+    crate::tenantfederation::merge_exemplar_queryable::ExemplarQuerier
     for DistributorExemplarQuerier<D>
 {
     fn select(

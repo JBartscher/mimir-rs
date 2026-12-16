@@ -14,12 +14,12 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures::StreamExt;
 use mimir_common::tenant::valid_tenant_id;
+use mimir_storage::bucket::TenantConfigProvider;
 use mimir_storage::shipper::{BlockMeta, META_FILENAME};
 use mimir_storage::tsdb_blocks::block::validation::{
     check_block_on_disk, check_max_block_size, check_meta, sanitize_for_upload,
     CheckBlockOnDiskOptions, CheckMetaOptions, MaxBlockInvalidSizeError, UPLOAD_SOURCE,
 };
-use mimir_storage::bucket::TenantConfigProvider;
 use mimir_storage::{BucketClient, BucketError};
 use prometheus::{CounterVec, Opts, Registry};
 use serde::{Deserialize, Serialize};

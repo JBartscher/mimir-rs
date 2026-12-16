@@ -194,7 +194,8 @@ impl KpromMetrics {
 
     /// Records/bytes buffered within the client (consumer path, `fetch_concurrency_max = 0`).
     pub fn set_buffered_fetch(&self, records: i64, bytes: i64) {
-        self.buffered_fetch_records.store(records, Ordering::Relaxed);
+        self.buffered_fetch_records
+            .store(records, Ordering::Relaxed);
         self.buffered_fetch_bytes.store(bytes, Ordering::Relaxed);
     }
 
@@ -307,7 +308,11 @@ mod tests {
     #[test]
     fn exposes_like_kprom_reader_client_metrics() {
         let reg = Registry::new();
-        let m = KpromMetrics::new("cortex_ingest_storage_reader", "partition-reader", Some(&reg));
+        let m = KpromMetrics::new(
+            "cortex_ingest_storage_reader",
+            "partition-reader",
+            Some(&reg),
+        );
         let out = render(&reg);
         // Only the GaugeFuncs are exposed before any event.
         assert!(out.contains(

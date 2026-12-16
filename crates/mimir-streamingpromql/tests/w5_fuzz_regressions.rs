@@ -5,7 +5,9 @@
 use std::sync::Arc;
 
 use mimir_streamingpromql::engine::{Engine, EngineOptions, QueryLimits};
-use mimir_streamingpromql::operators::selectors::{MemorySeries, MemoryStorage, StorageSample, StorageSeries};
+use mimir_streamingpromql::operators::selectors::{
+    MemorySeries, MemoryStorage, StorageSample, StorageSeries,
+};
 use mimir_streamingpromql::result::Value;
 use mimir_streamingpromql::types::data::{FPoint, HPoint};
 use mimir_tsdb::chunkenc::{CounterResetHint, FloatHistogram, HistogramSpan};
@@ -27,19 +29,31 @@ fn hist(count: f64, hint: CounterResetHint, buckets: Vec<f64>) -> FloatHistogram
         zero_threshold: 0.001,
         count,
         sum: count,
-        positive_spans: vec![HistogramSpan { offset: 0, length: buckets.len() as u32 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: buckets.len() as u32,
+        }],
         positive_buckets: buckets,
         ..FloatHistogram::default()
     }
 }
 
-fn hist_series(name: &str, extra: &[(&str, &str)], pts: Vec<(i64, FloatHistogram)>) -> Arc<dyn StorageSeries> {
+fn hist_series(
+    name: &str,
+    extra: &[(&str, &str)],
+    pts: Vec<(i64, FloatHistogram)>,
+) -> Arc<dyn StorageSeries> {
     // Struct literal on purpose: MemorySeries::new rewrites hints like a TSDB chunk would.
     Arc::new(MemorySeries {
         labels: labels(name, extra),
         samples: pts
             .into_iter()
-            .map(|(t, h)| StorageSample::Histogram(HPoint { t, h: Some(Arc::new(h)) }))
+            .map(|(t, h)| {
+                StorageSample::Histogram(HPoint {
+                    t,
+                    h: Some(Arc::new(h)),
+                })
+            })
             .collect(),
     })
 }
@@ -47,15 +61,26 @@ fn hist_series(name: &str, extra: &[(&str, &str)], pts: Vec<(i64, FloatHistogram
 fn float_series(name: &str, extra: &[(&str, &str)], pts: &[(i64, f64)]) -> Arc<dyn StorageSeries> {
     Arc::new(MemorySeries {
         labels: labels(name, extra),
-        samples: pts.iter().map(|&(t, f)| StorageSample::Float(FPoint { t, f })).collect(),
+        samples: pts
+            .iter()
+            .map(|&(t, f)| StorageSample::Float(FPoint { t, f }))
+            .collect(),
     })
 }
 
 fn run(series: Vec<Arc<dyn StorageSeries>>, expr: &str, t: i64, delayed: bool) -> Value {
-    let options = EngineOptions { enable_delayed_name_removal: delayed, ..EngineOptions::default() };
-    let limits = QueryLimits { enable_delayed_name_removal: delayed, ..QueryLimits::default() };
+    let options = EngineOptions {
+        enable_delayed_name_removal: delayed,
+        ..EngineOptions::default()
+    };
+    let limits = QueryLimits {
+        enable_delayed_name_removal: delayed,
+        ..QueryLimits::default()
+    };
     let engine = Engine::new(options, limits).unwrap();
-    let mut q = engine.new_instant_query(Arc::new(MemoryStorage::new(series)), expr, t).unwrap();
+    let mut q = engine
+        .new_instant_query(Arc::new(MemoryStorage::new(series)), expr, t)
+        .unwrap();
     let result = q.exec();
     q.close();
     assert!(result.error.is_none(), "{expr}: {:?}", result.error);
@@ -65,12 +90,28 @@ fn run(series: Vec<Arc<dyn StorageSeries>>, expr: &str, t: i64, delayed: bool) -
 #[test]
 fn sum_and_avg_compact_the_resulting_histogram() {
     for expr in ["sum(h)", "avg(h)"] {
-        let h = hist(4.0, CounterResetHint::UnknownCounterReset, vec![0.0, 4.0, 0.0]);
-        match run(vec![hist_series("h", &[], vec![(60_000, h)])], expr, 60_000, false) {
+        let h = hist(
+            4.0,
+            CounterResetHint::UnknownCounterReset,
+            vec![0.0, 4.0, 0.0],
+        );
+        match run(
+            vec![hist_series("h", &[], vec![(60_000, h)])],
+            expr,
+            60_000,
+            false,
+        ) {
             Value::Vector(v) => {
                 let h = v[0].h.as_ref().unwrap();
                 assert_eq!(h.positive_buckets, vec![4.0], "{expr}");
-                assert_eq!(h.positive_spans, vec![HistogramSpan { offset: 1, length: 1 }], "{expr}");
+                assert_eq!(
+                    h.positive_spans,
+                    vec![HistogramSpan {
+                        offset: 1,
+                        length: 1
+                    }],
+                    "{expr}"
+                );
             }
             other => panic!("{other:?}"),
         }
@@ -90,7 +131,12 @@ fn resets_compares_the_first_histogram_with_itself_like_upstream() {
 #[test]
 fn label_replace_to_the_metric_name_clears_the_delayed_drop_flag_even_without_a_match() {
     let s = float_series("c", &[("job", "a")], &[(0, 1.0), (60_000, 5.0)]);
-    match run(vec![s], r#"label_replace(rate(c[2m]), "__name__", "", "nope", "x")"#, 60_000, true) {
+    match run(
+        vec![s],
+        r#"label_replace(rate(c[2m]), "__name__", "", "nope", "x")"#,
+        60_000,
+        true,
+    ) {
         Value::Vector(v) => assert_eq!(v[0].metric.get("__name__"), "c"),
         other => panic!("{other:?}"),
     }
@@ -116,10 +162,15 @@ fn topk_instant_follows_container_heap_tie_breaking() {
     ];
     match run(s, "topk(3, c)", 60_000, false) {
         Value::Vector(v) => {
-            let mut by_value: Vec<(f64, String)> =
-                v.iter().map(|s| (s.f, s.metric.get("i").to_string())).collect();
+            let mut by_value: Vec<(f64, String)> = v
+                .iter()
+                .map(|s| (s.f, s.metric.get("i").to_string()))
+                .collect();
             by_value.sort_by(|a, b| b.0.total_cmp(&a.0));
-            assert_eq!(by_value, vec![(30.0, "4".into()), (21.0, "1".into()), (18.0, "3".into())]);
+            assert_eq!(
+                by_value,
+                vec![(30.0, "4".into()), (21.0, "1".into()), (18.0, "3".into())]
+            );
         }
         other => panic!("{other:?}"),
     }

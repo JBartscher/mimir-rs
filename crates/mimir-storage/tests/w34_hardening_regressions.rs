@@ -8,9 +8,7 @@ use chrono::Utc;
 use kafka_protocol::messages::{
     api_versions_response::ApiVersion,
     fetch_response::{FetchableTopicResponse, PartitionData},
-    metadata_response::{
-        MetadataResponseBroker, MetadataResponsePartition, MetadataResponseTopic,
-    },
+    metadata_response::{MetadataResponseBroker, MetadataResponsePartition, MetadataResponseTopic},
     produce_response::{PartitionProduceResponse, TopicProduceResponse},
     ApiKey, ApiVersionsRequest, ApiVersionsResponse, BrokerId, FetchRequest, FetchResponse,
     MetadataRequest, MetadataResponse, ProduceRequest, ProduceResponse, RequestHeader,
@@ -240,14 +238,9 @@ fn compression_rejects_corrupt_5byte_snappy_xerial_and_14byte_zstd_without_huge_
     zstd_hdr.extend_from_slice(&(64u64 * 1024 * 1024).to_le_bytes());
     zstd_hdr.push(0x00);
     let mut bad_zstd = Bytes::from(zstd_hdr);
-    let err_z = decompress_record_batch(
-        &mut bad_zstd,
-        kafka_protocol::records::Compression::Zstd,
-    )
-    .unwrap_err();
-    assert!(
-        !err_z.to_string().is_empty() && MAX_DECOMPRESSED_KAFKA_BATCH_BYTES > 64 * 1024 * 1024
-    );
+    let err_z = decompress_record_batch(&mut bad_zstd, kafka_protocol::records::Compression::Zstd)
+        .unwrap_err();
+    assert!(!err_z.to_string().is_empty() && MAX_DECOMPRESSED_KAFKA_BATCH_BYTES > 64 * 1024 * 1024);
 }
 
 #[tokio::test]
@@ -399,8 +392,12 @@ async fn writer_client_serializes_per_partition_under_retries_and_does_not_retry
         }),
     );
 
-    rx1.await.unwrap().expect("first batch succeeds after retry");
-    rx2.await.unwrap().expect("second batch succeeds after first");
+    rx1.await
+        .unwrap()
+        .expect("first batch succeeds after retry");
+    rx2.await
+        .unwrap()
+        .expect("second batch succeeds after first");
     assert_eq!(
         *observed_values.lock(),
         vec![b"first".to_vec(), b"second".to_vec()],
@@ -409,9 +406,15 @@ async fn writer_client_serializes_per_partition_under_retries_and_does_not_retry
     client.close();
     srv.abort();
 
-    assert!(ingest_writer_retriable_err(&KafkaClientError::ConnectionClosed));
-    assert!(!ingest_writer_retriable_err(&KafkaClientError::Sasl("bad".into())));
-    assert!(!ingest_writer_retriable_err(&KafkaClientError::FirstReadEof("eof".into())));
+    assert!(ingest_writer_retriable_err(
+        &KafkaClientError::ConnectionClosed
+    ));
+    assert!(!ingest_writer_retriable_err(&KafkaClientError::Sasl(
+        "bad".into()
+    )));
+    assert!(!ingest_writer_retriable_err(
+        &KafkaClientError::FirstReadEof("eof".into())
+    ));
 
     let eof_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let eof_addr = eof_listener.local_addr().unwrap();
@@ -656,12 +659,11 @@ async fn transport_scram_caps_iterations_runs_off_worker_and_redacts_expected_si
         }
     });
 
-    let transport = KafkaTransport::plaintext(Duration::from_secs(2)).with_sasl(
-        SaslAuthConfig::ScramSha256 {
+    let transport =
+        KafkaTransport::plaintext(Duration::from_secs(2)).with_sasl(SaslAuthConfig::ScramSha256 {
             username: "u".into(),
             password: "p".into(),
-        },
-    );
+        });
     let err = transport
         .connect(&addr.to_string(), "c1", Duration::from_secs(2))
         .await
@@ -747,8 +749,7 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
                             xml.len()
                         )
                     } else {
-                        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nETag: \"e1\"\r\n\r\n"
-                            .to_string()
+                        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nETag: \"e1\"\r\n\r\n".to_string()
                     };
                     if sock.write_all(resp.as_bytes()).await.is_err() {
                         return;
@@ -800,9 +801,7 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
         Bytes::from_static(b"{}"),
         ObjectUploadOptions {
             content_type: None,
-            condition: Some(UploadCondition::IfMatch(ObjectVersion::ETag(
-                "e1".into(),
-            ))),
+            condition: Some(UploadCondition::IfMatch(ObjectVersion::ETag("e1".into()))),
         },
     )
     .await
@@ -811,10 +810,19 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
     let tenant = bkt.for_user("t");
     tenant.upload("k", Bytes::from_static(b"A")).await.unwrap();
     tenant.upload("/k", Bytes::from_static(b"B")).await.unwrap();
-    let err = bkt.upload_with_options("rejected", Bytes::from_static(b"X"), ObjectUploadOptions {
-        condition: Some(UploadCondition::IfNotMatch(ObjectVersion::ETag("old".into()))),
-        ..Default::default()
-    }).await.unwrap_err();
+    let err = bkt
+        .upload_with_options(
+            "rejected",
+            Bytes::from_static(b"X"),
+            ObjectUploadOptions {
+                condition: Some(UploadCondition::IfNotMatch(ObjectVersion::ETag(
+                    "old".into(),
+                ))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
     assert_eq!(err.to_string(), "upload option is not supported: 3");
 
     {
@@ -841,10 +849,7 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
             .iter()
             .find(|(r, _)| r.starts_with("PUT /bkt/obj2.json"))
             .unwrap();
-        assert_eq!(
-            put2.1.get("if-match").map(String::as_str),
-            Some(r#""e1""#)
-        );
+        assert_eq!(put2.1.get("if-match").map(String::as_str), Some(r#""e1""#));
     }
 
     let iter_err = bkt.iter_dir("loop").await.unwrap_err();
@@ -869,8 +874,7 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
         vec!["/usr/local/bin/cred-helper"]
     );
     assert_eq!(
-        split_credential_process_args(r#"'/path with spaces/helper' --profile "my prof""#)
-            .unwrap(),
+        split_credential_process_args(r#"'/path with spaces/helper' --profile "my prof""#).unwrap(),
         vec!["/path with spaces/helper", "--profile", "my prof"]
     );
     let mut exp = Expiry::default();
@@ -998,7 +1002,9 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
                 }
                 let head = String::from_utf8_lossy(&buf);
                 let resp = if head.starts_with("PUT ") && head.contains("/cas ") {
-                    assert!(head.to_ascii_lowercase().contains("\r\nif-none-match: \"old\"\r\n"));
+                    assert!(head
+                        .to_ascii_lowercase()
+                        .contains("\r\nif-none-match: \"old\"\r\n"));
                     "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 } else if head.contains("restype=container") {
                     "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -1031,10 +1037,19 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
             .await
             .unwrap()
             .unwrap();
-    az_bkt.upload_with_options("cas", Bytes::from_static(b"new"), ObjectUploadOptions {
-        condition: Some(UploadCondition::IfNotMatch(ObjectVersion::ETag(r#""old""#.into()))),
-        ..Default::default()
-    }).await.unwrap();
+    az_bkt
+        .upload_with_options(
+            "cas",
+            Bytes::from_static(b"new"),
+            ObjectUploadOptions {
+                condition: Some(UploadCondition::IfNotMatch(ObjectVersion::ETag(
+                    r#""old""#.into(),
+                ))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
     let az_res = az_bkt
         .upload_with_options(
             "k",
@@ -1052,6 +1067,9 @@ async fn s3_gcs_azure_bucket_and_shipper_hardening() {
         "Azure non-idempotent IfNotExists must not retry 503"
     );
     assert!(az_bkt.download("k").await.is_err());
-    assert!(az_calls.load(Ordering::SeqCst) > 1, "idempotent Azure download must retry 503");
+    assert!(
+        az_calls.load(Ordering::SeqCst) > 1,
+        "idempotent Azure download must retry 503"
+    );
     az_srv.abort();
 }

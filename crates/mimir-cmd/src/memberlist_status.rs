@@ -10,10 +10,12 @@
 //! `Accept: application/json`) is dskit's and lives in
 //! [`mimir_ring::kv::memberlist::http_status`].
 
-use mimir_ring::kv::memberlist::gofmt::{format_date_time_millis, format_time_millis, humanize_ibytes};
+use mimir_ring::kv::memberlist::gofmt::{
+    format_date_time_millis, format_time_millis, humanize_ibytes,
+};
 use mimir_ring::kv::memberlist::http_status::{
-    html_escape, node_address, role_from_meta, url_query_escape, zone_from_meta,
-    StatusMessage, StatusPageData,
+    html_escape, node_address, role_from_meta, url_query_escape, zone_from_meta, StatusMessage,
+    StatusPageData,
 };
 use mimir_ring::kv::memberlist::wire::NodeStateType;
 
@@ -130,7 +132,9 @@ pub fn render_memberlist_status_page(d: &StatusPageData) -> String {
             r##"</td>
                             <td class="align-middle font-monospace small fit-width text-nowrap">"##,
         );
-        out.push_str(&html_escape(&format_bytes(d.store_sizes.get(k).copied().unwrap_or(0))));
+        out.push_str(&html_escape(&format_bytes(
+            d.store_sizes.get(k).copied().unwrap_or(0),
+        )));
         out.push_str(
             r##"</td>
                             <td class="align-middle font-monospace small fit-width">"##,

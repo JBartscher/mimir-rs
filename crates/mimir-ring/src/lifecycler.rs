@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use mimir_common::services::{basic_service, ManagedBasicService, Service, ServiceContext, ServiceError, State};
+use mimir_common::services::{
+    basic_service, ManagedBasicService, Service, ServiceContext, ServiceError, State,
+};
 use mimir_config::ingester::RingConfig;
 use mimir_proto::ringpb::{Desc, InstanceDesc, InstanceState};
 use parking_lot::{Mutex, RwLock};
@@ -163,18 +165,27 @@ impl BasicLifecyclerMetrics {
         labels.insert("name".to_string(), ring_name.to_string());
 
         let heartbeats = Counter::with_opts(
-            Opts::new("ring_member_heartbeats_total", "The total number of heartbeats sent.")
-                .const_labels(labels.clone()),
+            Opts::new(
+                "ring_member_heartbeats_total",
+                "The total number of heartbeats sent.",
+            )
+            .const_labels(labels.clone()),
         )
         .expect("valid metric");
         let tokens_owned = Gauge::with_opts(
-            Opts::new("ring_member_tokens_owned", "The number of tokens owned in the ring.")
-                .const_labels(labels.clone()),
+            Opts::new(
+                "ring_member_tokens_owned",
+                "The number of tokens owned in the ring.",
+            )
+            .const_labels(labels.clone()),
         )
         .expect("valid metric");
         let tokens_to_own = Gauge::with_opts(
-            Opts::new("ring_member_tokens_to_own", "The number of tokens to own in the ring.")
-                .const_labels(labels.clone()),
+            Opts::new(
+                "ring_member_tokens_to_own",
+                "The number of tokens to own in the ring.",
+            )
+            .const_labels(labels.clone()),
         )
         .expect("valid metric");
         let read_only = Gauge::with_opts(
@@ -331,10 +342,7 @@ impl BasicLifecycler {
         self.change_state_locked(&op, state).await
     }
 
-    pub async fn change_state_inner(
-        &self,
-        state: InstanceState,
-    ) -> Result<(), LifecyclerError> {
+    pub async fn change_state_inner(&self, state: InstanceState) -> Result<(), LifecyclerError> {
         let op = self.op_lock.lock().await;
         self.change_state_locked(&op, state).await
     }
@@ -1458,7 +1466,8 @@ impl Lifecycler {
     }
 
     pub fn set_unregister_on_shutdown(&self, enabled: bool) {
-        self.unregister_on_shutdown.store(enabled, Ordering::Release);
+        self.unregister_on_shutdown
+            .store(enabled, Ordering::Release);
     }
 
     pub fn should_unregister_on_shutdown(&self) -> bool {
@@ -2418,15 +2427,20 @@ mod tests {
             from: InstanceState::Active,
             to: InstanceState::Joining,
         };
-        assert_eq!(error.to_string(), "changing instance state from ACTIVE -> JOINING is disallowed");
+        assert_eq!(
+            error.to_string(),
+            "changing instance state from ACTIVE -> JOINING is disallowed"
+        );
     }
 
     fn lifecycler_addr(cfg: &RingConfig, listen_port: u16) -> Result<String, LifecyclerError> {
         let lc_cfg = LifecyclerConfig::from_ring_config(cfg, listen_port)?;
         let kv: Arc<dyn KvClient> = Arc::new(InMemoryKv::new(ring_desc_codec()));
-        Ok(Lifecycler::with_store(lc_cfg, kv, None, "ingester", "ring", false, None)
-            .addr
-            .clone())
+        Ok(
+            Lifecycler::with_store(lc_cfg, kv, None, "ingester", "ring", false, None)
+                .addr
+                .clone(),
+        )
     }
 
     /// dskit `NewLifecycler` / mimir `ToTokenlessBasicLifecyclerConfig` register
@@ -2438,14 +2452,23 @@ mod tests {
             ("1.2.3.4", 1111, 9095, "1.2.3.4:1111"),
             ("fc99::9a", 0, 9095, "[fc99::9a]:9095"),
             ("2001:db8::1", 1111, 9095, "[2001:db8::1]:1111"),
-            ("ingester-0.ingester.svc", 0, 9095, "ingester-0.ingester.svc:9095"),
+            (
+                "ingester-0.ingester.svc",
+                0,
+                9095,
+                "ingester-0.ingester.svc:9095",
+            ),
         ] {
             let cfg = RingConfig {
                 instance_addr: addr.to_string(),
                 instance_port: port,
                 ..Default::default()
             };
-            assert_eq!(lifecycler_addr(&cfg, listen).unwrap(), want, "classic {addr}");
+            assert_eq!(
+                lifecycler_addr(&cfg, listen).unwrap(),
+                want,
+                "classic {addr}"
+            );
             let basic = BasicLifecyclerConfig::from_ring_config_tokenless(&cfg, listen).unwrap();
             assert_eq!(basic.addr, want, "tokenless {addr}");
         }
@@ -2461,7 +2484,9 @@ mod tests {
             ..Default::default()
         };
         let want = "no useable address found for interfaces [mimir-no-such-if0]";
-        let err = LifecyclerConfig::from_ring_config(&cfg, 9095).err().expect("must fail");
+        let err = LifecyclerConfig::from_ring_config(&cfg, 9095)
+            .err()
+            .expect("must fail");
         assert_eq!(err.to_string(), want);
         let err = BasicLifecyclerConfig::from_ring_config_tokenless(&cfg, 9095)
             .err()
@@ -2479,15 +2504,25 @@ mod tests {
             ..Default::default()
         };
         // `lo` only has loopback addresses, which filterBestIP never selects.
-        let err = LifecyclerConfig::from_ring_config(&cfg, 9095).err().expect("must fail");
-        assert_eq!(err.to_string(), "no useable address found for interfaces [lo]");
+        let err = LifecyclerConfig::from_ring_config(&cfg, 9095)
+            .err()
+            .expect("must fail");
+        assert_eq!(
+            err.to_string(),
+            "no useable address found for interfaces [lo]"
+        );
 
-        let cfg = RingConfig { instance_addr: String::new(), ..Default::default() };
-        if let Ok(expected) = mimir_common::netutil::get_first_address_of(
-            &cfg.instance_interface_names,
-            false,
-        ) {
-            assert_eq!(lifecycler_addr(&cfg, 9095).unwrap(), format!("{expected}:9095"));
+        let cfg = RingConfig {
+            instance_addr: String::new(),
+            ..Default::default()
+        };
+        if let Ok(expected) =
+            mimir_common::netutil::get_first_address_of(&cfg.instance_interface_names, false)
+        {
+            assert_eq!(
+                lifecycler_addr(&cfg, 9095).unwrap(),
+                format!("{expected}:9095")
+            );
             assert!(!expected.starts_with("127."));
         }
     }
@@ -2688,7 +2723,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_basic_lifecycler_stopping_slow_cas_does_not_deadlock_and_post_unregister_change_state_rejected() {
+    async fn test_basic_lifecycler_stopping_slow_cas_does_not_deadlock_and_post_unregister_change_state_rejected(
+    ) {
         use mimir_common::services::Service;
         use std::sync::atomic::AtomicUsize;
 
@@ -2701,16 +2737,14 @@ mod tests {
         }
 
         impl KvClient for SlowCasKv {
-            fn list<'a>(
-                &'a self,
-                prefix: &'a str,
-            ) -> BoxFuture<'a, Result<Vec<String>, KvError>> {
+            fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<String>, KvError>> {
                 self.inner.list(prefix)
             }
             fn get<'a>(
                 &'a self,
                 key: &'a str,
-            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>> {
+            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>>
+            {
                 self.inner.get(key)
             }
             fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), KvError>> {
@@ -2814,7 +2848,8 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(40)).await;
         // Concurrently queue change_state while op_lock is held during shutdown.
         let lc_race = lc.clone();
-        let race_fut = tokio::spawn(async move { lc_race.change_state(InstanceState::Active).await });
+        let race_fut =
+            tokio::spawn(async move { lc_race.change_state(InstanceState::Active).await });
         tokio::task::yield_now().await;
         cas_release.notify_waiters();
 
@@ -2823,7 +2858,10 @@ mod tests {
             .expect("stopping must not deadlock on op_lock")
             .unwrap();
         let race_res = race_fut.await.unwrap();
-        assert!(matches!(race_res, Err(LifecyclerError::NotRunning)), "got {race_res:?}");
+        assert!(
+            matches!(race_res, Err(LifecyclerError::NotRunning)),
+            "got {race_res:?}"
+        );
 
         // Ring must remain unregistered (no zombie re-insertion).
         let desc = kv
@@ -2981,13 +3019,15 @@ mod tests {
 
         let err = lc.unregister().await.unwrap_err().to_string();
         assert!(
-            err.contains("found empty ring when trying to unregister") && !err.contains("key not found"),
+            err.contains("found empty ring when trying to unregister")
+                && !err.contains("key not found"),
             "unexpected err: {err}"
         );
     }
 
     #[tokio::test]
-    async fn w23_csc_02_verify_tokens_does_not_persist_uncommitted_tokens_on_cas_failure_or_retry() {
+    async fn w23_csc_02_verify_tokens_does_not_persist_uncommitted_tokens_on_cas_failure_or_retry()
+    {
         use std::sync::atomic::AtomicUsize;
 
         // (a) CAS failure after token conflict must leave local tokens & tokens_file_path untouched.
@@ -3002,18 +3042,26 @@ mod tests {
             fn get<'a>(
                 &'a self,
                 key: &'a str,
-            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>> {
+            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>>
+            {
                 self.inner.get(key)
             }
             fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), KvError>> {
                 self.inner.delete(key)
             }
-            fn cas<'a>(&'a self, key: &'a str, mut f: crate::kv::CasFn) -> BoxFuture<'a, Result<(), KvError>> {
+            fn cas<'a>(
+                &'a self,
+                key: &'a str,
+                mut f: crate::kv::CasFn,
+            ) -> BoxFuture<'a, Result<(), KvError>> {
                 Box::pin(async move {
                     if self.fail_cas.load(Ordering::Acquire) {
                         let cur = self.inner.get(key).await?;
                         let _ = f(cur.as_deref());
-                        return Err(KvError::CasFailed { key: key.to_string(), reason: "injected".to_string() });
+                        return Err(KvError::CasFailed {
+                            key: key.to_string(),
+                            reason: "injected".to_string(),
+                        });
                     }
                     self.inner.cas(key, f).await
                 })
@@ -3107,13 +3155,18 @@ mod tests {
             fn get<'a>(
                 &'a self,
                 key: &'a str,
-            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>> {
+            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>>
+            {
                 self.inner.get(key)
             }
             fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), KvError>> {
                 self.inner.delete(key)
             }
-            fn cas<'a>(&'a self, key: &'a str, mut f: crate::kv::CasFn) -> BoxFuture<'a, Result<(), KvError>> {
+            fn cas<'a>(
+                &'a self,
+                key: &'a str,
+                mut f: crate::kv::CasFn,
+            ) -> BoxFuture<'a, Result<(), KvError>> {
                 Box::pin(async move {
                     let n = self.attempts.fetch_add(1, Ordering::SeqCst);
                     if n == 0 {
@@ -3204,13 +3257,18 @@ mod tests {
             fn get<'a>(
                 &'a self,
                 key: &'a str,
-            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>> {
+            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>>
+            {
                 self.inner.get(key)
             }
             fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), KvError>> {
                 self.inner.delete(key)
             }
-            fn cas<'a>(&'a self, key: &'a str, mut f: crate::kv::CasFn) -> BoxFuture<'a, Result<(), KvError>> {
+            fn cas<'a>(
+                &'a self,
+                key: &'a str,
+                mut f: crate::kv::CasFn,
+            ) -> BoxFuture<'a, Result<(), KvError>> {
                 Box::pin(async move {
                     let n = self.attempts.fetch_add(1, Ordering::SeqCst);
                     if n == 1 {
@@ -3278,7 +3336,10 @@ mod tests {
                 (InstanceState::Joining, self.0.clone())
             }
             fn on_ring_instance_tokens(&self, _lc: &BasicLifecycler, _tokens: &[u32]) {}
-            fn on_ring_instance_stopping<'a>(&'a self, _lc: &'a BasicLifecycler) -> BoxFuture<'a, ()> {
+            fn on_ring_instance_stopping<'a>(
+                &'a self,
+                _lc: &'a BasicLifecycler,
+            ) -> BoxFuture<'a, ()> {
                 Box::pin(async {})
             }
             fn on_ring_instance_heartbeat(
@@ -3340,13 +3401,18 @@ mod tests {
             fn get<'a>(
                 &'a self,
                 key: &'a str,
-            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>> {
+            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>>
+            {
                 self.inner.get(key)
             }
             fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), KvError>> {
                 self.inner.delete(key)
             }
-            fn cas<'a>(&'a self, key: &'a str, f: crate::kv::CasFn) -> BoxFuture<'a, Result<(), KvError>> {
+            fn cas<'a>(
+                &'a self,
+                key: &'a str,
+                f: crate::kv::CasFn,
+            ) -> BoxFuture<'a, Result<(), KvError>> {
                 Box::pin(async move {
                     if self.stopping_started.load(Ordering::Acquire) {
                         if !self.leaving_committed.swap(true, Ordering::AcqRel) {
@@ -3460,13 +3526,18 @@ mod tests {
             fn get<'a>(
                 &'a self,
                 key: &'a str,
-            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>> {
+            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>>
+            {
                 self.inner.get(key)
             }
             fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), KvError>> {
                 self.inner.delete(key)
             }
-            fn cas<'a>(&'a self, key: &'a str, f: crate::kv::CasFn) -> BoxFuture<'a, Result<(), KvError>> {
+            fn cas<'a>(
+                &'a self,
+                key: &'a str,
+                f: crate::kv::CasFn,
+            ) -> BoxFuture<'a, Result<(), KvError>> {
                 Box::pin(async move {
                     let n = self.calls.fetch_add(1, Ordering::SeqCst);
                     if n == 1 {
@@ -3510,7 +3581,9 @@ mod tests {
             None,
         );
         let svc2 = lc2.clone().into_service();
-        svc2.start_async(ServiceContext::background()).await.unwrap();
+        svc2.start_async(ServiceContext::background())
+            .await
+            .unwrap();
         let term_res = tokio::time::timeout(Duration::from_secs(2), svc2.await_terminated())
             .await
             .expect("service should fail on auto_join error");
@@ -3569,7 +3642,8 @@ mod tests {
             fn get<'a>(
                 &'a self,
                 _k: &'a str,
-            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>> {
+            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>>
+            {
                 Box::pin(async move {
                     self.get_calls.fetch_add(1, Ordering::SeqCst);
                     if self.hang_get {
@@ -3641,7 +3715,9 @@ mod tests {
             None,
         );
         let svc1 = lc1.clone().into_service();
-        svc1.start_async(ServiceContext::background()).await.unwrap();
+        svc1.start_async(ServiceContext::background())
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
         svc1.stop_async();
         let res1 = tokio::time::timeout(Duration::from_millis(500), svc1.await_terminated())
@@ -3659,17 +3735,11 @@ mod tests {
             get_calls: AtomicUsize::new(0),
             hang_get: false,
         });
-        let lc2 = Lifecycler::with_store(
-            lc2_cfg,
-            kv2,
-            None,
-            "ingester",
-            "ring",
-            false,
-            None,
-        );
+        let lc2 = Lifecycler::with_store(lc2_cfg, kv2, None, "ingester", "ring", false, None);
         let svc2 = lc2.clone().into_service();
-        svc2.start_async(ServiceContext::background()).await.unwrap();
+        svc2.start_async(ServiceContext::background())
+            .await
+            .unwrap();
         svc2.await_running().await.unwrap();
         tokio::time::sleep(Duration::from_millis(40)).await;
         svc2.stop_async();
@@ -3711,7 +3781,9 @@ mod tests {
             None,
         );
         let bsvc = blc.into_service();
-        bsvc.start_async(ServiceContext::background()).await.unwrap();
+        bsvc.start_async(ServiceContext::background())
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
         bsvc.stop_async();
         let bres = tokio::time::timeout(Duration::from_millis(500), bsvc.await_terminated())
@@ -3732,7 +3804,9 @@ mod tests {
                 &self,
                 _ingesters: &HashMap<String, InstanceDesc>,
             ) -> Result<(), crate::token_gen::TokenGenError> {
-                Err(crate::token_gen::TokenGenError::SpreadMinimizing("wait".to_string()))
+                Err(crate::token_gen::TokenGenError::SpreadMinimizing(
+                    "wait".to_string(),
+                ))
             }
         }
         let mut lc3_cfg = LifecyclerConfig::from_ring_config(&cfg, 9095).unwrap();
@@ -3779,7 +3853,8 @@ mod tests {
             fn get<'a>(
                 &'a self,
                 k: &'a str,
-            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>> {
+            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>>
+            {
                 self.inner.get(k)
             }
             fn delete<'a>(&'a self, k: &'a str) -> BoxFuture<'a, Result<(), KvError>> {
@@ -3972,7 +4047,8 @@ mod tests {
             None,
         );
 
-        let delegate = AutoForgetDelegate::new(Duration::from_secs(60), Arc::new(TestNoopBasicDelegate));
+        let delegate =
+            AutoForgetDelegate::new(Duration::from_secs(60), Arc::new(TestNoopBasicDelegate));
         let mut ring_desc = Desc::default();
         let now_s = system_time_to_unix_secs(SystemTime::now());
         ring_desc.ingesters.insert(

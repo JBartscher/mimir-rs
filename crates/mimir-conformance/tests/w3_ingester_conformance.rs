@@ -49,7 +49,10 @@ fn wire_enc_to_tsdb(enc: i32) -> Encoding {
     }
 }
 
-fn make_blocks_cfg(tsdb_dir: &std::path::Path, bucket_dir: Option<&std::path::Path>) -> BlocksStorageConfig {
+fn make_blocks_cfg(
+    tsdb_dir: &std::path::Path,
+    bucket_dir: Option<&std::path::Path>,
+) -> BlocksStorageConfig {
     let mut blocks_cfg = BlocksStorageConfig::default();
     blocks_cfg.tsdb.dir = tsdb_dir.to_string_lossy().into_owned();
     blocks_cfg.tsdb.head_compaction_interval = GoDuration::from_secs(60);
@@ -556,8 +559,8 @@ fn test_ingester_all_14_rpcs_and_query_stream_two_phase_protocol() {
                 tenant,
                 ingesterpb::ActiveSeriesRequest {
                     matchers: all_name_matcher,
-                    r#type:
-                        ingesterpb::active_series_request::RequestType::NativeHistogramSeries as i32,
+                    r#type: ingesterpb::active_series_request::RequestType::NativeHistogramSeries
+                        as i32,
                 },
             ))
             .await
@@ -844,10 +847,7 @@ fn test_ingester_validation_and_limit_errors_exact_details() {
         let (_ga2, _ha2, mut client2, stx2) = spawn_ingester_servers(Arc::clone(&ing2)).await;
 
         let disabled_status = client2
-            .push(with_tenant(
-                "tenant-x",
-                cortexpb::WriteRequest::default(),
-            ))
+            .push(with_tenant("tenant-x", cortexpb::WriteRequest::default()))
             .await
             .unwrap_err();
         assert_eq!(disabled_status.code(), tonic::Code::Unimplemented);
@@ -959,7 +959,11 @@ fn test_ingester_http_flush_ships_block_verified_by_go_prometheus_tsdb() {
         assert_eq!(shipped_blocks.len(), 1);
         assert!(shipped_blocks[0].path().join("meta.json").exists());
         assert!(shipped_blocks[0].path().join("index").exists());
-        assert!(shipped_blocks[0].path().join("chunks").join("000001").exists());
+        assert!(shipped_blocks[0]
+            .path()
+            .join("chunks")
+            .join("000001")
+            .exists());
 
         // Verify Thanos metadata injected on shipped block while local block remains unmutated
         let shipped_meta: serde_json::Value = serde_json::from_slice(

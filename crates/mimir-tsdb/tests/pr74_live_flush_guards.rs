@@ -15,26 +15,37 @@ fn matchers() -> [LabelMatcher; 1] {
 }
 
 fn open_with_block_and_head(dir: &std::path::Path) -> Arc<Tsdb> {
-    let db = Arc::new(Tsdb::open_with_reload_interval(dir, TsdbOptions::default(), Duration::ZERO).unwrap());
+    let db = Arc::new(
+        Tsdb::open_with_reload_interval(dir, TsdbOptions::default(), Duration::ZERO).unwrap(),
+    );
     let mut app = db.appender();
-    app.append_float(None, &[("__name__", "guard_m")], 1_000, 1.0).unwrap();
+    app.append_float(None, &[("__name__", "guard_m")], 1_000, 1.0)
+        .unwrap();
     app.commit().unwrap();
     db.compact_head_range(1_000, 2_000).unwrap().unwrap();
     let mut app = db.appender();
-    app.append_float(None, &[("__name__", "guard_m")], 10_000, 2.0).unwrap();
+    app.append_float(None, &[("__name__", "guard_m")], 10_000, 2.0)
+        .unwrap();
     app.commit().unwrap();
     db
 }
 
 fn import_foreign_block(db: &Tsdb, dir: &std::path::Path) {
     let other_dir = tempfile::tempdir().unwrap();
-    let other = Tsdb::open_with_reload_interval(other_dir.path(), TsdbOptions::default(), Duration::ZERO).unwrap();
+    let other =
+        Tsdb::open_with_reload_interval(other_dir.path(), TsdbOptions::default(), Duration::ZERO)
+            .unwrap();
     let mut app = other.appender();
-    app.append_float(None, &[("__name__", "guard_m")], 3_000, 3.0).unwrap();
+    app.append_float(None, &[("__name__", "guard_m")], 3_000, 3.0)
+        .unwrap();
     app.commit().unwrap();
     let ulid = other.compact_head_all().unwrap().unwrap();
     other.close().unwrap();
-    std::fs::rename(other_dir.path().join(ulid.to_string()), dir.join(ulid.to_string())).unwrap();
+    std::fs::rename(
+        other_dir.path().join(ulid.to_string()),
+        dir.join(ulid.to_string()),
+    )
+    .unwrap();
     db.reload_blocks().unwrap();
 }
 
@@ -46,7 +57,9 @@ fn observed_stream_hands_out_the_final_head_read_after_a_blocks_reload() {
 
     let cq = db.chunk_querier(0, 50_000);
     let prepared = cq.prepare_select(&m).unwrap();
-    let stale = prepared.head_read_pause_handle().expect("head read registered");
+    let stale = prepared
+        .head_read_pause_handle()
+        .expect("head read registered");
 
     import_foreign_block(&db, dir.path());
 
@@ -77,7 +90,10 @@ fn observed_stream_hands_out_the_final_head_read_after_a_blocks_reload() {
                 "the handle of the discarded select must not release the live head read"
             );
 
-            let handle = final_handle.lock().take().expect("observer saw the final select");
+            let handle = final_handle
+                .lock()
+                .take()
+                .expect("observer saw the final select");
             handle.pause();
             done_rx
                 .recv_timeout(Duration::from_secs(5))

@@ -116,7 +116,8 @@ impl BucketError {
             BucketError::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists => true,
             BucketError::S3(e) => e.is_condition_not_met(),
             BucketError::Store(
-                object_store::Error::Precondition { .. } | object_store::Error::AlreadyExists { .. },
+                object_store::Error::Precondition { .. }
+                | object_store::Error::AlreadyExists { .. },
             ) => true,
             _ => false,
         }
@@ -288,7 +289,9 @@ impl TenantConfigProvider for mimir_config::Overrides {
         self.for_tenant(user_id).s3_sse_kms_key_id.clone()
     }
     fn s3_sse_kms_encryption_context(&self, user_id: &str) -> String {
-        self.for_tenant(user_id).s3_sse_kms_encryption_context.clone()
+        self.for_tenant(user_id)
+            .s3_sse_kms_encryption_context
+            .clone()
     }
 }
 
@@ -313,7 +316,10 @@ impl LazyFilesystem {
     }
 
     async fn get_existing(&self) -> Result<Option<Arc<dyn ObjectStore>>, BucketError> {
-        Ok(self.existing_local().await?.map(|s| s as Arc<dyn ObjectStore>))
+        Ok(self
+            .existing_local()
+            .await?
+            .map(|s| s as Arc<dyn ObjectStore>))
     }
 
     async fn existing_local(&self) -> Result<Option<Arc<LocalFileSystem>>, BucketError> {
@@ -322,8 +328,7 @@ impl LazyFilesystem {
         }
         match tokio::fs::metadata(&self.root).await {
             Ok(_) => {
-                let fs = LocalFileSystem::new_with_prefix(&self.root)?
-                    .with_automatic_cleanup(true);
+                let fs = LocalFileSystem::new_with_prefix(&self.root)?.with_automatic_cleanup(true);
                 let arc = Arc::new(fs);
                 let mut guard = self.store.lock();
                 let stored = guard.get_or_insert_with(|| Arc::clone(&arc));
@@ -339,8 +344,7 @@ impl LazyFilesystem {
         if let Some(store) = self.store.lock().as_ref().cloned() {
             return Ok(store);
         }
-        let fs = LocalFileSystem::new_with_prefix(&self.root)?
-            .with_automatic_cleanup(true);
+        let fs = LocalFileSystem::new_with_prefix(&self.root)?.with_automatic_cleanup(true);
         let arc = Arc::new(fs);
         let mut guard = self.store.lock();
         let stored = guard.get_or_insert_with(|| Arc::clone(&arc));
@@ -398,7 +402,11 @@ impl BucketClient {
 
     /// Creates an in-memory bucket client (for tests and ephemeral workloads).
     pub fn new_in_memory(name: impl Into<String>) -> Self {
-        Self::from_backend(Backend::Store(Arc::new(InMemory::new())), name.into(), "INMEMORY")
+        Self::from_backend(
+            Backend::Store(Arc::new(InMemory::new())),
+            name.into(),
+            "INMEMORY",
+        )
     }
 
     /// Creates a local filesystem bucket client rooted at `dir`.
@@ -447,9 +455,7 @@ impl BucketClient {
         component: &str,
     ) -> Result<Self, BucketError> {
         self.metrics = Some(Arc::new(metrics::BucketMetrics::register(
-            registry,
-            component,
-            &self.name,
+            registry, component, &self.name,
         )?));
         Ok(self)
     }
@@ -476,7 +482,10 @@ impl BucketClient {
         registry: Option<&prometheus::Registry>,
     ) -> Result<Self, BucketError> {
         if !cfg.storage_prefix.is_empty()
-            && !cfg.storage_prefix.bytes().all(|b| b.is_ascii_alphanumeric())
+            && !cfg
+                .storage_prefix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric())
         {
             return Err(BucketError::InvalidPrefix(cfg.storage_prefix.clone()));
         }
@@ -710,7 +719,13 @@ impl BucketClient {
                 Backend::Filesystem(fs) => {
                     let path = self.object_path(name)?;
                     let store = fs.get_or_create().await?;
-                    filesystem::upload(self.full_name(name), store.path_to_filesystem(&path)?, source, None).await
+                    filesystem::upload(
+                        self.full_name(name),
+                        store.path_to_filesystem(&path)?,
+                        source,
+                        None,
+                    )
+                    .await
                 }
             }
         }
@@ -769,8 +784,15 @@ impl BucketClient {
                     filesystem::validate(&opts)?;
                     let path = self.object_path(name)?;
                     let store = fs.get_or_create().await?;
-                    filesystem::upload(self.full_name(name), store.path_to_filesystem(&path)?, s3::UploadSource::Bytes(data), opts.condition).await
-                }.await;
+                    filesystem::upload(
+                        self.full_name(name),
+                        store.path_to_filesystem(&path)?,
+                        s3::UploadSource::Bytes(data),
+                        opts.condition,
+                    )
+                    .await
+                }
+                .await;
                 if let Some(t) = timer {
                     t.finish_upload(result.is_ok(), if result.is_ok() { len } else { 0 });
                 }
@@ -782,7 +804,9 @@ impl BucketClient {
                     let (if_match, if_none_match) = match opts.condition {
                         None => (None, None),
                         Some(UploadCondition::IfNotExists) => (None, Some("*".to_string())),
-                        Some(UploadCondition::IfMatch(ObjectVersion::ETag(e))) => (Some(text_etag(e)?), None),
+                        Some(UploadCondition::IfMatch(ObjectVersion::ETag(e))) => {
+                            (Some(text_etag(e)?), None)
+                        }
                         Some(UploadCondition::IfNotMatch(_)) => {
                             return Err(BucketError::UploadOptionNotSupported(3));
                         }
@@ -986,7 +1010,10 @@ impl BucketClient {
         if let Some(t) = timer {
             let expected =
                 self.expected_not_found && result.as_ref().is_err_and(BucketError::is_not_found);
-            t.finish_read(result.as_ref().map(|b| b.len() as u64).map_err(|_| ()), expected);
+            t.finish_read(
+                result.as_ref().map(|b| b.len() as u64).map_err(|_| ()),
+                expected,
+            );
         }
         result
     }
@@ -1092,28 +1119,35 @@ impl BucketClient {
             ))
         } else {
             match &self.backend {
-            Backend::S3(b) => b.exists(&self.full_name(name)).await.map_err(BucketError::S3),
-            Backend::Store(store) => async {
-                let path = self.object_path(name)?;
-                match store.head(&path).await {
-                    Ok(_) => Ok(true),
-                    Err(object_store::Error::NotFound { .. }) => Ok(false),
-                    Err(e) => Err(BucketError::Store(e)),
+                Backend::S3(b) => b
+                    .exists(&self.full_name(name))
+                    .await
+                    .map_err(BucketError::S3),
+                Backend::Store(store) => {
+                    async {
+                        let path = self.object_path(name)?;
+                        match store.head(&path).await {
+                            Ok(_) => Ok(true),
+                            Err(object_store::Error::NotFound { .. }) => Ok(false),
+                            Err(e) => Err(BucketError::Store(e)),
+                        }
+                    }
+                    .await
                 }
-            }
-            .await,
-            Backend::Filesystem(fs) => async {
-                let path = self.object_path(name)?;
-                let Some(store) = fs.get_existing().await? else {
-                    return Ok(false);
-                };
-                match store.head(&path).await {
-                    Ok(_) => Ok(true),
-                    Err(object_store::Error::NotFound { .. }) => Ok(false),
-                    Err(e) => Err(map_fs_store_error(e)),
+                Backend::Filesystem(fs) => {
+                    async {
+                        let path = self.object_path(name)?;
+                        let Some(store) = fs.get_existing().await? else {
+                            return Ok(false);
+                        };
+                        match store.head(&path).await {
+                            Ok(_) => Ok(true),
+                            Err(object_store::Error::NotFound { .. }) => Ok(false),
+                            Err(e) => Err(map_fs_store_error(e)),
+                        }
+                    }
+                    .await
                 }
-            }
-            .await,
             }
         };
         if let Some(t) = timer {
@@ -1133,41 +1167,48 @@ impl BucketClient {
             ))
         } else {
             match &self.backend {
-            // S3 DeleteObject succeeds for missing objects (minio-go RemoveObject).
-            Backend::S3(b) => b.delete(&self.full_name(name)).await.map_err(BucketError::S3),
-            // GCS, Azure, and InMemory Delete return NotFound for missing objects (matching Go Thanos).
-            Backend::Store(store) => async {
-                let path = self.object_path(name)?;
-                match store.delete(&path).await {
-                    Ok(()) => Ok(()),
-                    Err(object_store::Error::NotFound { .. }) => {
-                        Err(BucketError::NotFound(name.to_string()))
+                // S3 DeleteObject succeeds for missing objects (minio-go RemoveObject).
+                Backend::S3(b) => b
+                    .delete(&self.full_name(name))
+                    .await
+                    .map_err(BucketError::S3),
+                // GCS, Azure, and InMemory Delete return NotFound for missing objects (matching Go Thanos).
+                Backend::Store(store) => {
+                    async {
+                        let path = self.object_path(name)?;
+                        match store.delete(&path).await {
+                            Ok(()) => Ok(()),
+                            Err(object_store::Error::NotFound { .. }) => {
+                                Err(BucketError::NotFound(name.to_string()))
+                            }
+                            Err(e) => Err(BucketError::Store(e)),
+                        }
                     }
-                    Err(e) => Err(BucketError::Store(e)),
+                    .await
                 }
-            }
-            .await,
-            // Filesystem Delete succeeds for missing files (os.RemoveAll), while delete_strict()
-            // preserves explicit missing-object checks (e.g. w16_apc_09, w19_mod_01).
-            Backend::Filesystem(fs) => async {
-                let path = self.object_path(name)?;
-                let Some(store) = fs.get_existing().await? else {
-                    return if strict {
-                        Err(BucketError::NotFound(name.to_string()))
-                    } else {
-                        Ok(())
-                    };
-                };
-                match store.delete(&path).await {
-                    Ok(()) => Ok(()),
-                    Err(object_store::Error::NotFound { .. }) if strict => {
-                        Err(BucketError::NotFound(name.to_string()))
+                // Filesystem Delete succeeds for missing files (os.RemoveAll), while delete_strict()
+                // preserves explicit missing-object checks (e.g. w16_apc_09, w19_mod_01).
+                Backend::Filesystem(fs) => {
+                    async {
+                        let path = self.object_path(name)?;
+                        let Some(store) = fs.get_existing().await? else {
+                            return if strict {
+                                Err(BucketError::NotFound(name.to_string()))
+                            } else {
+                                Ok(())
+                            };
+                        };
+                        match store.delete(&path).await {
+                            Ok(()) => Ok(()),
+                            Err(object_store::Error::NotFound { .. }) if strict => {
+                                Err(BucketError::NotFound(name.to_string()))
+                            }
+                            Err(object_store::Error::NotFound { .. }) => Ok(()),
+                            Err(e) => Err(map_fs_store_error(e)),
+                        }
                     }
-                    Err(object_store::Error::NotFound { .. }) => Ok(()),
-                    Err(e) => Err(map_fs_store_error(e)),
+                    .await
                 }
-            }
-            .await,
             }
         };
         if let Some(t) = timer {
@@ -1200,50 +1241,59 @@ impl BucketClient {
             ))
         } else {
             match &self.backend {
-            Backend::S3(b) => b
-                .attributes(&self.full_name(name))
-                .await
-                .map(|a| ObjectAttributes {
-                    size: a.size.max(0) as u64,
-                    last_modified_unix_secs: a.last_modified.timestamp(),
-                    last_modified_subsec_nanos: a.last_modified.timestamp_subsec_nanos(),
-                    version: (!a.etag.is_empty()).then(|| ObjectVersion::ETag(a.etag.into_bytes())),
-                })
-                .map_err(|e| {
-                    if e.is_obj_not_found() {
-                        BucketError::NotFound(name.to_string())
-                    } else {
-                        BucketError::S3(e)
-                    }
-                }),
-            Backend::Store(store) => async {
-                let path = self.object_path(name)?;
-                match store.head(&path).await {
-                    Ok(meta) => Ok(ObjectAttributes {
-                        size: meta.size as u64,
-                        last_modified_unix_secs: meta.last_modified.timestamp(),
-                        last_modified_subsec_nanos: meta.last_modified.timestamp_subsec_nanos(),
-                        version: match self.provider.as_str() {
-                            "GCS" => meta.version.map(ObjectVersion::Generation),
-                            "AZURE" => meta.e_tag.map(|s| ObjectVersion::ETag(s.into_bytes())),
-                            _ => None,
-                        },
+                Backend::S3(b) => b
+                    .attributes(&self.full_name(name))
+                    .await
+                    .map(|a| ObjectAttributes {
+                        size: a.size.max(0) as u64,
+                        last_modified_unix_secs: a.last_modified.timestamp(),
+                        last_modified_subsec_nanos: a.last_modified.timestamp_subsec_nanos(),
+                        version: (!a.etag.is_empty())
+                            .then(|| ObjectVersion::ETag(a.etag.into_bytes())),
+                    })
+                    .map_err(|e| {
+                        if e.is_obj_not_found() {
+                            BucketError::NotFound(name.to_string())
+                        } else {
+                            BucketError::S3(e)
+                        }
                     }),
-                    Err(object_store::Error::NotFound { .. }) => {
-                        Err(BucketError::NotFound(name.to_string()))
+                Backend::Store(store) => {
+                    async {
+                        let path = self.object_path(name)?;
+                        match store.head(&path).await {
+                            Ok(meta) => Ok(ObjectAttributes {
+                                size: meta.size as u64,
+                                last_modified_unix_secs: meta.last_modified.timestamp(),
+                                last_modified_subsec_nanos: meta
+                                    .last_modified
+                                    .timestamp_subsec_nanos(),
+                                version: match self.provider.as_str() {
+                                    "GCS" => meta.version.map(ObjectVersion::Generation),
+                                    "AZURE" => {
+                                        meta.e_tag.map(|s| ObjectVersion::ETag(s.into_bytes()))
+                                    }
+                                    _ => None,
+                                },
+                            }),
+                            Err(object_store::Error::NotFound { .. }) => {
+                                Err(BucketError::NotFound(name.to_string()))
+                            }
+                            Err(e) => Err(BucketError::Store(e)),
+                        }
                     }
-                    Err(e) => Err(BucketError::Store(e)),
+                    .await
                 }
-            }
-            .await,
-            Backend::Filesystem(fs) => async {
-                let path = self.object_path(name)?;
-                let Some(store) = fs.existing_local().await? else {
-                    return Err(BucketError::NotFound(name.to_owned()));
-                };
-                filesystem::attributes(store.path_to_filesystem(&path)?, name).await
-            }
-            .await,
+                Backend::Filesystem(fs) => {
+                    async {
+                        let path = self.object_path(name)?;
+                        let Some(store) = fs.existing_local().await? else {
+                            return Err(BucketError::NotFound(name.to_owned()));
+                        };
+                        filesystem::attributes(store.path_to_filesystem(&path)?, name).await
+                    }
+                    .await
+                }
             }
         };
         if let Some(t) = timer {
@@ -1606,7 +1656,8 @@ impl BucketClient {
                     futs.push(Box::pin(async move {
                         self.download_dir_inner(original_src, &name, &child_dst, opts)
                             .await
-                    }) as futures::future::BoxFuture<'_, Result<(), BucketError>>);
+                    })
+                        as futures::future::BoxFuture<'_, Result<(), BucketError>>);
                 } else {
                     let rel = name.strip_prefix(&orig_prefix).unwrap_or(&name).to_string();
                     if opts.ignored_paths.iter().any(|p| p == &rel) {
@@ -1644,7 +1695,10 @@ impl BucketClient {
         static DL_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
         let timer = self.timer(metrics::OP_GET);
-        let parent = dst.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let parent = dst
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
         let file_name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("obj");
         let pid = std::process::id();
         let seq = DL_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -1848,14 +1902,15 @@ impl Drop for UploadAbortGuard {
 }
 
 fn text_etag(bytes: Vec<u8>) -> Result<String, BucketError> {
-    String::from_utf8(bytes).map_err(|_| BucketError::UploadOptionInvalid("invalid HTTP ETag".into()))
+    String::from_utf8(bytes)
+        .map_err(|_| BucketError::UploadOptionInvalid("invalid HTTP ETag".into()))
 }
 
 fn map_fs_store_error(e: object_store::Error) -> BucketError {
     match e {
-        object_store::Error::PermissionDenied { source, .. } => {
-            BucketError::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, source))
-        }
+        object_store::Error::PermissionDenied { source, .. } => BucketError::Io(
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, source),
+        ),
         other => BucketError::Store(other),
     }
 }
@@ -2143,13 +2198,28 @@ mod tests {
             let scoped = bkt.with_prefix("cluster-prefix").for_user("tenant-a");
 
             assert!(!scoped.exists("a/b.txt").await.unwrap());
-            scoped.upload("a/b.txt", Bytes::from_static(b"hello world")).await.unwrap();
-            scoped.upload("a/c.txt", Bytes::from_static(b"second")).await.unwrap();
-            scoped.upload("top.txt", Bytes::from_static(b"top")).await.unwrap();
+            scoped
+                .upload("a/b.txt", Bytes::from_static(b"hello world"))
+                .await
+                .unwrap();
+            scoped
+                .upload("a/c.txt", Bytes::from_static(b"second"))
+                .await
+                .unwrap();
+            scoped
+                .upload("top.txt", Bytes::from_static(b"top"))
+                .await
+                .unwrap();
 
             assert!(scoped.exists("a/b.txt").await.unwrap());
-            assert_eq!(scoped.download("a/b.txt").await.unwrap().as_ref(), b"hello world");
-            assert_eq!(scoped.get_range("a/b.txt", 6, 5).await.unwrap().as_ref(), b"world");
+            assert_eq!(
+                scoped.download("a/b.txt").await.unwrap().as_ref(),
+                b"hello world"
+            );
+            assert_eq!(
+                scoped.get_range("a/b.txt", 6, 5).await.unwrap().as_ref(),
+                b"world"
+            );
 
             let attrs = scoped.attributes("a/b.txt").await.unwrap();
             assert_eq!(attrs.size, 11);
@@ -2158,7 +2228,10 @@ mod tests {
             assert_eq!(root_entries, vec!["a/".to_string(), "top.txt".to_string()]);
 
             let sub_entries = scoped.iter_dir("a").await.unwrap();
-            assert_eq!(sub_entries, vec!["a/b.txt".to_string(), "a/c.txt".to_string()]);
+            assert_eq!(
+                sub_entries,
+                vec!["a/b.txt".to_string(), "a/c.txt".to_string()]
+            );
 
             // Verify underlying unprefixed path matches <storage_prefix>/<user_id>/...
             assert!(bkt.exists("cluster-prefix/tenant-a/a/b.txt").await.unwrap());
@@ -2174,15 +2247,23 @@ mod tests {
     async fn test_tenant_deletion_mark() {
         let bkt = BucketClient::new_in_memory("test");
         assert!(!tenant_deletion_mark_exists(&bkt, "user-1").await.unwrap());
-        assert!(read_tenant_deletion_mark(&bkt, "user-1").await.unwrap().is_none());
+        assert!(read_tenant_deletion_mark(&bkt, "user-1")
+            .await
+            .unwrap()
+            .is_none());
 
         let mark = TenantDeletionMark {
             deletion_time: 1_700_000_000,
             finished_time: 0,
         };
-        write_tenant_deletion_mark(&bkt, "user-1", &mark).await.unwrap();
+        write_tenant_deletion_mark(&bkt, "user-1", &mark)
+            .await
+            .unwrap();
         assert!(tenant_deletion_mark_exists(&bkt, "user-1").await.unwrap());
-        let read_back = read_tenant_deletion_mark(&bkt, "user-1").await.unwrap().unwrap();
+        let read_back = read_tenant_deletion_mark(&bkt, "user-1")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(read_back, mark);
     }
 
@@ -2198,7 +2279,9 @@ mod tests {
             BucketClient::new_in_memory("test"),
             BucketClient::new_filesystem(tempfile::tempdir().unwrap().path()).unwrap(),
         ] {
-            bkt.upload_file("blocks/large.bin", &file_path).await.unwrap();
+            bkt.upload_file("blocks/large.bin", &file_path)
+                .await
+                .unwrap();
             let got = bkt.download("blocks/large.bin").await.unwrap();
             assert_eq!(got.len(), payload.len());
             assert_eq!(got.as_ref(), payload.as_slice());
@@ -2414,10 +2497,22 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(bkt.get_range("empty.bin", 0, 10).await.unwrap(), Bytes::new());
-        assert_eq!(bkt.get_range("empty.bin", 5, 10).await.unwrap(), Bytes::new());
-        assert_eq!(bkt.get_range("hello.bin", 5, 10).await.unwrap(), Bytes::new());
-        assert_eq!(bkt.get_range("hello.bin", 100, 10).await.unwrap(), Bytes::new());
+        assert_eq!(
+            bkt.get_range("empty.bin", 0, 10).await.unwrap(),
+            Bytes::new()
+        );
+        assert_eq!(
+            bkt.get_range("empty.bin", 5, 10).await.unwrap(),
+            Bytes::new()
+        );
+        assert_eq!(
+            bkt.get_range("hello.bin", 5, 10).await.unwrap(),
+            Bytes::new()
+        );
+        assert_eq!(
+            bkt.get_range("hello.bin", 100, 10).await.unwrap(),
+            Bytes::new()
+        );
         assert_eq!(
             bkt.get_range("hello.bin", 2, 10).await.unwrap(),
             Bytes::from_static(b"llo")

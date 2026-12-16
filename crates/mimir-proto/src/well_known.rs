@@ -193,8 +193,10 @@ pub fn duration_from_nanos(d: i64) -> prost_types::Duration {
 }
 
 pub fn duration_to_nanos(d: &prost_types::Duration) -> Option<i64> {
-    if d.nanos <= -1_000_000_000 || d.nanos >= 1_000_000_000
-        || (d.seconds > 0 && d.nanos < 0) || (d.seconds < 0 && d.nanos > 0)
+    if d.nanos <= -1_000_000_000
+        || d.nanos >= 1_000_000_000
+        || (d.seconds > 0 && d.nanos < 0)
+        || (d.seconds < 0 && d.nanos > 0)
     {
         return None;
     }
@@ -440,7 +442,10 @@ mod tests {
         assert_eq!(decoded.encode_to_vec(), wire);
 
         let decoded = SubqueryDetails::decode(&[][..]).unwrap();
-        assert_eq!(decoded.timestamp, None, "missing field must not become year 1");
+        assert_eq!(
+            decoded.timestamp, None,
+            "missing field must not become year 1"
+        );
 
         let epoch = SubqueryDetails::decode(&[0x0a, 0x00][..]).unwrap();
         assert_eq!(epoch.timestamp, Some(GoTimestamp::UNIX_EPOCH));
@@ -452,7 +457,10 @@ mod tests {
         assert_eq!(back.timestamp, at.timestamp);
 
         let alert = crate::rulerpb::AlertStateDesc::decode(&[][..]).unwrap();
-        assert!(alert.active_at.is_go_zero(), "ruler stdtime stays non-nullable");
+        assert!(
+            alert.active_at.is_go_zero(),
+            "ruler stdtime stays non-nullable"
+        );
     }
 
     #[test]

@@ -269,13 +269,18 @@ pub fn x509_key_pair(
         Ok(k) => k,
         Err(_) => {
             if CertificateDer::pem_slice_iter(key_pem).any(|c| c.is_ok()) {
-                return Err("tls: found a certificate rather than a key in the PEM for the private key".to_string());
+                return Err(
+                    "tls: found a certificate rather than a key in the PEM for the private key"
+                        .to_string(),
+                );
             }
             return Err("tls: failed to find any PEM data in key input".to_string());
         }
     };
     CertifiedKey::from_der(certs, key, provider).map_err(|e| match e {
-        rustls::Error::InconsistentKeys(_) => "tls: private key does not match public key".to_string(),
+        rustls::Error::InconsistentKeys(_) => {
+            "tls: private key does not match public key".to_string()
+        }
         other => format!("tls: failed to parse private key: {other}"),
     })
 }
@@ -381,9 +386,9 @@ impl ClientConfig {
         } else {
             match parse_server_name(&self.server_name) {
                 Ok(name) => Some(name),
-                Err(_) if self.insecure_skip_verify => {
-                    Some(ServerName::IpAddress(IpAddr::V4(Ipv4Addr::UNSPECIFIED).into()))
-                }
+                Err(_) if self.insecure_skip_verify => Some(ServerName::IpAddress(
+                    IpAddr::V4(Ipv4Addr::UNSPECIFIED).into(),
+                )),
                 Err(err) => return Err(err),
             }
         };
@@ -392,43 +397,48 @@ impl ClientConfig {
             .with_protocol_versions(versions)
             .map_err(|e| TlsConfigError::Rustls(e.to_string()))?;
 
-        let builder = if self.insecure_skip_verify {
-            builder
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(SignatureOnlyVerifier {
-                    algorithms: provider.signature_verification_algorithms,
-                    reject_all: false,
-                }))
-        } else {
-            let roots = ca_roots.unwrap_or_else(system_roots);
-            if roots.is_empty() {
-                // Go: an empty pool rejects every server certificate ("certificate signed by
-                // unknown authority"); webpki refuses to build a verifier without anchors.
+        let builder =
+            if self.insecure_skip_verify {
                 builder
                     .dangerous()
                     .with_custom_certificate_verifier(Arc::new(SignatureOnlyVerifier {
                         algorithms: provider.signature_verification_algorithms,
-                        reject_all: true,
+                        reject_all: false,
                     }))
             } else {
-                let verifier = WebPkiServerVerifier::builder_with_provider(roots, Arc::clone(&provider))
-                    .build()
-                    .map_err(|e| TlsConfigError::Rustls(e.to_string()))?;
-                match &server_name {
-                    Some(override_name) => builder.dangerous().with_custom_certificate_verifier(
-                        Arc::new(ServerNameOverrideVerifier {
-                            inner: verifier,
-                            server_name: override_name.clone(),
-                        }),
-                    ),
-                    None => builder.with_webpki_verifier(verifier),
+                let roots = ca_roots.unwrap_or_else(system_roots);
+                if roots.is_empty() {
+                    // Go: an empty pool rejects every server certificate ("certificate signed by
+                    // unknown authority"); webpki refuses to build a verifier without anchors.
+                    builder
+                        .dangerous()
+                        .with_custom_certificate_verifier(Arc::new(SignatureOnlyVerifier {
+                            algorithms: provider.signature_verification_algorithms,
+                            reject_all: true,
+                        }))
+                } else {
+                    let verifier =
+                        WebPkiServerVerifier::builder_with_provider(roots, Arc::clone(&provider))
+                            .build()
+                            .map_err(|e| TlsConfigError::Rustls(e.to_string()))?;
+                    match &server_name {
+                        Some(override_name) => builder
+                            .dangerous()
+                            .with_custom_certificate_verifier(Arc::new(
+                                ServerNameOverrideVerifier {
+                                    inner: verifier,
+                                    server_name: override_name.clone(),
+                                },
+                            )),
+                        None => builder.with_webpki_verifier(verifier),
+                    }
                 }
-            }
-        };
+            };
 
         let config = match &client_cert {
             Some(resolver) => {
-                let r: Arc<dyn ResolvesClientCert> = Arc::clone(resolver) as Arc<dyn ResolvesClientCert>;
+                let r: Arc<dyn ResolvesClientCert> =
+                    Arc::clone(resolver) as Arc<dyn ResolvesClientCert>;
                 builder.with_client_cert_resolver(r)
             }
             None => builder.with_no_client_auth(),
@@ -545,7 +555,12 @@ impl PemSource {
                 #[cfg(unix)]
                 let (ino, mtime_nsec, ctime, ctime_nsec) = {
                     use std::os::unix::fs::MetadataExt;
-                    (meta.ino(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec())
+                    (
+                        meta.ino(),
+                        meta.mtime_nsec(),
+                        meta.ctime(),
+                        meta.ctime_nsec(),
+                    )
                 };
                 #[cfg(not(unix))]
                 let (ino, mtime_nsec, ctime, ctime_nsec) = (0, 0, 0, 0);
@@ -583,9 +598,11 @@ impl SourceFingerprint {
     fn within_coarse_clock_window(&self, now: SystemTime) -> bool {
         match self {
             Self::Inline => false,
-            Self::File(meta) => meta
-                .mtime
-                .is_some_and(|mt| now.duration_since(mt).ok().is_some_and(|d| d < std::time::Duration::from_secs(2))),
+            Self::File(meta) => meta.mtime.is_some_and(|mt| {
+                now.duration_since(mt)
+                    .ok()
+                    .is_some_and(|d| d < std::time::Duration::from_secs(2))
+            }),
         }
     }
 }
@@ -610,9 +627,9 @@ pub enum CertLoadError {
 impl CertLoadError {
     pub fn into_reason(self) -> String {
         match self {
-            Self::ReadCert { reason, .. } | Self::ReadKey { reason, .. } | Self::KeyPair(reason) => {
-                reason
-            }
+            Self::ReadCert { reason, .. }
+            | Self::ReadKey { reason, .. }
+            | Self::KeyPair(reason) => reason,
         }
     }
 }
@@ -783,7 +800,8 @@ impl CachedReloadingCert {
         };
 
         if fp_matches {
-            if let (Ok(cb), Ok(kb)) = (self.cert_source.read_bytes(), self.key_source.read_bytes()) {
+            if let (Ok(cb), Ok(kb)) = (self.cert_source.read_bytes(), self.key_source.read_bytes())
+            {
                 let h = (
                     xxhash_rust::xxh3::xxh3_64(&cb),
                     xxhash_rust::xxh3::xxh3_64(&kb),
@@ -822,10 +840,7 @@ impl CachedReloadingCert {
 }
 
 impl rustls::server::ResolvesServerCert for CachedReloadingCert {
-    fn resolve(
-        &self,
-        _client_hello: rustls::server::ClientHello<'_>,
-    ) -> Option<Arc<CertifiedKey>> {
+    fn resolve(&self, _client_hello: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         Some(self.resolve_cert())
     }
 }
@@ -912,7 +927,9 @@ impl ServerCertVerifier for SignatureOnlyVerifier {
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         if self.reject_all {
-            return Err(rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer));
+            return Err(rustls::Error::InvalidCertificate(
+                CertificateError::UnknownIssuer,
+            ));
         }
         Ok(ServerCertVerified::assertion())
     }
@@ -1012,7 +1029,9 @@ mod tests {
             let mut c = cfg();
             c.cert_path = fixture(cert);
             c.key_path = fixture(key);
-            let r = c.get_tls_config().unwrap_or_else(|e| panic!("{cert}+{key}: {e}"));
+            let r = c
+                .get_tls_config()
+                .unwrap_or_else(|e| panic!("{cert}+{key}: {e}"));
             assert!(r.config.client_auth_cert_resolver.has_certs());
         }
 
@@ -1370,7 +1389,10 @@ AAAA
                 ..Default::default()
             };
             assert!(
-                matches!(strict.get_tls_config(), Err(TlsConfigError::InvalidServerName { .. })),
+                matches!(
+                    strict.get_tls_config(),
+                    Err(TlsConfigError::InvalidServerName { .. })
+                ),
                 "strict mode must reject {bad}"
             );
 
@@ -1381,7 +1403,10 @@ AAAA
             };
             let resolved = insecure.get_tls_config().unwrap();
             assert!(resolved.insecure_skip_verify);
-            assert!(matches!(resolved.server_name, Some(ServerName::IpAddress(_))));
+            assert!(matches!(
+                resolved.server_name,
+                Some(ServerName::IpAddress(_))
+            ));
         }
     }
 }

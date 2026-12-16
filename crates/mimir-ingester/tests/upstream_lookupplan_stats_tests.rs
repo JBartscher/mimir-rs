@@ -32,7 +32,10 @@ fn test_query_stats_estimated_final_cardinality() {
     let stats = QueryStats::new();
     QueryStats::set_estimated_final_cardinality(Some(&stats), 100);
     QueryStats::set_estimated_final_cardinality(Some(&stats), 50);
-    assert_eq!(50, QueryStats::load_estimated_final_cardinality(Some(&stats)));
+    assert_eq!(
+        50,
+        QueryStats::load_estimated_final_cardinality(Some(&stats))
+    );
 
     // set and load estimated final cardinality nil receiver
     QueryStats::set_estimated_final_cardinality(None, 100);
@@ -45,7 +48,10 @@ fn test_query_stats_estimated_selected_postings() {
     let stats = QueryStats::new();
     QueryStats::set_estimated_selected_postings(Some(&stats), 200);
     QueryStats::set_estimated_selected_postings(Some(&stats), 150);
-    assert_eq!(150, QueryStats::load_estimated_selected_postings(Some(&stats)));
+    assert_eq!(
+        150,
+        QueryStats::load_estimated_selected_postings(Some(&stats))
+    );
 
     QueryStats::set_estimated_selected_postings(None, 200);
     assert_eq!(0, QueryStats::load_estimated_selected_postings(None));
@@ -99,9 +105,18 @@ fn test_query_stats_all_fields() {
     QueryStats::set_actual_selected_postings(Some(&stats), 1800);
     QueryStats::set_actual_final_cardinality(Some(&stats), 900);
 
-    assert_eq!(1000, QueryStats::load_estimated_final_cardinality(Some(&stats)));
-    assert_eq!(2000, QueryStats::load_estimated_selected_postings(Some(&stats)));
-    assert_eq!(1800, QueryStats::load_actual_selected_postings(Some(&stats)));
+    assert_eq!(
+        1000,
+        QueryStats::load_estimated_final_cardinality(Some(&stats))
+    );
+    assert_eq!(
+        2000,
+        QueryStats::load_estimated_selected_postings(Some(&stats))
+    );
+    assert_eq!(
+        1800,
+        QueryStats::load_actual_selected_postings(Some(&stats))
+    );
     assert_eq!(900, QueryStats::load_actual_final_cardinality(Some(&stats)));
 }
 
@@ -189,11 +204,7 @@ impl BlockIndexReader for MockIndexReader {
     }
 }
 
-fn gen_stats(
-    p: &MockIndexReader,
-    small: u64,
-    large: u64,
-) -> Result<BlockStatistics, String> {
+fn gen_stats(p: &MockIndexReader, small: u64, large: u64) -> Result<BlockStatistics, String> {
     StatisticsGenerator::new().stats(&p.meta(), p, small, large)
 }
 
@@ -237,12 +248,18 @@ fn test_labels_values_sketches_label_name() {
         ),
         (
             "multiple series with the same label name and value",
-            Series::from([(1, vec![("label1", "value1")]), (2, vec![("label1", "value1")])]),
+            Series::from([
+                (1, vec![("label1", "value1")]),
+                (2, vec![("label1", "value1")]),
+            ]),
             vec![e("label1", 2, 1)],
         ),
         (
             "multiple series with the same label name and different values",
-            Series::from([(1, vec![("label1", "value1")]), (2, vec![("label1", "value2")])]),
+            Series::from([
+                (1, vec![("label1", "value1")]),
+                (2, vec![("label1", "value2")]),
+            ]),
             vec![e("label1", 2, 2)],
         ),
         (
@@ -278,8 +295,16 @@ fn test_labels_values_sketches_label_name() {
         for ev in expected {
             let values_count = sketches.label_values_count(ev.label_name);
             let values_card = sketches.label_values_cardinality(ev.label_name, &[]);
-            assert_eq!(ev.values_count, values_count, "{name}: values count for {:?}", ev.label_name);
-            assert_eq!(ev.cardinality, values_card, "{name}: cardinality for {:?}", ev.label_name);
+            assert_eq!(
+                ev.values_count, values_count,
+                "{name}: values count for {:?}",
+                ev.label_name
+            );
+            assert_eq!(
+                ev.cardinality, values_card,
+                "{name}: cardinality for {:?}",
+                ev.label_name
+            );
         }
     }
 }
@@ -308,12 +333,18 @@ fn test_labels_values_sketches_label_value() {
         ),
         (
             "multiple series with matching label values",
-            Series::from([(1, vec![("label1", "value1")]), (2, vec![("label1", "value1")])]),
+            Series::from([
+                (1, vec![("label1", "value1")]),
+                (2, vec![("label1", "value1")]),
+            ]),
             vec![e("label1", vec!["value1"], 2), e("label1", vec![""], 0)],
         ),
         (
             "multiple series with non-matching label values",
-            Series::from([(1, vec![("label1", "value1")]), (2, vec![("label1", "value2")])]),
+            Series::from([
+                (1, vec![("label1", "value1")]),
+                (2, vec![("label1", "value2")]),
+            ]),
             vec![
                 e("label1", vec!["value1"], 1),
                 e("label1", vec!["value2"], 1),
@@ -424,11 +455,20 @@ fn test_label_name_comparison_across_label_names() {
             }
         }
 
-        let s = gen_stats(&p, DEFAULT_LABEL_CARDINALITY_FOR_SMALLER_SKETCH, tt.larger_sketch_threshold)
-            .unwrap();
+        let s = gen_stats(
+            &p,
+            DEFAULT_LABEL_CARDINALITY_FOR_SMALLER_SKETCH,
+            tt.larger_sketch_threshold,
+        )
+        .unwrap();
 
         let low_card = s.label_values_cardinality(low_card_label, &[]);
-        assert_eq!(tt.num_low_card_series as u64, s.label_values_count(low_card_label), "{}", tt.name);
+        assert_eq!(
+            tt.num_low_card_series as u64,
+            s.label_values_count(low_card_label),
+            "{}",
+            tt.name
+        );
         assert_eq!(
             tt.num_low_card_series as u64, low_card,
             "{}: low card: {}, expected: {}",
@@ -436,7 +476,12 @@ fn test_label_name_comparison_across_label_names() {
         );
 
         let high_card = s.label_values_cardinality(high_card_label, &[]);
-        assert_eq!(tt.num_high_card_series as u64, s.label_values_count(high_card_label), "{}", tt.name);
+        assert_eq!(
+            tt.num_high_card_series as u64,
+            s.label_values_count(high_card_label),
+            "{}",
+            tt.name
+        );
         assert_eq!(tt.num_high_card_series as u64, high_card, "{}", tt.name);
 
         assert!(high_card > low_card, "{}", tt.name);
@@ -466,7 +511,10 @@ fn test_label_name_many_series() {
     .unwrap();
 
     assert_eq!(num_label_values as u64, s.label_values_count(label_name));
-    assert_eq!(num_series as u64, s.label_values_cardinality(label_name, &[]));
+    assert_eq!(
+        num_series as u64,
+        s.label_values_cardinality(label_name, &[])
+    );
 
     let delta = num_series as f64 * COUNT_MIN_EPSILON;
     for (i, v) in values.iter().enumerate() {
@@ -497,9 +545,14 @@ fn test_label_name_non_uniform_value_distribution() {
     let mut p = MockIndexReader::new();
     assert!(low_card + num_high_occurrence_values < num_series);
 
-    let values: Vec<String> = (0..num_high_occurrence_values).map(|i| i.to_string()).collect();
+    let values: Vec<String> = (0..num_high_occurrence_values)
+        .map(|i| i.to_string())
+        .collect();
     for i in 0..(num_series - low_card) {
-        p.add(i as u64, &[(label_name, &values[i % num_high_occurrence_values])]);
+        p.add(
+            i as u64,
+            &[(label_name, &values[i % num_high_occurrence_values])],
+        );
     }
 
     // cardinality of "low" value will be 10
@@ -523,8 +576,14 @@ fn test_label_name_non_uniform_value_distribution() {
         let card = s.label_values_cardinality(label_name, &[v.as_str()]);
         let mag = (card as f64).ln() / (low_val_card as f64).ln();
         let floor = mag.floor() as i64;
-        assert!(floor >= 3, "mag {mag} for value {v} (card {card}, low {low_val_card})");
-        assert!(floor < 5, "mag {mag} for value {v} (card {card}, low {low_val_card})");
+        assert!(
+            floor >= 3,
+            "mag {mag} for value {v} (card {card}, low {low_val_card})"
+        );
+        assert!(
+            floor < 5,
+            "mag {mag} for value {v} (card {card}, low {low_val_card})"
+        );
     }
 }
 
@@ -591,12 +650,14 @@ fn collect_detailed(
                 ));
             }
             for chunk in &sc.chunks {
-                result.series[sc.series_index as usize].chunks.push(ChunkInfo {
-                    min_time: chunk.start_timestamp_ms,
-                    max_time: chunk.end_timestamp_ms,
-                    encoding: chunk.encoding,
-                    data: chunk.data.to_vec(),
-                });
+                result.series[sc.series_index as usize]
+                    .chunks
+                    .push(ChunkInfo {
+                        min_time: chunk.start_timestamp_ms,
+                        max_time: chunk.end_timestamp_ms,
+                        encoding: chunk.encoding,
+                        data: chunk.data.to_vec(),
+                    });
             }
         }
 
@@ -641,7 +702,10 @@ async fn start_ingester(dir: &std::path::Path, lookup_planning_enabled: bool) ->
     let mut blocks_cfg = BlocksStorageConfig::default();
     blocks_cfg.tsdb.dir = dir.to_string_lossy().into_owned();
     blocks_cfg.tsdb.ship_interval = GoDuration::ZERO;
-    blocks_cfg.tsdb.index_lookup_planning.index_lookup_planning_enabled = lookup_planning_enabled;
+    blocks_cfg
+        .tsdb
+        .index_lookup_planning
+        .index_lookup_planning_enabled = lookup_planning_enabled;
     let ing = Ingester::new(
         cfg,
         blocks_cfg,
@@ -717,25 +781,41 @@ fn test_compare_ingester_configs() {
             ("name equal", vec![matcher(M::Equal, "__name__", "m_a")], 30),
             (
                 "regex and not-equal",
-                vec![matcher(M::RegexMatch, "job", "j0|j1"), matcher(M::NotEqual, "instance", "i3")],
+                vec![
+                    matcher(M::RegexMatch, "job", "j0|j1"),
+                    matcher(M::NotEqual, "instance", "i3"),
+                ],
                 36,
             ),
             (
                 "regex name and negative regex",
-                vec![matcher(M::RegexMatch, "__name__", "m_.*"), matcher(M::RegexNoMatch, "job", "j.*")],
+                vec![
+                    matcher(M::RegexMatch, "__name__", "m_.*"),
+                    matcher(M::RegexNoMatch, "job", "j.*"),
+                ],
                 0,
             ),
             (
                 "equal and empty matcher on missing label",
-                vec![matcher(M::Equal, "job", "j2"), matcher(M::Equal, "missing", "")],
+                vec![
+                    matcher(M::Equal, "job", "j2"),
+                    matcher(M::Equal, "missing", ""),
+                ],
                 20,
             ),
             (
                 "regex and not-equal on job",
-                vec![matcher(M::RegexMatch, "instance", "i[0-4]"), matcher(M::NotEqual, "job", "j0")],
+                vec![
+                    matcher(M::RegexMatch, "instance", "i[0-4]"),
+                    matcher(M::NotEqual, "job", "j0"),
+                ],
                 20,
             ),
-            ("all series", vec![matcher(M::RegexMatch, "__name__", ".+")], 60),
+            (
+                "all series",
+                vec![matcher(M::RegexMatch, "__name__", ".+")],
+                60,
+            ),
         ];
 
         for (name, matchers, expected_series) in selectors {
@@ -748,23 +828,65 @@ fn test_compare_ingester_configs() {
                 .await
                 .unwrap_or_else(|e| panic!("Query failed on ingester 2: {name}: {e}"));
 
-            assert_eq!(expected_series, result1.series_count, "Unexpected series count for {name}");
-            assert_eq!(result1.series_count, result2.series_count, "Series count mismatch for query: {name}");
-            assert_eq!(result1.chunks_count, result2.chunks_count, "Chunks count mismatch for query: {name}");
-            assert_eq!(result1.series.len(), result2.series.len(), "Number of series mismatch for query: {name}");
+            assert_eq!(
+                expected_series, result1.series_count,
+                "Unexpected series count for {name}"
+            );
+            assert_eq!(
+                result1.series_count, result2.series_count,
+                "Series count mismatch for query: {name}"
+            );
+            assert_eq!(
+                result1.chunks_count, result2.chunks_count,
+                "Chunks count mismatch for query: {name}"
+            );
+            assert_eq!(
+                result1.series.len(),
+                result2.series.len(),
+                "Number of series mismatch for query: {name}"
+            );
 
             // Compare each series - order must be the same between both ingesters
             for (i, (s1, s2)) in result1.series.iter().zip(result2.series.iter()).enumerate() {
-                assert_eq!(s1.labels, s2.labels, "Labels mismatch at series {i} for query: {name}");
-                assert_eq!(s1.chunk_count, s2.chunk_count, "Chunk count mismatch for series {:?} in query: {name}", s1.labels);
-                assert_eq!(s1.chunks.len(), s2.chunks.len(), "Number of chunks mismatch for series {:?} in query: {name}", s1.labels);
-                assert_eq!(s1.chunk_count, s1.chunks.len(), "Streamed chunks must match announced chunk count for {:?}", s1.labels);
+                assert_eq!(
+                    s1.labels, s2.labels,
+                    "Labels mismatch at series {i} for query: {name}"
+                );
+                assert_eq!(
+                    s1.chunk_count, s2.chunk_count,
+                    "Chunk count mismatch for series {:?} in query: {name}",
+                    s1.labels
+                );
+                assert_eq!(
+                    s1.chunks.len(),
+                    s2.chunks.len(),
+                    "Number of chunks mismatch for series {:?} in query: {name}",
+                    s1.labels
+                );
+                assert_eq!(
+                    s1.chunk_count,
+                    s1.chunks.len(),
+                    "Streamed chunks must match announced chunk count for {:?}",
+                    s1.labels
+                );
 
                 // Compare chunks
                 for (j, (c1, c2)) in s1.chunks.iter().zip(s2.chunks.iter()).enumerate() {
-                    assert_eq!(c1.min_time, c2.min_time, "Chunk {j} MinTime mismatch for series {:?} in query: {name}", s1.labels);
-                    assert_eq!(c1.max_time, c2.max_time, "Chunk {j} MaxTime mismatch for series {:?} in query: {name}", s1.labels);
-                    assert_eq!(c1.encoding, c2.encoding, "Chunk {j} Encoding mismatch for series {:?} in query: {name}", s1.labels);
+                    assert_eq!(
+                        c1.min_time, c2.min_time,
+                        "Chunk {j} MinTime mismatch for series {:?} in query: {name}",
+                        s1.labels
+                    );
+                    assert_eq!(
+                        c1.max_time, c2.max_time,
+                        "Chunk {j} MaxTime mismatch for series {:?} in query: {name}",
+                        s1.labels
+                    );
+                    assert_eq!(
+                        c1.encoding, c2.encoding,
+                        "Chunk {j} Encoding mismatch for series {:?} in query: {name}",
+                        s1.labels
+                    );
                     assert_eq!(
                         c1.data, c2.data,
                         "Chunk {j} Data mismatch for series {:?} in query: {name} (len1={}, len2={})",

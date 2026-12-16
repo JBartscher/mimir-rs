@@ -344,7 +344,13 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 /// Parses RFC3339 / RFC3339Nano timestamps (e.g. `2006-01-02T15:04:05.999999999Z` or `+01:00`).
 pub fn parse_rfc3339(s: &str) -> Option<SystemTime> {
     let bytes = s.as_bytes();
-    if bytes.len() < 20 || bytes[4] != b'-' || bytes[7] != b'-' || (bytes[10] != b'T' && bytes[10] != b't') || bytes[13] != b':' || bytes[16] != b':' {
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || (bytes[10] != b'T' && bytes[10] != b't')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
         return None;
     }
     let year: i64 = s[0..4].parse().ok()?;
@@ -353,7 +359,12 @@ pub fn parse_rfc3339(s: &str) -> Option<SystemTime> {
     let hour: i64 = s[11..13].parse().ok()?;
     let minute: i64 = s[14..16].parse().ok()?;
     let second: i64 = s[17..19].parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || !(0..=23).contains(&hour) || !(0..=59).contains(&minute) || !(0..=59).contains(&second) {
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
         return None;
     }
 
@@ -390,7 +401,11 @@ pub fn parse_rfc3339(s: &str) -> Option<SystemTime> {
             let off_h: i64 = s[pos + 1..pos + 3].parse().ok()?;
             let off_m: i64 = s[pos + 4..pos + 6].parse().ok()?;
             let secs = off_h * 3600 + off_m * 60;
-            if sign == b'+' { secs } else { -secs }
+            if sign == b'+' {
+                secs
+            } else {
+                -secs
+            }
         }
         _ => return None,
     };
@@ -739,7 +754,10 @@ impl RustlsStream {
                     .await
                     .map_err(|e| format!("send the report to the stats server: {e}"))?;
                 if n == 0 {
-                    return Err("send the report to the stats server: unexpected EOF during TLS handshake".to_string());
+                    return Err(
+                        "send the report to the stats server: unexpected EOF during TLS handshake"
+                            .to_string(),
+                    );
                 }
                 let mut cursor = Cursor::new(&rbuf[..n]);
                 while (cursor.position() as usize) < n {
@@ -837,10 +855,7 @@ impl AsyncRead for RustlsStream {
                     let filled = rbuf.filled();
                     if filled.is_empty() {
                         self.read_eof = true;
-                        let state = self
-                            .conn
-                            .process_new_packets()
-                            .map_err(io::Error::other)?;
+                        let state = self.conn.process_new_packets().map_err(io::Error::other)?;
                         if state.plaintext_bytes_to_read() == 0 {
                             return Poll::Ready(Ok(()));
                         }
@@ -848,9 +863,7 @@ impl AsyncRead for RustlsStream {
                         let mut cursor = Cursor::new(filled);
                         while cursor.position() < filled.len() as u64 {
                             self.conn.read_tls(&mut cursor)?;
-                            self.conn
-                                .process_new_packets()
-                                .map_err(io::Error::other)?;
+                            self.conn.process_new_packets().map_err(io::Error::other)?;
                         }
                     }
                 }
@@ -988,7 +1001,10 @@ fn parse_http_url(url: &str) -> Result<ParsedStatsUrl, String> {
         let host_inner = &authority[1..end];
         let after = &authority[end + 1..];
         if after.is_empty() {
-            (format!("{authority}:{default_port}"), host_inner.to_string())
+            (
+                format!("{authority}:{default_port}"),
+                host_inner.to_string(),
+            )
         } else if after.starts_with(':') {
             (authority.to_string(), host_inner.to_string())
         } else {
@@ -1035,7 +1051,8 @@ mod http_body_util_fallback {
         const MAX_RESPONSE_BODY_BYTES: usize = 4 * 1024;
         let mut out = Vec::new();
         while let Some(frame) = NextFrame(body).await {
-            let frame = frame.map_err(|e| format!("read the response from the stats server: {e}"))?;
+            let frame =
+                frame.map_err(|e| format!("read the response from the stats server: {e}"))?;
             if let Some(chunk) = frame.data_ref() {
                 let remaining = MAX_RESPONSE_BODY_BYTES.saturating_sub(out.len());
                 if remaining == 0 {
@@ -1131,7 +1148,12 @@ impl Reporter {
         res
     }
 
-    async fn send_over_io<S>(&self, io: S, parsed: &ParsedStatsUrl, data: Vec<u8>) -> Result<(), String>
+    async fn send_over_io<S>(
+        &self,
+        io: S,
+        parsed: &ParsedStatsUrl,
+        data: Vec<u8>,
+    ) -> Result<(), String>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
@@ -1184,10 +1206,12 @@ impl Reporter {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let fut = async {
-            let stream = TcpStream::connect(&parsed.connect_addr).await.map_err(|e| {
-                let msg = e.to_string().to_lowercase();
-                format!("send the report to the stats server: {msg}")
-            })?;
+            let stream = TcpStream::connect(&parsed.connect_addr)
+                .await
+                .map_err(|e| {
+                    let msg = e.to_string().to_lowercase();
+                    format!("send the report to the stats server: {msg}")
+                })?;
 
             if parsed.is_https {
                 let tls_cfg = {
@@ -1198,14 +1222,17 @@ impl Reporter {
                         .clone();
                     match custom {
                         Some(c) => c,
-                        None => TlsClientConfig::default()
-                            .get_tls_config()
-                            .map_err(|e| format!("send the report to the stats server: {e}"))?
-                            .config,
+                        None => {
+                            TlsClientConfig::default()
+                                .get_tls_config()
+                                .map_err(|e| format!("send the report to the stats server: {e}"))?
+                                .config
+                        }
                     }
                 };
-                let sni = ServerName::try_from(parsed.server_name.clone())
-                    .map_err(|e| format!("invalid stats server host {:?}: {e}", parsed.server_name))?;
+                let sni = ServerName::try_from(parsed.server_name.clone()).map_err(|e| {
+                    format!("invalid stats server host {:?}: {e}", parsed.server_name)
+                })?;
                 let tls_stream = RustlsStream::connect(stream, tls_cfg, sni).await?;
                 self.send_over_io(tls_stream, &parsed, data).await
             } else {

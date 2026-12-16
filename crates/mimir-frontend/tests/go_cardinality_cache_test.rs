@@ -14,16 +14,16 @@ use mimir_frontend::querymiddleware::mqe_sharding::{
     ShardingOptimizationPass,
 };
 use mimir_frontend::querymiddleware::querysharding::QuerySharder;
-use mimir_streamingpromql::engine::QueryPlanner;
-use mimir_streamingpromql::EngineOptions;
 use mimir_frontend::querymiddleware::roundtrip::Context;
 use mimir_frontend::v2::frontend::{context_with_user, RequestContext};
 use mimir_frontend::v2::remoteexec::RemoteExecutionQueryContext;
 use mimir_proto::statspb::{LabelMatcher, SafeStats, SelectorCardinality};
+use mimir_streamingpromql::engine::QueryPlanner;
 use mimir_streamingpromql::optimize::ast::sharding::CardinalityEstimationConfig;
 use mimir_streamingpromql::planning::QueryContext;
 use mimir_streamingpromql::query::QueryPostProcessor;
 use mimir_streamingpromql::types::QueryTimeRange;
+use mimir_streamingpromql::EngineOptions;
 
 fn fixture() -> Vec<serde_json::Value> {
     let path = concat!(
@@ -105,7 +105,8 @@ fn rust_frontend_writes_and_reads_the_cardinality_cache_like_go() {
 
         let run = |seen: &[SelectorCardinality]| {
             let stats = SafeStats::new();
-            let request = context_with_user(&RequestContext::background(), tenant).with_stats(stats.clone());
+            let request =
+                context_with_user(&RequestContext::background(), tenant).with_stats(stats.clone());
             let qctx = Arc::new(RemoteExecutionQueryContext::new(
                 request,
                 Context::background().with_tenant(tenant),
@@ -126,7 +127,11 @@ fn rust_frontend_writes_and_reads_the_cardinality_cache_like_go() {
         };
 
         let (first_estimate, _) = run(&selector_cardinalities(&case["seen"]));
-        assert_eq!(first_estimate, case["first_estimate"].as_u64(), "{name}: first estimate");
+        assert_eq!(
+            first_estimate,
+            case["first_estimate"].as_u64(),
+            "{name}: first estimate"
+        );
         assert_eq!(
             cache_entries(&cache),
             entries(&case["entries_after_first"]),
@@ -134,7 +139,11 @@ fn rust_frontend_writes_and_reads_the_cardinality_cache_like_go() {
         );
 
         let (second_estimate, mut estimated) = run(&selector_cardinalities(&case["second_seen"]));
-        assert_eq!(second_estimate, case["second_estimate"].as_u64(), "{name}: second estimate");
+        assert_eq!(
+            second_estimate,
+            case["second_estimate"].as_u64(),
+            "{name}: second estimate"
+        );
         estimated.sort_by_key(|sc| sc.min_t);
         assert_eq!(
             estimated,
@@ -181,21 +190,40 @@ fn sharding_pass_sizes_shards_from_the_cardinality_cache() {
     let ctx: QueryContext = qctx;
     let shards = |planner: &QueryPlanner| {
         planner
-            .new_query_plan_with_context("sum(foo)", time_range, 5 * 60_000, false, Vec::new(), Some(&ctx))
+            .new_query_plan_with_context(
+                "sum(foo)",
+                time_range,
+                5 * 60_000,
+                false,
+                Vec::new(),
+                Some(&ctx),
+            )
             .unwrap()
             .to_string()
             .matches("__query_shard__=")
             .count()
     };
-    assert_eq!(shards(&planner), 16, "no cached estimate: all configured shards");
+    assert_eq!(
+        shards(&planner),
+        16,
+        "no cached estimate: all configured shards"
+    );
     assert!(stats.load_estimated_selector_cardinalities().is_empty());
 
     let (min_t, max_t) = (time_range.start_t - 5 * 60_000 + 1, time_range.end_t);
     for shard in 1..=16 {
         stats.add_seen_selector_cardinality(SelectorCardinality {
             matchers: vec![
-                LabelMatcher { r#type: 0, name: "__name__".into(), value: "foo".into() },
-                LabelMatcher { r#type: 0, name: "__query_shard__".into(), value: format!("{shard}_of_16") },
+                LabelMatcher {
+                    r#type: 0,
+                    name: "__name__".into(),
+                    value: "foo".into(),
+                },
+                LabelMatcher {
+                    r#type: 0,
+                    name: "__query_shard__".into(),
+                    value: format!("{shard}_of_16"),
+                },
             ],
             min_t,
             max_t,
@@ -207,6 +235,10 @@ fn sharding_pass_sizes_shards_from_the_cardinality_cache() {
         .unwrap();
     assert_eq!(cache.get_items().len(), 1);
 
-    assert_eq!(shards(&planner), 2, "1488 cached series at 1000 series per shard");
+    assert_eq!(
+        shards(&planner),
+        2,
+        "1488 cached series at 1000 series per shard"
+    );
     assert_eq!(stats.load_estimated_series_count(), 1488);
 }

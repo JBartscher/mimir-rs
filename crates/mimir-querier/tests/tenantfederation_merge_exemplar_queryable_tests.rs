@@ -396,7 +396,13 @@ fn probe_peak(max_concurrency: usize) -> usize {
 
 #[test]
 fn merge_exemplar_queryable_runs_tenant_selects_concurrently() {
-    assert!(probe_peak(0) > 1, "max_concurrent=0 must not run tenants serially");
-    assert!(probe_peak(2) > 1, "max_concurrent=2 must run tenants in parallel");
+    assert!(
+        probe_peak(0) > 1,
+        "max_concurrent=0 must not run tenants serially"
+    );
+    assert!(
+        probe_peak(2) > 1,
+        "max_concurrent=2 must run tenants in parallel"
+    );
     assert_eq!(probe_peak(1), 1, "max_concurrent=1 must serialize tenants");
 }

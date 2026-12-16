@@ -80,7 +80,9 @@ impl ProcessGuard {
     }
 
     fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
-        self.child.as_mut().and_then(|c| c.try_wait().ok().flatten())
+        self.child
+            .as_mut()
+            .and_then(|c| c.try_wait().ok().flatten())
     }
 
     fn send_sigterm(&self) {
@@ -110,7 +112,10 @@ impl ProcessGuard {
                 if let Some(t) = self.stderr_thread.take() {
                     let _ = t.join();
                 }
-                panic!("{} did not exit within {:?} (killed: {:?})", self.name, timeout, status);
+                panic!(
+                    "{} did not exit within {:?} (killed: {:?})",
+                    self.name, timeout, status
+                );
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -182,7 +187,10 @@ async fn wait_for_ready(http: &reqwest::Client, http_port: u16, proc: &mut Proce
     loop {
         if let Some(status) = proc.try_wait() {
             let stderr = proc.dump_stderr_with_sigquit();
-            panic!("{} exited prematurely with {status} before /ready:\n{stderr}", proc.name);
+            panic!(
+                "{} exited prematurely with {status} before /ready:\n{stderr}",
+                proc.name
+            );
         }
         if let Ok(resp) = http.get(&url).send().await {
             if resp.status().as_u16() == 200 {
@@ -275,7 +283,10 @@ async fn run_query_stream(
                 saw_end_of_series = true;
             }
         } else {
-            assert!(saw_end_of_series, "received chunks before end of series stream");
+            assert!(
+                saw_end_of_series,
+                "received chunks before end of series stream"
+            );
             for sc in msg.streaming_series_chunks {
                 let entry = chunks_by_series.entry(sc.series_index).or_default();
                 for ch in sc.chunks {
@@ -1014,10 +1025,22 @@ fn twin_process_classic_push_all_14_rpcs_and_errors_parity() {
         let go_snap = collect_all_read_rpcs(&mut go_client, tenant, base_ts).await;
         let rust_snap = collect_all_read_rpcs(&mut rust_client, tenant, base_ts).await;
 
-        assert_eq!(rust_snap.query_all, go_snap.query_all, "QueryStream mismatch");
-        assert_eq!(rust_snap.exemplars, go_snap.exemplars, "QueryExemplars mismatch");
-        assert_eq!(rust_snap.label_names, go_snap.label_names, "LabelNames mismatch");
-        assert_eq!(rust_snap.label_values_job, go_snap.label_values_job, "LabelValues mismatch");
+        assert_eq!(
+            rust_snap.query_all, go_snap.query_all,
+            "QueryStream mismatch"
+        );
+        assert_eq!(
+            rust_snap.exemplars, go_snap.exemplars,
+            "QueryExemplars mismatch"
+        );
+        assert_eq!(
+            rust_snap.label_names, go_snap.label_names,
+            "LabelNames mismatch"
+        );
+        assert_eq!(
+            rust_snap.label_values_job, go_snap.label_values_job,
+            "LabelValues mismatch"
+        );
         assert_eq!(
             rust_snap.label_names_and_values, go_snap.label_names_and_values,
             "LabelNamesAndValues mismatch"
@@ -1030,11 +1053,26 @@ fn twin_process_classic_push_all_14_rpcs_and_errors_parity() {
             rust_snap.metrics_for_job_api, go_snap.metrics_for_job_api,
             "MetricsForLabelMatchers mismatch"
         );
-        assert_eq!(rust_snap.metadata_http, go_snap.metadata_http, "MetricsMetadata mismatch");
-        assert_eq!(rust_snap.user_stats_in_mem.0, go_snap.user_stats_in_mem.0, "UserStats InMemory num_series mismatch");
-        assert_eq!(rust_snap.user_stats_active, go_snap.user_stats_active, "UserStats Active mismatch");
-        assert_eq!(rust_snap.all_user_stats, go_snap.all_user_stats, "AllUserStats mismatch");
-        assert_eq!(rust_snap.active_series, go_snap.active_series, "ActiveSeries SERIES mismatch");
+        assert_eq!(
+            rust_snap.metadata_http, go_snap.metadata_http,
+            "MetricsMetadata mismatch"
+        );
+        assert_eq!(
+            rust_snap.user_stats_in_mem.0, go_snap.user_stats_in_mem.0,
+            "UserStats InMemory num_series mismatch"
+        );
+        assert_eq!(
+            rust_snap.user_stats_active, go_snap.user_stats_active,
+            "UserStats Active mismatch"
+        );
+        assert_eq!(
+            rust_snap.all_user_stats, go_snap.all_user_stats,
+            "AllUserStats mismatch"
+        );
+        assert_eq!(
+            rust_snap.active_series, go_snap.active_series,
+            "ActiveSeries SERIES mismatch"
+        );
         assert_eq!(
             rust_snap.active_nh_series, go_snap.active_nh_series,
             "ActiveSeries NATIVE_HISTOGRAM_SERIES mismatch"
@@ -1152,8 +1190,14 @@ fn twin_process_classic_push_all_14_rpcs_and_errors_parity() {
                 .unwrap_or_else(|| panic!("{label}: Go missing ErrorDetails: {go_err:?}"));
             let rust_det = grpcutilpb::extract_cortex_error_details(&rust_err)
                 .unwrap_or_else(|| panic!("{label}: Rust missing ErrorDetails: {rust_err:?}"));
-            assert_eq!(rust_det.cause, go_det.cause, "{label}: ErrorDetails.cause mismatch");
-            assert_eq!(rust_det.soft, go_det.soft, "{label}: ErrorDetails.soft mismatch");
+            assert_eq!(
+                rust_det.cause, go_det.cause,
+                "{label}: ErrorDetails.cause mismatch"
+            );
+            assert_eq!(
+                rust_det.soft, go_det.soft,
+                "{label}: ErrorDetails.soft mismatch"
+            );
             assert_eq!(
                 rust_det.rejected_samples, go_det.rejected_samples,
                 "{label}: ErrorDetails.rejected_samples mismatch"
@@ -1210,11 +1254,21 @@ fn twin_process_classic_push_all_14_rpcs_and_errors_parity() {
             .push(with_tenant("tenant-limit", lim_over))
             .await
             .unwrap_err();
-        assert_eq!(rust_lim_err.code(), go_lim_err.code(), "series limit code mismatch");
+        assert_eq!(
+            rust_lim_err.code(),
+            go_lim_err.code(),
+            "series limit code mismatch"
+        );
         let go_lim_det = grpcutilpb::extract_cortex_error_details(&go_lim_err).unwrap();
         let rust_lim_det = grpcutilpb::extract_cortex_error_details(&rust_lim_err).unwrap();
-        assert_eq!(rust_lim_det.cause, go_lim_det.cause, "series limit cause mismatch");
-        assert_eq!(rust_lim_det.soft, go_lim_det.soft, "series limit soft mismatch");
+        assert_eq!(
+            rust_lim_det.cause, go_lim_det.cause,
+            "series limit cause mismatch"
+        );
+        assert_eq!(
+            rust_lim_det.soft, go_lim_det.soft,
+            "series limit soft mismatch"
+        );
         assert_eq!(
             rust_lim_det.rejected_samples, go_lim_det.rejected_samples,
             "series limit rejected_samples mismatch"
@@ -1254,7 +1308,9 @@ fn twin_process_classic_push_all_14_rpcs_and_errors_parity() {
             }
 
             let buildinfo: serde_json::Value = http
-                .get(format!("http://127.0.0.1:{http_port}/api/v1/status/buildinfo"))
+                .get(format!(
+                    "http://127.0.0.1:{http_port}/api/v1/status/buildinfo"
+                ))
                 .send()
                 .await
                 .unwrap()
@@ -1276,15 +1332,25 @@ fn twin_process_classic_push_all_14_rpcs_and_errors_parity() {
                 .json()
                 .await
                 .unwrap();
-            assert_eq!(ring_json["shards"][0]["id"], "ingester-0", "{name} /ingester/ring id");
-            assert_eq!(ring_json["shards"][0]["state"], "ACTIVE", "{name} /ingester/ring state");
+            assert_eq!(
+                ring_json["shards"][0]["id"], "ingester-0",
+                "{name} /ingester/ring id"
+            );
+            assert_eq!(
+                ring_json["shards"][0]["state"], "ACTIVE",
+                "{name} /ingester/ring state"
+            );
 
             let tenants_html = http
                 .get(format!("http://127.0.0.1:{http_port}/ingester/tenants"))
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(tenants_html.status().as_u16(), 200, "{name} /ingester/tenants");
+            assert_eq!(
+                tenants_html.status().as_u16(),
+                200,
+                "{name} /ingester/tenants"
+            );
             let tenants_body = tenants_html.text().await.unwrap();
             assert!(
                 tenants_body.contains(tenant),
@@ -1327,12 +1393,19 @@ fn twin_process_classic_push_all_14_rpcs_and_errors_parity() {
                 panic!("{name} /ingester/flush?wait=true timed out!\nGO stderr:\n{go_err}\nRUST stderr:\n{rust_err}");
             })
             .unwrap();
-            assert_eq!(flush.status().as_u16(), 204, "{name} /ingester/flush?wait=true");
+            assert_eq!(
+                flush.status().as_u16(),
+                204,
+                "{name} /ingester/flush?wait=true"
+            );
         }
 
         // Verify Go target/go-oracle opens Rust's uploaded block cleanly
         let rust_tenant_bucket = rust_dir.join("bucket").join(tenant);
-        assert!(rust_tenant_bucket.exists(), "rust uploaded bucket dir must exist");
+        assert!(
+            rust_tenant_bucket.exists(),
+            "rust uploaded bucket dir must exist"
+        );
         fs::create_dir_all(rust_tenant_bucket.join("wal")).unwrap();
         let go_opened_rust: VerifyTsdbDirResponse = invoke_oracle(
             "verify-tsdb-dir",
@@ -1350,7 +1423,10 @@ fn twin_process_classic_push_all_14_rpcs_and_errors_parity() {
 
         // Verify Rust Tsdb::open opens Go's uploaded block cleanly
         let go_tenant_bucket = go_dir.join("bucket").join(tenant);
-        assert!(go_tenant_bucket.exists(), "go uploaded bucket dir must exist");
+        assert!(
+            go_tenant_bucket.exists(),
+            "go uploaded bucket dir must exist"
+        );
         let rust_opened_go = Tsdb::open(&go_tenant_bucket, TsdbOptions::default())
             .expect("Rust Tsdb::open must open Go uploaded block");
         assert!(
@@ -1385,12 +1461,7 @@ fn mixed_cluster_go_and_rust_ingesters_memberlist_ring() {
     let rust_grpc_port = free_tcp_port();
     let rust_ml_port = free_tcp_port();
 
-    let mk_yaml = |http_p: u16,
-                   grpc_p: u16,
-                   ml_p: u16,
-                   join_p: u16,
-                   id: &str,
-                   dir: &Path| {
+    let mk_yaml = |http_p: u16, grpc_p: u16, ml_p: u16, join_p: u16, id: &str, dir: &Path| {
         format!(
             r#"target: ingester
 server:
@@ -1511,9 +1582,10 @@ activity_tracker:
                 .unwrap();
             let rust_status = rust_resp.status();
             let rust_text = rust_resp.text().await.unwrap();
-            let rust_ring: serde_json::Value = serde_json::from_str(&rust_text).unwrap_or_else(|e| {
-                panic!("rust /ingester/ring status={rust_status} body={rust_text:?} err={e}")
-            });
+            let rust_ring: serde_json::Value =
+                serde_json::from_str(&rust_text).unwrap_or_else(|e| {
+                    panic!("rust /ingester/ring status={rust_status} body={rust_text:?} err={e}")
+                });
 
             let active_ids = |v: &serde_json::Value| -> Vec<String> {
                 let mut ids: Vec<String> = v["shards"]
@@ -1573,25 +1645,33 @@ activity_tracker:
             .push(with_tenant(tenant, req.clone()))
             .await
             .unwrap();
-        rust_client
-            .push(with_tenant(tenant, req))
-            .await
-            .unwrap();
+        rust_client.push(with_tenant(tenant, req)).await.unwrap();
 
         let matcher = vec![ingesterpb::LabelMatcher {
             r#type: ingesterpb::MatchType::Equal as i32,
             name: "__name__".to_string(),
             value: "mixed_cluster_metric".to_string(),
         }];
-        let go_q = run_query_stream(&mut go_client, tenant, ts - 1000, ts + 1000, matcher.clone(), &[]).await;
-        let rust_q = run_query_stream(&mut rust_client, tenant, ts - 1000, ts + 1000, matcher, &[]).await;
+        let go_q = run_query_stream(
+            &mut go_client,
+            tenant,
+            ts - 1000,
+            ts + 1000,
+            matcher.clone(),
+            &[],
+        )
+        .await;
+        let rust_q =
+            run_query_stream(&mut rust_client, tenant, ts - 1000, ts + 1000, matcher, &[]).await;
         assert_eq!(rust_q, go_q);
 
         // Gracefully shut down Rust via POST /ingester/shutdown:
         // matches Go Mimir 1:1 by stopping the ingester + leaving the ring + returning 204
         // while keeping the HTTP server alive (GET /ready == 503) until SIGTERM.
         let sd = http
-            .post(format!("http://127.0.0.1:{rust_http_port}/ingester/shutdown"))
+            .post(format!(
+                "http://127.0.0.1:{rust_http_port}/ingester/shutdown"
+            ))
             .send()
             .await
             .unwrap();
@@ -2002,8 +2082,7 @@ activity_tracker:
             .into_inner();
         assert_eq!(rust_ex.timeseries.len(), go_ex.timeseries.len());
         assert_eq!(
-            rust_ex.timeseries[0].exemplars,
-            go_ex.timeseries[0].exemplars,
+            rust_ex.timeseries[0].exemplars, go_ex.timeseries[0].exemplars,
             "Kafka QueryExemplars mismatch"
         );
     });

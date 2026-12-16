@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use mimir_proto::client::streaming::{
-    memory_consumption_tracker_from_context, with_memory_tracker,
-    InflightMemoryConsumptionTracker, MemoryConsumptionSource, MemoryConsumptionTracker,
-    QueryLimiter, QueryMetrics, SeriesDeduplicatorMetrics, SeriesLabelsDeduplicator,
+    memory_consumption_tracker_from_context, with_memory_tracker, InflightMemoryConsumptionTracker,
+    MemoryConsumptionSource, MemoryConsumptionTracker, QueryLimiter, QueryMetrics,
+    SeriesDeduplicatorMetrics, SeriesLabelsDeduplicator,
     ERR_NO_MEMORY_CONSUMPTION_TRACKER_IN_CONTEXT, MEMORY_CONSUMPTION_SOURCE_COUNT,
 };
 use mimir_proto::compat::PromLabels;
@@ -88,7 +88,9 @@ fn assert_rejected_queries_metric_value(
         Some(expected_max_chunks)
     );
     assert_eq!(
-        actual.get("max-estimated-fetched-chunks-per-query").copied(),
+        actual
+            .get("max-estimated-fetched-chunks-per-query")
+            .copied(),
         Some(expected_max_estimated_chunks)
     );
     assert_eq!(
@@ -103,8 +105,10 @@ fn assert_rejected_queries_metric_value(
 #[test]
 fn test_query_limiter_add_series_should_return_no_error_on_limit_not_exceeded() {
     let metric_name = "test_metric";
-    let series1 = PromLabels::from_strings(&["__name__", &format!("{metric_name}_1"), "series1", "1"]);
-    let series2 = PromLabels::from_strings(&["__name__", &format!("{metric_name}_2"), "series2", "1"]);
+    let series1 =
+        PromLabels::from_strings(&["__name__", &format!("{metric_name}_1"), "series1", "1"]);
+    let series2 =
+        PromLabels::from_strings(&["__name__", &format!("{metric_name}_2"), "series2", "1"]);
     let reg = Registry::new();
     let qm = Arc::new(QueryMetrics::new(Some(&reg)));
     let limiter = QueryLimiter::with_metrics(100, 0, 0, 0, Some(qm));
@@ -124,9 +128,12 @@ fn test_query_limiter_add_series_should_return_no_error_on_limit_not_exceeded() 
 #[test]
 fn test_query_limiter_add_series_should_return_error_on_limit_exceeded() {
     let metric_name = "test_metric";
-    let series1 = PromLabels::from_strings(&["__name__", &format!("{metric_name}_1"), "series1", "1"]);
-    let series2 = PromLabels::from_strings(&["__name__", &format!("{metric_name}_2"), "series2", "1"]);
-    let series3 = PromLabels::from_strings(&["__name__", &format!("{metric_name}_3"), "series2", "1"]);
+    let series1 =
+        PromLabels::from_strings(&["__name__", &format!("{metric_name}_1"), "series1", "1"]);
+    let series2 =
+        PromLabels::from_strings(&["__name__", &format!("{metric_name}_2"), "series2", "1"]);
+    let series3 =
+        PromLabels::from_strings(&["__name__", &format!("{metric_name}_3"), "series2", "1"]);
     let reg = Registry::new();
     let qm = Arc::new(QueryMetrics::new(Some(&reg)));
     let limiter = QueryLimiter::with_metrics(1, 0, 0, 0, Some(qm));
@@ -586,10 +593,7 @@ fn test_memory_consumption_tracker_tracker_deregister_non_managed_tracker() {
     let reg = Registry::new();
     let tt = InflightMemoryConsumptionTracker::new(Some(&reg), None);
     let non_managed = Arc::new(MemoryConsumptionTracker::new_with_details(
-        100,
-        None,
-        "query3",
-        None,
+        100, None, "query3", None,
     ));
     assert!(!tt.is_tracking(&non_managed));
     tt.deregister(&non_managed);
@@ -650,7 +654,8 @@ async fn test_memory_tracker_nested_trackers() {
             let parent_c = Arc::clone(&parent);
             let factory_c = Arc::clone(&factory);
             handles.push(tokio::spawn(async move {
-                let child = parent_c.new_nested_memory_consumption_tracker(format!("child {i}"), None);
+                let child =
+                    parent_c.new_nested_memory_consumption_tracker(format!("child {i}"), None);
                 assert_eq!(
                     parent_c.max_estimated_memory_consumption_bytes(),
                     child.max_estimated_memory_consumption_bytes()
@@ -659,9 +664,15 @@ async fn test_memory_tracker_nested_trackers() {
                 assert!(!factory_c.is_tracking(&child));
 
                 child
-                    .increase_memory_consumption_by_source(10, MemoryConsumptionSource::IngesterChunks)
+                    .increase_memory_consumption_by_source(
+                        10,
+                        MemoryConsumptionSource::IngesterChunks,
+                    )
                     .unwrap();
-                child.decrease_memory_consumption_by_source(1, MemoryConsumptionSource::IngesterChunks);
+                child.decrease_memory_consumption_by_source(
+                    1,
+                    MemoryConsumptionSource::IngesterChunks,
+                );
                 assert_eq!(child.current_estimated_memory_consumption_bytes(), 9);
                 assert_eq!(child.query_description(), format!("child {i}"));
                 assert!(parent_c.current_estimated_memory_consumption_bytes() >= 9);
@@ -697,7 +708,8 @@ async fn test_memory_tracker_nested_trackers() {
         let parent = factory.new_memory_consumption_tracker(1000, "foo + bar", None);
         assert!(factory.is_tracking(&parent));
 
-        let size_all_labels = PromLabels::from_strings(&["key", "value", "key2", "value2"]).byte_size() as u64;
+        let size_all_labels =
+            PromLabels::from_strings(&["key", "value", "key2", "value2"]).byte_size() as u64;
         let size_some_labels = PromLabels::from_strings(&["key", "value"]).byte_size() as u64;
 
         let routines = 5usize;
@@ -705,13 +717,17 @@ async fn test_memory_tracker_nested_trackers() {
         for i in 0..routines {
             let parent_c = Arc::clone(&parent);
             handles.push(tokio::spawn(async move {
-                let child = parent_c.new_nested_memory_consumption_tracker(format!("child {i}"), None);
+                let child =
+                    parent_c.new_nested_memory_consumption_tracker(format!("child {i}"), None);
                 child
                     .increase_memory_consumption_for_labels(&PromLabels::from_strings(&[
                         "key", "value", "key2", "value2",
                     ]))
                     .unwrap();
-                assert_eq!(child.current_estimated_memory_consumption_bytes(), size_all_labels);
+                assert_eq!(
+                    child.current_estimated_memory_consumption_bytes(),
+                    size_all_labels
+                );
                 assert!(parent_c.current_estimated_memory_consumption_bytes() >= 22);
                 child
             }));
@@ -726,7 +742,9 @@ async fn test_memory_tracker_nested_trackers() {
         );
 
         for child in &children {
-            child.decrease_memory_consumption_for_labels(&PromLabels::from_strings(&["key", "value"]));
+            child.decrease_memory_consumption_for_labels(&PromLabels::from_strings(&[
+                "key", "value",
+            ]));
             assert_eq!(
                 child.current_estimated_memory_consumption_bytes(),
                 size_all_labels - size_some_labels
@@ -760,7 +778,10 @@ async fn test_memory_tracker_nested_trackers() {
             handles.push(tokio::spawn(async move {
                 let child = parent_c.new_nested_memory_consumption_tracker("child", None);
                 assert!(child
-                    .increase_memory_consumption_by_source(10, MemoryConsumptionSource::IngesterChunks)
+                    .increase_memory_consumption_by_source(
+                        10,
+                        MemoryConsumptionSource::IngesterChunks
+                    )
                     .is_err());
                 factory_c.deregister(&child);
                 assert!(factory_c.is_tracking(&parent_c));
@@ -826,14 +847,15 @@ async fn test_memory_tracker_nested_trackers() {
 fn test_inflight_memory_consumption_tracker_max_age() {
     const MAX_AGE_METRIC: &str = "cortex_querier_inflight_query_max_age_seconds";
 
-    let new_tracker = |clock_secs: Arc<AtomicU64>| -> (Registry, Arc<InflightMemoryConsumptionTracker>) {
-        let reg = Registry::new();
-        let tt = InflightMemoryConsumptionTracker::new(Some(&reg), None);
-        tt.set_clock(Arc::new(move || {
-            UNIX_EPOCH + Duration::from_secs(clock_secs.load(Ordering::SeqCst))
-        }));
-        (reg, tt)
-    };
+    let new_tracker =
+        |clock_secs: Arc<AtomicU64>| -> (Registry, Arc<InflightMemoryConsumptionTracker>) {
+            let reg = Registry::new();
+            let tt = InflightMemoryConsumptionTracker::new(Some(&reg), None);
+            tt.set_clock(Arc::new(move || {
+                UNIX_EPOCH + Duration::from_secs(clock_secs.load(Ordering::SeqCst))
+            }));
+            (reg, tt)
+        };
 
     let get_max_age = |reg: &Registry| -> f64 {
         reg.gather()
@@ -907,28 +929,38 @@ fn test_series_deduplicator_deduplicate_hash_collision() {
     );
     let memory_tracker = MemoryConsumptionTracker::unlimited();
 
-    let ret_a1 = deduplicator.deduplicate(series_a.clone(), &memory_tracker).unwrap();
+    let ret_a1 = deduplicator
+        .deduplicate(series_a.clone(), &memory_tracker)
+        .unwrap();
     assert_eq!(ret_a1, series_a);
     assert_eq!(deduplicator.unique_series_len(), 1);
     assert!(!deduplicator.has_conflicts());
     assert_eq!(deduplicator.series_count(), 1);
 
-    let ret_b1 = deduplicator.deduplicate(series_b.clone(), &memory_tracker).unwrap();
+    let ret_b1 = deduplicator
+        .deduplicate(series_b.clone(), &memory_tracker)
+        .unwrap();
     assert_eq!(ret_b1, series_b);
     assert_eq!(deduplicator.unique_series_len(), 1);
     assert!(deduplicator.has_conflicts());
     assert_eq!(deduplicator.conflict_bucket_len(COLLISION_HASH), 1);
     assert_eq!(deduplicator.series_count(), 2);
 
-    let ret_a2 = deduplicator.deduplicate(series_a.clone(), &memory_tracker).unwrap();
+    let ret_a2 = deduplicator
+        .deduplicate(series_a.clone(), &memory_tracker)
+        .unwrap();
     assert_eq!(ret_a2, ret_a1);
     assert_eq!(deduplicator.series_count(), 2);
 
-    let ret_b2 = deduplicator.deduplicate(series_b.clone(), &memory_tracker).unwrap();
+    let ret_b2 = deduplicator
+        .deduplicate(series_b.clone(), &memory_tracker)
+        .unwrap();
     assert_eq!(ret_b2, ret_b1);
     assert_eq!(deduplicator.series_count(), 2);
 
-    let ret_c1 = deduplicator.deduplicate(series_c.clone(), &memory_tracker).unwrap();
+    let ret_c1 = deduplicator
+        .deduplicate(series_c.clone(), &memory_tracker)
+        .unwrap();
     assert_eq!(ret_c1, series_c);
     assert_eq!(deduplicator.unique_series_len(), 2);
     assert_eq!(deduplicator.series_count(), 3);
@@ -949,25 +981,40 @@ fn test_series_deduplicator_deduplicate_hash_collision_with_three_colliding_seri
         SeriesLabelsDeduplicator::with_hash_func(metrics, Box::new(move |_| COLLISION_HASH));
     let memory_tracker = MemoryConsumptionTracker::unlimited();
 
-    let ret_a = deduplicator.deduplicate(series_a.clone(), &memory_tracker).unwrap();
+    let ret_a = deduplicator
+        .deduplicate(series_a.clone(), &memory_tracker)
+        .unwrap();
     assert_eq!(ret_a, series_a);
     assert_eq!(deduplicator.unique_series_len(), 1);
     assert!(!deduplicator.has_conflicts());
 
-    let ret_b = deduplicator.deduplicate(series_b.clone(), &memory_tracker).unwrap();
+    let ret_b = deduplicator
+        .deduplicate(series_b.clone(), &memory_tracker)
+        .unwrap();
     assert_eq!(ret_b, series_b);
     assert_eq!(deduplicator.unique_series_len(), 1);
     assert_eq!(deduplicator.conflict_bucket_len(COLLISION_HASH), 1);
 
-    let ret_c = deduplicator.deduplicate(series_c.clone(), &memory_tracker).unwrap();
+    let ret_c = deduplicator
+        .deduplicate(series_c.clone(), &memory_tracker)
+        .unwrap();
     assert_eq!(ret_c, series_c);
     assert_eq!(deduplicator.unique_series_len(), 1);
     assert_eq!(deduplicator.conflict_bucket_len(COLLISION_HASH), 2);
     assert_eq!(deduplicator.series_count(), 3);
 
-    assert_eq!(deduplicator.deduplicate(series_a, &memory_tracker).unwrap(), ret_a);
-    assert_eq!(deduplicator.deduplicate(series_b, &memory_tracker).unwrap(), ret_b);
-    assert_eq!(deduplicator.deduplicate(series_c, &memory_tracker).unwrap(), ret_c);
+    assert_eq!(
+        deduplicator.deduplicate(series_a, &memory_tracker).unwrap(),
+        ret_a
+    );
+    assert_eq!(
+        deduplicator.deduplicate(series_b, &memory_tracker).unwrap(),
+        ret_b
+    );
+    assert_eq!(
+        deduplicator.deduplicate(series_c, &memory_tracker).unwrap(),
+        ret_c
+    );
     assert_eq!(deduplicator.series_count(), 3);
 }
 
@@ -984,7 +1031,9 @@ fn test_series_deduplicator_deduplicate_memory_tracking_with_duplicates() {
 
     let initial_memory = memory_tracker.current_estimated_memory_consumption_bytes();
 
-    deduplicator.deduplicate(series_a.clone(), &memory_tracker).unwrap();
+    deduplicator
+        .deduplicate(series_a.clone(), &memory_tracker)
+        .unwrap();
     let after_first_add = memory_tracker.current_estimated_memory_consumption_bytes();
     assert!(after_first_add > initial_memory);
 
@@ -992,7 +1041,9 @@ fn test_series_deduplicator_deduplicate_memory_tracking_with_duplicates() {
     let after_duplicate_a = memory_tracker.current_estimated_memory_consumption_bytes();
     assert_eq!(after_first_add, after_duplicate_a);
 
-    deduplicator.deduplicate(series_b.clone(), &memory_tracker).unwrap();
+    deduplicator
+        .deduplicate(series_b.clone(), &memory_tracker)
+        .unwrap();
     let after_second_add = memory_tracker.current_estimated_memory_consumption_bytes();
     assert!(after_second_add > after_duplicate_a);
 
@@ -1012,9 +1063,15 @@ fn test_series_deduplicator_metrics() {
     let series_a = PromLabels::from_strings(&["__name__", "metric_a", "label", "value_a"]);
     let series_b = PromLabels::from_strings(&["__name__", "metric_b", "label", "value_b"]);
 
-    deduplicator.deduplicate(series_a.clone(), &memory_tracker).unwrap();
-    deduplicator.deduplicate(series_a.clone(), &memory_tracker).unwrap();
-    deduplicator.deduplicate(series_b.clone(), &memory_tracker).unwrap();
+    deduplicator
+        .deduplicate(series_a.clone(), &memory_tracker)
+        .unwrap();
+    deduplicator
+        .deduplicate(series_a.clone(), &memory_tracker)
+        .unwrap();
+    deduplicator
+        .deduplicate(series_b.clone(), &memory_tracker)
+        .unwrap();
     deduplicator.deduplicate(series_b, &memory_tracker).unwrap();
     deduplicator.deduplicate(series_a, &memory_tracker).unwrap();
 

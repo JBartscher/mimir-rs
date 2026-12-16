@@ -45,7 +45,9 @@ fn common_storage_inheritance_on_non_mapping_target_returns_error_not_panic() {
 blocks_storage: 123
 ";
     let mut cfg = MimirConfig::default();
-    let err = cfg.load_config_from_bytes(yaml.as_bytes(), false).unwrap_err();
+    let err = cfg
+        .load_config_from_bytes(yaml.as_bytes(), false)
+        .unwrap_err();
     let msg = err.to_string();
     assert!(
         msg.contains("cannot apply common config")
@@ -61,7 +63,9 @@ blocks_storage: 123
 ingester_client: 123
 ";
     let mut cfg2 = MimirConfig::default();
-    let err2 = cfg2.load_config_from_bytes(yaml2.as_bytes(), false).unwrap_err();
+    let err2 = cfg2
+        .load_config_from_bytes(yaml2.as_bytes(), false)
+        .unwrap_err();
     let msg2 = err2.to_string();
     assert!(
         msg2.contains("cannot apply common config")
@@ -75,7 +79,11 @@ ingester_client: 123
 fn yaml_v3_rejects_merge_sequence_billion_laughs_and_deep_alias_chain() {
     let mut merge_bomb = String::from("a0: &a0 { k: 1 }\n");
     for i in 1..=20 {
-        merge_bomb.push_str(&format!("a{i}: &a{i} {{ <<: [*a{}, *a{}] }}\n", i - 1, i - 1));
+        merge_bomb.push_str(&format!(
+            "a{i}: &a{i} {{ <<: [*a{}, *a{}] }}\n",
+            i - 1,
+            i - 1
+        ));
     }
     let doc = mimir_config::yaml_v3::parse_first_document(merge_bomb.as_bytes())
         .expect("parse merge bomb")

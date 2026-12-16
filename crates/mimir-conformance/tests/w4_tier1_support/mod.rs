@@ -20,8 +20,7 @@ where
 pub use mimir_conformance::oracle::invoke_oracle;
 
 pub fn oracle_bin_ready() {
-    mimir_conformance::oracle::ensure_go_oracle_built()
-        .expect("go-oracle and go-mimir must build");
+    mimir_conformance::oracle::ensure_go_oracle_built().expect("go-oracle and go-mimir must build");
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

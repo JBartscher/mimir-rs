@@ -18,7 +18,6 @@ use crate::log::Logger;
 use anyhow::{anyhow, Result};
 use ulid::Ulid;
 
-
 #[derive(Clone, Debug)]
 pub struct BackfillCommand {
     pub address: String,
@@ -325,7 +324,10 @@ impl BucketReader for LocalBlockBucket {
         let path = self.path(name);
         let shown = path.display().to_string();
         let meta = std::fs::metadata(&path).map_err(|err| {
-            format!("stat {shown}: {}", mimir_config::error::go_path_error("stat", &shown, &err))
+            format!(
+                "stat {shown}: {}",
+                mimir_config::error::go_path_error("stat", &shown, &err)
+            )
         })?;
         Ok(ObjectAttributes {
             size: meta.len() as i64,

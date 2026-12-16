@@ -57,7 +57,11 @@ fn entries(tmpl: &'static str) -> Vec<(&'static str, &'static str)> {
 /// Renders `usage.Usage(printAll, ...)` for the flags accepted by this binary (`is_registered`).
 /// Flags Go hides (`doc:"hidden"`, hidden overrides, `deprecated` placeholders) are absent from
 /// the templates and therefore never printed.
-pub fn format_usage(prog_name: &str, print_all: bool, is_registered: impl Fn(&str) -> bool) -> String {
+pub fn format_usage(
+    prog_name: &str,
+    print_all: bool,
+    is_registered: impl Fn(&str) -> bool,
+) -> String {
     let tmpl = if print_all { HELP_ALL } else { HELP_BASIC };
     let mut out = format!("Usage of {prog_name}:\n");
     for (name, block) in entries(tmpl) {
@@ -132,7 +136,11 @@ mod tests {
         assert!(basic.contains(&"ingester.ring.replication-factor"));
         assert!(!basic.contains(&"ingester.ring.num-tokens"));
         // Hidden in Go (configdoc hidden overrides / doc:"hidden").
-        for hidden in ["server.grpc.recv-buffer-pools-enabled", "ingester.push-grpc-method-enabled", "compartments.enabled"] {
+        for hidden in [
+            "server.grpc.recv-buffer-pools-enabled",
+            "ingester.push-grpc-method-enabled",
+            "compartments.enabled",
+        ] {
             assert!(!all.iter().any(|(n, _)| *n == hidden), "{hidden}");
         }
         assert!(all.iter().any(|(_, b)| b.contains("\t[experimental] ")));
@@ -142,13 +150,21 @@ mod tests {
     // Keeps the vendored templates in sync with the upstream reference checkout.
     #[test]
     fn help_templates_match_upstream() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.ref/mimir/cmd/mimir");
-        for (file, vendored) in [("help.txt.tmpl", HELP_BASIC), ("help-all.txt.tmpl", HELP_ALL)] {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.ref/mimir/cmd/mimir");
+        for (file, vendored) in [
+            ("help.txt.tmpl", HELP_BASIC),
+            ("help-all.txt.tmpl", HELP_ALL),
+        ] {
             let Ok(upstream) = std::fs::read_to_string(root.join(file)) else {
                 eprintln!("skipping: .ref/mimir not available");
                 return;
             };
-            assert_eq!(strip_usage_line(&upstream), strip_usage_line(vendored), "{file} drifted from .ref/mimir");
+            assert_eq!(
+                strip_usage_line(&upstream),
+                strip_usage_line(vendored),
+                "{file} drifted from .ref/mimir"
+            );
         }
     }
 }

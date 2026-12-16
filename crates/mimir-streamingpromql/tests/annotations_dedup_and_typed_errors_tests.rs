@@ -22,7 +22,10 @@ fn merged() -> Annotations {
     let mut cached = Annotations::new();
     cached.add(Annotation::rendered(AnnotationKind::Warning, RENDERED));
     let mut live = Annotations::new();
-    live.add(new_sort_in_range_query_warning(PositionRange { start: 0, end: 18 }));
+    live.add(new_sort_in_range_query_warning(PositionRange {
+        start: 0,
+        end: 18,
+    }));
     let mut all = Annotations::new();
     all.merge(&cached);
     all.merge(&live);
@@ -38,7 +41,10 @@ fn rendered_and_live_sort_warning_are_both_kept_like_upstream() {
 
     let (warnings, _) = all.as_strings("sort_desc(metric)", 1, 0);
     assert_eq!(
-        vec![RENDERED.to_string(), "1 more warning annotations omitted".to_string()],
+        vec![
+            RENDERED.to_string(),
+            "1 more warning annotations omitted".to_string()
+        ],
         warnings
     );
 }
@@ -46,7 +52,10 @@ fn rendered_and_live_sort_warning_are_both_kept_like_upstream() {
 #[test]
 fn cold_and_cached_only_sort_warning_render_once() {
     let mut live = Annotations::new();
-    live.add(new_sort_in_range_query_warning(PositionRange { start: 0, end: 18 }));
+    live.add(new_sort_in_range_query_warning(PositionRange {
+        start: 0,
+        end: 18,
+    }));
     let (warnings, _) = live.as_strings("sort_desc(metric)", 0, 0);
     assert_eq!(vec![RENDERED.to_string()], warnings);
 
@@ -68,7 +77,10 @@ fn decode_annotations_does_not_rerender_position() {
     assert_eq!(vec!["PromQL info: x (1:1)".to_string()], infos);
 
     let encoded = encode_annotations(&merged(), "sort_desc(metric)");
-    assert_eq!(vec![RENDERED.to_string(), RENDERED.to_string()], encoded.warnings);
+    assert_eq!(
+        vec![RENDERED.to_string(), RENDERED.to_string()],
+        encoded.warnings
+    );
 }
 
 struct FailingStorage;
@@ -112,7 +124,13 @@ fn typed_instant_query_not_supported() {
 fn typed_range_query_not_supported_and_parse_error_is_other() {
     let storage: Arc<dyn Storage> = Arc::new(FailingStorage);
     let err = engine()
-        .new_range_query_typed(storage.clone(), "up + on(__name__) fill(0) up", 0, 60_000, 15_000)
+        .new_range_query_typed(
+            storage.clone(),
+            "up + on(__name__) fill(0) up",
+            0,
+            60_000,
+            15_000,
+        )
         .err()
         .expect("must fail");
     assert_eq!(

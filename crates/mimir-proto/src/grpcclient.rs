@@ -215,8 +215,10 @@ impl Config {
     ) -> Result<Vec<DialOption>, String> {
         let mut opts = vec![DialOption::TlsEnabled(self.tls_enabled)];
 
-        let mut unary: Vec<InterceptorKind> =
-            input_unary.into_iter().map(InterceptorKind::Input).collect();
+        let mut unary: Vec<InterceptorKind> = input_unary
+            .into_iter()
+            .map(InterceptorKind::Input)
+            .collect();
         for m in &self.middleware {
             unary.push(InterceptorKind::Middleware(m.clone()));
         }

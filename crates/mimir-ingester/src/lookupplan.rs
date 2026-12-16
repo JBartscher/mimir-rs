@@ -58,7 +58,8 @@ impl Default for CostConfig {
             retrieved_posting_cost: DEFAULT_RETRIEVED_POSTING_COST,
             retrieved_series_cost: DEFAULT_RETRIEVED_SERIES_COST,
             retrieved_posting_list_cost: DEFAULT_RETRIEVED_POSTING_LIST_COST,
-            min_series_per_block_for_query_planning: DEFAULT_MIN_SERIES_PER_BLOCK_FOR_QUERY_PLANNING,
+            min_series_per_block_for_query_planning:
+                DEFAULT_MIN_SERIES_PER_BLOCK_FOR_QUERY_PLANNING,
             label_cardinality_for_larger_sketch: DEFAULT_LABEL_CARDINALITY_FOR_LARGER_SKETCH,
             label_cardinality_for_smaller_sketch: DEFAULT_LABEL_CARDINALITY_FOR_SMALLER_SKETCH,
         }
@@ -373,7 +374,8 @@ impl CountMinSketch {
     pub fn add_n(&mut self, data: &[u8], n: u64) {
         let (lower, upper) = boom_fnv1_64(data);
         for i in 0..self.depth {
-            let col = ((lower as usize).wrapping_add((upper as usize).wrapping_mul(i))) % self.width;
+            let col =
+                ((lower as usize).wrapping_add((upper as usize).wrapping_mul(i))) % self.width;
             self.matrix[i * self.width + col] += n;
         }
         self.count += n;
@@ -383,7 +385,8 @@ impl CountMinSketch {
         let (lower, upper) = boom_fnv1_64(data);
         let mut min_val = u64::MAX;
         for i in 0..self.depth {
-            let col = ((lower as usize).wrapping_add((upper as usize).wrapping_mul(i))) % self.width;
+            let col =
+                ((lower as usize).wrapping_add((upper as usize).wrapping_mul(i))) % self.width;
             let v = self.matrix[i * self.width + col];
             if v < min_val {
                 min_val = v;
@@ -411,9 +414,7 @@ impl Statistics for BlockStatistics {
     }
 
     fn label_values_count(&self, name: &str) -> u64 {
-        self.label_names
-            .get(name)
-            .map_or(0, |s| s.distinct_values)
+        self.label_names.get(name).map_or(0, |s| s.distinct_values)
     }
 
     fn label_values_cardinality(&self, name: &str, values: &[&str]) -> u64 {
@@ -469,7 +470,9 @@ impl BlockIndexReader for IndexReader {
     }
 
     fn postings_for_all_values_count(&self, name: &str) -> Result<u64, String> {
-        let p = self.postings_for_all_values(name).map_err(|e| e.to_string())?;
+        let p = self
+            .postings_for_all_values(name)
+            .map_err(|e| e.to_string())?;
         Ok(p.len() as u64)
     }
 
@@ -569,11 +572,7 @@ impl StatisticsGenerator {
     }
 }
 
-fn select_count_min_epsilon(
-    small_threshold: u64,
-    large_threshold: u64,
-    num_series: u64,
-) -> f64 {
+fn select_count_min_epsilon(small_threshold: u64, large_threshold: u64, num_series: u64) -> f64 {
     if num_series >= large_threshold {
         0.005
     } else if num_series < small_threshold {
@@ -666,7 +665,8 @@ pub fn estimate_selectivity(m: &LabelMatcher, total_label_values: u64) -> f64 {
 fn is_go_meta_char(b: u8) -> bool {
     matches!(
         b,
-        b'\\' | b'+'
+        b'\\'
+            | b'+'
             | b'.'
             | b'*'
             | b'?'
@@ -755,10 +755,7 @@ fn optimize_alternating_simple_contains(ast: ReAst) -> ReAst {
         let ReAst::Concat(parts) = sub else {
             return ReAst::Alternate(subs);
         };
-        if parts.len() != 3
-            || !is_ast_match_any(&parts[0])
-            || !is_ast_match_any(&parts[2])
-        {
+        if parts.len() != 3 || !is_ast_match_any(&parts[0]) || !is_ast_match_any(&parts[2]) {
             return ReAst::Alternate(subs);
         }
         let ReAst::Literal(s) = &parts[1] else {
@@ -871,7 +868,10 @@ fn string_matcher_from_regexp_internal(re: &mut ReAst) -> bool {
                 subs.remove(0);
             }
             let last = subs.len() - 1;
-            if matches!(subs[last], ReAst::Plus(_) | ReAst::Star(_) | ReAst::Quest(_)) {
+            if matches!(
+                subs[last],
+                ReAst::Plus(_) | ReAst::Star(_) | ReAst::Quest(_)
+            ) {
                 right = string_matcher_from_regexp_internal(&mut subs[last]);
                 if !right {
                     return false;
@@ -1203,7 +1203,8 @@ fn estimate_predicate_cardinality(
                 ((card as f64) * selectivity) as u64
             };
             if m.matches("") {
-                matched_series = matched_series.wrapping_add(num_series_without_label(&m.name, stats));
+                matched_series =
+                    matched_series.wrapping_add(num_series_without_label(&m.name, stats));
             }
             matched_series
         }
@@ -1612,7 +1613,8 @@ impl CostBasedPlanner {
         shard: Option<ShardSelector>,
     ) -> PlansHeap {
         let mut prospect_plans = PlansHeap::with_capacity(MAX_PLANS_FOR_PLANNING);
-        let scan_only_plan = Plan::new_scan_only_plan(self.stats.as_ref(), self.config, matchers, shard);
+        let scan_only_plan =
+            Plan::new_scan_only_plan(self.stats.as_ref(), self.config, matchers, shard);
         let num_predicates = scan_only_plan.predicates.len();
         prospect_plans.push(PlanWithCost::new(scan_only_plan, 0));
 
@@ -1820,7 +1822,8 @@ impl PlannerProvider {
                 return Arc::clone(p);
             }
         }
-        self.planner_factory.create_planner(block_meta, index_reader)
+        self.planner_factory
+            .create_planner(block_meta, index_reader)
     }
 
     pub fn store_planner(&self, block_ulid: Ulid, planner: Arc<dyn LookupPlanner>) {
@@ -1832,7 +1835,9 @@ impl PlannerProvider {
         block_meta: &PlanningBlockMeta,
         index_reader: &dyn BlockIndexReader,
     ) {
-        let planner = self.planner_factory.create_planner(block_meta, index_reader);
+        let planner = self
+            .planner_factory
+            .create_planner(block_meta, index_reader);
         self.store_planner(block_meta.ulid, planner);
     }
 }

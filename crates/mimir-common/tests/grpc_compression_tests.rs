@@ -221,7 +221,11 @@ async fn every_go_registered_compressor_round_trips_messages_above_4_mib() {
                 .into_inner();
             assert_eq!(resp.body, body, "{compression:?}");
             let want = (!compression.is_empty()).then(|| compression.to_string());
-            assert_eq!(*peer.server_seen.lock(), vec![want.clone()], "request {compression:?}");
+            assert_eq!(
+                *peer.server_seen.lock(),
+                vec![want.clone()],
+                "request {compression:?}"
+            );
             assert_eq!(*client_seen.lock(), vec![want], "response {compression:?}");
         }
     }
@@ -238,9 +242,14 @@ async fn client_send_limit_applies_to_the_compressed_message() {
             .handle(request("/echo", random_bytes(2 * MIB)))
             .await
             .expect_err("incompressible message above max send");
-        assert_eq!(err.code(), Code::ResourceExhausted, "{compression:?}: {err:?}");
+        assert_eq!(
+            err.code(),
+            Code::ResourceExhausted,
+            "{compression:?}: {err:?}"
+        );
         assert!(
-            err.message().starts_with("trying to send message larger than max (")
+            err.message()
+                .starts_with("trying to send message larger than max (")
                 && err.message().ends_with(" vs. 1048576)"),
             "{compression:?}: {}",
             err.message()
@@ -265,9 +274,14 @@ async fn client_recv_limits_match_grpc_go() {
             .handle(request(&format!("/random/{}", 2 * MIB), Bytes::new()))
             .await
             .expect_err("response above max recv");
-        assert_eq!(err.code(), Code::ResourceExhausted, "{compression:?}: {err:?}");
+        assert_eq!(
+            err.code(),
+            Code::ResourceExhausted,
+            "{compression:?}: {err:?}"
+        );
         assert!(
-            err.message().starts_with("grpc: received message larger than max (")
+            err.message()
+                .starts_with("grpc: received message larger than max (")
                 && err.message().ends_with(" vs. 1048576)"),
             "{compression:?}: {}",
             err.message()
@@ -281,7 +295,11 @@ async fn client_recv_limits_match_grpc_go() {
             .handle(request(&format!("/zeros/{}", 2 * MIB), Bytes::new()))
             .await
             .expect_err("decompressed response above max recv");
-        assert_eq!(err.code(), Code::ResourceExhausted, "{compression:?}: {err:?}");
+        assert_eq!(
+            err.code(),
+            Code::ResourceExhausted,
+            "{compression:?}: {err:?}"
+        );
         assert_eq!(
             err.message(),
             "grpc: received message after decompression larger than max 1048576",
@@ -300,9 +318,14 @@ async fn server_recv_limits_match_grpc_go() {
             .handle(request("/echo", random_bytes(2 * MIB)))
             .await
             .expect_err("request above server max recv");
-        assert_eq!(err.code(), Code::ResourceExhausted, "{compression:?}: {err:?}");
+        assert_eq!(
+            err.code(),
+            Code::ResourceExhausted,
+            "{compression:?}: {err:?}"
+        );
         assert!(
-            err.message().starts_with("grpc: received message larger than max (")
+            err.message()
+                .starts_with("grpc: received message larger than max (")
                 && err.message().ends_with(" vs. 1048576)"),
             "{compression:?}: {}",
             err.message()
@@ -316,7 +339,11 @@ async fn server_recv_limits_match_grpc_go() {
             .handle(request("/echo", vec![0u8; 2 * MIB].into()))
             .await
             .expect_err("decompressed request above server max recv");
-        assert_eq!(err.code(), Code::ResourceExhausted, "{compression:?}: {err:?}");
+        assert_eq!(
+            err.code(),
+            Code::ResourceExhausted,
+            "{compression:?}: {err:?}"
+        );
         assert_eq!(
             err.message(),
             "grpc: received message after decompression larger than max 1048576",
@@ -335,9 +362,14 @@ async fn server_send_limit_applies_to_the_compressed_response() {
             .handle(request(&format!("/random/{}", 2 * MIB), Bytes::new()))
             .await
             .expect_err("response above server max send");
-        assert_eq!(err.code(), Code::ResourceExhausted, "{compression:?}: {err:?}");
+        assert_eq!(
+            err.code(),
+            Code::ResourceExhausted,
+            "{compression:?}: {err:?}"
+        );
         assert!(
-            err.message().starts_with("trying to send message larger than max (")
+            err.message()
+                .starts_with("trying to send message larger than max (")
                 && err.message().ends_with(" vs. 1048576)"),
             "{compression:?}: {}",
             err.message()

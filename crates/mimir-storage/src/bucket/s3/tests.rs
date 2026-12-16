@@ -89,7 +89,9 @@ impl FakeS3 {
         let region = region.to_string();
         tokio::spawn(async move {
             loop {
-                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
                 let st = Arc::clone(&st);
                 let region = region.clone();
                 tokio::spawn(async move {
@@ -424,20 +426,29 @@ impl FakeS3 {
     }
 
     pub fn put_object(&self, key: &str, data: Vec<u8>) {
-        self.state.lock().unwrap().objects.insert(key.to_string(), data);
+        self.state
+            .lock()
+            .unwrap()
+            .objects
+            .insert(key.to_string(), data);
     }
 
     pub fn set_head_headers(&self, key: &str, headers: &[(&str, &str)]) {
         self.state.lock().unwrap().head_headers.insert(
             key.to_string(),
-            headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
         );
     }
 
     pub fn set_tags(&self, key: &str, tags: &[(&str, &str)]) {
         self.state.lock().unwrap().tags.insert(
             key.to_string(),
-            tags.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            tags.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
         );
     }
 
@@ -509,11 +520,17 @@ fn test_sse_config_validate() {
         .map_err(|e| e.to_string())
     };
     assert!(v("", "").is_ok());
-    assert!(v("unknown", "").unwrap_err().contains("unsupported S3 SSE type"));
-    assert!(v(SSE_KMS, "!{}!").unwrap_err().contains("invalid S3 SSE encryption context"));
+    assert!(v("unknown", "")
+        .unwrap_err()
+        .contains("unsupported S3 SSE type"));
+    assert!(v(SSE_KMS, "!{}!")
+        .unwrap_err()
+        .contains("invalid S3 SSE encryption context"));
     assert!(v(SSE_KMS, r#"{"department": "10103.0"}"#).is_ok());
     // Go json.Unmarshal into map[string]string rejects non-string values.
-    assert!(v(SSE_KMS, r#"{"department": 1}"#).unwrap_err().contains("invalid S3 SSE encryption context"));
+    assert!(v(SSE_KMS, r#"{"department": 1}"#)
+        .unwrap_err()
+        .contains("invalid S3 SSE encryption context"));
 }
 
 // TestConfig_Validate.
@@ -532,13 +549,21 @@ fn test_config_validate() {
         storage_class: "foo".into(),
         ..Default::default()
     };
-    assert!(c.validate().unwrap_err().to_string().contains("unsupported S3 storage class"));
+    assert!(c
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("unsupported S3 storage class"));
     let c = S3Config {
         endpoint: "mimir-blocks.s3.eu-central-1.amazonaws.com".into(),
         bucket_name: "mimir-blocks".into(),
         ..base()
     };
-    assert!(c.validate().unwrap_err().to_string().contains("the endpoint must not prefixed with the bucket name"));
+    assert!(c
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("the endpoint must not prefixed with the bucket name"));
     let c = S3Config {
         native_aws_auth_enabled: true,
         ..Default::default()
@@ -555,7 +580,11 @@ fn test_config_validate() {
         sts_endpoint: "sts.eu-central-1.amazonaws.com".into(),
         ..base()
     };
-    assert!(c.validate().unwrap_err().to_string().contains("sts-endpoint must be a valid url"));
+    assert!(c
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("sts-endpoint must be a valid url"));
 }
 
 // TestSSEConfig_BuildMinioConfig.
@@ -564,7 +593,11 @@ fn test_sse_config_build_minio_config() {
     let headers = |sse: ServerSideEncryption| {
         let mut h = HeaderMap::new();
         sse.marshal(&mut h);
-        let g = |k: &str| h.get(k).map(|v| v.to_str().unwrap().to_string()).unwrap_or_default();
+        let g = |k: &str| {
+            h.get(k)
+                .map(|v| v.to_str().unwrap().to_string())
+                .unwrap_or_default()
+        };
         (
             g("x-amz-server-side-encryption"),
             g("x-amz-server-side-encryption-aws-kms-key-id"),
@@ -572,7 +605,10 @@ fn test_sse_config_build_minio_config() {
         )
     };
     let sse = build_minio_sse(SSE_KMS, "test-key", "").unwrap().unwrap();
-    assert_eq!(headers(sse), ("aws:kms".into(), "test-key".into(), String::new()));
+    assert_eq!(
+        headers(sse),
+        ("aws:kms".into(), "test-key".into(), String::new())
+    );
     let sse = build_minio_sse(SSE_KMS, "test-key", "{\"department\":\"10103.0\"}")
         .unwrap()
         .unwrap();
@@ -584,9 +620,15 @@ fn test_sse_config_build_minio_config() {
             base64::engine::general_purpose::STANDARD.encode("{\"department\":\"10103.0\"}")
         )
     );
-    assert_eq!(build_minio_sse(SSE_S3, "", "").unwrap(), Some(ServerSideEncryption::S3));
+    assert_eq!(
+        build_minio_sse(SSE_S3, "", "").unwrap(),
+        Some(ServerSideEncryption::S3)
+    );
     assert_eq!(build_minio_sse("", "x", "").unwrap(), None);
-    assert_eq!(build_minio_sse("bad", "", "").unwrap_err(), "unsupported S3 SSE type");
+    assert_eq!(
+        build_minio_sse("bad", "", "").unwrap_err(),
+        "unsupported S3 SSE type"
+    );
 }
 
 // TestParseKMSEncryptionContext.
@@ -652,7 +694,10 @@ fn construction_errors() {
     assert_eq!(err(s3_cfg("", "")), "no s3 endpoint in config file");
     let mut c = s3_cfg("s3.amazonaws.com", "");
     c.native_aws_auth_enabled = true;
-    assert_eq!(err(c), "aws_sdk_auth and access_key are mutually exclusive configurations");
+    assert_eq!(
+        err(c),
+        "aws_sdk_auth and access_key are mutually exclusive configurations"
+    );
     let mut c = s3_cfg("s3.amazonaws.com", "");
     c.access_key_id.clear();
     assert!(err(c).starts_with("no s3 access_key specified while secret_key is present"));
@@ -661,7 +706,10 @@ fn construction_errors() {
     assert!(err(c).starts_with("no s3 secret_key specified while access_key is present"));
     let mut c = s3_cfg("s3.amazonaws.com", "");
     c.sse.sse_type = SSE_KMS.into();
-    assert_eq!(err(c), "kms_key_id must be set if sse_config.type is set to 'SSE-KMS'");
+    assert_eq!(
+        err(c),
+        "kms_key_id must be set if sse_config.type is set to 'SSE-KMS'"
+    );
     assert_eq!(
         err(s3_cfg("s3.amazonaws.com/path", "")),
         "initialize s3 client: Endpoint url cannot have fully qualified paths."
@@ -695,31 +743,48 @@ fn addressing_follows_minio() {
     assert_eq!(s.client.region, "eu-west-1");
     let loc = s.client.region.clone();
     assert_eq!(
-        s.client.make_target_url("mimir-blocks", "t1/a", &loc, s.client.is_virtual_host_style_request("mimir-blocks")),
-        ("mimir-blocks.s3.dualstack.eu-west-1.amazonaws.com".to_string(), "/t1/a".to_string())
+        s.client.make_target_url(
+            "mimir-blocks",
+            "t1/a",
+            &loc,
+            s.client.is_virtual_host_style_request("mimir-blocks")
+        ),
+        (
+            "mimir-blocks.s3.dualstack.eu-west-1.amazonaws.com".to_string(),
+            "/t1/a".to_string()
+        )
     );
     let s = b("s3.eu-central-1.amazonaws.com", "", Auto, false);
     assert_eq!(
-        s.client.make_target_url("mimir-blocks", "k", "eu-central-1", true).0,
+        s.client
+            .make_target_url("mimir-blocks", "k", "eu-central-1", true)
+            .0,
         "mimir-blocks.s3.eu-central-1.amazonaws.com"
     );
     let s = b("s3.amazonaws.com", "", Auto, true);
     assert_eq!(s.client.region, "");
     assert_eq!(
-        s.client.make_target_url("mimir-blocks", "k", "ap-southeast-2", true).0,
+        s.client
+            .make_target_url("mimir-blocks", "k", "ap-southeast-2", true)
+            .0,
         "mimir-blocks.s3.dualstack.ap-southeast-2.amazonaws.com"
     );
     let s = b("minio.local:443", "us-west-2", VirtualHost, true);
     assert!(s.client.is_virtual_host_style_request("mimir-blocks"));
     assert_eq!(
-        s.client.make_target_url("mimir-blocks", "k", "us-west-2", true),
+        s.client
+            .make_target_url("mimir-blocks", "k", "us-west-2", true),
         ("mimir-blocks.minio.local".to_string(), "/k".to_string())
     );
     let s = b("minio.local:9000", "", Auto, true);
     assert!(!s.client.is_virtual_host_style_request("mimir-blocks"));
     assert_eq!(
-        s.client.make_target_url("mimir-blocks", "k", "us-east-1", false),
-        ("minio.local:9000".to_string(), "/mimir-blocks/k".to_string())
+        s.client
+            .make_target_url("mimir-blocks", "k", "us-east-1", false),
+        (
+            "minio.local:9000".to_string(),
+            "/mimir-blocks/k".to_string()
+        )
     );
 }
 
@@ -729,21 +794,37 @@ fn addressing_follows_minio() {
 async fn region_discovered_with_get_bucket_location() {
     let fake = FakeS3::start("eu-west-1").await;
     let b = bucket(&s3_cfg(&fake.endpoint, ""));
-    b.upload("t1/a", UploadSource::Bytes(Bytes::from_static(b"hello")), None)
-        .await
-        .unwrap();
-    b.upload("t1/b", UploadSource::Bytes(Bytes::from_static(b"world")), None)
-        .await
-        .unwrap();
+    b.upload(
+        "t1/a",
+        UploadSource::Bytes(Bytes::from_static(b"hello")),
+        None,
+    )
+    .await
+    .unwrap();
+    b.upload(
+        "t1/b",
+        UploadSource::Bytes(Bytes::from_static(b"world")),
+        None,
+    )
+    .await
+    .unwrap();
     let seen = fake.seen();
     assert_eq!(seen.len(), 3, "{seen:?}");
     assert_eq!(seen[0].method, "GET");
     assert_eq!(seen[0].target, "/test-bucket/?location=");
-    assert!(seen[0].h("authorization").contains("/us-east-1/s3/aws4_request"), "{seen:?}");
+    assert!(
+        seen[0]
+            .h("authorization")
+            .contains("/us-east-1/s3/aws4_request"),
+        "{seen:?}"
+    );
     assert_eq!(seen[0].h("x-amz-content-sha256"), signer::EMPTY_SHA256_HEX);
     for s in &seen[1..] {
         assert_eq!(s.method, "PUT");
-        assert!(s.h("authorization").contains("/eu-west-1/s3/aws4_request"), "{s:?}");
+        assert!(
+            s.h("authorization").contains("/eu-west-1/s3/aws4_request"),
+            "{s:?}"
+        );
     }
 }
 
@@ -771,12 +852,18 @@ impl TenantConfigProvider for MockTenantConfigProvider {
 async fn test_sse_bucket_client_upload_should_inject_custom_sse_config() {
     let fake = FakeS3::start("us-east-1").await;
     let s3 = bucket(&s3_cfg(&fake.endpoint, "test"));
-    let root = BucketClient::from_backend(crate::bucket::Backend::S3(Arc::new(s3)), "test-bucket".into(), "S3");
+    let root = BucketClient::from_backend(
+        crate::bucket::Backend::S3(Arc::new(s3)),
+        "test-bucket".into(),
+        "S3",
+    );
     let provider = Arc::new(MockTenantConfigProvider::default());
     let user = root.for_user_with_config("user-1", provider.clone());
 
     let last = |fake: &FakeS3| fake.seen().last().unwrap().clone();
-    user.upload("test", Bytes::from_static(b"test")).await.unwrap();
+    user.upload("test", Bytes::from_static(b"test"))
+        .await
+        .unwrap();
     let r = last(&fake);
     assert_eq!(r.target, "/test-bucket/user-1/test");
     assert_eq!(r.h("x-amz-server-side-encryption"), "");
@@ -785,14 +872,18 @@ async fn test_sse_bucket_client_upload_should_inject_custom_sse_config() {
 
     *provider.sse_type.lock().unwrap() = SSE_KMS.into();
     *provider.key_id.lock().unwrap() = "ABC".into();
-    user.upload("test", Bytes::from_static(b"test")).await.unwrap();
+    user.upload("test", Bytes::from_static(b"test"))
+        .await
+        .unwrap();
     let r = last(&fake);
     assert_eq!(r.h("x-amz-server-side-encryption"), "aws:kms");
     assert_eq!(r.h("x-amz-server-side-encryption-aws-kms-key-id"), "ABC");
     assert_eq!(r.h("x-amz-server-side-encryption-context"), "");
 
     *provider.ctx.lock().unwrap() = "{\"department\":\"10103.0\"}".into();
-    user.upload("test", Bytes::from_static(b"test")).await.unwrap();
+    user.upload("test", Bytes::from_static(b"test"))
+        .await
+        .unwrap();
     let r = last(&fake);
     assert_eq!(r.h("x-amz-server-side-encryption"), "aws:kms");
     assert_eq!(r.h("x-amz-server-side-encryption-aws-kms-key-id"), "ABC");
@@ -807,7 +898,10 @@ async fn test_sse_bucket_client_upload_should_inject_custom_sse_config() {
 
     // Invalid tenant override fails the upload with the Go error text.
     *provider.sse_type.lock().unwrap() = "bogus".into();
-    let err = user.upload("test", Bytes::from_static(b"test")).await.unwrap_err();
+    let err = user
+        .upload("test", Bytes::from_static(b"test"))
+        .await
+        .unwrap_err();
     assert_eq!(
         err.to_string(),
         "unable to customise S3 SSE config for tenant user-1: unsupported S3 SSE type"
@@ -820,18 +914,30 @@ async fn bucket_index_put_applies_tenant_kms_settings() {
 
     let fake = FakeS3::start("us-east-1").await;
     let s3 = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
-    let root = BucketClient::from_backend(crate::bucket::Backend::S3(Arc::new(s3)), "test-bucket".into(), "S3");
+    let root = BucketClient::from_backend(
+        crate::bucket::Backend::S3(Arc::new(s3)),
+        "test-bucket".into(),
+        "S3",
+    );
     let provider = Arc::new(MockTenantConfigProvider {
         sse_type: Mutex::new(SSE_KMS.into()),
         key_id: Mutex::new("tenant-key".into()),
         ctx: Mutex::new(r#"{"department":"storage"}"#.into()),
     });
-    write_index_with_config(&root, "tenant", provider, &Index::default()).await.unwrap();
+    write_index_with_config(&root, "tenant", provider, &Index::default())
+        .await
+        .unwrap();
     let req = fake.seen().last().unwrap().clone();
     assert_eq!(req.target, "/test-bucket/tenant/bucket-index.json.gz");
     assert_eq!(req.h("x-amz-server-side-encryption"), "aws:kms");
-    assert_eq!(req.h("x-amz-server-side-encryption-aws-kms-key-id"), "tenant-key");
-    assert_eq!(req.h("x-amz-server-side-encryption-context"), base64::engine::general_purpose::STANDARD.encode(r#"{"department":"storage"}"#));
+    assert_eq!(
+        req.h("x-amz-server-side-encryption-aws-kms-key-id"),
+        "tenant-key"
+    );
+    assert_eq!(
+        req.h("x-amz-server-side-encryption-context"),
+        base64::engine::general_purpose::STANDARD.encode(r#"{"department":"storage"}"#)
+    );
 }
 
 #[tokio::test]
@@ -844,43 +950,82 @@ async fn bucket_sse_storage_class_and_md5_headers() {
     c.storage_class = "STANDARD_IA".into();
     c.send_content_md5 = true;
     let b = bucket(&c);
-    b.upload("t1/meta.json", UploadSource::Bytes(Bytes::from_static(b"hello")), None)
-        .await
-        .unwrap();
+    b.upload(
+        "t1/meta.json",
+        UploadSource::Bytes(Bytes::from_static(b"hello")),
+        None,
+    )
+    .await
+    .unwrap();
     let r = fake.seen().last().unwrap().clone();
     assert_eq!(r.method, "PUT");
     assert_eq!(r.h("content-type"), "application/octet-stream");
     assert_eq!(r.h("x-amz-server-side-encryption"), "aws:kms");
-    assert_eq!(r.h("x-amz-server-side-encryption-aws-kms-key-id"), "my-kms-key");
-    assert_eq!(r.h("x-amz-server-side-encryption-context"), "eyJ0ZWFtIjoib2JzIn0=");
+    assert_eq!(
+        r.h("x-amz-server-side-encryption-aws-kms-key-id"),
+        "my-kms-key"
+    );
+    assert_eq!(
+        r.h("x-amz-server-side-encryption-context"),
+        "eyJ0ZWFtIjoib2JzIn0="
+    );
     assert_eq!(r.h("x-amz-storage-class"), "STANDARD_IA");
     assert_eq!(r.h("content-md5"), "XUFAKrxLKna5cZ2REBfFkg==");
     // Plain HTTP: streaming signature with 64KiB aws-chunked body.
-    assert_eq!(r.h("x-amz-content-sha256"), "STREAMING-AWS4-HMAC-SHA256-PAYLOAD");
+    assert_eq!(
+        r.h("x-amz-content-sha256"),
+        "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"
+    );
     assert_eq!(r.h("x-amz-decoded-content-length"), "5");
-    assert!(r.h("user-agent").starts_with("MinIO ("), "{}", r.h("user-agent"));
-    assert!(r.h("user-agent").contains(" minio-go/v7.0.98 thanos-ingester/"));
+    assert!(
+        r.h("user-agent").starts_with("MinIO ("),
+        "{}",
+        r.h("user-agent")
+    );
+    assert!(r
+        .h("user-agent")
+        .contains(" minio-go/v7.0.98 thanos-ingester/"));
     assert_eq!(fake.object("t1/meta.json").unwrap(), b"hello");
 
     // SSE-S3.
     let mut c = s3_cfg(&fake.endpoint, "us-east-1");
     c.sse.sse_type = SSE_S3.into();
     let b = bucket(&c);
-    b.upload("x", UploadSource::Bytes(Bytes::from_static(b"1")), None).await.unwrap();
-    assert_eq!(fake.seen().last().unwrap().h("x-amz-server-side-encryption"), "AES256");
+    b.upload("x", UploadSource::Bytes(Bytes::from_static(b"1")), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.seen()
+            .last()
+            .unwrap()
+            .h("x-amz-server-side-encryption"),
+        "AES256"
+    );
 }
 
 #[tokio::test]
 async fn crud_iter_and_not_found() {
     let fake = FakeS3::start("us-east-1").await;
     let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
-    for k in ["t1/01A/meta.json", "t1/01A/chunks/000001", "t1/01B/index", "t1/x"] {
-        b.upload(k, UploadSource::Bytes(Bytes::from(k.as_bytes().to_vec())), None)
-            .await
-            .unwrap();
+    for k in [
+        "t1/01A/meta.json",
+        "t1/01A/chunks/000001",
+        "t1/01B/index",
+        "t1/x",
+    ] {
+        b.upload(
+            k,
+            UploadSource::Bytes(Bytes::from(k.as_bytes().to_vec())),
+            None,
+        )
+        .await
+        .unwrap();
     }
     assert_eq!(b.get("t1/x").await.unwrap().as_ref(), b"t1/x");
-    assert_eq!(b.get_range("t1/01B/index", 3, 3).await.unwrap().as_ref(), b"01B");
+    assert_eq!(
+        b.get_range("t1/01B/index", 3, 3).await.unwrap().as_ref(),
+        b"01B"
+    );
     assert!(b.exists("t1/x").await.unwrap());
     assert!(!b.exists("t1/missing").await.unwrap());
     let e = b.get("t1/missing").await.unwrap_err();
@@ -890,13 +1035,19 @@ async fn crud_iter_and_not_found() {
     assert_eq!(a.last_modified.timestamp(), 1136214245);
     assert!(b.attributes("nope").await.unwrap_err().is_obj_not_found());
 
-    assert_eq!(b.iter("t1", false).await.unwrap(), vec!["t1/x", "t1/01A/", "t1/01B/"]);
+    assert_eq!(
+        b.iter("t1", false).await.unwrap(),
+        vec!["t1/x", "t1/01A/", "t1/01B/"]
+    );
     assert_eq!(
         b.iter("t1/01A/", true).await.unwrap(),
         vec!["t1/01A/chunks/000001", "t1/01A/meta.json"]
     );
     let seen = fake.seen();
-    let list = seen.iter().find(|s| s.target.contains("list-type=2")).unwrap();
+    let list = seen
+        .iter()
+        .find(|s| s.target.contains("list-type=2"))
+        .unwrap();
     assert_eq!(
         list.target,
         "/test-bucket/?delimiter=%2F&encoding-type=url&fetch-owner=true&list-type=2&prefix=t1%2F"
@@ -909,7 +1060,10 @@ async fn crud_iter_and_not_found() {
     c.list_objects_version = "v1".into();
     let b1 = bucket(&c);
     fake.clear_seen();
-    assert_eq!(b1.iter("t1/", false).await.unwrap(), vec!["t1/01A/", "t1/01B/"]);
+    assert_eq!(
+        b1.iter("t1/", false).await.unwrap(),
+        vec!["t1/01A/", "t1/01B/"]
+    );
     assert_eq!(
         fake.seen()[0].target,
         "/test-bucket/?delimiter=%2F&encoding-type=url&prefix=t1%2F"
@@ -941,7 +1095,11 @@ async fn multipart_parallel_and_md5_sequential() {
         )
         .await
         .unwrap();
-        assert_eq!(fake.object("t1/blk/chunks/000001").unwrap(), data, "md5={md5}");
+        assert_eq!(
+            fake.object("t1/blk/chunks/000001").unwrap(),
+            data,
+            "md5={md5}"
+        );
         let seen = fake.seen();
         let methods: Vec<String> = seen
             .iter()
@@ -952,7 +1110,10 @@ async fn multipart_parallel_and_md5_sequential() {
         assert_eq!(methods[0], "POST uploads=");
         assert_eq!(seen[0].h("x-amz-storage-class"), "STANDARD_IA");
         assert_eq!(seen[0].h("content-type"), "application/octet-stream");
-        let parts: Vec<&Seen> = seen.iter().filter(|s| s.target.contains("partNumber")).collect();
+        let parts: Vec<&Seen> = seen
+            .iter()
+            .filter(|s| s.target.contains("partNumber"))
+            .collect();
         assert_eq!(parts.len(), 2);
         for p in &parts {
             assert_eq!(p.h("x-amz-storage-class"), "");
@@ -961,7 +1122,9 @@ async fn multipart_parallel_and_md5_sequential() {
         }
         let complete = seen.last().unwrap();
         assert_eq!(complete.method, "POST");
-        assert!(complete.target.starts_with("/test-bucket/t1/blk/chunks/000001?uploadId=upload-"));
+        assert!(complete
+            .target
+            .starts_with("/test-bucket/t1/blk/chunks/000001?uploadId=upload-"));
         assert_eq!(complete.h("x-amz-content-sha256").len(), 64);
     }
 }
@@ -971,14 +1134,20 @@ async fn retries_on_internal_error_and_503() {
     let fake = FakeS3::start("us-east-1").await;
     let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
     fake.fail_next(503, "");
-    fake.fail_next(500, "<Error><Code>InternalError</Code><Message>boom</Message></Error>");
+    fake.fail_next(
+        500,
+        "<Error><Code>InternalError</Code><Message>boom</Message></Error>",
+    );
     b.upload("k", UploadSource::Bytes(Bytes::from_static(b"v")), None)
         .await
         .unwrap();
     assert_eq!(fake.seen().len(), 3);
     // Non-retryable error: returned immediately with the thanos wrapping.
     fake.clear_seen();
-    fake.fail_next(403, "<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>");
+    fake.fail_next(
+        403,
+        "<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>",
+    );
     let e = b
         .upload("k", UploadSource::Bytes(Bytes::from_static(b"v")), None)
         .await
@@ -991,15 +1160,27 @@ async fn retries_on_internal_error_and_503() {
 #[test]
 fn optimal_part_info_matches_minio() {
     // minio-go api-put-object-common_test.go style cases.
-    assert_eq!(optimal_part_info(16 * 1024 * 1024 + 1, 0).unwrap(), (2, 16 * 1024 * 1024, 1));
+    assert_eq!(
+        optimal_part_info(16 * 1024 * 1024 + 1, 0).unwrap(),
+        (2, 16 * 1024 * 1024, 1)
+    );
     let gib = 1024 * 1024 * 1024u64;
     let (n, p, l) = optimal_part_info(5 * gib, 0).unwrap();
     assert_eq!((n, p), (320, 16 * 1024 * 1024));
     assert_eq!(l, 5 * gib - 319 * p);
     // Configured part size.
-    assert_eq!(optimal_part_info(100 * 1024 * 1024, 64 * 1024 * 1024).unwrap(), (2, 64 * 1024 * 1024, 36 * 1024 * 1024));
-    assert!(optimal_part_info(6 * 1024 * 1024, 1024 * 1024).unwrap_err().to_string().contains("smaller than allowed minimum of 5MiB"));
-    assert!(optimal_part_info(100 * 1024 * 1024, 1024).unwrap_err().to_string().contains("Part size * max_parts(10000) is lesser than input objectSize."));
+    assert_eq!(
+        optimal_part_info(100 * 1024 * 1024, 64 * 1024 * 1024).unwrap(),
+        (2, 64 * 1024 * 1024, 36 * 1024 * 1024)
+    );
+    assert!(optimal_part_info(6 * 1024 * 1024, 1024 * 1024)
+        .unwrap_err()
+        .to_string()
+        .contains("smaller than allowed minimum of 5MiB"));
+    assert!(optimal_part_info(100 * 1024 * 1024, 1024)
+        .unwrap_err()
+        .to_string()
+        .contains("Part size * max_parts(10000) is lesser than input objectSize."));
     // Large objects: 10000 parts limit rounds up to multiples of 16MiB.
     let (n, p, _) = optimal_part_info(200 * gib, 0).unwrap();
     assert_eq!(p, 32 * 1024 * 1024);
@@ -1138,11 +1319,18 @@ async fn server_side_copy_uses_a_single_copy_object_up_to_the_limit() {
     let seen = fake.seen();
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert_eq!(seen[0].method, "HEAD");
-    assert!(seen[0].target.ends_with("?versionId=ver%201"), "{}", seen[0].target);
+    assert!(
+        seen[0].target.ends_with("?versionId=ver%201"),
+        "{}",
+        seen[0].target
+    );
     let copies = copy_requests(&seen);
     assert_eq!(copies.len(), 1);
     assert_eq!(copies[0].target, "/test-bucket/t2/dst/index");
-    assert_eq!(copies[0].h("x-amz-copy-source"), "/test-bucket/t1/src/index?versionId=ver%201");
+    assert_eq!(
+        copies[0].h("x-amz-copy-source"),
+        "/test-bucket/t1/src/index?versionId=ver%201"
+    );
     assert_eq!(copies[0].h("x-amz-copy-source-range"), "");
 }
 
@@ -1152,7 +1340,9 @@ async fn server_side_copy_above_the_limit_is_a_multipart_upload_part_copy() {
     let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
     let data: Vec<u8> = (0..25u8).collect();
     fake.put_object("src", data.clone());
-    b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
+    b.server_side_copy_with_limit("src", &b, "dst", "", 10)
+        .await
+        .unwrap();
     assert_eq!(fake.object("dst").unwrap(), data);
     assert_eq!(fake.open_uploads(), 0);
     let seen = fake.seen();
@@ -1164,11 +1354,18 @@ async fn server_side_copy_above_the_limit_is_a_multipart_upload_part_copy() {
     assert_eq!(methods[0], "HEAD ");
     assert_eq!(methods[1], "POST uploads=");
     let copies = copy_requests(&seen);
-    let ranges: Vec<&str> = copies.iter().map(|s| s.h("x-amz-copy-source-range")).collect();
+    let ranges: Vec<&str> = copies
+        .iter()
+        .map(|s| s.h("x-amz-copy-source-range"))
+        .collect();
     assert_eq!(ranges, ["bytes=0-9", "bytes=10-19", "bytes=20-24"]);
     for (index, copy) in copies.iter().enumerate() {
         assert_eq!(copy.h("x-amz-copy-source"), "/test-bucket/src");
-        assert!(copy.target.contains(&format!("partNumber={}", index + 1)), "{}", copy.target);
+        assert!(
+            copy.target.contains(&format!("partNumber={}", index + 1)),
+            "{}",
+            copy.target
+        );
     }
     let complete = seen.last().unwrap();
     assert_eq!(complete.method, "POST");
@@ -1198,7 +1395,10 @@ async fn server_side_copy_aborts_the_multipart_upload_when_a_part_fails() {
 async fn server_side_copy_of_a_missing_source_fails_before_copying() {
     let fake = FakeS3::start("us-east-1").await;
     let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
-    let err = b.server_side_copy("missing", &b, "dst", "").await.unwrap_err();
+    let err = b
+        .server_side_copy("missing", &b, "dst", "")
+        .await
+        .unwrap_err();
     assert!(err.is_obj_not_found(), "{err}");
     assert!(copy_requests(&fake.seen()).is_empty());
 }
@@ -1209,10 +1409,22 @@ async fn bucket_client_server_side_copy_needs_s3_on_both_sides() {
     let s3 = BucketClient::from_s3(bucket(&s3_cfg(&fake.endpoint, "us-east-1")));
     let memory = BucketClient::new_in_memory("mem");
     assert!(s3.is_s3() && !memory.is_s3());
-    let err = s3.server_side_copy("a", &memory, "b", "").await.unwrap_err();
-    assert!(err.to_string().contains("S3 source and an S3 destination"), "{err}");
-    let err = memory.server_side_copy("a", &s3, "b", "").await.unwrap_err();
-    assert!(err.to_string().contains("S3 source and an S3 destination"), "{err}");
+    let err = s3
+        .server_side_copy("a", &memory, "b", "")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("S3 source and an S3 destination"),
+        "{err}"
+    );
+    let err = memory
+        .server_side_copy("a", &s3, "b", "")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("S3 source and an S3 destination"),
+        "{err}"
+    );
 }
 
 #[tokio::test]
@@ -1243,8 +1455,12 @@ async fn multipart_copy_pins_every_part_to_the_source_etag_and_aborts_when_it_ch
     let seen = fake.seen();
     let copies = copy_requests(&seen);
     assert_eq!(copies.len(), 2, "the copy stops at the first rejected part");
-    assert!(copies.iter().all(|c| c.h("x-amz-copy-source-if-match") == "x"));
-    assert!(seen.iter().any(|s| s.method == "DELETE" && s.target.contains("uploadId=")));
+    assert!(copies
+        .iter()
+        .all(|c| c.h("x-amz-copy-source-if-match") == "x"));
+    assert!(seen
+        .iter()
+        .any(|s| s.method == "DELETE" && s.target.contains("uploadId=")));
 }
 
 #[tokio::test]
@@ -1252,38 +1468,62 @@ async fn server_side_copy_sends_destination_and_source_sse_headers() {
     let fake = FakeS3::start("us-east-1").await;
     let ssec = ServerSideEncryption::new_ssec(&[7u8; 32]).unwrap();
     let src = bucket(&s3_cfg(&fake.endpoint, "us-east-1")).with_default_sse(Some(ssec));
-    let dst = bucket(&s3_cfg(&fake.endpoint, "us-east-1")).with_default_sse(Some(ServerSideEncryption::S3));
+    let dst = bucket(&s3_cfg(&fake.endpoint, "us-east-1"))
+        .with_default_sse(Some(ServerSideEncryption::S3));
     fake.put_object("src", (0..25u8).collect());
 
-    src.server_side_copy_with_limit("src", &dst, "single", "", 100).await.unwrap();
+    src.server_side_copy_with_limit("src", &dst, "single", "", 100)
+        .await
+        .unwrap();
     let seen = fake.seen();
     let copy = copy_requests(&seen)[0].clone();
     assert_eq!(copy.h("x-amz-server-side-encryption"), "AES256");
-    assert_eq!(copy.h("x-amz-copy-source-server-side-encryption-customer-algorithm"), "AES256");
-    assert!(!copy.h("x-amz-copy-source-server-side-encryption-customer-key").is_empty());
-    assert!(!copy.h("x-amz-copy-source-server-side-encryption-customer-key-md5").is_empty());
+    assert_eq!(
+        copy.h("x-amz-copy-source-server-side-encryption-customer-algorithm"),
+        "AES256"
+    );
+    assert!(!copy
+        .h("x-amz-copy-source-server-side-encryption-customer-key")
+        .is_empty());
+    assert!(!copy
+        .h("x-amz-copy-source-server-side-encryption-customer-key-md5")
+        .is_empty());
     assert_eq!(copy.h("x-amz-server-side-encryption-customer-key"), "");
 
     fake.clear_seen();
-    src.server_side_copy_with_limit("src", &dst, "multi", "", 10).await.unwrap();
+    src.server_side_copy_with_limit("src", &dst, "multi", "", 10)
+        .await
+        .unwrap();
     let seen = fake.seen();
     let initiate = seen.iter().find(|s| s.target.contains("uploads=")).unwrap();
     assert_eq!(initiate.h("x-amz-server-side-encryption"), "AES256");
     for part in copy_requests(&seen) {
-        assert_eq!(part.h("x-amz-copy-source-server-side-encryption-customer-algorithm"), "AES256");
-        assert!(!part.h("x-amz-copy-source-server-side-encryption-customer-key").is_empty());
+        assert_eq!(
+            part.h("x-amz-copy-source-server-side-encryption-customer-algorithm"),
+            "AES256"
+        );
+        assert!(!part
+            .h("x-amz-copy-source-server-side-encryption-customer-key")
+            .is_empty());
     }
 
     fake.clear_seen();
     let dst_c = bucket(&s3_cfg(&fake.endpoint, "us-east-1"))
         .with_default_sse(Some(ServerSideEncryption::new_ssec(&[9u8; 32]).unwrap()));
-    dst.server_side_copy_with_limit("src", &dst_c, "multi-c", "", 10).await.unwrap();
+    dst.server_side_copy_with_limit("src", &dst_c, "multi-c", "", 10)
+        .await
+        .unwrap();
     let seen = fake.seen();
     let parts = copy_requests(&seen);
     assert_eq!(parts.len(), 3);
     for part in parts {
-        assert_eq!(part.h("x-amz-server-side-encryption-customer-algorithm"), "AES256");
-        assert!(!part.h("x-amz-server-side-encryption-customer-key").is_empty());
+        assert_eq!(
+            part.h("x-amz-server-side-encryption-customer-algorithm"),
+            "AES256"
+        );
+        assert!(!part
+            .h("x-amz-server-side-encryption-customer-key")
+            .is_empty());
     }
 }
 
@@ -1302,14 +1542,18 @@ async fn multipart_copy_carries_user_metadata_tags_and_the_source_version() {
         ],
     );
     fake.set_tags("src", &[("env", "prod"), ("cost center", "a&b")]);
-    b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
+    b.server_side_copy_with_limit("src", &b, "dst", "", 10)
+        .await
+        .unwrap();
     let seen = fake.seen();
     let initiate = seen.iter().find(|s| s.target.contains("uploads=")).unwrap();
     assert_eq!(initiate.h("x-amz-meta-owner"), "alice");
     assert_eq!(initiate.h("x-amz-meta-team"), "storage");
     assert_eq!(initiate.h("x-amz-tagging"), "env=prod&cost%20center=a%26b");
     assert_eq!(initiate.h("content-type"), "application/x-chunk");
-    assert!(seen.iter().any(|s| s.method == "GET" && s.target.contains("tagging=")));
+    assert!(seen
+        .iter()
+        .any(|s| s.method == "GET" && s.target.contains("tagging=")));
     for part in copy_requests(&seen) {
         assert_eq!(part.h("x-amz-copy-source"), "/test-bucket/src?versionId=v7");
     }
@@ -1371,7 +1615,10 @@ async fn multipart_copy_refuses_the_mutable_null_version_without_an_etag() {
             .server_side_copy_with_limit("src", &b, "dst", supplied, 10)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("cannot be pinned"), "{supplied:?}: {err}");
+        assert!(
+            err.to_string().contains("cannot be pinned"),
+            "{supplied:?}: {err}"
+        );
         let seen = fake.seen();
         assert!(multipart_initiations(&seen).is_empty(), "{seen:?}");
         assert!(fake.object("dst").is_none());
@@ -1388,9 +1635,14 @@ async fn multipart_copy_preserves_cdata_tag_keys_and_values() {
         200,
         "<Tagging><TagSet><Tag><Key><![CDATA[a b]]></Key><Value><![CDATA[x&y]]></Value></Tag></TagSet></Tagging>",
     );
-    b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
+    b.server_side_copy_with_limit("src", &b, "dst", "", 10)
+        .await
+        .unwrap();
     let seen = fake.seen();
-    assert_eq!(multipart_initiations(&seen)[0].h("x-amz-tagging"), "a%20b=x%26y");
+    assert_eq!(
+        multipart_initiations(&seen)[0].h("x-amz-tagging"),
+        "a%20b=x%26y"
+    );
 }
 
 #[tokio::test]
@@ -1400,8 +1652,13 @@ async fn multipart_copy_accepts_an_empty_tag_set() {
     fake.put_object("src", (0..25u8).collect());
     fake.omit_tagging_count();
     fake.fail_tagging(200, "<Tagging><TagSet/></Tagging>");
-    b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
-    assert_eq!(multipart_initiations(&fake.seen())[0].h("x-amz-tagging"), "");
+    b.server_side_copy_with_limit("src", &b, "dst", "", 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        multipart_initiations(&fake.seen())[0].h("x-amz-tagging"),
+        ""
+    );
 }
 
 #[tokio::test]
@@ -1415,9 +1672,15 @@ async fn multipart_copy_accepts_empty_tag_value_elements() {
         fake.put_object("src", (0..25u8).collect());
         fake.omit_tagging_count();
         fake.fail_tagging(200, body);
-        b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
+        b.server_side_copy_with_limit("src", &b, "dst", "", 10)
+            .await
+            .unwrap();
         let seen = fake.seen();
-        assert_eq!(multipart_initiations(&seen)[0].h("x-amz-tagging"), "env=", "{body:?}");
+        assert_eq!(
+            multipart_initiations(&seen)[0].h("x-amz-tagging"),
+            "env=",
+            "{body:?}"
+        );
     }
 }
 
@@ -1462,7 +1725,9 @@ async fn multipart_copy_fetches_tags_when_head_omits_the_tagging_count() {
     fake.put_object("src", (0..25u8).collect());
     fake.set_tags("src", &[("env", "prod")]);
     fake.omit_tagging_count();
-    b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
+    b.server_side_copy_with_limit("src", &b, "dst", "", 10)
+        .await
+        .unwrap();
     let seen = fake.seen();
     let initiations = multipart_initiations(&seen);
     assert_eq!(initiations.len(), 1);
@@ -1474,7 +1739,9 @@ async fn multipart_copy_skips_tag_lookup_when_head_reports_zero_tags() {
     let fake = FakeS3::start("us-east-1").await;
     let b = bucket(&s3_cfg(&fake.endpoint, "us-east-1"));
     fake.put_object("src", (0..25u8).collect());
-    b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
+    b.server_side_copy_with_limit("src", &b, "dst", "", 10)
+        .await
+        .unwrap();
     assert!(!fake.seen().iter().any(|s| s.target.contains("tagging=")));
 }
 
@@ -1508,7 +1775,9 @@ async fn multipart_copy_treats_a_missing_tag_set_as_no_tags() {
         404,
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>NoSuchTagSet</Code><Message>The TagSet does not exist</Message></Error>",
     );
-    b.server_side_copy_with_limit("src", &b, "dst", "", 10).await.unwrap();
+    b.server_side_copy_with_limit("src", &b, "dst", "", 10)
+        .await
+        .unwrap();
     let seen = fake.seen();
     assert_eq!(multipart_initiations(&seen)[0].h("x-amz-tagging"), "");
     assert_eq!(fake.object("dst").unwrap().len(), 25);
@@ -1522,13 +1791,20 @@ async fn download_to_file_streams_the_object_with_one_get() {
     fake.put_object("obj", data.clone());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("out");
-    assert_eq!(client.download_to_file("obj", &path).await.unwrap(), data.len() as u64);
+    assert_eq!(
+        client.download_to_file("obj", &path).await.unwrap(),
+        data.len() as u64
+    );
     assert_eq!(std::fs::read(&path).unwrap(), data);
     let seen = fake.seen();
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert_eq!(seen[0].method, "GET");
     assert_eq!(seen[0].h("range"), "");
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no temporary file is left");
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        1,
+        "no temporary file is left"
+    );
 }
 
 #[tokio::test]
@@ -1549,19 +1825,38 @@ async fn content_md5_of_file_uploads_is_streamed_from_the_file() {
     let path = dir.path().join("blob");
     let data: Vec<u8> = (0..200_000u32).map(|i| (i % 253) as u8).collect();
     std::fs::write(&path, &data).unwrap();
-    let md5_of = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(Md5::digest(bytes));
+    let md5_of =
+        |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(Md5::digest(bytes));
 
-    let section = client::Body::File { path: path.clone(), offset: 70_000, len: 100_001 };
-    assert_eq!(section.md5_base64().await.unwrap(), md5_of(&data[70_000..170_001]));
-    let past_end = client::Body::File { path: path.clone(), offset: 150_000, len: 100_000 };
+    let section = client::Body::File {
+        path: path.clone(),
+        offset: 70_000,
+        len: 100_001,
+    };
+    assert_eq!(
+        section.md5_base64().await.unwrap(),
+        md5_of(&data[70_000..170_001])
+    );
+    let past_end = client::Body::File {
+        path: path.clone(),
+        offset: 150_000,
+        len: 100_000,
+    };
     assert!(past_end.md5_base64().await.is_err());
 
     let mut cfg = s3_cfg(&fake.endpoint, "us-east-1");
     cfg.send_content_md5 = true;
     let b = bucket(&cfg);
-    b.upload("blob", UploadSource::File { path, len: data.len() as u64 }, None)
-        .await
-        .unwrap();
+    b.upload(
+        "blob",
+        UploadSource::File {
+            path,
+            len: data.len() as u64,
+        },
+        None,
+    )
+    .await
+    .unwrap();
     assert_eq!(fake.object("blob").unwrap(), data);
     let put = fake.seen().into_iter().find(|s| s.method == "PUT").unwrap();
     assert_eq!(put.h("content-md5"), md5_of(&data));

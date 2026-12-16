@@ -48,7 +48,9 @@ fn check(cases: Vec<(&'static str, String)>, rust: impl Fn(&str, &str) -> String
     for ((kind, input), go) in cases.iter().zip(expected) {
         let ours = rust(kind, input);
         if ours != go {
-            mismatches.push(format!("{kind} {input:?}\n  go:   {go:?}\n  rust: {ours:?}"));
+            mismatches.push(format!(
+                "{kind} {input:?}\n  go:   {go:?}\n  rust: {ours:?}"
+            ));
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
@@ -99,18 +101,59 @@ fn net_mail_address_lists_match_go() {
 #[test]
 fn time_parse_duration_matches_go() {
     let inputs = [
-        "0", "+0", "-0", "1ns", "1us", "1µs", "1μs", "1ms", "1s", "1m", "1h", "1.5s", ".5s", "5.s",
-        "1h30m", "1h1d", "30", "", "-", "+", "-1s", "+1s", "1sec", "1 s", "1..5s", "0.6ns0.6ns",
-        "0.9ns", "1.9ns", "2562047h47m16.854775807s", "2562047h47m16.854775808s",
-        "9223372036854775807ns", "9223372036854775808ns", "-9223372036854775808ns",
-        "-9223372036854775809ns", "9223372036854775.807us", "0.000000000000000000001s",
-        "100000000000000000000ns", "1.0000000000000000000000001s", "1e3s", "1s2", "s",
-        "9223372036854775808ns9223372036854775808ns", "4611686018427387904ns4611686018427387904ns",
-        "9223372036854775807ns1ns", "-9223372036854775808ns1ns", "-4611686018427387904ns-4611686018427387904ns",
+        "0",
+        "+0",
+        "-0",
+        "1ns",
+        "1us",
+        "1µs",
+        "1μs",
+        "1ms",
+        "1s",
+        "1m",
+        "1h",
+        "1.5s",
+        ".5s",
+        "5.s",
+        "1h30m",
+        "1h1d",
+        "30",
+        "",
+        "-",
+        "+",
+        "-1s",
+        "+1s",
+        "1sec",
+        "1 s",
+        "1..5s",
+        "0.6ns0.6ns",
+        "0.9ns",
+        "1.9ns",
+        "2562047h47m16.854775807s",
+        "2562047h47m16.854775808s",
+        "9223372036854775807ns",
+        "9223372036854775808ns",
+        "-9223372036854775808ns",
+        "-9223372036854775809ns",
+        "9223372036854775.807us",
+        "0.000000000000000000001s",
+        "100000000000000000000ns",
+        "1.0000000000000000000000001s",
+        "1e3s",
+        "1s2",
+        "s",
+        "9223372036854775808ns9223372036854775808ns",
+        "4611686018427387904ns4611686018427387904ns",
+        "9223372036854775807ns1ns",
+        "-9223372036854775808ns1ns",
+        "-4611686018427387904ns-4611686018427387904ns",
         "9223372036854775808ns1ns",
     ];
     check(
-        inputs.iter().map(|i| ("duration", (*i).to_string())).collect(),
+        inputs
+            .iter()
+            .map(|i| ("duration", (*i).to_string()))
+            .collect(),
         |_, input| match duration::parse_nanos(input) {
             Ok(ns) => ns.to_string(),
             Err(_) => "ERR".to_string(),
@@ -326,7 +369,17 @@ fn receiver_config_admission_matches_pinned_alertmanager_loader() {
         inputs.push(webhook(timeout));
     }
     for field in ["retry", "expire", "ttl"] {
-        for value in ["30", "30s", "-1s", "-90s", "1.5ms", "0", "1h1m1s", "1d", "-2562047h47m16.854775808s"] {
+        for value in [
+            "30",
+            "30s",
+            "-1s",
+            "-90s",
+            "1.5ms",
+            "0",
+            "1h1m1s",
+            "1d",
+            "-2562047h47m16.854775808s",
+        ] {
             inputs.push(pushover(field, value));
         }
     }

@@ -83,7 +83,11 @@ fn fixture() -> (Arc<dyn Queryable>, Arc<AtomicUsize>, CancelSlot) {
         decoded: Arc::clone(&decoded),
         cancel: Arc::clone(&cancel),
     };
-    (Arc::new(StaticSeries::new(vec![Box::new(series)])), decoded, cancel)
+    (
+        Arc::new(StaticSeries::new(vec![Box::new(series)])),
+        decoded,
+        cancel,
+    )
 }
 
 #[test]

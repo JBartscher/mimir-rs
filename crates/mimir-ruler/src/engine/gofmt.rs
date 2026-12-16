@@ -25,7 +25,10 @@ fn decimal_digits(v: f64, prec: Option<usize>) -> Digits {
             dp: 0,
         };
     }
-    Digits { digits, dp: exp + 1 }
+    Digits {
+        digits,
+        dp: exp + 1,
+    }
 }
 
 fn fmt_e(neg: bool, d: &Digits, prec: i32, upper: bool) -> String {
@@ -100,7 +103,11 @@ pub(crate) fn format_float(v: f64, fmt: char, prec: i32) -> String {
         return "NaN".into();
     }
     if v.is_infinite() {
-        return if v > 0.0 { "+Inf".into() } else { "-Inf".into() };
+        return if v > 0.0 {
+            "+Inf".into()
+        } else {
+            "-Inf".into()
+        };
     }
     let neg = v.is_sign_negative();
     let shortest = prec < 0;
@@ -328,7 +335,13 @@ mod tests {
         assert_eq!(duration_string(3_600_000_000_000), "1h0m0s");
         assert_eq!(duration_string(500_000_000), "500ms");
         assert_eq!(duration_string(-61_000_000_000), "-1m1s");
-        assert_eq!(time_string(1_700_000_000_000_000_000), "2023-11-14 22:13:20 +0000 UTC");
-        assert_eq!(time_string(1_700_000_000_500_000_000), "2023-11-14 22:13:20.5 +0000 UTC");
+        assert_eq!(
+            time_string(1_700_000_000_000_000_000),
+            "2023-11-14 22:13:20 +0000 UTC"
+        );
+        assert_eq!(
+            time_string(1_700_000_000_500_000_000),
+            "2023-11-14 22:13:20.5 +0000 UTC"
+        );
     }
 }

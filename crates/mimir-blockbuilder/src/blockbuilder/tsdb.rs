@@ -59,8 +59,7 @@ impl SeriesLifecycleCallback for BuilderLifecycleCallback {
     fn pre_creation(&self, _pairs: &[(&str, &str)]) -> Result<(), HeadError> {
         if self.max_global_series_limit > 0 {
             let mut claimed = self.claimed.lock();
-            if self.tenant_series.load(Ordering::Relaxed) + *claimed
-                >= self.max_global_series_limit
+            if self.tenant_series.load(Ordering::Relaxed) + *claimed >= self.max_global_series_limit
             {
                 return Err(HeadError::MaxInMemorySeriesReached);
             }

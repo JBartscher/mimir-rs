@@ -5,8 +5,8 @@ pub mod notifier_config;
 
 pub use alertmanager::{
     encode_postable_alerts, format_strfmt_datetime, parse_alertmanager_urls, AlertNotifier,
-    AlertmanagerNotifier, AlertmanagerTarget, ClientConfigProvider, NotifierAlert,
-    NotifierMetrics, NotifierOptions, SharedNotifier,
+    AlertmanagerNotifier, AlertmanagerTarget, ClientConfigProvider, NotifierAlert, NotifierMetrics,
+    NotifierOptions, SharedNotifier,
 };
 
 pub use notifier_config::{

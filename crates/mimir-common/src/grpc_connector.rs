@@ -92,7 +92,9 @@ fn dial_target(uri: &tonic::transport::Uri) -> io::Result<(String, u16, bool)> {
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host)
         .to_string();
-    let https = uri.scheme_str().is_some_and(|s| s.eq_ignore_ascii_case("https"));
+    let https = uri
+        .scheme_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("https"));
     let port = match uri.port_u16() {
         Some(port) => port,
         None if https => 443,
@@ -125,8 +127,9 @@ impl tower::Service<tonic::transport::Uri> for GrpcConnector {
                     "https target requires TLS to be enabled; refusing plaintext connection",
                 ));
             }
-            let addrs: Vec<SocketAddr> =
-                tokio::net::lookup_host((host.as_str(), port)).await?.collect();
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+                .await?
+                .collect();
             let stream = connector.dial_any(&host, addrs).await?;
             Ok(hyper_util::rt::TokioIo::new(stream))
         })
@@ -154,8 +157,14 @@ mod tests {
     #[test]
     fn portless_http_and_https_targets_default_to_80_and_443() {
         let target = |uri: &str| dial_target(&uri.parse().unwrap()).unwrap();
-        assert_eq!(target("http://example.invalid"), ("example.invalid".to_string(), 80, false));
-        assert_eq!(target("https://example.invalid"), ("example.invalid".to_string(), 443, true));
+        assert_eq!(
+            target("http://example.invalid"),
+            ("example.invalid".to_string(), 80, false)
+        );
+        assert_eq!(
+            target("https://example.invalid"),
+            ("example.invalid".to_string(), 443, true)
+        );
         assert_eq!(target("http://example.invalid:9095").1, 9095);
         assert_eq!(target("https://example.invalid:9095").1, 9095);
     }
@@ -163,8 +172,14 @@ mod tests {
     #[test]
     fn ipv6_hosts_lose_their_brackets() {
         let target = |uri: &str| dial_target(&uri.parse().unwrap()).unwrap();
-        assert_eq!(target("http://[::1]:9095"), ("::1".to_string(), 9095, false));
-        assert_eq!(target("https://[fc99::9a]:9095"), ("fc99::9a".to_string(), 9095, true));
+        assert_eq!(
+            target("http://[::1]:9095"),
+            ("::1".to_string(), 9095, false)
+        );
+        assert_eq!(
+            target("https://[fc99::9a]:9095"),
+            ("fc99::9a".to_string(), 9095, true)
+        );
         assert_eq!(target("http://[::1]"), ("::1".to_string(), 80, false));
     }
 
@@ -225,7 +240,11 @@ mod tests {
             .err()
             .expect("all addresses refuse");
         assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
-        let empty = connector.dial_any("127.0.0.1", Vec::new()).await.err().unwrap();
+        let empty = connector
+            .dial_any("127.0.0.1", Vec::new())
+            .await
+            .err()
+            .unwrap();
         assert_eq!(empty.kind(), io::ErrorKind::NotFound);
     }
 }

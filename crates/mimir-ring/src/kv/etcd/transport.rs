@@ -203,8 +203,7 @@ impl Peer {
                 async move {
                     let mut stream: Box<dyn Io> = match target {
                         Target::Tcp(host, port) => {
-                            let s = tokio::net::TcpStream::connect((host.as_str(), port))
-                                .await?;
+                            let s = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
                             s.set_nodelay(true)?;
                             Box::new(s)
                         }

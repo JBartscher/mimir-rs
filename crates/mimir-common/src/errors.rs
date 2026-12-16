@@ -370,11 +370,7 @@ impl StdError for ErrorWithStatus {
 }
 
 impl ErrorWithStatus {
-    pub fn new(
-        message: impl Into<String>,
-        grpc_code: Code,
-        details: Option<ErrorDetails>,
-    ) -> Self {
+    pub fn new(message: impl Into<String>, grpc_code: Code, details: Option<ErrorDetails>) -> Self {
         Self {
             message: message.into(),
             grpc_code,

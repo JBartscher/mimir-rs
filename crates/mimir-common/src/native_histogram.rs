@@ -100,7 +100,9 @@ impl HistogramOpts {
 }
 
 /// Go `prometheus.DefBuckets`.
-pub const DEF_BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0];
+pub const DEF_BUCKETS: &[f64] = &[
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+];
 
 /// Go `prometheus.ExponentialBuckets(start, factor, count)`.
 pub fn exponential_buckets(start: f64, factor: f64, count: usize) -> Vec<f64> {
@@ -226,7 +228,11 @@ pub struct Histogram {
 
 impl Histogram {
     fn new(shared: Arc<Shared>, label_pairs: Vec<proto::LabelPair>) -> Self {
-        let counts = Counts::new(shared.upper_bounds.len(), shared.schema, shared.zero_threshold);
+        let counts = Counts::new(
+            shared.upper_bounds.len(),
+            shared.schema,
+            shared.zero_threshold,
+        );
         Self {
             inner: Mutex::new(Inner {
                 counts,
@@ -289,9 +295,7 @@ impl Histogram {
     /// Go schedules `h.reset` via `afterFunc` at `lastResetTime + minResetDuration`; applying it
     /// lazily on the next observation or collection is observably identical.
     fn maybe_run_scheduled_reset(&self, inner: &mut Inner) {
-        if inner.reset_scheduled
-            && inner.last_reset.elapsed() >= self.shared.min_reset
-        {
+        if inner.reset_scheduled && inner.last_reset.elapsed() >= self.shared.min_reset {
             self.reset_counts(inner);
             inner.reset_scheduled = false;
             inner.last_reset = Instant::now();
@@ -306,9 +310,7 @@ impl Histogram {
         }
         // maybeReset.
         let min_reset = self.shared.min_reset;
-        if !min_reset.is_zero()
-            && !inner.reset_scheduled
-            && inner.last_reset.elapsed() >= min_reset
+        if !min_reset.is_zero() && !inner.reset_scheduled && inner.last_reset.elapsed() >= min_reset
         {
             self.reset_counts(inner);
             Self::observe_counts(&mut inner.counts, value, bucket, true);
@@ -790,8 +792,11 @@ mod tests {
 
     #[test]
     fn native_only_has_no_classic_buckets() {
-        let vec = HistogramVec::new(HistogramOpts::new("x", "h").native(1.1, 0, Duration::ZERO), &[])
-            .unwrap();
+        let vec = HistogramVec::new(
+            HistogramOpts::new("x", "h").native(1.1, 0, Duration::ZERO),
+            &[],
+        )
+        .unwrap();
         vec.with_label_values(&[]).observe(0.5);
         let mfs = vec.collect();
         let h = mfs[0].get_metric()[0].get_histogram();
@@ -804,6 +809,9 @@ mod tests {
         let vec = HistogramVec::new(HistogramOpts::new("x", "h"), &["a"]).unwrap();
         vec.with_label_values(&["v"]).observe(0.5);
         let mfs = vec.collect();
-        assert_eq!(mfs[0].get_metric()[0].get_histogram().get_bucket().len(), DEF_BUCKETS.len());
+        assert_eq!(
+            mfs[0].get_metric()[0].get_histogram().get_bucket().len(),
+            DEF_BUCKETS.len()
+        );
     }
 }

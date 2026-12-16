@@ -212,7 +212,10 @@ impl EtcdKv {
                     for e in response.events {
                         if prefix && e.event_type == MockEventType::Delete {
                             if deliver_deletes
-                                && !callback(&String::from_utf8_lossy(&e.kv.key), Box::new(super::KeyDeleted))
+                                && !callback(
+                                    &String::from_utf8_lossy(&e.kv.key),
+                                    Box::new(super::KeyDeleted),
+                                )
                             {
                                 return;
                             }
@@ -377,8 +380,7 @@ impl EtcdKv {
             if let Some(status) = status {
                 if rpc.has_credentials() && rpc::stale_token(&status) {
                     if reauthenticated {
-                        let current_token =
-                            tokio::select! { _ = cancel.canceled() => return, t = rpc.token() => t };
+                        let current_token = tokio::select! { _ = cancel.canceled() => return, t = rpc.token() => t };
                         if current_token != token {
                             stale_peers.clear();
                             stale_token_value = None;

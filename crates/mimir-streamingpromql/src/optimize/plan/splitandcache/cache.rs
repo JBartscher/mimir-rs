@@ -192,7 +192,10 @@ pub fn decode_series_data(data: &querierpb::InstantVectorSeriesData) -> InstantV
     InstantVectorSeriesData { floats, histograms }
 }
 
-pub fn encode_annotations(annotations: &Annotations, original_expression: &str) -> CachedAnnotations {
+pub fn encode_annotations(
+    annotations: &Annotations,
+    original_expression: &str,
+) -> CachedAnnotations {
     let (warnings, infos) = annotations.as_strings(original_expression, 0, 0);
     CachedAnnotations { warnings, infos }
 }
@@ -475,6 +478,9 @@ mod sort_warning_parity_tests {
         partial_hit.merge(&decode_annotations(&cached));
         partial_hit.merge(&fresh());
         let partial_rendered = rendered(&partial_hit);
-        assert_eq!(partial_rendered, vec![cold_rendered[0].clone(), cold_rendered[0].clone()]);
+        assert_eq!(
+            partial_rendered,
+            vec![cold_rendered[0].clone(), cold_rendered[0].clone()]
+        );
     }
 }

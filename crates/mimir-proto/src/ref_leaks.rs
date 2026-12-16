@@ -135,7 +135,10 @@ impl prometheus::core::Collector for RefLeaksInflightBytesCollector {
 
     fn collect(&self) -> Vec<prometheus::proto::MetricFamily> {
         self.inner.drain_expired_delayed_unmaps();
-        let val = self.inner.inflight_instrumented_bytes.load(Ordering::SeqCst) as f64;
+        let val = self
+            .inner
+            .inflight_instrumented_bytes
+            .load(Ordering::SeqCst) as f64;
         self.inner.inflight_instrumented_bytes_metric.set(val);
         let mut g = prometheus::proto::Gauge::default();
         g.set_value(val);
@@ -268,7 +271,9 @@ impl RefLeaksTracker {
         }
 
         inner.instrumented_buffers_total_metric.inc();
-        inner.inflight_instrumented_bytes_metric.add(aligned_len as f64);
+        inner
+            .inflight_instrumented_bytes_metric
+            .add(aligned_len as f64);
 
         Some(TrackedBuffer::new_instrumented(
             Bytes::copy_from_slice(data),
@@ -520,7 +525,10 @@ impl CustomCodec {
         let raw = buf.read_only_data();
         for ts in &out.inner.timeseries {
             for lp in &ts.labels {
-                if let Some(pos) = raw.windows(lp.name.len()).position(|w| w == lp.name.as_ref()) {
+                if let Some(pos) = raw
+                    .windows(lp.name.len())
+                    .position(|w| w == lp.name.as_ref())
+                {
                     if !lp.name.is_empty() {
                         out.tracked_label_refs.push((
                             TrackedStr {

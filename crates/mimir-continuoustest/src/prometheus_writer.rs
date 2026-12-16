@@ -32,7 +32,11 @@ pub async fn send_write_request(
     );
     let request = http
         .post(url)
-        .headers(build_request_headers(cfg, &RequestOptions::default(), false))
+        .headers(build_request_headers(
+            cfg,
+            &RequestOptions::default(),
+            false,
+        ))
         .header(CONTENT_ENCODING, HeaderValue::from_static("snappy"))
         .header(
             CONTENT_TYPE,

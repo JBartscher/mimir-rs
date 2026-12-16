@@ -273,7 +273,11 @@ impl CircularExemplarStorage {
     }
 
     /// Validates an exemplar without inserting it.
-    pub fn validate_exemplar(&self, series_labels: &Labels, e: &Exemplar) -> Result<(), ExemplarError> {
+    pub fn validate_exemplar(
+        &self,
+        series_labels: &Labels,
+        e: &Exemplar,
+    ) -> Result<(), ExemplarError> {
         let inner = self.inner.read();
         let entry = inner.index.get(series_labels);
         inner.validate_exemplar(entry, e)
@@ -728,7 +732,10 @@ mod tests {
         let store = CircularExemplarStorage::new(4, 0);
         let s = Labels::from_pairs([("__name__", "m")]);
         store
-            .add_exemplar(&s, Exemplar::new(Labels::from_pairs([("trace_id", "1")]), 1.0, 100))
+            .add_exemplar(
+                &s,
+                Exemplar::new(Labels::from_pairs([("trace_id", "1")]), 1.0, 100),
+            )
             .unwrap();
         assert!(store.select(0, 1000, &[]).is_empty());
         let empty: &[LabelMatcher] = &[];
@@ -740,8 +747,13 @@ mod tests {
         let store = CircularExemplarStorage::new(4, 0);
         let s = Labels::from_pairs([("__name__", "m")]);
         let dup = Labels::from_sorted_slice(&[("trace_id", "1"), ("trace_id", "2")]);
-        let err = store.add_exemplar(&s, Exemplar::new(dup, 1.0, 100)).unwrap_err();
-        assert_eq!(err.to_string(), "label name \"trace_id\" is not unique: invalid exemplar");
+        let err = store
+            .add_exemplar(&s, Exemplar::new(dup, 1.0, 100))
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "label name \"trace_id\" is not unique: invalid exemplar"
+        );
     }
 
     #[test]
@@ -751,9 +763,15 @@ mod tests {
         let s = Labels::from_pairs([("__name__", "m")]);
         let other = Labels::from_pairs([("__name__", "o")]);
         let l = |v: &str| Labels::from_pairs([("trace_id", v)]);
-        store.add_exemplar(&other, Exemplar::new(l("o"), 1.0, 50)).unwrap();
-        store.add_exemplar(&s, Exemplar::new(l("a"), 1.0, 100)).unwrap();
-        store.add_exemplar(&s, Exemplar::new(l("b"), 2.0, 300)).unwrap();
+        store
+            .add_exemplar(&other, Exemplar::new(l("o"), 1.0, 50))
+            .unwrap();
+        store
+            .add_exemplar(&s, Exemplar::new(l("a"), 1.0, 100))
+            .unwrap();
+        store
+            .add_exemplar(&s, Exemplar::new(l("b"), 2.0, 300))
+            .unwrap();
         // Buffer full; OOO exemplar with the same timestamp as a stored one is a no-op.
         assert_eq!(
             store.add_exemplar(&s, Exemplar::new(l("c"), 3.0, 100)),
@@ -767,14 +785,18 @@ mod tests {
         assert_eq!(res[1].exemplars.len(), 1);
 
         // A genuine OOO exemplar evicts the oldest slot (series "o") and is linked in order.
-        store.add_exemplar(&s, Exemplar::new(l("d"), 4.0, 200)).unwrap();
+        store
+            .add_exemplar(&s, Exemplar::new(l("d"), 4.0, 200))
+            .unwrap();
         let res = store.select(0, 1000, &[all]);
         assert_eq!(res.len(), 1);
         let ts: Vec<i64> = res[0].exemplars.iter().map(|e| e.timestamp_ms).collect();
         assert_eq!(ts, vec![100, 200, 300]);
 
         // OOO insertion whose insertion point is the slot being evicted (same series).
-        store.add_exemplar(&s, Exemplar::new(l("e"), 5.0, 150)).unwrap();
+        store
+            .add_exemplar(&s, Exemplar::new(l("e"), 5.0, 150))
+            .unwrap();
         let res = store.select(0, 1000, &[all]);
         let ts: Vec<i64> = res[0].exemplars.iter().map(|e| e.timestamp_ms).collect();
         assert_eq!(ts, vec![150, 200, 300]);
@@ -839,11 +861,8 @@ mod tests {
         let store = CircularExemplarStorage::new(10, 0);
         let s = Labels::from_pairs([("__name__", "m")]);
         let long_val = "x".repeat(130);
-        let ex_lbls = Labels::from_sorted_slice(&[
-            ("a", long_val.as_str()),
-            ("b", "1"),
-            ("b", "2"),
-        ]);
+        let ex_lbls =
+            Labels::from_sorted_slice(&[("a", long_val.as_str()), ("b", "1"), ("b", "2")]);
         assert_eq!(
             store.add_exemplar(&s, Exemplar::new(ex_lbls, 1.0, 100)),
             Err(ExemplarError::DuplicateLabelName("b".to_string()))

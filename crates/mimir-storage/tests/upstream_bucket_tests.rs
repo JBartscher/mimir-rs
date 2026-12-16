@@ -135,7 +135,10 @@ async fn test_delete_prefix() {
 
     let remaining = mem.list_all("").await.unwrap();
     assert_eq!(remaining.len(), 2);
-    assert_eq!(remaining, vec!["obj".to_string(), "outside/obj".to_string()]);
+    assert_eq!(
+        remaining,
+        vec!["obj".to_string(), "outside/obj".to_string()]
+    );
 }
 
 // ===========================================================================
@@ -238,7 +241,10 @@ fn test_new_client() {
     {
         let (cfg, val_err, _) =
             load_blocks_bucket_from_yaml(&indent_yaml(CONFIG_WITH_S3_BACKEND), &[]).unwrap();
-        assert!(val_err.is_none(), "unexpected validation error: {val_err:?}");
+        assert!(
+            val_err.is_none(),
+            "unexpected validation error: {val_err:?}"
+        );
         let bkt = BucketClient::new_client(&cfg, "test", None).unwrap();
         assert_eq!(bkt.provider(), "S3");
         assert_eq!(bkt.name(), "test");
@@ -248,7 +254,10 @@ fn test_new_client() {
     {
         let (cfg, val_err, _) =
             load_blocks_bucket_from_yaml(&indent_yaml(CONFIG_WITH_GCS_BACKEND), &[]).unwrap();
-        assert!(val_err.is_none(), "unexpected validation error: {val_err:?}");
+        assert!(
+            val_err.is_none(),
+            "unexpected validation error: {val_err:?}"
+        );
         let bkt = BucketClient::new_client(&cfg, "test", None).unwrap();
         assert_eq!(bkt.provider(), "GCS");
         assert_eq!(bkt.name(), "test");
@@ -463,7 +472,10 @@ fn test_http_config_to_exthttp_default_transport() {
         ..Default::default()
     };
 
-    assert_eq!(exthttp::pool_idle_timeout(&cfg), Some(Duration::from_secs(60)));
+    assert_eq!(
+        exthttp::pool_idle_timeout(&cfg),
+        Some(Duration::from_secs(60))
+    );
     assert_eq!(
         exthttp::connect_timeout(&cfg),
         Some(exthttp::DIAL_TIMEOUT + Duration::from_secs(180))
@@ -496,8 +508,7 @@ async fn test_retry_always_bucket_upload() {
         headers: HashMap<String, String>,
     }
 
-    async fn start_mock_gcs(
-    ) -> (
+    async fn start_mock_gcs() -> (
         String,
         Arc<Mutex<Vec<CapturedReq>>>,
         tokio::task::JoinHandle<()>,
@@ -565,7 +576,9 @@ async fn test_retry_always_bucket_upload() {
                         );
                         let resp = if method == "HEAD" {
                             "HTTP/1.1 200 OK\r\nx-goog-generation: 1234\r\nContent-Length: 4\r\n\r\n".to_string()
-                        } else { resp };
+                        } else {
+                            resp
+                        };
                         if sock.write_all(resp.as_bytes()).await.is_err() {
                             return;
                         }
@@ -635,11 +648,17 @@ async fn test_retry_always_bucket_upload() {
         assert_eq!(reqs[0].method, "PUT");
         assert_eq!(reqs[0].target, "/buck/obj");
         assert_eq!(
-            reqs[0].headers.get("x-goog-if-generation-match").map(String::as_str),
+            reqs[0]
+                .headers
+                .get("x-goog-if-generation-match")
+                .map(String::as_str),
             Some("0")
         );
         assert_eq!(
-            reqs[2].headers.get("x-goog-if-generation-match").map(String::as_str),
+            reqs[2]
+                .headers
+                .get("x-goog-if-generation-match")
+                .map(String::as_str),
             Some("1234")
         );
         assert_eq!(
@@ -691,7 +710,10 @@ async fn test_retry_always_bucket_upload() {
             )
             .await
             .unwrap_err();
-        assert!(matches!(err1, BucketError::UploadOptionInvalid(_)), "{err1:?}");
+        assert!(
+            matches!(err1, BucketError::UploadOptionInvalid(_)),
+            "{err1:?}"
+        );
 
         let err2 = bkt
             .upload_with_options(
@@ -706,7 +728,10 @@ async fn test_retry_always_bucket_upload() {
             )
             .await
             .unwrap_err();
-        assert!(matches!(err2, BucketError::UploadOptionInvalid(_)), "{err2:?}");
+        assert!(
+            matches!(err2, BucketError::UploadOptionInvalid(_)),
+            "{err2:?}"
+        );
 
         assert!(
             log.lock().unwrap().is_empty(),

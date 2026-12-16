@@ -48,10 +48,7 @@ impl DurationList {
     }
 
     pub fn to_milliseconds(&self) -> Vec<i64> {
-        self.0
-            .iter()
-            .map(|d| d.as_nanos() / 1_000_000)
-            .collect()
+        self.0.iter().map(|d| d.as_nanos() / 1_000_000).collect()
     }
 }
 
@@ -252,7 +249,8 @@ impl TenantRegistries {
             (snapshot, archived_map)
         };
 
-        let mut out = Vec::with_capacity(snapshot.len() + if archived_map.is_empty() { 0 } else { 1 });
+        let mut out =
+            Vec::with_capacity(snapshot.len() + if archived_map.is_empty() { 0 } else { 1 });
         if !archived_map.is_empty() {
             out.push((String::new(), archived_map));
         }
@@ -334,7 +332,10 @@ fn merge_archived_metric_family(existing: &mut MetricFamily, incoming: &MetricFa
                     s_ex.set_sample_sum(s_ex.get_sample_sum() + s_in.get_sample_sum());
                     let mut q_map: BTreeMap<u64, (f64, f64)> = BTreeMap::new();
                     for q in s_ex.get_quantile() {
-                        q_map.insert(q.get_quantile().to_bits(), (q.get_quantile(), q.get_value()));
+                        q_map.insert(
+                            q.get_quantile().to_bits(),
+                            (q.get_quantile(), q.get_value()),
+                        );
                     }
                     for q in s_in.get_quantile() {
                         q_map
@@ -549,8 +550,12 @@ impl TSDBMetrics {
         }
         macro_rules! push_sum_counter_with_labels {
             ($out_name:expr, $help:expr, $src_name:expr, $labels:expr) => {{
-                let metrics =
-                    global_single_values_with_labels(&data, $src_name, MetricType::COUNTER, $labels);
+                let metrics = global_single_values_with_labels(
+                    &data,
+                    $src_name,
+                    MetricType::COUNTER,
+                    $labels,
+                );
                 if !metrics.is_empty() {
                     out.push(family_with_metrics(
                         &self.fq($out_name),
@@ -856,10 +861,7 @@ fn extract_value(m: &Metric, ty: MetricType) -> Option<f64> {
     }
 }
 
-fn sum_of_counters(
-    data: &[(String, HashMap<String, MetricFamily>)],
-    src_name: &str,
-) -> f64 {
+fn sum_of_counters(data: &[(String, HashMap<String, MetricFamily>)], src_name: &str) -> f64 {
     let mut total = 0.0;
     for (_, map) in data {
         if let Some(mf) = map.get(src_name) {
@@ -871,10 +873,7 @@ fn sum_of_counters(
     total
 }
 
-fn sum_of_gauges(
-    data: &[(String, HashMap<String, MetricFamily>)],
-    src_name: &str,
-) -> f64 {
+fn sum_of_gauges(data: &[(String, HashMap<String, MetricFamily>)], src_name: &str) -> f64 {
     let mut total = 0.0;
     for (_, map) in data {
         if let Some(mf) = map.get(src_name) {
@@ -886,10 +885,7 @@ fn sum_of_gauges(
     total
 }
 
-fn max_of_gauges(
-    data: &[(String, HashMap<String, MetricFamily>)],
-    src_name: &str,
-) -> f64 {
+fn max_of_gauges(data: &[(String, HashMap<String, MetricFamily>)], src_name: &str) -> f64 {
     let mut best = f64::NAN;
     for (_, map) in data {
         if let Some(mf) = map.get(src_name) {
@@ -921,10 +917,7 @@ fn single_value_family(
 
 fn single_value_metric(ty: MetricType, val: f64, labels: &[(&str, &str)]) -> Metric {
     let mut m = Metric::default();
-    let pairs: Vec<LabelPair> = labels
-        .iter()
-        .map(|&(k, v)| make_label_pair(k, v))
-        .collect();
+    let pairs: Vec<LabelPair> = labels.iter().map(|&(k, v)| make_label_pair(k, v)).collect();
     m.set_label(pairs.into());
     match ty {
         MetricType::COUNTER => {
@@ -1177,8 +1170,13 @@ mod tests {
     impl FixedSummaryCollector {
         fn register_into(reg: &Registry, name: &str, val: f64) {
             let c = Self {
-                desc: Desc::new(name.to_string(), "help".to_string(), Vec::new(), HashMap::new())
-                    .unwrap(),
+                desc: Desc::new(
+                    name.to_string(),
+                    "help".to_string(),
+                    Vec::new(),
+                    HashMap::new(),
+                )
+                .unwrap(),
                 val,
             };
             reg.register(Box::new(c)).unwrap();
@@ -1214,7 +1212,8 @@ mod tests {
     }
 
     #[test]
-    fn tenant_registries_archive_summary_quantiles_uses_max_and_concurrent_scrape_never_double_counts() {
+    fn tenant_registries_archive_summary_quantiles_uses_max_and_concurrent_scrape_never_double_counts(
+    ) {
         let base_reg = Registry::new();
         let tsdb_metrics = TSDBMetrics::new("cortex_ingester_", Some(&base_reg));
 

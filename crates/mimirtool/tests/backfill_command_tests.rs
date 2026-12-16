@@ -19,7 +19,10 @@ impl TestServer {
         Self::start_with(expected_requests, None)
     }
 
-    fn start_with(expected_requests: usize, start_response: Option<(&'static str, &'static str)>) -> Self {
+    fn start_with(
+        expected_requests: usize,
+        start_response: Option<(&'static str, &'static str)>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -196,7 +199,11 @@ fn backfill_validation_error_with_conflict_text_is_a_failure() {
     let err = command
         .run(&[block_dir.display().to_string()])
         .expect_err("422 on block start must fail the command");
-    assert!(err.to_string().contains("blocks failed to upload 1 block(s)"), "{err}");
+    assert!(
+        err.to_string()
+            .contains("blocks failed to upload 1 block(s)"),
+        "{err}"
+    );
 }
 
 fn parse_logfmt_field(line: &str, key: &str) -> Option<String> {

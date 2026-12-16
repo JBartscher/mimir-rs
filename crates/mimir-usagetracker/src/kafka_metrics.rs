@@ -36,8 +36,8 @@ pub fn double_underscore(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mimir_storage::ingest::labeled_registry::register_labeled_children;
     use mimir_storage::ingest::kprom::KpromMetrics;
+    use mimir_storage::ingest::labeled_registry::register_labeled_children;
 
     fn names_and_labels(parent: &Registry) -> Vec<(String, Vec<(String, String)>)> {
         let mut out = Vec::new();
@@ -58,9 +58,13 @@ mod tests {
     #[test]
     fn idle_readers_and_writers_of_every_partition_register_in_one_parent() {
         let parent = Registry::new();
-        for writer_component in [EVENTS_KAFKA_WRITER_COMPONENT, SNAPSHOTS_KAFKA_WRITER_COMPONENT] {
+        for writer_component in [
+            EVENTS_KAFKA_WRITER_COMPONENT,
+            SNAPSHOTS_KAFKA_WRITER_COMPONENT,
+        ] {
             let reg = Registry::new();
-            let _ = KpromMetrics::new_with_optional_component(WRITER_METRICS_PREFIX, None, Some(&reg));
+            let _ =
+                KpromMetrics::new_with_optional_component(WRITER_METRICS_PREFIX, None, Some(&reg));
             register_writer_metrics(&parent, reg, writer_component).unwrap();
         }
 
@@ -69,7 +73,11 @@ mod tests {
             let own = Registry::new();
             let events = Registry::new();
             let snapshots = Registry::new();
-            let _ = KpromMetrics::new(READER_METRICS_PREFIX, EVENTS_KAFKA_READER_COMPONENT, Some(&events));
+            let _ = KpromMetrics::new(
+                READER_METRICS_PREFIX,
+                EVENTS_KAFKA_READER_COMPONENT,
+                Some(&events),
+            );
             let _ = KpromMetrics::new(
                 READER_METRICS_PREFIX,
                 SNAPSHOTS_KAFKA_READER_COMPONENT,
@@ -91,9 +99,15 @@ mod tests {
             .iter()
             .filter(|(name, _)| name.starts_with("cortex_usage_tracker_kafka_reader__"))
             .collect();
-        assert!(!readers.is_empty(), "idle reader gauges must be exposed: {series:?}");
+        assert!(
+            !readers.is_empty(),
+            "idle reader gauges must be exposed: {series:?}"
+        );
         for partition in ["0", "1"] {
-            for component in [EVENTS_KAFKA_READER_COMPONENT, SNAPSHOTS_KAFKA_READER_COMPONENT] {
+            for component in [
+                EVENTS_KAFKA_READER_COMPONENT,
+                SNAPSHOTS_KAFKA_READER_COMPONENT,
+            ] {
                 assert!(
                     readers.iter().any(|(_, labels)| {
                         labels.contains(&("partition".to_string(), partition.to_string()))
@@ -103,10 +117,12 @@ mod tests {
                 );
             }
         }
-        assert!(series
-            .iter()
-            .any(|(name, labels)| name.starts_with("cortex_usage_tracker_kafka_writer_")
-                && labels.contains(&("component".to_string(), EVENTS_KAFKA_WRITER_COMPONENT.to_string()))));
+        assert!(series.iter().any(|(name, labels)| name
+            .starts_with("cortex_usage_tracker_kafka_writer_")
+            && labels.contains(&(
+                "component".to_string(),
+                EVENTS_KAFKA_WRITER_COMPONENT.to_string()
+            ))));
 
         assert!(handles[1].unregister(&parent));
         let after = names_and_labels(&parent);
@@ -117,7 +133,11 @@ mod tests {
             .iter()
             .any(|(_, labels)| labels.contains(&("partition".to_string(), "0".to_string()))));
         let events = Registry::new();
-        let _ = KpromMetrics::new(READER_METRICS_PREFIX, EVENTS_KAFKA_READER_COMPONENT, Some(&events));
+        let _ = KpromMetrics::new(
+            READER_METRICS_PREFIX,
+            EVENTS_KAFKA_READER_COMPONENT,
+            Some(&events),
+        );
         register_labeled_children(
             &parent,
             vec![Registry::new(), events],

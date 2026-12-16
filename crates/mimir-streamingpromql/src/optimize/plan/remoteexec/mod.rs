@@ -22,18 +22,17 @@ pub use optimization_pass::*;
 use crate::engine::{Engine, NodeMaterializer};
 use crate::materialize::{MaterializeContext, MaterializedOperator, OperatorFactory};
 use crate::planning::{
-    Node, NodeFactory, NodeType, QueriedTimeRange, QueryContext, QueryParameters,
-    QueryPlanVersion, QUERY_PLAN_V3, QUERY_PLAN_VERSION_ZERO,
+    Node, NodeFactory, NodeType, QueriedTimeRange, QueryContext, QueryParameters, QueryPlanVersion,
+    QUERY_PLAN_V3, QUERY_PLAN_VERSION_ZERO,
 };
 use crate::types::{Error, QueryTimeRange};
 
 pub const ERR_SHOULD_NOT_CALL_PRODUCE_DIRECTLY: &str = "should not call Produce() directly on RemoteExecutionGroupOperatorFactory: call ProduceForNode() instead";
 
 pub fn node_factories() -> Vec<NodeFactory> {
-    vec![
-        || Box::new(RemoteExecutionGroup::default()),
-        || Box::new(RemoteExecutionConsumer::default()),
-    ]
+    vec![|| Box::new(RemoteExecutionGroup::default()), || {
+        Box::new(RemoteExecutionConsumer::default())
+    }]
 }
 
 pub(crate) fn go_type_name(node: &dyn Node) -> String {
@@ -591,7 +590,9 @@ pub fn register_remote_execution_materializers(
     engine: &Engine,
     group_evaluator_factory: GroupEvaluatorFactory,
 ) -> Result<(), String> {
-    let group = Arc::new(RemoteExecutionGroupMaterializer::new(group_evaluator_factory));
+    let group = Arc::new(RemoteExecutionGroupMaterializer::new(
+        group_evaluator_factory,
+    ));
     engine
         .register_node_materializer(NodeType::RemoteExecGroup, group.clone())
         .map_err(|err| format!("unable to register remote execution group materializer: {err}"))?;
@@ -632,7 +633,11 @@ mod tests {
         }
         fn finalize(&mut self) -> Result<(OperatorEvaluationStats, Annotations), Error> {
             Ok((
-                OperatorEvaluationStats::new(QueryTimeRange::new_instant(0), 0, SafeStats::default()),
+                OperatorEvaluationStats::new(
+                    QueryTimeRange::new_instant(0),
+                    0,
+                    SafeStats::default(),
+                ),
                 Annotations::default(),
             ))
         }

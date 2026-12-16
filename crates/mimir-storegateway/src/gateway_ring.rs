@@ -220,9 +220,8 @@ impl RingConfig {
     ) -> Result<std::sync::Arc<Ring>, String> {
         let settings = self.to_ring_config();
         // Go: NewWithStoreClientAndStrategy(..., prometheus.WrapRegistererWithPrefix("cortex_", reg), ...).
-        let registerer = registerer.map(|r| {
-            mimir_ring::kv::Registerer::new(r).wrap_with_prefix("cortex_")
-        });
+        let registerer =
+            registerer.map(|r| mimir_ring::kv::Registerer::new(r).wrap_with_prefix("cortex_"));
         Ring::with_store_and_strategy(
             settings,
             ring_name,

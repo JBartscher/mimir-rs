@@ -63,15 +63,8 @@ fn assert_fails_fast_across_replicas(err: QueryError, message: &str) {
     let finder: Arc<dyn mimir_querier::blocks_store_queryable::BlocksFinder> = Arc::new(
         support::MockFinder::new(Ok((Blocks(vec![support::block(1)]), Some(support::meta())))),
     );
-    let querier = support::mock_querier(
-        finder,
-        stores,
-        None,
-        10,
-        20,
-        Duration::ZERO,
-        Duration::ZERO,
-    );
+    let querier =
+        support::mock_querier(finder, stores, None, 10, 20, Duration::ZERO, Duration::ZERO);
     let hints = SelectHints {
         start: 10,
         end: 20,
@@ -143,11 +136,12 @@ async fn go_status_422(message: &str, trailers_after_open: bool) -> tonic::Statu
                 .with_trailers(std::future::ready(Some(Ok(headers)))),
         ));
     }
-    let mut client =
-        mimir_proto::storegatewaypb::store_gateway_client::StoreGatewayClient::new(GoReply(Some(
-            response,
-        )));
-    let result = client.series(mimir_proto::storepb::SeriesRequest::default()).await;
+    let mut client = mimir_proto::storegatewaypb::store_gateway_client::StoreGatewayClient::new(
+        GoReply(Some(response)),
+    );
+    let result = client
+        .series(mimir_proto::storepb::SeriesRequest::default())
+        .await;
     if trailers_after_open {
         result.unwrap().into_inner().message().await.unwrap_err()
     } else {
@@ -157,7 +151,8 @@ async fn go_status_422(message: &str, trailers_after_open: bool) -> tonic::Statu
 
 #[tokio::test]
 async fn go_store_gateway_422_without_details_fails_fast_across_replicas() {
-    let message = "the query exceeded the maximum number of chunks (err-mimir-max-chunks-per-query)";
+    let message =
+        "the query exceeded the maximum number of chunks (err-mimir-max-chunks-per-query)";
     for trailers_after_open in [false, true] {
         let status = go_status_422(message, trailers_after_open).await;
         tokio::task::spawn_blocking(move || {
@@ -182,15 +177,14 @@ fn blocks_store_querier_uses_per_query_stats_from_lazy_context() {
             .build(),
         ..Default::default()
     });
-    let stores: Arc<dyn mimir_querier::blocks_store_queryable::BlocksStoreSet> =
-        Arc::new(MockStore::new(vec![StoreReply::Clients(vec![(
-            client,
-            vec![vec![block]],
-        )])]));
+    let stores: Arc<dyn mimir_querier::blocks_store_queryable::BlocksStoreSet> = Arc::new(
+        MockStore::new(vec![StoreReply::Clients(vec![(client, vec![vec![block]])])]),
+    );
     let finder: Arc<dyn mimir_querier::blocks_store_queryable::BlocksFinder> = Arc::new(
         support::MockFinder::new(Ok((Blocks(vec![support::block(1)]), Some(support::meta())))),
     );
-    let querier = support::mock_querier(finder, stores, None, 10, 20, Duration::ZERO, Duration::ZERO);
+    let querier =
+        support::mock_querier(finder, stores, None, 10, 20, Duration::ZERO, Duration::ZERO);
     let stats = Arc::new(mimir_querier::stats::SafeStats::default());
     let mut ctx = LazyContext {
         tenant_id: Some("user-1".to_string()),

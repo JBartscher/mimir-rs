@@ -5,8 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use mimir_frontend::querymiddleware::codec::{
-    self, http_request_builder_from_url, Codec, CodecContext, LabelsSeriesQueryRequest,
-    MAX_URI_LEN,
+    self, http_request_builder_from_url, Codec, CodecContext, LabelsSeriesQueryRequest, MAX_URI_LEN,
 };
 use mimir_frontend::querymiddleware::limits::MockLimits;
 use mimir_frontend::querymiddleware::roundtrip::Config;
@@ -36,8 +35,10 @@ fn success(result_type: &str) -> http::Response<Vec<u8>> {
     http::Response::builder()
         .header("Content-Type", "application/json")
         .body(
-            format!(r#"{{"status":"success","data":{{"resultType":"{result_type}","result":[]}}}}"#)
-                .into_bytes(),
+            format!(
+                r#"{{"status":"success","data":{{"resultType":"{result_type}","result":[]}}}}"#
+            )
+            .into_bytes(),
         )
         .unwrap()
 }
@@ -58,7 +59,12 @@ fn large_post_queries_survive_tripperware_reencoding() {
     for (path, body, result_type) in [
         (
             "/prometheus/api/v1/query_range",
-            form(&[("query", &query), ("start", "0"), ("end", "3600"), ("step", "60")]),
+            form(&[
+                ("query", &query),
+                ("start", "0"),
+                ("end", "3600"),
+                ("step", "60"),
+            ]),
             "matrix",
         ),
         (

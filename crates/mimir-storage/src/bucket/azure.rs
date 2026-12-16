@@ -40,8 +40,7 @@ use object_store::{
 };
 use rand::Rng;
 use reqwest::header::{
-    HeaderName, HeaderValue, ACCEPT, CONTENT_LENGTH, CONTENT_RANGE, IF_MATCH,
-    IF_NONE_MATCH,
+    HeaderName, HeaderValue, ACCEPT, CONTENT_LENGTH, CONTENT_RANGE, IF_MATCH, IF_NONE_MATCH,
 };
 use reqwest::{Method, StatusCode, Url};
 
@@ -107,7 +106,9 @@ impl ThanosAzureConfig {
     pub fn validate(&self) -> Result<(), String> {
         let mut errs: Vec<&str> = Vec::new();
         if !self.user_assigned_id.is_empty() && !self.storage_account_key.is_empty() {
-            errs.push("user_assigned_id cannot be set when using storage_account_key authentication");
+            errs.push(
+                "user_assigned_id cannot be set when using storage_account_key authentication",
+            );
         }
         if !self.user_assigned_id.is_empty() && !self.storage_connection_string.is_empty() {
             errs.push(
@@ -505,7 +506,11 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && b[i + 1].is_ascii_hexdigit()
+            && b[i + 2].is_ascii_hexdigit()
+        {
             if let Ok(hex) = std::str::from_utf8(&b[i + 1..i + 3]) {
                 if let Ok(v) = u8::from_str_radix(hex, 16) {
                     out.push(v);
@@ -712,9 +717,9 @@ async fn fetch_azure_token(
                 .unwrap_or(authority_hosts::AZURE_PUBLIC_CLOUD)
                 .trim_end_matches('/');
             let url = format!("{host}/{tenant_id}/oauth2/v2.0/token");
-            let assertion = tokio::fs::read_to_string(token_file)
-                .await
-                .map_err(|e| format!("failed to read AZURE_FEDERATED_TOKEN_FILE {token_file}: {e}"))?;
+            let assertion = tokio::fs::read_to_string(token_file).await.map_err(|e| {
+                format!("failed to read AZURE_FEDERATED_TOKEN_FILE {token_file}: {e}")
+            })?;
             let assertion = assertion.trim().to_string();
             let form = [
                 ("client_id", client_id.as_str()),
@@ -749,7 +754,11 @@ async fn fetch_azure_token(
         }
         TokenSource::AzureDeveloperCli => azd::token().await,
         TokenSource::AzureCli => {
-            let program = if cfg!(target_os = "windows") { "cmd" } else { "az" };
+            let program = if cfg!(target_os = "windows") {
+                "cmd"
+            } else {
+                "az"
+            };
             let mut args = Vec::new();
             if cfg!(target_os = "windows") {
                 args.push("/C");
@@ -783,7 +792,10 @@ async fn fetch_azure_token(
             }
             let parsed: AzCliOut =
                 serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
-            Ok((parsed.access_token, Some(Instant::now() + Duration::from_secs(3600))))
+            Ok((
+                parsed.access_token,
+                Some(Instant::now() + Duration::from_secs(3600)),
+            ))
         }
     }
 }
@@ -1059,23 +1071,31 @@ impl AzureHttpClient {
                     }
                     let headers = resp.headers().clone();
                     let body = resp.text().await.unwrap_or_default();
-                    if idempotent && is_retryable_status(status) && (attempt as usize) <= self.retry.max_retries {
+                    if idempotent
+                        && is_retryable_status(status)
+                        && (attempt as usize) <= self.retry.max_retries
+                    {
                         let delay = exthttp::parse_retry_after(&headers)
                             .unwrap_or_else(|| calc_delay(&self.retry, attempt))
                             .min(self.retry.backoff.max_backoff);
                         tokio::time::sleep(delay).await;
                         continue;
                     }
-                    let make_source = |code: Option<&str>| -> Box<dyn std::error::Error + Send + Sync> {
-                        if body.is_empty() {
-                            match code {
-                                Some(c) => format!("Azure error code {c} with status {status}").into(),
-                                None => format!("Client/Server error with status {status}").into(),
+                    let make_source =
+                        |code: Option<&str>| -> Box<dyn std::error::Error + Send + Sync> {
+                            if body.is_empty() {
+                                match code {
+                                    Some(c) => {
+                                        format!("Azure error code {c} with status {status}").into()
+                                    }
+                                    None => {
+                                        format!("Client/Server error with status {status}").into()
+                                    }
+                                }
+                            } else {
+                                format!("HTTP error with status {status}: {body}").into()
                             }
-                        } else {
-                            format!("HTTP error with status {status}: {body}").into()
-                        }
-                    };
+                        };
                     if let Some(code) = extract_azure_error_code(&headers, &body) {
                         if code == "BlobNotFound" || code == "InvalidUri" {
                             return Err(object_store::Error::NotFound {
@@ -1188,7 +1208,11 @@ async fn send_container_request(
 ) -> Result<Resp, String> {
     let mut url = Url::parse(&cc.container_url()).map_err(|e| e.to_string())?;
     url.query_pairs_mut().append_pair("restype", "container");
-    let display = format!("{} {}", method, url.as_str().split('?').next().unwrap_or(""));
+    let display = format!(
+        "{} {}",
+        method,
+        url.as_str().split('?').next().unwrap_or("")
+    );
     let mut attempt = 0u32;
     let mut auth_refreshed = false;
     loop {
@@ -1544,13 +1568,22 @@ impl ObjectStore for AzureStore {
     ) -> object_store::Result<PutResult> {
         let url = self.inner.path_url(location)?;
         let len = payload.content_length();
-        let if_none_match = opts.tags.encoded().split('&')
+        let if_none_match = opts
+            .tags
+            .encoded()
+            .split('&')
             .filter_map(|pair| pair.split_once('='))
             .find(|(key, _)| *key == IF_NONE_MATCH_TAG)
-            .map(|(_, value)| -> Result<HeaderValue, Box<dyn std::error::Error + Send + Sync>> {
-                Ok(HeaderValue::from_bytes(&hex::decode(value)?)?)
-            })
-            .transpose().map_err(|source| object_store::Error::Generic { store: STORE, source })?;
+            .map(
+                |(_, value)| -> Result<HeaderValue, Box<dyn std::error::Error + Send + Sync>> {
+                    Ok(HeaderValue::from_bytes(&hex::decode(value)?)?)
+                },
+            )
+            .transpose()
+            .map_err(|source| object_store::Error::Generic {
+                store: STORE,
+                source,
+            })?;
         let idempotent = matches!(opts.mode, PutMode::Overwrite) && if_none_match.is_none();
         let resp = self
             .inner
@@ -1567,10 +1600,13 @@ impl ObjectStore for AzureStore {
                     },
                     PutMode::Create => rb.header(IF_NONE_MATCH, "*"),
                     PutMode::Update(v) => {
-                        let etag = v.e_tag.as_ref().ok_or_else(|| object_store::Error::Generic {
-                            store: STORE,
-                            source: "ETag required for conditional update".into(),
-                        })?;
+                        let etag =
+                            v.e_tag
+                                .as_ref()
+                                .ok_or_else(|| object_store::Error::Generic {
+                                    store: STORE,
+                                    source: "ETag required for conditional update".into(),
+                                })?;
                         rb.header(IF_MATCH, etag)
                     }
                 };
@@ -1621,7 +1657,11 @@ impl ObjectStore for AzureStore {
         }
         let range_opt = options.range.clone();
         let url = self.inner.path_url(location)?;
-        let method = if options.head { Method::HEAD } else { Method::GET };
+        let method = if options.head {
+            Method::HEAD
+        } else {
+            Method::GET
+        };
         let resp = self
             .inner
             .send_with_retry(location.as_ref(), true, |c| {
@@ -1781,20 +1821,18 @@ async fn list_page(
     let resp = inner
         .send_with_retry("", true, |c| Ok(c.get(url.clone()).query(&query)))
         .await?;
-    let bytes = resp.bytes().await.map_err(|e| object_store::Error::Generic {
-        store: STORE,
-        source: Box::new(e),
-    })?;
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| object_store::Error::Generic {
+            store: STORE,
+            source: Box::new(e),
+        })?;
     parse_azure_list_xml(&bytes, prefix)
 }
 
 impl AzureStore {
-    async fn copy_impl(
-        &self,
-        from: &Path,
-        to: &Path,
-        overwrite: bool,
-    ) -> object_store::Result<()> {
+    async fn copy_impl(&self, from: &Path, to: &Path, overwrite: bool) -> object_store::Result<()> {
         let url = self.inner.path_url(to)?;
         let mut src = self.inner.path_url(from)?;
         let cred = self.inner.auth.get_credential().await?;
@@ -1897,7 +1935,10 @@ mod tests {
         c.user_assigned_id = "user_id".into();
         assert_eq!(
             c.validate(),
-            Err("user_assigned_id cannot be set when using storage_account_key authentication".into())
+            Err(
+                "user_assigned_id cannot be set when using storage_account_key authentication"
+                    .into()
+            )
         );
 
         let mut c = ok.clone();
@@ -2011,7 +2052,10 @@ mod tests {
             ..Default::default()
         });
         let cc = container_client_config(&conf, &no_env, &no_path).unwrap();
-        assert_eq!(cc.container_url(), "http://127.0.0.1:10000/devstoreaccount1/c");
+        assert_eq!(
+            cc.container_url(),
+            "http://127.0.0.1:10000/devstoreaccount1/c"
+        );
         assert_eq!(cc.account, "acct");
         assert_eq!(
             cc.auth,
@@ -2128,17 +2172,21 @@ mod tests {
         assert!(select_token_source("", &env, &no_path)
             .unwrap_err()
             .contains("App Service"));
-        assert!(select_token_source("", &no_env, &|p: &str| p
-            == "/opt/azcmagent/bin/himds")
-            .unwrap_err()
-            .contains("Azure Arc"));
+        assert!(
+            select_token_source("", &no_env, &|p: &str| p == "/opt/azcmagent/bin/himds")
+                .unwrap_err()
+                .contains("Azure Arc")
+        );
         let env = env_of(&[("AZURE_TOKEN_CREDENTIALS", "dev")]);
         assert_eq!(
             select_token_source("", &env, &no_path),
             Ok(TokenSource::AzureCli)
         );
         let env = env_of(&[("AZURE_TOKEN_CREDENTIALS", "AzureDeveloperCLICredential")]);
-        assert_eq!(select_token_source("", &env, &no_path), Ok(TokenSource::AzureDeveloperCli));
+        assert_eq!(
+            select_token_source("", &env, &no_path),
+            Ok(TokenSource::AzureDeveloperCli)
+        );
         let env = env_of(&[("AZURE_TOKEN_CREDENTIALS", "environmentcredential")]);
         let err = select_token_source("", &env, &no_path).unwrap_err();
         assert!(
@@ -2188,9 +2236,10 @@ mod tests {
                     }
                     let mut body = vec![0u8; len];
                     reader.read_exact(&mut body).unwrap();
-                    log2.lock()
-                        .unwrap()
-                        .push(format!("{request_line} | {}", auth.split(':').next().unwrap_or("")));
+                    log2.lock().unwrap().push(format!(
+                        "{request_line} | {}",
+                        auth.split(':').next().unwrap_or("")
+                    ));
                     let resp = if request_line.starts_with("GET ") {
                         format!(
                             "HTTP/1.1 {get_status} X\r\nx-ms-error-code: {get_code}\r\ncontent-length: 0\r\n\r\n"
@@ -2264,7 +2313,10 @@ mod tests {
             ),
             (|c| c.http.tls_key_path = "/k.pem".into(), "tls_key_path"),
             (|c| c.http.tls_server_name = "x".into(), "tls_server_name"),
-            (|c| c.http.max_connections_per_host = 5, "max_connections_per_host"),
+            (
+                |c| c.http.max_connections_per_host = 5,
+                "max_connections_per_host",
+            ),
         ] {
             let mut c = base_cfg();
             mutate(&mut c);
@@ -2316,7 +2368,9 @@ mod tests {
         let imds_addr = imds_listener.local_addr().unwrap();
         tokio::spawn(async move {
             loop {
-                let Ok((mut sock, _)) = imds_listener.accept().await else { break };
+                let Ok((mut sock, _)) = imds_listener.accept().await else {
+                    break;
+                };
                 let calls = Arc::clone(&imds_calls2);
                 let queries = Arc::clone(&imds_queries2);
                 tokio::spawn(async move {
@@ -2361,7 +2415,10 @@ mod tests {
 
         // 2. Mock HTTPS Azure Blob server on *.localhost.
         let fixture = |name: &str| {
-            format!("{}/tests/fixtures/kafka_tls/{name}", env!("CARGO_MANIFEST_DIR"))
+            format!(
+                "{}/tests/fixtures/kafka_tls/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            )
         };
         use rustls_pki_types::pem::PemObject;
         let certs: Vec<rustls_pki_types::CertificateDer<'static>> =
@@ -2388,12 +2445,16 @@ mod tests {
         let put_calls2 = Arc::clone(&put_calls);
         tokio::spawn(async move {
             loop {
-                let Ok((tcp, _)) = blob_listener.accept().await else { break };
+                let Ok((tcp, _)) = blob_listener.accept().await else {
+                    break;
+                };
                 let acceptor = acceptor.clone();
                 let auths = Arc::clone(&blob_auths2);
                 let puts = Arc::clone(&put_calls2);
                 tokio::spawn(async move {
-                    let Ok(mut tls) = acceptor.accept(tcp).await else { return };
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
                     let mut buf = Vec::new();
                     let mut tmp = [0u8; 4096];
                     loop {
@@ -2402,7 +2463,9 @@ mod tests {
                             Ok(n) => n,
                         };
                         buf.extend_from_slice(&tmp[..n]);
-                        let Some(hdr_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                        let Some(hdr_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                            continue;
+                        };
                         let head = String::from_utf8_lossy(&buf[..hdr_end]).to_string();
                         let req_line = head.lines().next().unwrap_or("").to_string();
                         let mut content_len = 0usize;
@@ -2437,10 +2500,12 @@ mod tests {
                             } else if p == 1 {
                                 "HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n".to_string()
                             } else {
-                                "HTTP/1.1 201 Created\r\netag: \"e1\"\r\ncontent-length: 0\r\n\r\n".to_string()
+                                "HTTP/1.1 201 Created\r\netag: \"e1\"\r\ncontent-length: 0\r\n\r\n"
+                                    .to_string()
                             }
                         } else {
-                            "HTTP/1.1 200 OK\r\netag: \"e1\"\r\ncontent-length: 2\r\n\r\nok".to_string()
+                            "HTTP/1.1 200 OK\r\netag: \"e1\"\r\ncontent-length: 2\r\n\r\nok"
+                                .to_string()
                         };
                         if tls.write_all(resp.as_bytes()).await.is_err() {
                             break;
@@ -2469,14 +2534,18 @@ mod tests {
         cfg.http.insecure_skip_verify = true;
 
         let cfg2 = cfg.clone();
-        let store_res = tokio::task::spawn_blocking(move || new_store(&cfg2)).await.unwrap();
+        let store_res = tokio::task::spawn_blocking(move || new_store(&cfg2))
+            .await
+            .unwrap();
         let restore = |k: &str, v: Option<std::ffi::OsString>| match v {
             Some(val) => std::env::set_var(k, val),
             None => std::env::remove_var(k),
         };
         let store = store_res.unwrap();
         // PUT triggers 429 (retry) -> 401 (invalidate cache, fetch imds-tok-2) -> 201!
-        let put_res = store.put(&Path::from("obj.bin"), PutPayload::from_static(b"ok")).await;
+        let put_res = store
+            .put(&Path::from("obj.bin"), PutPayload::from_static(b"ok"))
+            .await;
         restore("IMDS_ENDPOINT", prev_imds);
         restore("AZURE_FEDERATED_TOKEN_FILE", prev_fed);
         restore("AZURE_CLIENT_ID", prev_cid);
@@ -2526,7 +2595,11 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("context deadline exceeded"), "{err}");
-        assert!(t0.elapsed() < Duration::from_secs(2), "elapsed={:?}", t0.elapsed());
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "elapsed={:?}",
+            t0.elapsed()
+        );
 
         // 2. Sync bounded variant also bounds stalled endpoint promptly.
         let cfg2 = cfg.clone();
@@ -2539,7 +2612,11 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err2.contains("context deadline exceeded"), "{err2}");
-        assert!(t1.elapsed() < Duration::from_secs(2), "elapsed={:?}", t1.elapsed());
+        assert!(
+            t1.elapsed() < Duration::from_secs(2),
+            "elapsed={:?}",
+            t1.elapsed()
+        );
 
         srv.abort();
     }
@@ -2576,9 +2653,13 @@ mod tests {
                             .next()
                             .and_then(|l| l.split_whitespace().nth(1))
                             .unwrap_or("");
-                        let resp = if target.contains("restype=container") && !target.contains("comp=list") {
+                        let resp = if target.contains("restype=container")
+                            && !target.contains("comp=list")
+                        {
                             "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_string()
-                        } else if target.contains("missing-container") || target.contains("comp=list") {
+                        } else if target.contains("missing-container")
+                            || target.contains("comp=list")
+                        {
                             let body = "<Error><Code>ContainerNotFound</Code></Error>";
                             format!(
                                 "HTTP/1.1 404 Not Found\r\nx-ms-error-code: ContainerNotFound\r\nContent-Length: {}\r\n\r\n{body}",
@@ -2628,7 +2709,10 @@ mod tests {
 
         // D2-02: ContainerNotFound (404) must NOT be classified as NotFound and iter_dir/list_all must error!
         let ex_err = bkt.exists("missing-container/obj").await.unwrap_err();
-        assert!(!ex_err.is_not_found(), "ContainerNotFound must not be NotFound: {ex_err:?}");
+        assert!(
+            !ex_err.is_not_found(),
+            "ContainerNotFound must not be NotFound: {ex_err:?}"
+        );
         let dl_err = bkt.download("missing-container/obj").await.unwrap_err();
         assert!(!dl_err.is_not_found());
         assert!(bkt.iter_dir("").await.is_err());
@@ -2653,8 +2737,14 @@ mod tests {
         let err_ip = bkt.download("insufficient-perm").await.unwrap_err();
         assert!(err_ip.is_access_denied(), "got {err_ip:?}");
         let err_af = bkt.download("auth-failure").await.unwrap_err();
-        assert!(!err_af.is_access_denied(), "AuthorizationFailure must not be access denied: {err_af:?}");
-        assert!(err_af.to_string().contains("AuthorizationFailure"), "{err_af}");
+        assert!(
+            !err_af.is_access_denied(),
+            "AuthorizationFailure must not be access denied: {err_af:?}"
+        );
+        assert!(
+            err_af.to_string().contains("AuthorizationFailure"),
+            "{err_af}"
+        );
         let err_plain = bkt.download("plain-403").await.unwrap_err();
         assert!(!err_plain.is_access_denied());
 

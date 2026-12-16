@@ -462,8 +462,7 @@ pub mod alertmanager_server {
                 if let Ok(val) = http::HeaderValue::from_str(&http_resp.code.to_string()) {
                     headers.insert(tonic::Status::GRPC_STATUS, val);
                 }
-            } else if let Ok(rpc_status) = mimir_proto::grpcutilpb::decode_status_details(&status)
-            {
+            } else if let Ok(rpc_status) = mimir_proto::grpcutilpb::decode_status_details(&status) {
                 if rpc_status.code > 16 {
                     if let Ok(val) = http::HeaderValue::from_str(&rpc_status.code.to_string()) {
                         headers.insert(tonic::Status::GRPC_STATUS, val);

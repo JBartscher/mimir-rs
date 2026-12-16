@@ -581,7 +581,9 @@ pub(crate) struct FrontendDiscovery {
 }
 
 impl FrontendDiscovery {
-    fn start(service: Arc<mimir_scheduler::schedulerdiscovery::discovery::DiscoveryService>) -> Self {
+    fn start(
+        service: Arc<mimir_scheduler::schedulerdiscovery::discovery::DiscoveryService>,
+    ) -> Self {
         let task = {
             let service = service.clone();
             tokio::spawn(async move {
@@ -618,15 +620,18 @@ impl FrontendSchedulerWorkers {
         let receiver = Arc::new(DiscoveryNotifications {
             workers: self.clone(),
         });
-        let service = mimir_scheduler::schedulerdiscovery::discovery::new_with_memberlist_and_registry(
-            self.cfg.query_scheduler_discovery.to_scheduler_discovery_config(),
-            memberlist_kv,
-            self.cfg.scheduler_address.clone(),
-            self.cfg.dns_lookup_period,
-            "query-frontend".to_string(),
-            receiver,
-            self.registry.as_ref(),
-        )?;
+        let service =
+            mimir_scheduler::schedulerdiscovery::discovery::new_with_memberlist_and_registry(
+                self.cfg
+                    .query_scheduler_discovery
+                    .to_scheduler_discovery_config(),
+                memberlist_kv,
+                self.cfg.scheduler_address.clone(),
+                self.cfg.dns_lookup_period,
+                "query-frontend".to_string(),
+                receiver,
+                self.registry.as_ref(),
+            )?;
         let service = Arc::new(service);
         let discovery = FrontendDiscovery::start(service);
         *self.discovery.lock() = Some(discovery);

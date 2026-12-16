@@ -39,7 +39,13 @@ pub struct Suspicion {
 }
 
 /// Go `remainingSuspicionTime`, in nanoseconds (may be negative, like the Go `time.Duration`).
-pub fn remaining_suspicion_time(n: i32, k: i32, elapsed: Duration, min: Duration, max: Duration) -> i64 {
+pub fn remaining_suspicion_time(
+    n: i32,
+    k: i32,
+    elapsed: Duration,
+    min: Duration,
+    max: Duration,
+) -> i64 {
     let frac = ((n as f64) + 1.0).ln() / ((k as f64) + 1.0).ln();
     let raw = max.as_secs_f64() - frac * (max.as_secs_f64() - min.as_secs_f64());
     let mut timeout = (1000.0 * raw).floor() as i64 * 1_000_000;
@@ -209,7 +215,11 @@ mod tests {
             (5, 3, d(10), d(2), d(30), s(-8)),
         ];
         for (i, (n, k, elapsed, min, max, expected)) in cases.into_iter().enumerate() {
-            assert_eq!(remaining_suspicion_time(n, k, elapsed, min, max), expected, "case {i}");
+            assert_eq!(
+                remaining_suspicion_time(n, k, elapsed, min, max),
+                expected,
+                "case {i}"
+            );
         }
     }
 
@@ -243,9 +253,12 @@ mod tests {
 
     fn channel_fn() -> (TimeoutFn, tokio::sync::mpsc::UnboundedReceiver<i32>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<i32>();
-        (Box::new(move |n| {
-            let _ = tx.send(n);
-        }), rx)
+        (
+            Box::new(move |n| {
+                let _ = tx.send(n);
+            }),
+            rx,
+        )
     }
 
     // Upstream: github.com/hashicorp/memberlist/suspicion_test.go::TestSuspicion_Timer
@@ -259,10 +272,32 @@ mod tests {
         let cases: Vec<Case> = vec![
             (0, vec![], max),
             (1, vec![("me", false), ("foo", true)], ms(1250)),
-            (1, vec![("me", false), ("foo", true), ("foo", false), ("foo", false)], ms(1250)),
-            (2, vec![("me", false), ("foo", true), ("bar", true)], ms(810)),
-            (3, vec![("me", false), ("foo", true), ("bar", true), ("baz", true)], min),
-            (3, vec![("me", false), ("foo", true), ("bar", true), ("baz", true), ("zoo", false)], min),
+            (
+                1,
+                vec![("me", false), ("foo", true), ("foo", false), ("foo", false)],
+                ms(1250),
+            ),
+            (
+                2,
+                vec![("me", false), ("foo", true), ("bar", true)],
+                ms(810),
+            ),
+            (
+                3,
+                vec![("me", false), ("foo", true), ("bar", true), ("baz", true)],
+                min,
+            ),
+            (
+                3,
+                vec![
+                    ("me", false),
+                    ("foo", true),
+                    ("bar", true),
+                    ("baz", true),
+                    ("zoo", false),
+                ],
+                min,
+            ),
         ];
         for (i, (num_confirmations, confirmations, expected)) in cases.into_iter().enumerate() {
             let (f, mut rx) = channel_fn();
@@ -270,17 +305,26 @@ mod tests {
             let fudge = ms(25);
             for (from, new_info) in &confirmations {
                 tokio::time::sleep(fudge).await;
-                assert_eq!(s.confirm(from), *new_info, "case {i}: newInfo mismatch for {from}");
+                assert_eq!(
+                    s.confirm(from),
+                    *new_info,
+                    "case {i}: newInfo mismatch for {from}"
+                );
             }
             let already = fudge * confirmations.len() as u32;
             tokio::time::sleep(expected - already - fudge).await;
             assert!(rx.try_recv().is_err(), "case {i}: should not have fired");
             tokio::time::sleep(2 * fudge).await;
-            let n = rx.try_recv().unwrap_or_else(|_| panic!("case {i}: should have fired"));
+            let n = rx
+                .try_recv()
+                .unwrap_or_else(|_| panic!("case {i}: should have fired"));
             assert_eq!(n, num_confirmations, "case {i}");
             s.confirm("late");
             tokio::time::sleep(expected + 2 * fudge).await;
-            assert!(rx.try_recv().is_err(), "case {i}: should not have fired again");
+            assert!(
+                rx.try_recv().is_err(),
+                "case {i}: should not have fired again"
+            );
         }
     }
 
@@ -288,7 +332,13 @@ mod tests {
     #[tokio::test]
     async fn test_suspicion_timer_zero_k() {
         let (f, mut rx) = channel_fn();
-        let s = Suspicion::new("me", 0, Duration::from_millis(25), Duration::from_secs(30), f);
+        let s = Suspicion::new(
+            "me",
+            0,
+            Duration::from_millis(25),
+            Duration::from_secs(30),
+            f,
+        );
         assert!(!s.confirm("foo"), "should not provide new information");
         tokio::time::timeout(Duration::from_millis(50), rx.recv())
             .await
@@ -299,7 +349,13 @@ mod tests {
     #[tokio::test]
     async fn test_suspicion_timer_immediate() {
         let (f, mut rx) = channel_fn();
-        let s = Suspicion::new("me", 1, Duration::from_millis(100), Duration::from_secs(30), f);
+        let s = Suspicion::new(
+            "me",
+            1,
+            Duration::from_millis(100),
+            Duration::from_secs(30),
+            f,
+        );
         tokio::time::sleep(Duration::from_millis(200)).await;
         s.confirm("foo");
         tokio::time::timeout(Duration::from_millis(25), rx.recv())

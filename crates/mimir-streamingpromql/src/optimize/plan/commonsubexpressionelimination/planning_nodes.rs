@@ -12,9 +12,8 @@ use mimir_proto::streamingpromqlpb::core::LabelMatcher as LabelMatcherProto;
 use prost::Message;
 
 use super::{
-    InstantVectorDuplicationBuffer, InstantVectorDuplicationConsumer,
-    RangeVectorDuplicationBuffer, RangeVectorDuplicationConsumer, ScalarDuplicationBuffer,
-    ScalarDuplicationConsumer,
+    InstantVectorDuplicationBuffer, InstantVectorDuplicationConsumer, RangeVectorDuplicationBuffer,
+    RangeVectorDuplicationConsumer, ScalarDuplicationBuffer, ScalarDuplicationConsumer,
 };
 use crate::materialize::{
     materialize_node_with_sub_range, MaterializeContext, MaterializedOperator, OperatorFactory,
@@ -23,9 +22,8 @@ use crate::optimize::plan::model::{LabelMatcher, MatcherType};
 use crate::optimize::plan::remoteexec::go_type_name;
 use crate::planning::core::{format_matchers, label_matchers_to_prometheus};
 use crate::planning::{
-    as_split_node, next_graph_id, Node, NodeFactory, NodeType, QueriedTimeRange,
-    QueryPlanVersion, RangeParams, SplitNode, QUERY_PLAN_V11, QUERY_PLAN_V19, QUERY_PLAN_V7,
-    QUERY_PLAN_VERSION_ZERO,
+    as_split_node, next_graph_id, Node, NodeFactory, NodeType, QueriedTimeRange, QueryPlanVersion,
+    RangeParams, SplitNode, QUERY_PLAN_V11, QUERY_PLAN_V19, QUERY_PLAN_V7, QUERY_PLAN_VERSION_ZERO,
 };
 use crate::types::{Error, QueryTimeRange};
 
@@ -92,10 +90,9 @@ impl SplitNode for DuplicateFilter {
 }
 
 pub fn node_factories() -> Vec<NodeFactory> {
-    vec![
-        || Box::new(Duplicate::default()),
-        || Box::new(DuplicateFilter::default()),
-    ]
+    vec![|| Box::new(Duplicate::default()), || {
+        Box::new(DuplicateFilter::default())
+    }]
 }
 
 pub struct Duplicate {
@@ -502,7 +499,9 @@ pub struct DuplicationConsumerOperatorFactory {
 impl DuplicationConsumerOperatorFactory {
     pub fn produce_consumer(&self) -> DuplicationConsumer {
         match &self.buffer {
-            DuplicationBuffer::Instant(buffer) => DuplicationConsumer::Instant(buffer.add_consumer()),
+            DuplicationBuffer::Instant(buffer) => {
+                DuplicationConsumer::Instant(buffer.add_consumer())
+            }
             DuplicationBuffer::Range(buffer) => DuplicationConsumer::Range(buffer.add_consumer()),
             DuplicationBuffer::Scalar(buffer) => DuplicationConsumer::Scalar(buffer.add_consumer()),
         }
@@ -590,7 +589,9 @@ pub fn materialize_duplicate_filter_with_sub_range(
         .as_any()
         .downcast_ref::<DuplicationConsumerOperatorFactory>()
         .ok_or_else(|| {
-            Error::Message("expected operator that supports filtering as child of DuplicateFilter".into())
+            Error::Message(
+                "expected operator that supports filtering as child of DuplicateFilter".into(),
+            )
         })?;
     let mut consumer = factory.produce_consumer();
     let filters = label_matchers_to_filters(&node.details.filters)?;

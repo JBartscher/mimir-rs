@@ -143,15 +143,24 @@ pub trait PartitionRingDescExt {
     fn max_partition_id(&self) -> i32;
     fn with_partitions(&self, partitions: &HashSet<i32>) -> PartitionRingDesc;
     fn add_partition(&mut self, id: i32, state: PartitionState, now: SystemTime);
-    fn add_partition_with_derived_tokens(&mut self, id: i32, state: PartitionState, now: SystemTime);
+    fn add_partition_with_derived_tokens(
+        &mut self,
+        id: i32,
+        state: PartitionState,
+        now: SystemTime,
+    );
     fn update_partition_state(
         &mut self,
         id: i32,
         state: PartitionState,
         now: SystemTime,
     ) -> Result<bool, PartitionRingError>;
-    fn update_partition_state_change_lock(&mut self, id: i32, locked: bool, now: SystemTime)
-        -> bool;
+    fn update_partition_state_change_lock(
+        &mut self,
+        id: i32,
+        locked: bool,
+        now: SystemTime,
+    ) -> bool;
     fn remove_partition(&mut self, id: i32);
     fn has_partition(&self, id: i32) -> bool;
     fn add_or_update_owner(
@@ -164,7 +173,8 @@ pub trait PartitionRingDescExt {
     fn remove_owner(&mut self, id: &str) -> bool;
     fn has_owner(&self, id: &str) -> bool;
     fn partition_owners_count(&self, partition_id: i32) -> usize;
-    fn partition_owners_count_updated_before(&self, partition_id: i32, before: SystemTime) -> usize;
+    fn partition_owners_count_updated_before(&self, partition_id: i32, before: SystemTime)
+        -> usize;
     fn merge_with_time(
         &mut self,
         other: &PartitionRingDesc,
@@ -351,7 +361,11 @@ impl PartitionRingDescExt for PartitionRingDesc {
             .count()
     }
 
-    fn partition_owners_count_updated_before(&self, partition_id: i32, before: SystemTime) -> usize {
+    fn partition_owners_count_updated_before(
+        &self,
+        partition_id: i32,
+        before: SystemTime,
+    ) -> usize {
         let before_secs = system_time_to_unix_secs(before);
         self.owners
             .values()
@@ -381,10 +395,8 @@ impl PartitionRingDescExt for PartitionRingDesc {
                 }
                 Some(mut tp) => {
                     let this_state_ts = local_merge_timestamp(tp.state_timestamp, timestamp_limit);
-                    let this_lock_ts = local_merge_timestamp(
-                        tp.state_change_locked_timestamp,
-                        timestamp_limit,
-                    );
+                    let this_lock_ts =
+                        local_merge_timestamp(tp.state_change_locked_timestamp, timestamp_limit);
 
                     if other_part.state_timestamp <= timestamp_limit
                         && (other_part.state_timestamp > this_state_ts

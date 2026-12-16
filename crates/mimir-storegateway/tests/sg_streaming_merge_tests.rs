@@ -18,8 +18,8 @@ use mimir_storage::tsdb_blocks::indexcache::{
 use mimir_storegateway::bucket::{BucketBlock, BucketReader, BucketStore, ObjectBucketReader};
 use mimir_storegateway::bucket_index_reader::IndexBytesHeaderReader;
 use mimir_storegateway::bucket_store_metrics::BucketStoreMetrics;
-use mimir_storegateway::partitioner::{BlockPartitioners, GapBasedPartitioner, Part, Partitioner};
 use mimir_storegateway::limiter::{ChunksLimiter, Limiter, SeriesLimiter};
+use mimir_storegateway::partitioner::{BlockPartitioners, GapBasedPartitioner, Part, Partitioner};
 use mimir_storegateway::series_refs::{chunk_ref, clamp_last_chunk_length, seriesChunkRef};
 use mimir_tsdb::chunks_block::ChunkMeta;
 use mimir_tsdb::compact::DecodedSample;
@@ -39,7 +39,8 @@ struct CountingReader {
 impl BucketReader for CountingReader {
     fn read_range(&self, name: &str, offset: u64, length: u64) -> std::io::Result<Vec<u8>> {
         if name.contains("/chunks/") {
-            self.chunk_bytes_requested.fetch_add(length, Ordering::SeqCst);
+            self.chunk_bytes_requested
+                .fetch_add(length, Ordering::SeqCst);
         }
         self.inner.read_range(name, offset, length)
     }
@@ -56,7 +57,10 @@ fn stage_objects(block: &StagedBlock) -> (ShipperBlockMeta, Vec<u8>, HashMap<Str
     for entry in std::fs::read_dir(block.dir.join("chunks")).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name().to_string_lossy().into_owned();
-        objects.insert(format!("{}/chunks/{name}", block.id), std::fs::read(entry.path()).unwrap());
+        objects.insert(
+            format!("{}/chunks/{name}", block.id),
+            std::fs::read(entry.path()).unwrap(),
+        );
         segments.push(name);
     }
     segments.sort();
@@ -101,7 +105,12 @@ fn open_store(
     samples_per_chunk: usize,
     gap_bytes: u64,
 ) -> (tempfile::TempDir, BucketStore, Arc<CountingReader>) {
-    open_store_with(blocks, samples_per_chunk, gap_bytes, StoreOptions::default())
+    open_store_with(
+        blocks,
+        samples_per_chunk,
+        gap_bytes,
+        StoreOptions::default(),
+    )
 }
 
 fn open_store_with(
@@ -114,7 +123,14 @@ fn open_store_with(
     let mut objects = HashMap::new();
     let mut staged = Vec::new();
     for (mint, maxt, specs) in blocks {
-        let block = stage_block(dir.path(), *mint, *maxt, specs.clone(), samples_per_chunk, 0);
+        let block = stage_block(
+            dir.path(),
+            *mint,
+            *maxt,
+            specs.clone(),
+            samples_per_chunk,
+            0,
+        );
         let (meta, mut index, mut objs) = stage_objects(&block);
         if let Some(patch) = options.patch_index {
             index = patch(index);
@@ -136,8 +152,9 @@ fn open_store_with(
         Default::default(),
     );
     for (meta, index) in staged {
-        let mut partitioners =
-            mimir_storegateway::partitioner::new_gap_based_partitioners(gap_bytes, gap_bytes, gap_bytes, None);
+        let mut partitioners = mimir_storegateway::partitioner::new_gap_based_partitioners(
+            gap_bytes, gap_bytes, gap_bytes, None,
+        );
         if let Some(ranges) = &options.chunk_ranges {
             partitioners = BlockPartitioners {
                 chunks: Box::new(RecordingPartitioner {
@@ -181,8 +198,16 @@ impl CountingCache {
 
 #[allow(non_snake_case)]
 impl IndexCache for CountingCache {
-    fn StorePostings(&self, user_id: &str, block_id: Ulid, label: Label, value: Vec<u8>, ttl: Duration) {
-        self.inner.StorePostings(user_id, block_id, label, value, ttl)
+    fn StorePostings(
+        &self,
+        user_id: &str,
+        block_id: Ulid,
+        label: Label,
+        value: Vec<u8>,
+        ttl: Duration,
+    ) {
+        self.inner
+            .StorePostings(user_id, block_id, label, value, ttl)
     }
 
     fn FetchMultiPostings(
@@ -195,8 +220,16 @@ impl IndexCache for CountingCache {
         self.inner.FetchMultiPostings(ctx, user_id, block_id, keys)
     }
 
-    fn StoreSeriesForRef(&self, user_id: &str, block_id: Ulid, id: SeriesRef, value: Vec<u8>, ttl: Duration) {
-        self.inner.StoreSeriesForRef(user_id, block_id, id, value, ttl)
+    fn StoreSeriesForRef(
+        &self,
+        user_id: &str,
+        block_id: Ulid,
+        id: SeriesRef,
+        value: Vec<u8>,
+        ttl: Duration,
+    ) {
+        self.inner
+            .StoreSeriesForRef(user_id, block_id, id, value, ttl)
     }
 
     fn FetchMultiSeriesForRefs(
@@ -206,8 +239,10 @@ impl IndexCache for CountingCache {
         block_id: Ulid,
         ids: &[SeriesRef],
     ) -> (HashMap<SeriesRef, Vec<u8>>, Vec<SeriesRef>) {
-        self.series_ids_requested.fetch_add(ids.len(), Ordering::SeqCst);
-        self.inner.FetchMultiSeriesForRefs(ctx, user_id, block_id, ids)
+        self.series_ids_requested
+            .fetch_add(ids.len(), Ordering::SeqCst);
+        self.inner
+            .FetchMultiSeriesForRefs(ctx, user_id, block_id, ids)
     }
 
     fn StoreExpandedPostings(
@@ -218,7 +253,8 @@ impl IndexCache for CountingCache {
         strategy: String,
         value: Vec<u8>,
     ) {
-        self.inner.StoreExpandedPostings(user_id, block_id, key, strategy, value)
+        self.inner
+            .StoreExpandedPostings(user_id, block_id, key, strategy, value)
     }
 
     fn FetchExpandedPostings(
@@ -229,7 +265,8 @@ impl IndexCache for CountingCache {
         key: LabelMatchersKey,
         strategy: String,
     ) -> (Option<Vec<u8>>, bool) {
-        self.inner.FetchExpandedPostings(ctx, user_id, block_id, key, strategy)
+        self.inner
+            .FetchExpandedPostings(ctx, user_id, block_id, key, strategy)
     }
 
     fn StoreSeriesForPostings(
@@ -240,7 +277,8 @@ impl IndexCache for CountingCache {
         postings_key: String,
         value: Vec<u8>,
     ) {
-        self.inner.StoreSeriesForPostings(user_id, block_id, shard, postings_key, value)
+        self.inner
+            .StoreSeriesForPostings(user_id, block_id, shard, postings_key, value)
     }
 
     fn FetchSeriesForPostings(
@@ -251,11 +289,19 @@ impl IndexCache for CountingCache {
         shard: Option<ShardSelector>,
         postings_key: String,
     ) -> (Option<Vec<u8>>, bool) {
-        self.inner.FetchSeriesForPostings(ctx, user_id, block_id, shard, postings_key)
+        self.inner
+            .FetchSeriesForPostings(ctx, user_id, block_id, shard, postings_key)
     }
 
-    fn StoreLabelNames(&self, user_id: &str, block_id: Ulid, matchers_key: LabelMatchersKey, value: Vec<u8>) {
-        self.inner.StoreLabelNames(user_id, block_id, matchers_key, value)
+    fn StoreLabelNames(
+        &self,
+        user_id: &str,
+        block_id: Ulid,
+        matchers_key: LabelMatchersKey,
+        value: Vec<u8>,
+    ) {
+        self.inner
+            .StoreLabelNames(user_id, block_id, matchers_key, value)
     }
 
     fn FetchLabelNames(
@@ -265,7 +311,8 @@ impl IndexCache for CountingCache {
         block_id: Ulid,
         matchers_key: LabelMatchersKey,
     ) -> (Option<Vec<u8>>, bool) {
-        self.inner.FetchLabelNames(ctx, user_id, block_id, matchers_key)
+        self.inner
+            .FetchLabelNames(ctx, user_id, block_id, matchers_key)
     }
 
     fn StoreLabelValues(
@@ -276,7 +323,8 @@ impl IndexCache for CountingCache {
         matchers_key: LabelMatchersKey,
         value: Vec<u8>,
     ) {
-        self.inner.StoreLabelValues(user_id, block_id, label_name, matchers_key, value)
+        self.inner
+            .StoreLabelValues(user_id, block_id, label_name, matchers_key, value)
     }
 
     fn FetchLabelValues(
@@ -287,7 +335,8 @@ impl IndexCache for CountingCache {
         label_name: String,
         matchers_key: LabelMatchersKey,
     ) -> (Option<Vec<u8>>, bool) {
-        self.inner.FetchLabelValues(ctx, user_id, block_id, label_name, matchers_key)
+        self.inner
+            .FetchLabelValues(ctx, user_id, block_id, label_name, matchers_key)
     }
 }
 
@@ -367,11 +416,19 @@ fn multi_block_streaming_merge_is_sorted_exact_and_independent_of_batch_size() {
             let series = decode_series(&store.series(&request).unwrap());
             assert_eq!(SERIES, series.len(), "batch {max_batch}/{chunk_batch}");
             for (i, s) in series.iter().enumerate() {
-                assert_eq!(label_pairs("metric", i), s.labels, "batch {max_batch}/{chunk_batch}");
+                assert_eq!(
+                    label_pairs("metric", i),
+                    s.labels,
+                    "batch {max_batch}/{chunk_batch}"
+                );
                 assert_chunks_sorted(s);
                 let mut got = digest(&s.samples());
                 got.sort();
-                assert_eq!(expected_digest(i, 0, 1000), got, "series {i}, batch {max_batch}/{chunk_batch}");
+                assert_eq!(
+                    expected_digest(i, 0, 1000),
+                    got,
+                    "series {i}, batch {max_batch}/{chunk_batch}"
+                );
             }
         }
 
@@ -407,7 +464,11 @@ fn multi_block_streaming_merge_filters_series_and_chunks_by_time_range() {
             let mut got = digest(&s.samples());
             got.retain(|(t, _)| *t >= mint && *t <= maxt);
             got.sort();
-            assert_eq!(expected_digest(*i, mint, maxt), got, "series {i}, batch {max_batch}");
+            assert_eq!(
+                expected_digest(*i, mint, maxt),
+                got,
+                "series {i}, batch {max_batch}"
+            );
         }
     }
 }
@@ -437,15 +498,24 @@ fn clamp_last_chunk_length_matches_go() {
     let mut refs = [sref(1, 10, estimated), sref(1, 100, estimated)];
     clamp_last_chunk_length(&mut refs, &[meta(1, 150), meta(1, 400)]);
     assert_eq!(estimated, refs[0].length, "only the last chunk is clamped");
-    assert_eq!(50, refs[1].length, "same segment file clamps to the distance");
+    assert_eq!(
+        50, refs[1].length,
+        "same segment file clamps to the distance"
+    );
 
     let mut refs = [sref(1, 100, estimated)];
     clamp_last_chunk_length(&mut refs, &[meta(2, 150)]);
-    assert_eq!(estimated, refs[0].length, "a different segment file is left alone");
+    assert_eq!(
+        estimated, refs[0].length,
+        "a different segment file is left alone"
+    );
 
     let mut refs = [sref(1, 200, estimated)];
     clamp_last_chunk_length(&mut refs, &[meta(1, 150)]);
-    assert_eq!(estimated, refs[0].length, "a non-monotonic offset must not clamp");
+    assert_eq!(
+        estimated, refs[0].length,
+        "a non-monotonic offset must not clamp"
+    );
 
     let mut refs = [sref(1, 150, estimated)];
     clamp_last_chunk_length(&mut refs, &[meta(1, 150)]);
@@ -461,7 +531,10 @@ fn clamp_last_chunk_length_matches_go() {
 
     let mut refs = [sref(1, 0, estimated)];
     clamp_last_chunk_length(&mut refs, &[meta(1, 50_000)]);
-    assert_eq!(estimated, refs[0].length, "a distance above the estimate keeps the estimate");
+    assert_eq!(
+        estimated, refs[0].length,
+        "a distance above the estimate keeps the estimate"
+    );
 
     let mut refs: [seriesChunkRef; 0] = [];
     clamp_last_chunk_length(&mut refs, &[meta(1, 50)]);
@@ -488,7 +561,10 @@ fn single_chunk_series_clamp_chunk_lengths_and_cut_requested_chunk_bytes() {
         &[(0, 400, specs)],
         1000,
         1,
-        StoreOptions { chunk_ranges: Some(Arc::clone(&ranges)), ..Default::default() },
+        StoreOptions {
+            chunk_ranges: Some(Arc::clone(&ranges)),
+            ..Default::default()
+        },
     );
 
     let mut request = series_request("metric", 0, 400, false, 0);
@@ -499,15 +575,25 @@ fn single_chunk_series_clamp_chunk_lengths_and_cut_requested_chunk_bytes() {
         assert_eq!(1, s.chunks.len(), "one chunk per series");
         let i: usize = s.labels[2].1.parse().unwrap();
         assert_eq!(0, i % 8);
-        assert_eq!(digest(&float_samples(0..400, 10, i as f64)), digest(&s.samples()));
+        assert_eq!(
+            digest(&float_samples(0..400, 10, i as f64)),
+            digest(&s.samples())
+        );
     }
     let estimated = ranges.lock().unwrap().clone();
-    assert_eq!(series.len(), estimated.len(), "one estimated range per requested chunk");
+    assert_eq!(
+        series.len(),
+        estimated.len(),
+        "one estimated range per requested chunk"
+    );
     assert!(
         estimated.iter().all(|(start, end)| end - start <= 16_000),
         "no estimate may exceed the maximum chunk size: {estimated:?}"
     );
-    let clamped = estimated.windows(2).filter(|w| w[0].1 - w[0].0 < 16_000).count();
+    let clamped = estimated
+        .windows(2)
+        .filter(|w| w[0].1 - w[0].0 < 16_000)
+        .count();
     assert!(
         clamped > 0,
         "non-final estimated ranges must be clamped to the next chunk offset: {estimated:?}"
@@ -536,7 +622,10 @@ fn set_limits(store: &mut BucketStore, series: u64, chunks: u64) {
 #[test]
 fn request_limit_truncates_before_the_limiters_across_batches_and_blocks() {
     let (_dir, mut store, _reader) = open_store(&four_blocks(), 4, 512 * 1024);
-    let full = keys(unlimited_series(&store, &series_request("metric", 0, 1000, false, 0)));
+    let full = keys(unlimited_series(
+        &store,
+        &series_request("metric", 0, 1000, false, 0),
+    ));
     assert_eq!(SERIES, full.len());
     let limit = 5usize;
     let chunks_of_limited: u64 = full[..limit].iter().map(|s| s.1.len() as u64).sum();
@@ -560,7 +649,9 @@ fn request_limit_truncates_before_the_limiters_across_batches_and_blocks() {
         set_limits(&mut store, limit as u64 - 1, chunks_of_limited);
         let mut request = series_request("metric", 0, 1000, false, 0);
         request.limit = limit as _;
-        let err = store.series(&request).expect_err("the series limit must apply to the truncated set");
+        let err = store
+            .series(&request)
+            .expect_err("the series limit must apply to the truncated set");
         assert!(err.contains("expand series set"), "unexpected error: {err}");
     }
 }
@@ -580,26 +671,41 @@ fn limiters_are_enforced_per_merged_batch_with_go_phase_semantics() {
 
             set_limits(&mut store, SERIES as u64, total_chunks);
             let series = unlimited_series(&store, &request);
-            assert_eq!(SERIES, series.len(), "exact limits must pass, batch {max_batch}");
+            assert_eq!(
+                SERIES,
+                series.len(),
+                "exact limits must pass, batch {max_batch}"
+            );
 
             set_limits(&mut store, SERIES as u64 - 1, total_chunks);
-            let err = store.series(&request).expect_err("the series limit must fail");
+            let err = store
+                .series(&request)
+                .expect_err("the series limit must fail");
             assert!(err.contains("expand series set"), "unexpected error: {err}");
 
             set_limits(&mut store, SERIES as u64, total_chunks - 1);
             let result = store.series(&request);
             match (single_batch_blocks, skip_chunks) {
                 (true, _) => {
-                    let err = result.expect_err("single-batch blocks charge refs in the labels phase");
-                    assert!(err.contains("expand series set"), "batch {max_batch}: {err}");
+                    let err =
+                        result.expect_err("single-batch blocks charge refs in the labels phase");
+                    assert!(
+                        err.contains("expand series set"),
+                        "batch {max_batch}: {err}"
+                    );
                 }
                 (false, true) => {
-                    let series = decode_series(&result.expect("labels-only multi-batch queries charge no refs"));
+                    let series = decode_series(
+                        &result.expect("labels-only multi-batch queries charge no refs"),
+                    );
                     assert_eq!(SERIES, series.len(), "batch {max_batch}");
                 }
                 (false, false) => {
                     let err = result.expect_err("the chunks phase must enforce the limit");
-                    assert!(!err.contains("expand series set"), "batch {max_batch}: {err}");
+                    assert!(
+                        !err.contains("expand series set"),
+                        "batch {max_batch}: {err}"
+                    );
                     assert!(err.contains("Code(422)"), "batch {max_batch}: {err}");
                 }
             }
@@ -630,12 +736,19 @@ fn streaming_merge_reads_only_bounded_lookahead_of_series_entries() {
         &four_blocks(),
         4,
         512 * 1024,
-        StoreOptions { index_cache: cache.clone(), ..Default::default() },
+        StoreOptions {
+            index_cache: cache.clone(),
+            ..Default::default()
+        },
     );
     store.max_series_per_batch = MAX_BATCH;
     let request = series_request("metric", 0, 1000, true, 1);
     assert_eq!(SERIES, unlimited_series(&store, &request).len());
-    assert_eq!(total, cache.requested(), "a full request must read every matching entry once");
+    assert_eq!(
+        total,
+        cache.requested(),
+        "a full request must read every matching entry once"
+    );
 
     let before = cache.requested();
     let mut sent = 0usize;
@@ -651,8 +764,14 @@ fn streaming_merge_reads_only_bounded_lookahead_of_series_entries() {
     assert_eq!("stop", err);
     assert_eq!(1, sent);
     let early = cache.requested() - before;
-    assert!(early <= 4 * 2 * MAX_BATCH, "stopping at the first frame read {early} of {total} entries");
-    assert!(early < total / 2, "stopping at the first frame read {early} of {total} entries");
+    assert!(
+        early <= 4 * 2 * MAX_BATCH,
+        "stopping at the first frame read {early} of {total} entries"
+    );
+    assert!(
+        early < total / 2,
+        "stopping at the first frame read {early} of {total} entries"
+    );
 
     let before = cache.requested();
     let mut limited = request.clone();
@@ -664,7 +783,10 @@ fn streaming_merge_reads_only_bounded_lookahead_of_series_entries() {
         limited_reads <= 4 * 2 * MAX_BATCH,
         "limit=1 read {limited_reads} of {total} entries"
     );
-    assert!(limited_reads < total / 2, "limit=1 read {limited_reads} of {total} entries");
+    assert!(
+        limited_reads < total / 2,
+        "limit=1 read {limited_reads} of {total} entries"
+    );
 }
 
 fn uvarint(buf: &[u8], pos: &mut usize) -> u64 {
@@ -736,7 +858,10 @@ fn equal_labels_inside_one_block_are_merged_into_a_single_series_even_at_limit_o
         &[(0, 400, specs)],
         1000,
         1,
-        StoreOptions { patch_index: Some(duplicate_series_labels), ..Default::default() },
+        StoreOptions {
+            patch_index: Some(duplicate_series_labels),
+            ..Default::default()
+        },
     );
     for max_batch in [1usize, 2, 65_536] {
         store.max_series_per_batch = max_batch;
@@ -746,7 +871,11 @@ fn equal_labels_inside_one_block_are_merged_into_a_single_series_even_at_limit_o
             let series = decode_series(&store.series(&request).unwrap());
             assert_eq!(1, series.len(), "batch {max_batch}, limit {limit}");
             assert_eq!(label_pairs("metric", 0), series[0].labels);
-            assert_eq!(2, series[0].chunks.len(), "batch {max_batch}, limit {limit}");
+            assert_eq!(
+                2,
+                series[0].chunks.len(),
+                "batch {max_batch}, limit {limit}"
+            );
             assert_chunks_sorted(&series[0]);
         }
     }
@@ -765,7 +894,10 @@ fn sharded_request(shard: usize, count: usize) -> SeriesRequest {
 fn sharded_multi_batch_streaming_reproduces_the_unsharded_result() {
     const SHARDS: usize = 4;
     let (_dir, mut store, _reader) = open_store(&four_blocks(), 4, 512 * 1024);
-    let unsharded = keys(unlimited_series(&store, &series_request("metric", 0, 1000, false, 0)));
+    let unsharded = keys(unlimited_series(
+        &store,
+        &series_request("metric", 0, 1000, false, 0),
+    ));
     assert_eq!(SERIES, unsharded.len());
 
     for max_batch in [1usize, 3, 65_536] {

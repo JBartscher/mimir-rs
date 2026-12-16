@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime};
 use mimir_common::services::{basic_service, Service, ServiceError};
 use mimir_config::{GoDuration, Overrides};
 use mimir_storage::ingest::{
-    FetchedRecord, IngestKafkaClient, KafkaReaderClient, PreCommitNotifier, Pusher,
-    PusherConsumer, PusherError,
+    FetchedRecord, IngestKafkaClient, KafkaReaderClient, PreCommitNotifier, Pusher, PusherConsumer,
+    PusherError,
 };
 use mimir_storage::{BucketClient, ShipperMetrics, TSDBMetrics};
 use parking_lot::Mutex;
@@ -913,7 +913,11 @@ impl Clone for SchedulerRpcClient {
 
 impl SchedulerRpcClient {
     pub fn new(address: String) -> Self {
-        Self::with_settings(address, mimir_common::grpc::GrpcClientSettings::default(), String::new())
+        Self::with_settings(
+            address,
+            mimir_common::grpc::GrpcClientSettings::default(),
+            String::new(),
+        )
     }
 
     pub fn from_config(cfg: &crate::config::BlockBuilderSchedulerClientConfig) -> Self {
@@ -1160,10 +1164,13 @@ mod tests {
         };
         let mut service_ctx = scheduler.service_ctx.lock().clone().unwrap();
         assert!(!*service_ctx.borrow());
-        tokio::time::timeout(Duration::from_secs(5), service_ctx.wait_for(|canceled| *canceled))
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            service_ctx.wait_for(|canceled| *canceled),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(!stop.is_finished(), "the in-flight job gets a grace period");
         assert_eq!(scheduler.fail_calls.load(Ordering::SeqCst), 0);

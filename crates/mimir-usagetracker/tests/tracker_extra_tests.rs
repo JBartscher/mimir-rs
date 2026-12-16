@@ -447,7 +447,10 @@ fn test_config_validate_kafka_error_has_no_generic_prefix() {
     let mut cfg = Config::default();
     cfg.events_storage_writer.address = Default::default();
     let err = cfg.validate_for_usage_tracker().unwrap_err();
-    assert_eq!(err, "Events Kafka writer: the Kafka address has not been configured");
+    assert_eq!(
+        err,
+        "Events Kafka writer: the Kafka address has not been configured"
+    );
 }
 
 #[allow(dead_code)]

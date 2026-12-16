@@ -12,8 +12,8 @@ use crate::types::annotations::{
     new_native_histogram_not_gauge_warning,
 };
 use crate::types::data::HPoint;
-use crate::types::operator::Error;
 use crate::types::data::HSlices;
+use crate::types::operator::Error;
 
 pub fn interpolate_histograms(
     h1: &FloatHistogram,
@@ -200,8 +200,7 @@ pub fn correct_for_counter_resets_histogram(
         }
     };
     if first_to_check as isize <= last_to_check {
-        let (head, tail) =
-            view.points_in_index_range(first_to_check, last_to_check as usize);
+        let (head, tail) = view.points_in_index_range(first_to_check, last_to_check as usize);
         for p in head.iter().chain(tail) {
             let h = p.h.as_deref().cloned().unwrap_or_default();
             if h.detect_reset(&prev) && !add_correction(&prev, &mut correction)? {

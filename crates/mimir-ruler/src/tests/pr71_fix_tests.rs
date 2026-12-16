@@ -34,9 +34,8 @@ use crate::query::{
     RuleSeries, TenantRulePusher, TenantRuleQueryable,
 };
 use crate::query_utils::remote_querier::{
-    dial_query_frontend, prompb, HttpGrpcRoundTripper, HttpRequest, HttpResponse,
-    HttpRoundTripper, HttpRoundTripperClient, QueryFrontendConfig, RemoteQuerier,
-    RemoteRuleQueryable, FORMAT_JSON,
+    dial_query_frontend, prompb, HttpGrpcRoundTripper, HttpRequest, HttpResponse, HttpRoundTripper,
+    HttpRoundTripperClient, QueryFrontendConfig, RemoteQuerier, RemoteRuleQueryable, FORMAT_JSON,
 };
 use crate::query_utils::remote_querier_decoder::JSON_CONTENT_TYPE;
 use crate::ruler::{GrpcRulerClientPool, Ruler, RulerClientPool};
@@ -229,12 +228,7 @@ impl RuleQueryable for StaticQueryable {
             .lock()
             .push((tenant.to_string(), query.to_string(), timestamp_ms));
         Ok(QueryResult {
-            samples: self
-                .samples
-                .lock()
-                .get(query)
-                .cloned()
-                .unwrap_or_default(),
+            samples: self.samples.lock().get(query).cloned().unwrap_or_default(),
             ..Default::default()
         })
     }
@@ -260,8 +254,18 @@ async fn finding1_tenant_removal_sync_full_and_partial_do_not_deadlock() {
         None,
     ));
 
-    let g_a = rule_group("tenant-a", "ns", "g1", vec![record_rule("r_a", "vector(1)")]);
-    let g_b = rule_group("tenant-b", "ns", "g1", vec![record_rule("r_b", "vector(2)")]);
+    let g_a = rule_group(
+        "tenant-a",
+        "ns",
+        "g1",
+        vec![record_rule("r_a", "vector(1)")],
+    );
+    let g_b = rule_group(
+        "tenant-b",
+        "ns",
+        "g1",
+        vec![record_rule("r_b", "vector(2)")],
+    );
 
     manager.sync_full_rule_groups(&by_user(vec![g_a.clone(), g_b.clone()]));
     assert_eq!(manager.manager_metrics.managers_total.get(), 2.0);
@@ -325,8 +329,14 @@ async fn finding2_shared_distributor_pusher_carries_per_tenant_user_id_for_sampl
     ));
 
     let q = Arc::new(StaticQueryable::default());
-    q.set("expr_a", vec![RuleSample::float(labels(&[("env", "a")]), 11.0, 1_000)]);
-    q.set("expr_b", vec![RuleSample::float(labels(&[("env", "b")]), 22.0, 1_000)]);
+    q.set(
+        "expr_a",
+        vec![RuleSample::float(labels(&[("env", "a")]), 11.0, 1_000)],
+    );
+    q.set(
+        "expr_b",
+        vec![RuleSample::float(labels(&[("env", "b")]), 22.0, 1_000)],
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let cfg = Config {
@@ -380,14 +390,23 @@ async fn finding2_shared_distributor_pusher_carries_per_tenant_user_id_for_sampl
     }
 
     // Replace tenant-b's group with another group so gb's series become pending stale markers.
-    let g_b_other = rule_group("tenant-b", "ns", "gb_other", vec![record_rule("rec_b2", "expr_b")]);
+    let g_b_other = rule_group(
+        "tenant-b",
+        "ns",
+        "gb_other",
+        vec![record_rule("rec_b2", "expr_b")],
+    );
     manager.sync_full_rule_groups(&by_user(vec![g_a, g_b_other]));
 
     // Flush due stale series far in the future so gb's stale markers are pushed for tenant-b.
     flush_due_stale_series(&manager, i64::MAX / 4).await;
 
     let records = pushed.lock().clone();
-    assert_eq!(records.len(), 3, "expected tenant-a sample, tenant-b sample, and tenant-b stale");
+    assert_eq!(
+        records.len(),
+        3,
+        "expected tenant-a sample, tenant-b sample, and tenant-b stale"
+    );
 
     assert_eq!(records[0].0, "tenant-a");
     assert_eq!(records[0].1.timeseries[0].samples[0].value, 11.0);
@@ -439,14 +458,22 @@ async fn finding3_tenant_rule_queryable_scopes_select_series_by_tenant() {
     per_tenant.insert(
         "tenant-a".into(),
         vec![RuleSeries {
-            labels: labels(&[(METRIC_NAME, ALERT_FOR_STATE_METRIC_NAME), ("alertname", "HighErr"), ("job", "api")]),
+            labels: labels(&[
+                (METRIC_NAME, ALERT_FOR_STATE_METRIC_NAME),
+                ("alertname", "HighErr"),
+                ("job", "api"),
+            ]),
             samples: vec![(now_ms - 10_000, 1_500.0)],
         }],
     );
     per_tenant.insert(
         "tenant-b".into(),
         vec![RuleSeries {
-            labels: labels(&[(METRIC_NAME, ALERT_FOR_STATE_METRIC_NAME), ("alertname", "HighErr"), ("job", "api")]),
+            labels: labels(&[
+                (METRIC_NAME, ALERT_FOR_STATE_METRIC_NAME),
+                ("alertname", "HighErr"),
+                ("job", "api"),
+            ]),
             samples: vec![(now_ms - 10_000, 1_900.0)],
         }],
     );
@@ -465,12 +492,15 @@ async fn finding3_tenant_rule_queryable_scopes_select_series_by_tenant() {
         );
         g.for_grace_period = Duration::from_secs(60);
         g.outage_tolerance = Duration::from_secs(3600);
-        g.rules[0].as_alerting_mut().unwrap().set_active_alert_for_test(Alert {
-            state: AlertState::Pending,
-            labels: labels(&[("alertname", "HighErr"), ("job", "api")]),
-            active_at_ms: now_ms,
-            ..Default::default()
-        });
+        g.rules[0]
+            .as_alerting_mut()
+            .unwrap()
+            .set_active_alert_for_test(Alert {
+                state: AlertState::Pending,
+                labels: labels(&[("alertname", "HighErr"), ("job", "api")]),
+                active_at_ms: now_ms,
+                ..Default::default()
+            });
         g
     };
 
@@ -494,10 +524,19 @@ async fn finding3_tenant_rule_queryable_scopes_select_series_by_tenant() {
 
     let active_a = group_a.rules[0].active_alerts()[0].active_at_ms;
     let active_b = group_b.rules[0].active_alerts()[0].active_at_ms;
-    assert_eq!(active_a, 1_510_000, "tenant-a must restore from tenant-a's state");
-    assert_eq!(active_b, 1_910_000, "tenant-b must restore from tenant-b's state");
+    assert_eq!(
+        active_a, 1_510_000,
+        "tenant-a must restore from tenant-a's state"
+    );
+    assert_eq!(
+        active_b, 1_910_000,
+        "tenant-b must restore from tenant-b's state"
+    );
     assert_ne!(active_a, active_b);
-    assert_eq!(*recorded.lock(), vec!["tenant-a".to_string(), "tenant-b".to_string()]);
+    assert_eq!(
+        *recorded.lock(),
+        vec!["tenant-a".to_string(), "tenant-b".to_string()]
+    );
 }
 
 // ============================================================================
@@ -514,10 +553,19 @@ async fn finding4_native_histogram_recording_rules_preserve_int_float_and_nhcb()
         count: 42,
         sum: 123.5,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ],
-        negative_spans: vec![HistogramSpan { offset: -2, length: 1 }],
+        negative_spans: vec![HistogramSpan {
+            offset: -2,
+            length: 1,
+        }],
         positive_buckets: vec![3, 1, -2],
         negative_buckets: vec![4],
         custom_values: Vec::new(),
@@ -529,8 +577,14 @@ async fn finding4_native_histogram_recording_rules_preserve_int_float_and_nhcb()
         zero_count: 2.5,
         count: 15.5,
         sum: 77.25,
-        positive_spans: vec![HistogramSpan { offset: 1, length: 2 }],
-        negative_spans: vec![HistogramSpan { offset: -1, length: 2 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 1,
+            length: 2,
+        }],
+        negative_spans: vec![HistogramSpan {
+            offset: -1,
+            length: 2,
+        }],
         positive_buckets: vec![4.5, 6.25],
         negative_buckets: vec![1.0, 1.25],
         custom_values: Vec::new(),
@@ -542,7 +596,10 @@ async fn finding4_native_histogram_recording_rules_preserve_int_float_and_nhcb()
         zero_count: 0.0,
         count: 9.0,
         sum: 12.0,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 3 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 3,
+        }],
         negative_spans: Vec::new(),
         positive_buckets: vec![2.0, 5.0, 2.0],
         negative_buckets: Vec::new(),
@@ -555,7 +612,10 @@ async fn finding4_native_histogram_recording_rules_preserve_int_float_and_nhcb()
         zero_count: 0,
         count: 7,
         sum: 8.5,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 2,
+        }],
         negative_spans: Vec::new(),
         positive_buckets: vec![3, 1],
         negative_buckets: Vec::new(),
@@ -568,7 +628,11 @@ async fn finding4_native_histogram_recording_rules_preserve_int_float_and_nhcb()
         vec![
             RuleSample::int_histogram(labels(&[("kind", "int")]), int_hist.clone(), 5_000),
             RuleSample::float_histogram(labels(&[("kind", "float")]), float_hist.clone(), 5_000),
-            RuleSample::float_histogram(labels(&[("kind", "nhcb_f")]), nhcb_float_hist.clone(), 5_000),
+            RuleSample::float_histogram(
+                labels(&[("kind", "nhcb_f")]),
+                nhcb_float_hist.clone(),
+                5_000,
+            ),
             RuleSample::int_histogram(labels(&[("kind", "nhcb_i")]), nhcb_int_hist.clone(), 5_000),
         ],
     );
@@ -584,7 +648,12 @@ async fn finding4_native_histogram_recording_rules_preserve_int_float_and_nhcb()
     });
 
     let mut g = RuleGroup::from_desc(
-        &rule_group("tenant-h", "ns", "hist", vec![record_rule("rec_hist", "src_hist")]),
+        &rule_group(
+            "tenant-h",
+            "ns",
+            "hist",
+            vec![record_rule("rec_hist", "src_hist")],
+        ),
         "f".into(),
         true,
     );
@@ -607,7 +676,10 @@ async fn finding4_native_histogram_recording_rules_preserve_int_float_and_nhcb()
     assert!(!hp_int.is_float_histogram());
     let rt_int = from_histogram_proto_to_histogram(hp_int);
     assert_eq!(rt_int.schema, int_hist.schema);
-    assert_eq!(rt_int.counter_reset_hint, int_hist.counter_reset_hint as i32);
+    assert_eq!(
+        rt_int.counter_reset_hint,
+        int_hist.counter_reset_hint as i32
+    );
     assert_eq!(rt_int.zero_threshold, int_hist.zero_threshold);
     assert_eq!(rt_int.zero_count, int_hist.zero_count);
     assert_eq!(rt_int.count, int_hist.count);
@@ -625,7 +697,10 @@ async fn finding4_native_histogram_recording_rules_preserve_int_float_and_nhcb()
     assert!(hp_float.is_float_histogram());
     let rt_float = from_float_histogram_proto_to_float_histogram(hp_float);
     assert_eq!(rt_float.schema, float_hist.schema);
-    assert_eq!(rt_float.counter_reset_hint, float_hist.counter_reset_hint as i32);
+    assert_eq!(
+        rt_float.counter_reset_hint,
+        float_hist.counter_reset_hint as i32
+    );
     assert_eq!(rt_float.zero_count, float_hist.zero_count);
     assert_eq!(rt_float.count, float_hist.count);
     assert_eq!(rt_float.sum, float_hist.sum);
@@ -658,7 +733,10 @@ async fn finding4_native_histogram_recording_rules_preserve_int_float_and_nhcb()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn finding5_scheduler_reschedules_immediately_when_interval_changes() {
     let q = Arc::new(StaticQueryable::default());
-    q.set("up", vec![RuleSample::float(labels(&[("job", "app")]), 1.0, 0)]);
+    q.set(
+        "up",
+        vec![RuleSample::float(labels(&[("job", "app")]), 1.0, 0)],
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let cfg = Config {
@@ -724,7 +802,9 @@ impl Http for HangingHttpGrpcService {
         _request: tonic::Request<mimir_proto::httpgrpcpb::HttpRequest>,
     ) -> Result<tonic::Response<mimir_proto::httpgrpcpb::HttpResponse>, tonic::Status> {
         tokio::time::sleep(Duration::from_secs(30)).await;
-        Ok(tonic::Response::new(mimir_proto::httpgrpcpb::HttpResponse::default()))
+        Ok(tonic::Response::new(
+            mimir_proto::httpgrpcpb::HttpResponse::default(),
+        ))
     }
 }
 
@@ -836,7 +916,8 @@ async fn finding7_remote_rule_queryable_restores_alerts_for_state_and_errors_do_
             let raw = snap::raw::Decoder::new()
                 .decompress_vec(&request.body)
                 .map_err(|e| e.to_string())?;
-            let read_req = prompb::ReadRequest::decode(raw.as_slice()).map_err(|e| e.to_string())?;
+            let read_req =
+                prompb::ReadRequest::decode(raw.as_slice()).map_err(|e| e.to_string())?;
             assert_eq!(read_req.queries.len(), 1);
             let q = &read_req.queries[0];
             assert!(
@@ -882,10 +963,7 @@ async fn finding7_remote_rule_queryable_restores_alerts_for_state_and_errors_do_
                 .map_err(|e| e.to_string())?;
             Ok(HttpResponse {
                 status: 200,
-                headers: BTreeMap::from([(
-                    "Content-Type".into(),
-                    "application/x-protobuf".into(),
-                )]),
+                headers: BTreeMap::from([("Content-Type".into(), "application/x-protobuf".into())]),
                 body: compressed,
             })
         }
@@ -938,8 +1016,14 @@ async fn finding7_remote_rule_queryable_restores_alerts_for_state_and_errors_do_
 
     // First attempt fails -> must NOT mark group or rule as restored.
     group.restore_for_state(&tq, now_ms).await;
-    assert!(!group.restored, "group must not be marked restored on select_series error");
-    assert!(group.should_restore, "should_restore must remain true for retry");
+    assert!(
+        !group.restored,
+        "group must not be marked restored on select_series error"
+    );
+    assert!(
+        group.should_restore,
+        "should_restore must remain true for retry"
+    );
     assert!(
         !group.rules[0].as_alerting().unwrap().restored(),
         "alerting rule must not be marked restored on error"
@@ -1084,29 +1168,54 @@ async fn finding8_alertmanager_notifier_supports_oauth2_only_credentials() {
     };
 
     let shared = SharedNotifier(Arc::clone(&notifier));
-    shared.send("oauth-tenant", "up == 0", std::slice::from_ref(&alert)).await;
-    shared.send("oauth-tenant", "up == 0", std::slice::from_ref(&alert)).await;
+    shared
+        .send("oauth-tenant", "up == 0", std::slice::from_ref(&alert))
+        .await;
+    shared
+        .send("oauth-tenant", "up == 0", std::slice::from_ref(&alert))
+        .await;
     notifier.shutdown(Duration::from_secs(5)).await;
 
-    assert_eq!(token_hits.load(Ordering::Relaxed), 1, "token should be fetched once and cached");
+    assert_eq!(
+        token_hits.load(Ordering::Relaxed),
+        1,
+        "token should be fetched once and cached"
+    );
     {
         let forms = captured_form.lock();
         assert_eq!(forms.len(), 1);
-        assert!(forms[0].starts_with("Basic "), "expected Basic client auth: {}", forms[0]);
-        assert!(forms[0].contains("grant_type=client_credentials"), "{}", forms[0]);
-        assert!(forms[0].contains("scope=alerts%3Awrite") || forms[0].contains("scope=alerts+write"), "{}", forms[0]);
+        assert!(
+            forms[0].starts_with("Basic "),
+            "expected Basic client auth: {}",
+            forms[0]
+        );
+        assert!(
+            forms[0].contains("grant_type=client_credentials"),
+            "{}",
+            forms[0]
+        );
+        assert!(
+            forms[0].contains("scope=alerts%3Awrite") || forms[0].contains("scope=alerts+write"),
+            "{}",
+            forms[0]
+        );
         assert!(forms[0].contains("audience=alertmanager"), "{}", forms[0]);
 
         let auths = captured_auth.lock();
         assert_eq!(auths.len(), 2);
-        assert!(auths.iter().all(|a| a == "Bearer oauth2-secret-token"), "{auths:?}");
+        assert!(
+            auths.iter().all(|a| a == "Bearer oauth2-secret-token"),
+            "{auths:?}"
+        );
     }
 
     // Simultaneous Basic Auth + OAuth2 must still be rejected.
     notifier
         .send_notifier_alerts(
             "both-auth",
-            vec![NotifierAlert::from_rule_alert(&alert, "http://r", "up == 0")],
+            vec![NotifierAlert::from_rule_alert(
+                &alert, "http://r", "up == 0",
+            )],
         )
         .await;
     assert_eq!(notifier.active_send_loops(), 0);
@@ -1216,7 +1325,8 @@ async fn finding9_alertmanager_notifier_honors_tenant_tls_ca_mtls_and_proxy() {
     });
     let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = proxy_listener.local_addr().unwrap();
-    let proxy_srv = tokio::spawn(async move { axum::serve(proxy_listener, proxy_app).await.unwrap() });
+    let proxy_srv =
+        tokio::spawn(async move { axum::serve(proxy_listener, proxy_app).await.unwrap() });
 
     let ca_path = certs.ca_path.clone();
     let client_crt = certs.client_crt_path.clone();
@@ -1288,19 +1398,33 @@ async fn finding9_alertmanager_notifier_honors_tenant_tls_ca_mtls_and_proxy() {
     };
     let shared = SharedNotifier(Arc::clone(&notifier));
 
-    shared.send("mtls-ok-1", "up == 0", std::slice::from_ref(&alert)).await;
-    shared.send("mtls-ok-2", "up == 0", std::slice::from_ref(&alert)).await;
+    shared
+        .send("mtls-ok-1", "up == 0", std::slice::from_ref(&alert))
+        .await;
+    shared
+        .send("mtls-ok-2", "up == 0", std::slice::from_ref(&alert))
+        .await;
     // Two tenants with identical TLS config share one cached reqwest::Client.
     assert_eq!(notifier.cached_client_count(), 1);
 
-    shared.send("wrong-ca", "up == 0", std::slice::from_ref(&alert)).await;
-    shared.send("insecure-ok", "up == 0", std::slice::from_ref(&alert)).await;
-    shared.send("proxy-ok", "up == 0", std::slice::from_ref(&alert)).await;
+    shared
+        .send("wrong-ca", "up == 0", std::slice::from_ref(&alert))
+        .await;
+    shared
+        .send("insecure-ok", "up == 0", std::slice::from_ref(&alert))
+        .await;
+    shared
+        .send("proxy-ok", "up == 0", std::slice::from_ref(&alert))
+        .await;
     assert_eq!(notifier.cached_client_count(), 4);
 
     notifier.shutdown(Duration::from_secs(5)).await;
 
-    assert_eq!(mtls_hits.load(Ordering::Relaxed), 2, "both mTLS tenants must succeed; wrong-ca must fail");
+    assert_eq!(
+        mtls_hits.load(Ordering::Relaxed),
+        2,
+        "both mTLS tenants must succeed; wrong-ca must fail"
+    );
     assert_eq!(
         notifier
             .metrics()
@@ -1312,7 +1436,11 @@ async fn finding9_alertmanager_notifier_honors_tenant_tls_ca_mtls_and_proxy() {
             .get(),
         1.0
     );
-    assert_eq!(tls_hits.load(Ordering::Relaxed), 1, "insecure_skip_verify must succeed");
+    assert_eq!(
+        tls_hits.load(Ordering::Relaxed),
+        1,
+        "insecure_skip_verify must succeed"
+    );
     let uris = proxy_uris.lock();
     assert_eq!(uris.len(), 1);
     assert!(
@@ -1340,7 +1468,9 @@ impl RulerGrpc for MockRulerGrpcService {
         &self,
         _request: tonic::Request<mimir_proto::rulerpb::RulesRequest>,
     ) -> Result<tonic::Response<mimir_proto::rulerpb::RulesResponse>, tonic::Status> {
-        Ok(tonic::Response::new(mimir_proto::rulerpb::RulesResponse::default()))
+        Ok(tonic::Response::new(
+            mimir_proto::rulerpb::RulesResponse::default(),
+        ))
     }
 
     async fn sync_rules(
@@ -1453,18 +1583,21 @@ async fn finding10_grpc_ruler_client_pool_and_remote_querier_honor_tls_mtls() {
         FORMAT_JSON,
         base_path,
     ));
-    let samples = tokio::task::spawn_blocking(move || querier.query_for("up", 1_700_000_000_000, Some("t1")))
-        .await
-        .unwrap()
-        .expect("mTLS remote querier query must succeed");
+    let samples =
+        tokio::task::spawn_blocking(move || querier.query_for("up", 1_700_000_000_000, Some("t1")))
+            .await
+            .unwrap()
+            .expect("mTLS remote querier query must succeed");
     assert_eq!(samples.len(), 1);
     assert_eq!(samples[0].value, 1.0);
 
     // Invalid TLS config rejected by HttpGrpcRoundTripper::new_with_config
-    assert!(
-        HttpGrpcRoundTripper::new_with_config(&target, &bad_cfg, tokio::runtime::Handle::current())
-            .is_err()
-    );
+    assert!(HttpGrpcRoundTripper::new_with_config(
+        &target,
+        &bad_cfg,
+        tokio::runtime::Handle::current()
+    )
+    .is_err());
 
     srv.abort();
 }
@@ -1568,9 +1701,7 @@ async fn finding11_alertmanager_send_loops_exit_on_target_churn_tenant_removal_a
     );
 
     // Spawn a loop for tenant-2, then drop Arc<AlertmanagerNotifier>: no Arc<Self> cycle!
-    notifier
-        .send_notifier_alerts("tenant-2", vec![alert])
-        .await;
+    notifier.send_notifier_alerts("tenant-2", vec![alert]).await;
     for _ in 0..100 {
         if am2_hits.load(Ordering::Relaxed) >= 2 {
             break;
@@ -1852,7 +1983,10 @@ async fn finding13_ruler_initial_sync_retries_transient_and_fails_startup_on_per
 #[tokio::test]
 async fn finding14_manager_get_rules_populates_rules_metadata_and_stats() {
     let q = Arc::new(StaticQueryable::default());
-    q.set("vector(42)", vec![RuleSample::float(labels(&[("inst", "a")]), 42.0, 10_000)]);
+    q.set(
+        "vector(42)",
+        vec![RuleSample::float(labels(&[("inst", "a")]), 42.0, 10_000)],
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let cfg = Config {
@@ -1895,7 +2029,12 @@ async fn finding14_manager_get_rules_populates_rules_metadata_and_stats() {
             "http://ruler.example",
         )
         .await;
-    manager.user_managers.write().get_mut("tenant-1").unwrap().groups[0] = evaluated;
+    manager
+        .user_managers
+        .write()
+        .get_mut("tenant-1")
+        .unwrap()
+        .groups[0] = evaluated;
 
     let groups = manager.get_rules("tenant-1");
     assert_eq!(groups.len(), 1);
@@ -1905,7 +2044,11 @@ async fn finding14_manager_get_rules_populates_rules_metadata_and_stats() {
     assert_eq!(g.interval, Duration::from_secs(15));
     assert_eq!(g.stats.evaluations, 1);
     assert_eq!(g.last_evaluation_ms, 10_000);
-    assert_eq!(g.rules.len(), 2, "get_rules must populate every rule in the group");
+    assert_eq!(
+        g.rules.len(),
+        2,
+        "get_rules must populate every rule in the group"
+    );
     assert_eq!(g.desc.rules.len(), 2, "desc.rules must also be populated");
 
     // Recording rule preserved
@@ -1927,7 +2070,10 @@ async fn finding14_manager_get_rules_populates_rules_metadata_and_stats() {
     assert_eq!(r1.health().as_str(), "ok");
     assert_eq!(r1.state().as_str(), "firing");
     assert_eq!(r1.labels().get("severity"), "critical");
-    assert_eq!(r1.annotations().unwrap().get("summary"), "value={{ $value }}");
+    assert_eq!(
+        r1.annotations().unwrap().get("summary"),
+        "value={{ $value }}"
+    );
     assert_eq!(r1.active_alerts().len(), 1);
     assert_eq!(r1.active_alerts()[0].annotations.get("summary"), "value=42");
 }
@@ -2104,7 +2250,9 @@ async fn alertmanager_dns_race_does_not_spawn_loop_after_remove_or_shutdown() {
     let n_send = Arc::clone(&notifier);
     let a_send = alert.clone();
     let send_handle = tokio::spawn(async move {
-        n_send.send_notifier_alerts("tenant-dns", vec![a_send]).await;
+        n_send
+            .send_notifier_alerts("tenant-dns", vec![a_send])
+            .await;
     });
 
     tokio::task::spawn_blocking(move || entered_rx.recv().unwrap())
@@ -2154,7 +2302,9 @@ async fn alertmanager_dns_race_does_not_spawn_loop_after_remove_or_shutdown() {
 
     let n_send2 = Arc::clone(&notifier2);
     let send_handle2 = tokio::spawn(async move {
-        n_send2.send_notifier_alerts("tenant-dns-2", vec![alert]).await;
+        n_send2
+            .send_notifier_alerts("tenant-dns-2", vec![alert])
+            .await;
     });
 
     tokio::task::spawn_blocking(move || entered_rx2.recv().unwrap())
@@ -2223,11 +2373,17 @@ async fn alertmanager_evicts_unused_http_clients_on_removal_and_config_change() 
         generator_url: "http://r".into(),
     };
 
-    notifier.send_notifier_alerts("tenant-a", vec![alert.clone()]).await;
-    notifier.send_notifier_alerts("tenant-b", vec![alert.clone()]).await;
+    notifier
+        .send_notifier_alerts("tenant-a", vec![alert.clone()])
+        .await;
+    notifier
+        .send_notifier_alerts("tenant-b", vec![alert.clone()])
+        .await;
     assert_eq!(notifier.cached_client_count(), 1);
 
-    notifier.send_notifier_alerts("tenant-c", vec![alert.clone()]).await;
+    notifier
+        .send_notifier_alerts("tenant-c", vec![alert.clone()])
+        .await;
     assert_eq!(notifier.cached_client_count(), 2);
 
     // Rotate tenant-c's proxy URL -> old proxy client must be evicted immediately.
@@ -2281,7 +2437,10 @@ async fn alertmanager_oauth2_client_secret_post_fallback_and_rfc6749_encoding() 
                 }
             }),
         )
-        .route("/api/v2/alerts", axum::routing::post(|| async { StatusCode::OK }));
+        .route(
+            "/api/v2/alerts",
+            axum::routing::post(|| async { StatusCode::OK }),
+        );
     let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr1 = l1.local_addr().unwrap();
     let srv1 = tokio::spawn(async move { axum::serve(l1, app_basic).await.unwrap() });
@@ -2316,13 +2475,17 @@ async fn alertmanager_oauth2_client_secret_post_fallback_and_rfc6749_encoding() 
         ends_at_ms: 2_000,
         generator_url: "http://r".into(),
     };
-    notifier1.send_notifier_alerts("t-enc", vec![alert.clone()]).await;
+    notifier1
+        .send_notifier_alerts("t-enc", vec![alert.clone()])
+        .await;
     notifier1.shutdown(Duration::from_secs(5)).await;
 
     {
         let auths = captured_basic.lock();
         assert_eq!(auths.len(), 1);
-        let b64 = auths[0].strip_prefix("Basic ").expect("expected Basic auth");
+        let b64 = auths[0]
+            .strip_prefix("Basic ")
+            .expect("expected Basic auth");
         let decoded = String::from_utf8(
             base64::engine::general_purpose::STANDARD
                 .decode(b64)
@@ -2330,8 +2493,7 @@ async fn alertmanager_oauth2_client_secret_post_fallback_and_rfc6749_encoding() 
         )
         .unwrap();
         assert_eq!(
-            decoded,
-            "id%3Awith%2Fspecial%2Bchars%3D1:sec%3Aret%26val%2520%21",
+            decoded, "id%3Awith%2Fspecial%2Bchars%3D1:sec%3Aret%26val%2520%21",
             "client_id and client_secret must be URL-form-encoded before Base64 Basic encoding"
         );
     }
@@ -2436,7 +2598,10 @@ async fn alertmanager_oauth2_client_secret_post_fallback_and_rfc6749_encoding() 
         assert!(reqs[1].0.is_empty());
         assert!(reqs[1].1.contains("client_id=post-client"));
         assert!(reqs[1].1.contains("client_secret=post%3Asecret"));
-        assert_eq!(*alert_auths.lock(), vec!["Bearer tok-post-body".to_string()]);
+        assert_eq!(
+            *alert_auths.lock(),
+            vec!["Bearer tok-post-body".to_string()]
+        );
         srv2.abort();
     }
 }
@@ -2515,9 +2680,7 @@ async fn alertmanager_tls_server_name_validates_ip_target_against_dns_cert() {
     notifier
         .send_notifier_alerts("sni-wrong", vec![alert.clone()])
         .await;
-    notifier
-        .send_notifier_alerts("sni-ok", vec![alert])
-        .await;
+    notifier.send_notifier_alerts("sni-ok", vec![alert]).await;
     notifier.shutdown(Duration::from_secs(5)).await;
 
     assert_eq!(
@@ -2608,8 +2771,12 @@ async fn manager_and_ruler_remove_tenant_notifier_when_last_group_removed() {
         valid_until_ms: 2_000,
         ..Default::default()
     };
-    shared.send("tenant-a", "up == 0", std::slice::from_ref(&alert)).await;
-    shared.send("tenant-b", "up == 0", std::slice::from_ref(&alert)).await;
+    shared
+        .send("tenant-a", "up == 0", std::slice::from_ref(&alert))
+        .await;
+    shared
+        .send("tenant-b", "up == 0", std::slice::from_ref(&alert))
+        .await;
     assert!(notifier.has_tenant("tenant-a"));
     assert!(notifier.has_tenant("tenant-b"));
     assert_eq!(notifier.active_send_loops(), 2);
@@ -2642,7 +2809,9 @@ async fn manager_and_ruler_remove_tenant_notifier_when_last_group_removed() {
     // Direct stop_user_manager also removes tenant notifier.
     let g_c = rule_group("tenant-c", "ns", "g1", vec![record_rule("r1", "vector(1)")]);
     manager.sync_full_rule_groups(&by_user(vec![g_c]));
-    shared.send("tenant-c", "up == 0", std::slice::from_ref(&alert)).await;
+    shared
+        .send("tenant-c", "up == 0", std::slice::from_ref(&alert))
+        .await;
     assert!(notifier.has_tenant("tenant-c"));
     manager.stop_user_manager("tenant-c");
     for _ in 0..100 {
@@ -2659,7 +2828,8 @@ async fn manager_and_ruler_remove_tenant_notifier_when_last_group_removed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn scheduler_replaced_generation_does_not_clobber_new_generation_state_or_emit_stale_alerts() {
+async fn scheduler_replaced_generation_does_not_clobber_new_generation_state_or_emit_stale_alerts()
+{
     struct GatedGenerationQueryable {
         gen1_started: Arc<tokio::sync::Notify>,
         gen1_release: Arc<tokio::sync::Notify>,
@@ -2669,7 +2839,11 @@ async fn scheduler_replaced_generation_does_not_clobber_new_generation_state_or_
 
     #[async_trait]
     impl RuleQueryable for GatedGenerationQueryable {
-        async fn instant_query(&self, query: &str, timestamp_ms: i64) -> Result<QueryResult, String> {
+        async fn instant_query(
+            &self,
+            query: &str,
+            timestamp_ms: i64,
+        ) -> Result<QueryResult, String> {
             match query {
                 "slow_gen1_expr" => {
                     self.gen1_called.fetch_add(1, Ordering::SeqCst);
@@ -2805,7 +2979,9 @@ async fn scheduler_replaced_generation_does_not_clobber_new_generation_state_or_
     let recorded = sent.lock();
     assert!(!recorded.is_empty());
     assert!(
-        recorded.iter().all(|(expr, gens)| expr == "fast_gen2_expr" && gens == &vec!["2".to_string()]),
+        recorded
+            .iter()
+            .all(|(expr, gens)| expr == "fast_gen2_expr" && gens == &vec!["2".to_string()]),
         "stale gen-1 evaluation must never emit notifications after replacement: {recorded:?}"
     );
 }
@@ -3264,9 +3440,8 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for MockOAuth2TokenHttp
         let token = self.token.clone();
         Box::pin(async move {
             hits.fetch_add(1, Ordering::Relaxed);
-            let body = format!(
-                r#"{{"access_token":"{token}","token_type":"Bearer","expires_in":300}}"#
-            );
+            let body =
+                format!(r#"{{"access_token":"{token}","token_type":"Bearer","expires_in":300}}"#);
             Ok(http::Response::builder()
                 .status(http::StatusCode::OK)
                 .header("content-type", "application/json")
@@ -3469,7 +3644,10 @@ async fn oauth2_token_client_does_not_inherit_alertmanager_tls_server_name_overr
     assert_eq!(idp_ok_hits.load(Ordering::Relaxed), 1);
     assert_eq!(idp_bad_hits.load(Ordering::Relaxed), 0);
     assert_eq!(am_hits.load(Ordering::Relaxed), 1);
-    assert_eq!(*am_auths.lock(), vec!["Bearer idp-access-token".to_string()]);
+    assert_eq!(
+        *am_auths.lock(),
+        vec!["Bearer idp-access-token".to_string()]
+    );
     assert_eq!(
         notifier
             .metrics()
@@ -3551,7 +3729,8 @@ async fn ruler_live_sync_skips_failing_ring_lookup_while_initial_sync_fails_and_
             )
         })
         .find(|g| {
-            ring.owns_group(g, "10.0.0.1:9095", crate::ruler::RuleSyncReason::Initial).is_err()
+            ring.owns_group(g, "10.0.0.1:9095", crate::ruler::RuleSyncReason::Initial)
+                .is_err()
         })
         .expect("must find rule group mapping to unhealthy peer");
 
@@ -3841,4 +4020,3 @@ async fn alertmanager_notifier_guards_inflight_tenant_build_against_remove_shutd
         srv2.abort();
     }
 }
-

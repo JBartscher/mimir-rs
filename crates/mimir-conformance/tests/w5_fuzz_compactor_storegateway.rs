@@ -25,25 +25,38 @@
 //! - github.com/grafana/mimir/pkg/storegateway/{bucket,bucket_stores,series_refs}.go
 //! - github.com/prometheus/prometheus/tsdb/compact.go
 
-#![allow(clippy::too_many_arguments, clippy::type_complexity, clippy::result_large_err)]
+#![allow(
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    clippy::result_large_err
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use mimir_compactor::blocks_cleaner::{BlocksCleaner, BlocksCleanerConfig, StaticCleanerConfigProvider};
-use mimir_compactor::compactor::{MultitenantCompactor, MultitenantCompactorDeps, StaticMultitenantConfigProvider};
+use mimir_compactor::blocks_cleaner::{
+    BlocksCleaner, BlocksCleanerConfig, StaticCleanerConfigProvider,
+};
+use mimir_compactor::compactor::{
+    MultitenantCompactor, MultitenantCompactorDeps, StaticMultitenantConfigProvider,
+};
 use mimir_compactor::config::{Config as CompactorConfig, DurationList};
 use mimir_config::GoDuration;
 use mimir_conformance::oracle::{invoke_oracle, HistogramJson, LabelJson};
-use mimir_storage::shipper::{BlockMeta as ShipperBlockMeta, DeletionMark, NoCompactReason, SourceType};
+use mimir_storage::shipper::{
+    BlockMeta as ShipperBlockMeta, DeletionMark, NoCompactReason, SourceType,
+};
 use mimir_storage::tsdb_blocks::bucketindex::read_index;
 use mimir_storage::BucketClient;
 use mimir_tsdb::block::BlockMetaCompaction as TsdbCompaction;
 use mimir_tsdb::chunkenc::histogram_model::HistogramSpan;
 use mimir_tsdb::chunkenc::{CounterResetHint, FloatHistogram, Histogram};
-use mimir_tsdb::compact::{encode_samples_into_chunks, write_block_from_series, CompactionSeries, DecodedSample, SampleValue};
+use mimir_tsdb::compact::{
+    encode_samples_into_chunks, write_block_from_series, CompactionSeries, DecodedSample,
+    SampleValue,
+};
 use mimir_tsdb::labels::Labels;
 use prometheus::Registry;
 use serde::{Deserialize, Serialize};
@@ -131,7 +144,12 @@ struct HC {
 }
 
 /// Spans plus (delta encoded when !absolute) bucket values -> non-empty (index, value bits) buckets.
-fn buckets_of(spans: &[(i32, u32)], values: &[u64], delta_encoded: bool, float: bool) -> Vec<(i64, u64)> {
+fn buckets_of(
+    spans: &[(i32, u32)],
+    values: &[u64],
+    delta_encoded: bool,
+    float: bool,
+) -> Vec<(i64, u64)> {
     let mut out = Vec::new();
     let mut idx = 0i64;
     let mut at = 0usize;
@@ -147,7 +165,11 @@ fn buckets_of(spans: &[(i32, u32)], values: &[u64], delta_encoded: bool, float: 
             } else {
                 raw
             };
-            let empty = if float { f64::from_bits(bits) == 0.0 } else { bits == 0 };
+            let empty = if float {
+                f64::from_bits(bits) == 0.0
+            } else {
+                bits == 0
+            };
             if !empty {
                 out.push((idx, bits));
             }
@@ -172,8 +194,24 @@ fn canon(v: &SampleValue) -> Canon {
             zero_count: h.zero_count,
             count: h.count,
             sum: h.sum.to_bits(),
-            pos: buckets_of(&spans(&h.positive_spans), &h.positive_buckets.iter().map(|v| *v as u64).collect::<Vec<_>>(), true, false),
-            neg: buckets_of(&spans(&h.negative_spans), &h.negative_buckets.iter().map(|v| *v as u64).collect::<Vec<_>>(), true, false),
+            pos: buckets_of(
+                &spans(&h.positive_spans),
+                &h.positive_buckets
+                    .iter()
+                    .map(|v| *v as u64)
+                    .collect::<Vec<_>>(),
+                true,
+                false,
+            ),
+            neg: buckets_of(
+                &spans(&h.negative_spans),
+                &h.negative_buckets
+                    .iter()
+                    .map(|v| *v as u64)
+                    .collect::<Vec<_>>(),
+                true,
+                false,
+            ),
             custom: h.custom_values.iter().map(|v| v.to_bits()).collect(),
         }),
         SampleValue::FloatHistogram(h) => Canon::H(HC {
@@ -183,15 +221,33 @@ fn canon(v: &SampleValue) -> Canon {
             zero_count: h.zero_count.to_bits(),
             count: h.count.to_bits(),
             sum: h.sum.to_bits(),
-            pos: buckets_of(&spans(&h.positive_spans), &h.positive_buckets.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), false, true),
-            neg: buckets_of(&spans(&h.negative_spans), &h.negative_buckets.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), false, true),
+            pos: buckets_of(
+                &spans(&h.positive_spans),
+                &h.positive_buckets
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                false,
+                true,
+            ),
+            neg: buckets_of(
+                &spans(&h.negative_spans),
+                &h.negative_buckets
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                false,
+                true,
+            ),
             custom: h.custom_values.iter().map(|v| v.to_bits()).collect(),
         }),
     }
 }
 
 fn canon_from_go(h: &HistogramJson) -> Canon {
-    let sp = |s: &[mimir_conformance::oracle::SpanJson]| s.iter().map(|s| (s.offset, s.length)).collect::<Vec<_>>();
+    let sp = |s: &[mimir_conformance::oracle::SpanJson]| {
+        s.iter().map(|s| (s.offset, s.length)).collect::<Vec<_>>()
+    };
     if h.is_float {
         Canon::H(HC {
             float: true,
@@ -200,8 +256,24 @@ fn canon_from_go(h: &HistogramJson) -> Canon {
             zero_count: h.zero_count_float.to_bits(),
             count: h.count_float.to_bits(),
             sum: h.sum.to_bits(),
-            pos: buckets_of(&sp(&h.positive_spans), &h.positive_counts.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), false, true),
-            neg: buckets_of(&sp(&h.negative_spans), &h.negative_counts.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), false, true),
+            pos: buckets_of(
+                &sp(&h.positive_spans),
+                &h.positive_counts
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                false,
+                true,
+            ),
+            neg: buckets_of(
+                &sp(&h.negative_spans),
+                &h.negative_counts
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                false,
+                true,
+            ),
             custom: h.custom_values.iter().map(|v| v.to_bits()).collect(),
         })
     } else {
@@ -212,8 +284,24 @@ fn canon_from_go(h: &HistogramJson) -> Canon {
             zero_count: h.zero_count,
             count: h.count,
             sum: h.sum.to_bits(),
-            pos: buckets_of(&sp(&h.positive_spans), &h.positive_deltas.iter().map(|v| *v as u64).collect::<Vec<_>>(), true, false),
-            neg: buckets_of(&sp(&h.negative_spans), &h.negative_deltas.iter().map(|v| *v as u64).collect::<Vec<_>>(), true, false),
+            pos: buckets_of(
+                &sp(&h.positive_spans),
+                &h.positive_deltas
+                    .iter()
+                    .map(|v| *v as u64)
+                    .collect::<Vec<_>>(),
+                true,
+                false,
+            ),
+            neg: buckets_of(
+                &sp(&h.negative_spans),
+                &h.negative_deltas
+                    .iter()
+                    .map(|v| *v as u64)
+                    .collect::<Vec<_>>(),
+                true,
+                false,
+            ),
             custom: h.custom_values.iter().map(|v| v.to_bits()).collect(),
         })
     }
@@ -275,8 +363,15 @@ fn gen_spans(rng: &mut Rng, total_hint: usize) -> (Vec<HistogramSpan>, usize) {
     let mut total = 0;
     for i in 0..nspans {
         let len = 1 + rng.below(total_hint.max(1));
-        let offset = if i == 0 { rng.range(-3, 3) as i32 } else { 1 + rng.below(3) as i32 };
-        spans.push(HistogramSpan { offset, length: len as u32 });
+        let offset = if i == 0 {
+            rng.range(-3, 3) as i32
+        } else {
+            1 + rng.below(3) as i32
+        };
+        spans.push(HistogramSpan {
+            offset,
+            length: len as u32,
+        });
         total += len;
     }
     (spans, total)
@@ -292,7 +387,10 @@ fn gen_hparams(rng: &mut Rng, nhcb: bool) -> HParams {
             schema: -53,
             zero_threshold: 0.0,
             reset_period,
-            pos_spans: vec![HistogramSpan { offset: 0, length: len as u32 }],
+            pos_spans: vec![HistogramSpan {
+                offset: 0,
+                length: len as u32,
+            }],
             pos_a,
             neg_spans: vec![],
             neg_a: vec![],
@@ -314,7 +412,19 @@ fn gen_hparams(rng: &mut Rng, nhcb: bool) -> HParams {
     };
     let gauge = rng.chance(1, 5);
     let alt_extra = 1 + rng.below(6) as u64;
-    HParams { schema, zero_threshold, reset_period, pos_spans, pos_a, neg_spans, neg_a, zero_a: rng.below(4) as u64, custom: vec![], gauge, alt_extra }
+    HParams {
+        schema,
+        zero_threshold,
+        reset_period,
+        pos_spans,
+        pos_a,
+        neg_spans,
+        neg_a,
+        zero_a: rng.below(4) as u64,
+        custom: vec![],
+        gauge,
+        alt_extra,
+    }
 }
 
 /// Positive layout and absolute counts at timestamp t.
@@ -358,7 +468,11 @@ fn int_hist(hp: &HParams, t: i64) -> Histogram {
     let zero = hp.zero_a * k;
     let count = zero + pos.iter().sum::<u64>() + neg.iter().sum::<u64>();
     Histogram {
-        counter_reset_hint: if hp.gauge { CounterResetHint::GaugeType } else { CounterResetHint::UnknownCounterReset },
+        counter_reset_hint: if hp.gauge {
+            CounterResetHint::GaugeType
+        } else {
+            CounterResetHint::UnknownCounterReset
+        },
         schema: hp.schema,
         zero_threshold: hp.zero_threshold,
         zero_count: zero,
@@ -381,7 +495,11 @@ fn float_hist(hp: &HParams, t: i64) -> FloatHistogram {
     let zero = hp.zero_a as f64 * k;
     let count = zero + pos.iter().sum::<f64>() + neg.iter().sum::<f64>();
     FloatHistogram {
-        counter_reset_hint: if hp.gauge { CounterResetHint::GaugeType } else { CounterResetHint::UnknownCounterReset },
+        counter_reset_hint: if hp.gauge {
+            CounterResetHint::GaugeType
+        } else {
+            CounterResetHint::UnknownCounterReset
+        },
         schema: hp.schema,
         zero_threshold: hp.zero_threshold,
         zero_count: zero,
@@ -432,8 +550,21 @@ fn sorted_labels(mut pairs: Vec<(String, String)>) -> SKey {
     pairs
 }
 
-fn gen_series(rng: &mut Rng, n: usize, utf8: bool, highcard: bool, kinds_hist: bool) -> Vec<SeriesDef> {
-    let names = ["http_requests_total", "process_cpu_seconds", "go_gc_duration", "node_load1", "up", "latency_bucket"];
+fn gen_series(
+    rng: &mut Rng,
+    n: usize,
+    utf8: bool,
+    highcard: bool,
+    kinds_hist: bool,
+) -> Vec<SeriesDef> {
+    let names = [
+        "http_requests_total",
+        "process_cpu_seconds",
+        "go_gc_duration",
+        "node_load1",
+        "up",
+        "latency_bucket",
+    ];
     let jobs = ["api", "worker", "db", "gateway"];
     let utf_jobs = ["日本語", "émoji-😀", "über"];
     let mut seen = BTreeSet::new();
@@ -441,18 +572,32 @@ fn gen_series(rng: &mut Rng, n: usize, utf8: bool, highcard: bool, kinds_hist: b
     let mut i = 0u64;
     while out.len() < n && i < n as u64 * 10 {
         i += 1;
-        let name = if utf8 && rng.chance(1, 5) { "µ_métric_ünï".to_string() } else { rng.pick(&names).to_string() };
-        let job = if utf8 && rng.chance(1, 3) { rng.pick(&utf_jobs).to_string() } else { rng.pick(&jobs).to_string() };
+        let name = if utf8 && rng.chance(1, 5) {
+            "µ_métric_ünï".to_string()
+        } else {
+            rng.pick(&names).to_string()
+        };
+        let job = if utf8 && rng.chance(1, 3) {
+            rng.pick(&utf_jobs).to_string()
+        } else {
+            rng.pick(&jobs).to_string()
+        };
         let mut pairs = vec![
             ("__name__".to_string(), name),
             ("job".to_string(), job),
-            ("instance".to_string(), format!("host-{}.example:{}", rng.below(9), 9100 + rng.below(3))),
+            (
+                "instance".to_string(),
+                format!("host-{}.example:{}", rng.below(9), 9100 + rng.below(3)),
+            ),
         ];
         if highcard {
             pairs.push(("pod".to_string(), format!("pod-{:05}", out.len())));
         }
         if rng.chance(1, 3) {
-            pairs.push(("env".to_string(), rng.pick(&["prod", "staging", "dev"]).to_string()));
+            pairs.push((
+                "env".to_string(),
+                rng.pick(&["prod", "staging", "dev"]).to_string(),
+            ));
         }
         if rng.chance(1, 4) {
             pairs.push(("zone".to_string(), format!("zone-{}", rng.below(4))));
@@ -461,7 +606,10 @@ fn gen_series(rng: &mut Rng, n: usize, utf8: bool, highcard: bool, kinds_hist: b
             pairs.push(("long".to_string(), "x".repeat(120 + rng.below(100))));
         }
         if rng.chance(1, 12) {
-            pairs.push(("weird".to_string(), "a \"quoted\" \\ back\tslash".to_string()));
+            pairs.push((
+                "weird".to_string(),
+                "a \"quoted\" \\ back\tslash".to_string(),
+            ));
         }
         if utf8 && rng.chance(1, 6) {
             pairs.push(("名前".to_string(), format!("値-{}", rng.below(5))));
@@ -489,7 +637,14 @@ fn gen_series(rng: &mut Rng, n: usize, utf8: bool, highcard: bool, kinds_hist: b
             1 => interval - 1,
             _ => (id as i64 * 7_919) % interval,
         };
-        out.push(SeriesDef { id, labels, kind, interval, offset, hp: gen_hparams(rng, kind == Kind::Nhcb) });
+        out.push(SeriesDef {
+            id,
+            labels,
+            kind,
+            interval,
+            offset,
+            hp: gen_hparams(rng, kind == Kind::Nhcb),
+        });
     }
     out
 }
@@ -558,7 +713,11 @@ fn gen_phase(rng: &mut Rng, nseries: usize, slot: i64, tenant_kind: usize) -> Ve
     };
     let piece = *rng.pick(&[10 * MIN, 15 * MIN, M30, M30, M30]);
     let aligned = rng.chance(2, 3);
-    let skew = if aligned { 0 } else { rng.range(1, piece / 2 / 1000 - 1) * 1000 };
+    let skew = if aligned {
+        0
+    } else {
+        rng.range(1, piece / 2 / 1000 - 1) * 1000
+    };
     let coverage = rng.range(35, 100);
     let mut t = w0 + skew;
     while t + piece <= w0 + H6 {
@@ -574,8 +733,18 @@ fn gen_phase(rng: &mut Rng, nseries: usize, slot: i64, tenant_kind: usize) -> Ve
             let salt_base = rng.next_u64();
             let no_compact = rng.chance(1, 14);
             for r in 0..replicas {
-                let keep = if r == 0 { 1000 } else { rng.range(700, 1000) as u64 };
-                let mut b = plain_block(t, t + piece, sids.clone(), keep, salt_base.wrapping_add(r as u64));
+                let keep = if r == 0 {
+                    1000
+                } else {
+                    rng.range(700, 1000) as u64
+                };
+                let mut b = plain_block(
+                    t,
+                    t + piece,
+                    sids.clone(),
+                    keep,
+                    salt_base.wrapping_add(r as u64),
+                );
                 b.no_compact = no_compact && r == 0;
                 blocks.push(b);
             }
@@ -591,14 +760,26 @@ fn gen_phase(rng: &mut Rng, nseries: usize, slot: i64, tenant_kind: usize) -> Ve
     if rng.chance(1, 3) {
         let start = w0 + rng.range(0, 2) * H2;
         let keep = rng.range(600, 1000) as u64;
-        blocks.push(plain_block(start, start + H2, pick_series(rng), keep, rng.next_u64()));
+        blocks.push(plain_block(
+            start,
+            start + H2,
+            pick_series(rng),
+            keep,
+            rng.next_u64(),
+        ));
     }
     // out-of-order blocks overlap the in-order ones with samples on a shifted grid
     if rng.chance(1, 2) {
         let start = w0 + rng.range(0, 8) * M30;
         let len = *rng.pick(&[M30, H2]);
         let keep = rng.range(300, 1000) as u64;
-        let mut b = plain_block(start, (start + len).min(w0 + H6), pick_series(rng), keep, rng.next_u64());
+        let mut b = plain_block(
+            start,
+            (start + len).min(w0 + H6),
+            pick_series(rng),
+            keep,
+            rng.next_u64(),
+        );
         b.ooo = true;
         blocks.push(b);
     }
@@ -624,10 +805,20 @@ fn gen_plan(seed: u64) -> Plan {
         let nphases = 2 + rng.below(2);
         let mut phases = Vec::new();
         for p in 0..nphases {
-            let slot = if rng.chance(1, 5) { rng.range(0, 3) } else { p as i64 };
+            let slot = if rng.chance(1, 5) {
+                rng.range(0, 3)
+            } else {
+                p as i64
+            };
             phases.push(gen_phase(&mut rng, series.len(), slot, tk));
         }
-        tenants.push(TenantPlan { id: id.to_string(), series, phases, shards, groups });
+        tenants.push(TenantPlan {
+            id: id.to_string(),
+            series,
+            phases,
+            shards,
+            groups,
+        });
     }
     Plan { tenants }
 }
@@ -635,11 +826,21 @@ fn gen_plan(seed: u64) -> Plan {
 fn grid(s: &SeriesDef, ooo: bool, mint: i64, maxt: i64) -> impl Iterator<Item = i64> + '_ {
     let base = s.offset + if ooo { s.interval / 2 } else { 0 };
     let first_k = (mint - base).div_euclid(s.interval);
-    let first_k = if base + first_k * s.interval >= mint { first_k } else { first_k + 1 };
-    (first_k..).map(move |k| base + k * s.interval).take_while(move |t| *t < maxt)
+    let first_k = if base + first_k * s.interval >= mint {
+        first_k
+    } else {
+        first_k + 1
+    };
+    (first_k..)
+        .map(move |k| base + k * s.interval)
+        .take_while(move |t| *t < maxt)
 }
 
-fn block_samples(seed: u64, tp: &TenantPlan, b: &BlockSpec) -> Vec<(usize, Vec<(i64, SampleValue)>)> {
+fn block_samples(
+    seed: u64,
+    tp: &TenantPlan,
+    b: &BlockSpec,
+) -> Vec<(usize, Vec<(i64, SampleValue)>)> {
     let mut out = Vec::new();
     for &si in &b.sids {
         let s = &tp.series[si];
@@ -770,8 +971,13 @@ struct QueryResp {
 }
 
 fn go_verify_block(dir: &Path) -> VerifyBlockResp {
-    invoke_oracle("w5-verify-block", &VerifyBlockReq { dir: dir.to_str().unwrap() })
-        .unwrap_or_else(|e| panic!("go w5-verify-block {}: {e:#}", dir.display()))
+    invoke_oracle(
+        "w5-verify-block",
+        &VerifyBlockReq {
+            dir: dir.to_str().unwrap(),
+        },
+    )
+    .unwrap_or_else(|e| panic!("go w5-verify-block {}: {e:#}", dir.display()))
 }
 
 fn go_verify_block_raw(dir: &Path) -> VerifyBlockResp {
@@ -779,15 +985,29 @@ fn go_verify_block_raw(dir: &Path) -> VerifyBlockResp {
 }
 
 fn go_query(dir: &Path, queries: &[Query]) -> QueryResp {
-    invoke_oracle("w5-tsdb-query", &QueryReq { dir: dir.to_str().unwrap(), queries })
-        .unwrap_or_else(|e| panic!("go w5-tsdb-query {}: {e:#}", dir.display()))
+    invoke_oracle(
+        "w5-tsdb-query",
+        &QueryReq {
+            dir: dir.to_str().unwrap(),
+            queries,
+        },
+    )
+    .unwrap_or_else(|e| panic!("go w5-tsdb-query {}: {e:#}", dir.display()))
 }
 
 fn qseries_to_entry(s: &QSeries) -> (SKey, Samples) {
-    let key: SKey = s.labels.iter().map(|l| (l.name.clone(), l.value.clone())).collect();
+    let key: SKey = s
+        .labels
+        .iter()
+        .map(|l| (l.name.clone(), l.value.clone()))
+        .collect();
     let mut samples = Samples::new();
     for [t, bits] in s.samples.as_deref().unwrap_or(&[]) {
-        assert!(samples.insert(*t, Canon::F(*bits as u64)).is_none(), "go returned duplicate timestamp {t} for {}", skey_str(&key));
+        assert!(
+            samples.insert(*t, Canon::F(*bits as u64)).is_none(),
+            "go returned duplicate timestamp {t} for {}",
+            skey_str(&key)
+        );
     }
     for h in s.histograms.as_deref().unwrap_or(&[]) {
         assert!(
@@ -805,7 +1025,11 @@ fn select_all_query() -> Query {
         kind: "select",
         min_time: i64::MIN,
         max_time: i64::MAX,
-        matchers: vec![QMatcher { typ: 2, name: "__name__".into(), value: ".*".into() }],
+        matchers: vec![QMatcher {
+            typ: 2,
+            name: "__name__".into(),
+            value: ".*".into(),
+        }],
         label: String::new(),
     }
 }
@@ -817,7 +1041,11 @@ fn go_dump(dir: &Path) -> Truth {
     let mut out = Truth::new();
     for s in &r.series {
         let (k, v) = qseries_to_entry(s);
-        assert!(out.insert(k.clone(), v).is_none(), "go returned series {} twice", skey_str(&k));
+        assert!(
+            out.insert(k.clone(), v).is_none(),
+            "go returned series {} twice",
+            skey_str(&k)
+        );
     }
     out
 }
@@ -825,31 +1053,54 @@ fn go_dump(dir: &Path) -> Truth {
 fn first_diff(label: &str, want: &Truth, got: &Truth) -> Option<String> {
     for (k, w) in want {
         match got.get(k) {
-            None => return Some(format!("{label}: series {} missing ({} samples expected)", skey_str(k), w.len())),
+            None => {
+                return Some(format!(
+                    "{label}: series {} missing ({} samples expected)",
+                    skey_str(k),
+                    w.len()
+                ))
+            }
             Some(g) => {
                 for (t, wv) in w {
                     match g.get(t) {
-                        None => return Some(format!("{label}: series {} lost sample t={t}", skey_str(k))),
+                        None => {
+                            return Some(format!(
+                                "{label}: series {} lost sample t={t}",
+                                skey_str(k)
+                            ))
+                        }
                         Some(gv) if gv != wv => {
-                            return Some(format!("{label}: series {} t={t} value differs:\n want {wv:?}\n  got {gv:?}", skey_str(k)))
+                            return Some(format!(
+                            "{label}: series {} t={t} value differs:\n want {wv:?}\n  got {gv:?}",
+                            skey_str(k)
+                        ))
                         }
                         _ => {}
                     }
                 }
                 if let Some(t) = g.keys().find(|t| !w.contains_key(t)) {
-                    return Some(format!("{label}: series {} has unexpected extra sample t={t}", skey_str(k)));
+                    return Some(format!(
+                        "{label}: series {} has unexpected extra sample t={t}",
+                        skey_str(k)
+                    ));
                 }
             }
         }
     }
-    got.keys().find(|k| !want.contains_key(*k)).map(|k| format!("{label}: unexpected extra series {}", skey_str(k)))
+    got.keys()
+        .find(|k| !want.contains_key(*k))
+        .map(|k| format!("{label}: unexpected extra series {}", skey_str(k)))
 }
 
 fn assert_same(label: &str, want: &Truth, got: &Truth) {
     if let Some(d) = first_diff(label, want, got) {
         let ws: usize = want.values().map(|s| s.len()).sum();
         let gs: usize = got.values().map(|s| s.len()).sum();
-        panic!("{d}\n(want {} series / {ws} samples, got {} series / {gs} samples)", want.len(), got.len());
+        panic!(
+            "{d}\n(want {} series / {ws} samples, got {} series / {gs} samples)",
+            want.len(),
+            got.len()
+        );
     }
 }
 
@@ -898,7 +1149,9 @@ fn marked_ids(root_dir: &Path, tenant: &str, mark: &str) -> BTreeSet<Ulid> {
 
 fn global_marker_ids(root_dir: &Path, tenant: &str, suffix: &str) -> BTreeSet<Ulid> {
     let mut out = BTreeSet::new();
-    let Ok(rd) = std::fs::read_dir(root_dir.join(tenant).join("markers")) else { return out };
+    let Ok(rd) = std::fs::read_dir(root_dir.join(tenant).join("markers")) else {
+        return out;
+    };
     for e in rd {
         let name = e.unwrap().file_name().to_string_lossy().to_string();
         if let Some(id) = name.strip_suffix(suffix) {
@@ -913,7 +1166,10 @@ fn snapshot_blocks(root_dir: &Path, tenant: &str, ids: &BTreeSet<Ulid>, into: &P
     let _ = std::fs::remove_dir_all(into);
     std::fs::create_dir_all(into.join("wal")).unwrap();
     for id in ids {
-        copy_dir(&root_dir.join(tenant).join(id.to_string()), &into.join(id.to_string()));
+        copy_dir(
+            &root_dir.join(tenant).join(id.to_string()),
+            &into.join(id.to_string()),
+        );
     }
 }
 
@@ -934,17 +1190,34 @@ struct Counters {
 }
 
 fn now_secs() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
 }
 
-async fn upload_spec_block(seed: u64, tp: &TenantPlan, spec: &BlockSpec, user_bucket: &BucketClient, stage: &Path, truth: &mut Truth) -> Option<Ulid> {
+async fn upload_spec_block(
+    seed: u64,
+    tp: &TenantPlan,
+    spec: &BlockSpec,
+    user_bucket: &BucketClient,
+    stage: &Path,
+    truth: &mut Truth,
+) -> Option<Ulid> {
     let data = block_samples(seed, tp, spec);
     if data.is_empty() {
         return None;
     }
     let mut series = Vec::new();
     for (si, samples) in &data {
-        let decoded: Vec<DecodedSample> = samples.iter().map(|(t, v)| DecodedSample { st: 0, t: *t, value: v.clone() }).collect();
+        let decoded: Vec<DecodedSample> = samples
+            .iter()
+            .map(|(t, v)| DecodedSample {
+                st: 0,
+                t: *t,
+                value: v.clone(),
+            })
+            .collect();
         let chunks = encode_samples_into_chunks(&decoded, 120).expect("encode chunks");
         let labels = &tp.series[*si].labels;
         series.push(CompactionSeries {
@@ -953,38 +1226,80 @@ async fn upload_spec_block(seed: u64, tp: &TenantPlan, spec: &BlockSpec, user_bu
             tombstones: Vec::new(),
         });
     }
-    let meta = write_block_from_series(stage, spec.mint, spec.maxt, series, TsdbCompaction { level: spec.level, ..Default::default() }, spec.ooo, 0)
-        .expect("write block")?;
+    let meta = write_block_from_series(
+        stage,
+        spec.mint,
+        spec.maxt,
+        series,
+        TsdbCompaction {
+            level: spec.level,
+            ..Default::default()
+        },
+        spec.ooo,
+        0,
+    )
+    .expect("write block")?;
     let dir = stage.join(meta.ulid.to_string());
     let mut shipped = ShipperBlockMeta::read_from_dir(&dir).expect("read written meta");
     shipped.compaction.sources = vec![meta.ulid];
     shipped.thanos.source = SourceType::Receive;
-    shipped.thanos.labels.insert("__org_id__".into(), tp.id.clone());
+    shipped
+        .thanos
+        .labels
+        .insert("__org_id__".into(), tp.id.clone());
     if spec.ooo {
-        shipped.thanos.labels.insert("__out_of_order__".into(), "true".into());
+        shipped
+            .thanos
+            .labels
+            .insert("__out_of_order__".into(), "true".into());
         shipped.out_of_order = true;
     }
-    mimir_storage::shipper::upload_block(user_bucket, &dir, Some(shipped)).await.expect("upload block");
+    mimir_storage::shipper::upload_block(user_bucket, &dir, Some(shipped))
+        .await
+        .expect("upload block");
     std::fs::remove_dir_all(&dir).unwrap();
     if !spec.premark_old_deletion {
         add_to_truth(truth, tp, &data);
     }
     let id = meta.ulid;
     if spec.no_compact {
-        mimir_compactor::global_markers::mark_for_no_compact(user_bucket, id, NoCompactReason::Manual, "fuzz", &[]).await.expect("mark no-compact");
+        mimir_compactor::global_markers::mark_for_no_compact(
+            user_bucket,
+            id,
+            NoCompactReason::Manual,
+            "fuzz",
+            &[],
+        )
+        .await
+        .expect("mark no-compact");
     }
     if spec.premark_old_deletion {
-        let mark = DeletionMark { id, version: 1, details: "fuzz-old".into(), deletion_time: now_secs() - 48 * 3600 };
+        let mark = DeletionMark {
+            id,
+            version: 1,
+            details: "fuzz-old".into(),
+            deletion_time: now_secs() - 48 * 3600,
+        };
         let bytes = serde_json::to_vec(&mark).unwrap();
-        user_bucket.upload(&format!("{id}/deletion-mark.json"), bytes.clone()).await.unwrap();
-        user_bucket.upload(&format!("markers/{id}-deletion-mark.json"), bytes).await.unwrap();
+        user_bucket
+            .upload(&format!("{id}/deletion-mark.json"), bytes.clone())
+            .await
+            .unwrap();
+        user_bucket
+            .upload(&format!("markers/{id}-deletion-mark.json"), bytes)
+            .await
+            .unwrap();
     }
     Some(id)
 }
 
 fn compactor_config(data_dir: &Path, symbol_threshold: u64, sparse_rate: usize) -> CompactorConfig {
     let mut cfg = CompactorConfig {
-        block_ranges: DurationList(vec![GoDuration::from_millis(M30), GoDuration::from_millis(H6), GoDuration::from_millis(H24)]),
+        block_ranges: DurationList(vec![
+            GoDuration::from_millis(M30),
+            GoDuration::from_millis(H6),
+            GoDuration::from_millis(H24),
+        ]),
         data_dir: data_dir.to_string_lossy().into_owned(),
         first_level_compaction_wait_period: GoDuration::ZERO,
         first_level_compaction_ooo_wait_period: GoDuration::ZERO,
@@ -1014,7 +1329,12 @@ impl Harness {
         Self::new_with_options(tmp, plan, 0, 0)
     }
 
-    fn new_with_options(tmp: &Path, plan: &Plan, symbol_threshold: u64, sparse_rate: usize) -> Self {
+    fn new_with_options(
+        tmp: &Path,
+        plan: &Plan,
+        symbol_threshold: u64,
+        sparse_rate: usize,
+    ) -> Self {
         let root_dir = tmp.join("bucket");
         std::fs::create_dir_all(&root_dir).unwrap();
         let root = BucketClient::new_filesystem(&root_dir).unwrap();
@@ -1027,13 +1347,28 @@ impl Harness {
             cleaner_provider.set_split_groups(&t.id, t.groups);
         }
         let deps = MultitenantCompactorDeps::new(root.clone(), Arc::new(provider));
-        let compactor = MultitenantCompactor::new(compactor_config(&tmp.join("compactor"), symbol_threshold, sparse_rate), Arc::new(Registry::new()), deps).unwrap();
-        Self { root, root_dir, work: tmp.to_path_buf(), compactor, cleaner_provider }
+        let compactor = MultitenantCompactor::new(
+            compactor_config(&tmp.join("compactor"), symbol_threshold, sparse_rate),
+            Arc::new(Registry::new()),
+            deps,
+        )
+        .unwrap();
+        Self {
+            root,
+            root_dir,
+            work: tmp.to_path_buf(),
+            compactor,
+            cleaner_provider,
+        }
     }
 
     fn cleaner(&self, delay: Duration) -> BlocksCleaner {
         BlocksCleaner::new(
-            BlocksCleanerConfig { deletion_delay: delay, compaction_block_ranges: vec![M30, H6, H24], ..BlocksCleanerConfig::default() },
+            BlocksCleanerConfig {
+                deletion_delay: delay,
+                compaction_block_ranges: vec![M30, H6, H24],
+                ..BlocksCleanerConfig::default()
+            },
             self.root.clone(),
             Arc::new(|_| Ok(true)),
             self.cleaner_provider.clone(),
@@ -1052,24 +1387,42 @@ fn tenant_state(h: &Harness, tenant: &str) -> TenantState {
     let all = tenant_block_ids(&h.root_dir, tenant);
     let marked = marked_ids(&h.root_dir, tenant, "deletion-mark.json");
     let no_compact = marked_ids(&h.root_dir, tenant, "no-compact-mark.json");
-    TenantState { live: all.difference(&marked).copied().collect(), marked, no_compact }
+    TenantState {
+        live: all.difference(&marked).copied().collect(),
+        marked,
+        no_compact,
+    }
 }
 
 async fn check_bucket_index(h: &Harness, tenant: &str, label: &str) {
     let all = tenant_block_ids(&h.root_dir, tenant);
     let marked = marked_ids(&h.root_dir, tenant, "deletion-mark.json");
-    let idx = read_index(&h.root, tenant).await.unwrap_or_else(|e| panic!("{label}: read bucket index of {tenant}: {e}"));
+    let idx = read_index(&h.root, tenant)
+        .await
+        .unwrap_or_else(|e| panic!("{label}: read bucket index of {tenant}: {e}"));
     let idx_blocks: BTreeSet<Ulid> = idx.blocks.iter().map(|b| b.id).collect();
     let idx_marks: BTreeSet<Ulid> = idx.block_deletion_marks.iter().map(|m| m.id).collect();
-    assert_eq!(idx_blocks, all, "{label}: {tenant} bucket-index blocks differ from blocks in the bucket");
-    assert_eq!(idx_marks, marked, "{label}: {tenant} bucket-index deletion marks differ from deletion-mark.json files");
+    assert_eq!(
+        idx_blocks, all,
+        "{label}: {tenant} bucket-index blocks differ from blocks in the bucket"
+    );
+    assert_eq!(
+        idx_marks, marked,
+        "{label}: {tenant} bucket-index deletion marks differ from deletion-mark.json files"
+    );
     let gm = global_marker_ids(&h.root_dir, tenant, "-deletion-mark.json");
     for id in &marked {
-        assert!(gm.contains(id), "{label}: {tenant} block {id} is marked for deletion but has no global marker");
+        assert!(
+            gm.contains(id),
+            "{label}: {tenant} block {id} is marked for deletion but has no global marker"
+        );
     }
     let gnc = global_marker_ids(&h.root_dir, tenant, "-no-compact-mark.json");
     for id in marked_ids(&h.root_dir, tenant, "no-compact-mark.json") {
-        assert!(gnc.contains(&id), "{label}: {tenant} block {id} is no-compact but has no global marker");
+        assert!(
+            gnc.contains(&id),
+            "{label}: {tenant} block {id} is no-compact but has no global marker"
+        );
     }
 
     #[derive(Serialize)]
@@ -1082,22 +1435,52 @@ async fn check_bucket_index(h: &Harness, tenant: &str, label: &str) {
         block_ulids: Option<Vec<String>>,
         mark_ulids: Option<Vec<String>>,
     }
-    let go: Resp = invoke_oracle("bucket-index-read", &Req { dir: h.root_dir.to_str().unwrap(), user_id: tenant })
-        .unwrap_or_else(|e| panic!("{label}: go bucket-index-read {tenant}: {e:#}"));
+    let go: Resp = invoke_oracle(
+        "bucket-index-read",
+        &Req {
+            dir: h.root_dir.to_str().unwrap(),
+            user_id: tenant,
+        },
+    )
+    .unwrap_or_else(|e| panic!("{label}: go bucket-index-read {tenant}: {e:#}"));
     let go_blocks: BTreeSet<String> = go.block_ulids.unwrap_or_default().into_iter().collect();
     let go_marks: BTreeSet<String> = go.mark_ulids.unwrap_or_default().into_iter().collect();
-    assert_eq!(go_blocks, idx_blocks.iter().map(|u| u.to_string()).collect::<BTreeSet<_>>(), "{label}: {tenant} go/rust bucket-index blocks");
-    assert_eq!(go_marks, idx_marks.iter().map(|u| u.to_string()).collect::<BTreeSet<_>>(), "{label}: {tenant} go/rust bucket-index marks");
+    assert_eq!(
+        go_blocks,
+        idx_blocks
+            .iter()
+            .map(|u| u.to_string())
+            .collect::<BTreeSet<_>>(),
+        "{label}: {tenant} go/rust bucket-index blocks"
+    );
+    assert_eq!(
+        go_marks,
+        idx_marks
+            .iter()
+            .map(|u| u.to_string())
+            .collect::<BTreeSet<_>>(),
+        "{label}: {tenant} go/rust bucket-index marks"
+    );
 }
 
-fn verify_live_blocks(h: &Harness, tenant: &str, st: &TenantState, label: &str, symbol_threshold: u64, sparse_rate: usize, counters: &mut Counters) {
+fn verify_live_blocks(
+    h: &Harness,
+    tenant: &str,
+    st: &TenantState,
+    label: &str,
+    symbol_threshold: u64,
+    sparse_rate: usize,
+    counters: &mut Counters,
+) {
     for id in &st.live {
         let dir = h.root_dir.join(tenant).join(id.to_string());
         let v = go_verify_block(&dir);
         counters.blocks_verified += 1;
         // Rust GatherBlockHealthStats must agree with Go on every counter, including the symbol table size.
         let m = ShipperBlockMeta::read_from_dir(&dir).unwrap();
-        let rs = mimir_compactor::bucket_compactor::gather_block_health(&dir, m.min_time, m.max_time).unwrap();
+        let rs =
+            mimir_compactor::bucket_compactor::gather_block_health(&dir, m.min_time, m.max_time)
+                .unwrap();
         assert_eq!(
             (
                 i64::from(rs.index_format),
@@ -1133,11 +1516,16 @@ fn verify_live_blocks(h: &Harness, tenant: &str, st: &TenantState, label: &str, 
             check_sparse_index_header(&dir, sparse_rate, &format!("{label}: {tenant}/{id}"));
             counters.sparse_headers += 1;
         } else {
-            assert!(!sparse_path.exists(), "{label}: {tenant}/{id} unexpected sparse-index-header");
+            assert!(
+                !sparse_path.exists(),
+                "{label}: {tenant}/{id} unexpected sparse-index-header"
+            );
         }
         let marker = dir.join("no-compact-mark.json");
         let preemptive = marker.exists()
-            && serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker).unwrap()).unwrap()["reason"] == "preemptive";
+            && serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker).unwrap())
+                .unwrap()["reason"]
+                == "preemptive";
         if symbol_threshold > 0 && produced_by_compactor {
             assert_eq!(
                 preemptive,
@@ -1146,15 +1534,35 @@ fn verify_live_blocks(h: &Harness, tenant: &str, st: &TenantState, label: &str, 
                 v.symbol_table_size
             );
         } else {
-            assert!(!preemptive, "{label}: {tenant}/{id} was marked preemptive without a threshold hit");
+            assert!(
+                !preemptive,
+                "{label}: {tenant}/{id} was marked preemptive without a threshold hit"
+            );
         }
         assert_eq!(v.ulid, id.to_string());
-        assert!(v.issues.is_empty(), "{label}: {tenant}/{id} go block verification issues: {:#?}", v.issues);
-        assert_eq!(v.actual_num_series, v.meta_num_series, "{label}: {tenant}/{id} meta series");
-        assert_eq!(v.actual_num_samples, v.meta_num_samples, "{label}: {tenant}/{id} meta samples");
-        assert!(v.meta_num_chunks > 0 && v.min_time < v.max_time, "{label}: {tenant}/{id} degenerate block");
+        assert!(
+            v.issues.is_empty(),
+            "{label}: {tenant}/{id} go block verification issues: {:#?}",
+            v.issues
+        );
+        assert_eq!(
+            v.actual_num_series, v.meta_num_series,
+            "{label}: {tenant}/{id} meta series"
+        );
+        assert_eq!(
+            v.actual_num_samples, v.meta_num_samples,
+            "{label}: {tenant}/{id} meta samples"
+        );
+        assert!(
+            v.meta_num_chunks > 0 && v.min_time < v.max_time,
+            "{label}: {tenant}/{id} degenerate block"
+        );
         let meta = ShipperBlockMeta::read_from_dir(&dir).unwrap();
-        assert!(v.health_err.is_empty() || meta.out_of_order, "{label}: {tenant}/{id} go GatherBlockHealthStats: {}", v.health_err);
+        assert!(
+            v.health_err.is_empty() || meta.out_of_order,
+            "{label}: {tenant}/{id} go GatherBlockHealthStats: {}",
+            v.health_err
+        );
         if let Some(shard) = meta.thanos.labels.get("__compactor_shard_id__") {
             let (idx, count) = parse_shard(shard);
             check_block_shard(&dir, idx, count);
@@ -1209,19 +1617,42 @@ fn check_sparse_index_header(dir: &Path, factor: usize, what: &str) {
     }
     let got: SparseJson = invoke_oracle(
         "w4-sparse-read",
-        &ReadReq { sparse_path: dir.join("sparse-index-header").to_string_lossy().into_owned(), sparse_factor: factor },
+        &ReadReq {
+            sparse_path: dir
+                .join("sparse-index-header")
+                .to_string_lossy()
+                .into_owned(),
+            sparse_factor: factor,
+        },
     )
     .unwrap_or_else(|e| panic!("{what}: go w4-sparse-read: {e:#}"));
-    assert!(got.error.is_empty(), "{what}: go cannot load the rust sparse index-header: {}", got.error);
-    let want: SparseJson = invoke_oracle("w5-sparse-build", &BuildReq { index_path: dir.join("index").to_string_lossy().into_owned(), sparse_factor: factor })
-        .unwrap_or_else(|e| panic!("{what}: go w5-sparse-build: {e:#}"));
-    assert_eq!(got.normalized(), want.normalized(), "{what}: sparse index-header differs from the one go builds (sampling rate {factor})");
+    assert!(
+        got.error.is_empty(),
+        "{what}: go cannot load the rust sparse index-header: {}",
+        got.error
+    );
+    let want: SparseJson = invoke_oracle(
+        "w5-sparse-build",
+        &BuildReq {
+            index_path: dir.join("index").to_string_lossy().into_owned(),
+            sparse_factor: factor,
+        },
+    )
+    .unwrap_or_else(|e| panic!("{what}: go w5-sparse-build: {e:#}"));
+    assert_eq!(
+        got.normalized(),
+        want.normalized(),
+        "{what}: sparse index-header differs from the one go builds (sampling rate {factor})"
+    );
 }
 
 fn parse_shard(v: &str) -> (u64, u64) {
     let parts: Vec<&str> = v.split('_').collect();
     assert!(parts.len() == 3 && parts[1] == "of", "bad shard id {v}");
-    (parts[0].parse::<u64>().unwrap() - 1, parts[2].parse().unwrap())
+    (
+        parts[0].parse::<u64>().unwrap() - 1,
+        parts[2].parse().unwrap(),
+    )
 }
 
 fn check_block_shard(dir: &Path, index: u64, count: u64) {
@@ -1231,7 +1662,14 @@ fn check_block_shard(dir: &Path, index: u64, count: u64) {
     let dump = go_dump(snap.path());
     let keys: Vec<&SKey> = dump.keys().collect();
     for (k, s) in keys.iter().zip(stable_shards(&keys, count)) {
-        assert_eq!(s, index, "series {} sits in shard {}_of_{count} but go StableHash says shard {}", skey_str(k), index + 1, s + 1);
+        assert_eq!(
+            s,
+            index,
+            "series {} sits in shard {}_of_{count} but go StableHash says shard {}",
+            skey_str(k),
+            index + 1,
+            s + 1
+        );
     }
 }
 
@@ -1251,8 +1689,16 @@ async fn run_scenario(seed: u64, counters: &mut Counters) {
     let max_phases = plan.tenants.iter().map(|t| t.phases.len()).max().unwrap();
     let mut cleaner_keep = h.cleaner(Duration::from_secs(12 * 3600));
     let mut cleaner_purge = h.cleaner(Duration::ZERO);
-    let caches = Arc::new(Caches { index: MockMemcached::start(), chunks: MockMemcached::start(), metadata: MockMemcached::start() });
-    let variant = [Variant::Plain, Variant::Memcached, Variant::EagerIndexHeader][(seed % 3) as usize];
+    let caches = Arc::new(Caches {
+        index: MockMemcached::start(),
+        chunks: MockMemcached::start(),
+        metadata: MockMemcached::start(),
+    });
+    let variant = [
+        Variant::Plain,
+        Variant::Memcached,
+        Variant::EagerIndexHeader,
+    ][(seed % 3) as usize];
     let stores = Arc::new(
         BucketStores::new(h.root.clone())
             .try_with_bucket_store_config(bucket_store_config(variant, &caches))
@@ -1263,13 +1709,17 @@ async fn run_scenario(seed: u64, counters: &mut Counters) {
     for phase in 0..max_phases {
         let label = format!("seed {seed} phase {phase}");
         for tp in &plan.tenants {
-            let Some(specs) = tp.phases.get(phase) else { continue };
+            let Some(specs) = tp.phases.get(phase) else {
+                continue;
+            };
             let user_bucket = h.compactor.user_bucket(&tp.id);
             let stage = h.work.join("stage");
             std::fs::create_dir_all(&stage).unwrap();
             let truth = truths.entry(tp.id.clone()).or_default();
             for spec in specs {
-                if let Some(id) = upload_spec_block(seed, tp, spec, &user_bucket, &stage, truth).await {
+                if let Some(id) =
+                    upload_spec_block(seed, tp, spec, &user_bucket, &stage, truth).await
+                {
                     counters.blocks_uploaded += 1;
                     uploaded.entry(tp.id.clone()).or_default().insert(id);
                     if spec.premark_old_deletion {
@@ -1281,56 +1731,120 @@ async fn run_scenario(seed: u64, counters: &mut Counters) {
 
         // The Go TSDB read of every block we uploaded must already equal the model (validates the generator).
         for tp in &plan.tenants {
-            let Some(truth) = truths.get(&tp.id) else { continue };
+            let Some(truth) = truths.get(&tp.id) else {
+                continue;
+            };
             let snap = h.work.join("snap-in");
-            snapshot_blocks(&h.root_dir, &tp.id, &tenant_block_ids(&h.root_dir, &tp.id), &snap);
-            assert_same(&format!("{label} {} inputs (go read)", tp.id), truth, &go_dump(&snap));
+            snapshot_blocks(
+                &h.root_dir,
+                &tp.id,
+                &tenant_block_ids(&h.root_dir, &tp.id),
+                &snap,
+            );
+            assert_same(
+                &format!("{label} {} inputs (go read)", tp.id),
+                truth,
+                &go_dump(&snap),
+            );
         }
 
-        let before: BTreeMap<String, TenantState> = plan.tenants.iter().map(|t| (t.id.clone(), tenant_state(&h, &t.id))).collect();
+        let before: BTreeMap<String, TenantState> = plan
+            .tenants
+            .iter()
+            .map(|t| (t.id.clone(), tenant_state(&h, &t.id)))
+            .collect();
         for tp in &plan.tenants {
-            h.compactor.compact_user(&tp.id).await.unwrap_or_else(|e| panic!("{label}: compact {}: {e}", tp.id));
+            h.compactor
+                .compact_user(&tp.id)
+                .await
+                .unwrap_or_else(|e| panic!("{label}: compact {}: {e}", tp.id));
         }
-        cleaner_keep.run_cleanup().await.unwrap_or_else(|e| panic!("{label}: cleanup(keep): {e}"));
+        cleaner_keep
+            .run_cleanup()
+            .await
+            .unwrap_or_else(|e| panic!("{label}: cleanup(keep): {e}"));
 
         for tp in &plan.tenants {
             check_bucket_index(&h, &tp.id, &format!("{label} after compaction")).await;
             let st = tenant_state(&h, &tp.id);
             for id in &before[&tp.id].no_compact {
-                assert!(!st.marked.contains(id), "{label}: {} no-compact block {id} was compacted away", tp.id);
-                assert!(st.live.contains(id), "{label}: {} no-compact block {id} disappeared", tp.id);
+                assert!(
+                    !st.marked.contains(id),
+                    "{label}: {} no-compact block {id} was compacted away",
+                    tp.id
+                );
+                assert!(
+                    st.live.contains(id),
+                    "{label}: {} no-compact block {id} disappeared",
+                    tp.id
+                );
             }
             let ids_before = tenant_block_ids(&h.root_dir, &tp.id);
             h.compactor.compact_user(&tp.id).await.unwrap();
-            assert_eq!(tenant_block_ids(&h.root_dir, &tp.id), ids_before, "{label}: {} second compaction pass changed the bucket", tp.id);
+            assert_eq!(
+                tenant_block_ids(&h.root_dir, &tp.id),
+                ids_before,
+                "{label}: {} second compaction pass changed the bucket",
+                tp.id
+            );
             let snap = h.work.join("snap-live");
             snapshot_blocks(&h.root_dir, &tp.id, &st.live, &snap);
             let truth = &truths[&tp.id];
-            assert_same(&format!("{label} {} live blocks (go read)", tp.id), truth, &go_dump(&snap));
+            assert_same(
+                &format!("{label} {} live blocks (go read)", tp.id),
+                truth,
+                &go_dump(&snap),
+            );
             counters.series_checked += truth.len();
             counters.samples_checked += truth.values().map(|s| s.len()).sum::<usize>();
-            verify_live_blocks(&h, &tp.id, &st, &label, symbol_threshold, sparse_rate, counters);
+            verify_live_blocks(
+                &h,
+                &tp.id,
+                &st,
+                &label,
+                symbol_threshold,
+                sparse_rate,
+                counters,
+            );
         }
 
-        cleaner_purge.run_cleanup().await.unwrap_or_else(|e| panic!("{label}: cleanup(purge): {e}"));
+        cleaner_purge
+            .run_cleanup()
+            .await
+            .unwrap_or_else(|e| panic!("{label}: cleanup(purge): {e}"));
         for tp in &plan.tenants {
             check_bucket_index(&h, &tp.id, &format!("{label} after purge")).await;
             let st = tenant_state(&h, &tp.id);
-            assert!(st.marked.is_empty(), "{label}: {} purge left deletion-marked blocks {:?}", tp.id, st.marked);
+            assert!(
+                st.marked.is_empty(),
+                "{label}: {} purge left deletion-marked blocks {:?}",
+                tp.id,
+                st.marked
+            );
             // Lineage: compaction.sources of the live blocks must account for every block that was merged away.
             let all = uploaded.get(&tp.id).cloned().unwrap_or_default();
             let gone_premarked = premarked.get(&tp.id).cloned().unwrap_or_default();
             let mut covered: BTreeSet<Ulid> = BTreeSet::new();
             for id in &st.live {
-                let m = ShipperBlockMeta::read_from_dir(h.root_dir.join(&tp.id).join(id.to_string())).unwrap();
+                let m =
+                    ShipperBlockMeta::read_from_dir(h.root_dir.join(&tp.id).join(id.to_string()))
+                        .unwrap();
                 for src in &m.compaction.sources {
-                    assert!(all.contains(src), "{label}: {}/{id} lists unknown source {src}", tp.id);
+                    assert!(
+                        all.contains(src),
+                        "{label}: {}/{id} lists unknown source {src}",
+                        tp.id
+                    );
                     covered.insert(*src);
                 }
                 let mut sorted = m.compaction.sources.clone();
                 sorted.sort();
                 sorted.dedup();
-                assert_eq!(sorted, m.compaction.sources, "{label}: {}/{id} sources must be sorted and unique", tp.id);
+                assert_eq!(
+                    sorted, m.compaction.sources,
+                    "{label}: {}/{id} sources must be sorted and unique",
+                    tp.id
+                );
             }
             for src in &all {
                 if gone_premarked.contains(src) || st.live.contains(src) {
@@ -1339,8 +1853,17 @@ async fn run_scenario(seed: u64, counters: &mut Counters) {
                 assert!(covered.contains(src), "{label}: {} block {src} was merged away but no live block carries it in compaction.sources", tp.id);
             }
             let snap = h.work.join("snap-purged");
-            snapshot_blocks(&h.root_dir, &tp.id, &tenant_block_ids(&h.root_dir, &tp.id), &snap);
-            assert_same(&format!("{label} {} after purge (go read)", tp.id), &truths[&tp.id], &go_dump(&snap));
+            snapshot_blocks(
+                &h.root_dir,
+                &tp.id,
+                &tenant_block_ids(&h.root_dir, &tp.id),
+                &snap,
+            );
+            assert_same(
+                &format!("{label} {} after purge (go read)", tp.id),
+                &truths[&tp.id],
+                &go_dump(&snap),
+            );
         }
 
         // Store-gateway: incremental sync of the new bucket state, then differential queries.
@@ -1349,9 +1872,13 @@ async fn run_scenario(seed: u64, counters: &mut Counters) {
             let stores = stores.clone();
             tokio::task::spawn_blocking(move || {
                 if phase == 0 {
-                    stores.initial_sync().unwrap_or_else(|e| panic!("store-gateway initial sync: {e}"));
+                    stores
+                        .initial_sync()
+                        .unwrap_or_else(|e| panic!("store-gateway initial sync: {e}"));
                 } else {
-                    stores.sync_blocks().unwrap_or_else(|e| panic!("store-gateway sync: {e}"));
+                    stores
+                        .sync_blocks()
+                        .unwrap_or_else(|e| panic!("store-gateway sync: {e}"));
                 }
             })
             .await
@@ -1365,11 +1892,20 @@ async fn run_scenario(seed: u64, counters: &mut Counters) {
             let tenant = tp.id.clone();
             let label = format!("{label} sg[{variant:?}]");
             let live = st.live.clone();
-            let mut sgc = SgCounters { series_queries: 0, label_queries: 0, series: 0 };
+            let mut sgc = SgCounters {
+                series_queries: 0,
+                label_queries: 0,
+                series: 0,
+            };
             let sgc = tokio::task::spawn_blocking(move || {
                 let mut rng = Rng::new(mix(seed, phase as u64, 77));
-                let threads = std::env::var("W5_SG_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
-                check_store_gateway(&stores, &tenant, &snap, &live, &mut rng, &label, threads, &mut sgc);
+                let threads = std::env::var("W5_SG_THREADS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(4);
+                check_store_gateway(
+                    &stores, &tenant, &snap, &live, &mut rng, &label, threads, &mut sgc,
+                );
                 sgc
             })
             .await
@@ -1387,8 +1923,14 @@ async fn run_scenario(seed: u64, counters: &mut Counters) {
         let (mh, mm, ms) = caches.metadata.snapshot();
         eprintln!("seed {seed} metadata cache: hits={mh} misses={mm} sets={ms}");
         eprintln!("seed {seed} memcached traffic: index hits={ih} sets={is}; chunks hits={ch} sets={cs}; metadata sets={ms}");
-        assert!(is > 0 && cs > 0 && ms > 0, "seed {seed}: a bucket cache saw no writes (index={is} chunks={cs} metadata={ms})");
-        assert!(ih > 0 && ch > 0, "seed {seed}: warm queries never hit the index/chunks cache (index={ih} chunks={ch})");
+        assert!(
+            is > 0 && cs > 0 && ms > 0,
+            "seed {seed}: a bucket cache saw no writes (index={is} chunks={cs} metadata={ms})"
+        );
+        assert!(
+            ih > 0 && ch > 0,
+            "seed {seed}: warm queries never hit the index/chunks cache (index={ih} chunks={ch})"
+        );
 
         // A second store-gateway with empty local state but the same warm remote caches must answer identically.
         let before = (caches.index.snapshot().0, caches.chunks.snapshot().0);
@@ -1400,7 +1942,13 @@ async fn run_scenario(seed: u64, counters: &mut Counters) {
         );
         {
             let stores2 = stores2.clone();
-            tokio::task::spawn_blocking(move || stores2.initial_sync().unwrap_or_else(|e| panic!("warm store-gateway sync: {e}"))).await.unwrap();
+            tokio::task::spawn_blocking(move || {
+                stores2
+                    .initial_sync()
+                    .unwrap_or_else(|e| panic!("warm store-gateway sync: {e}"))
+            })
+            .await
+            .unwrap();
         }
         for tp in &plan.tenants {
             let st = tenant_state(&h, &tp.id);
@@ -1408,10 +1956,16 @@ async fn run_scenario(seed: u64, counters: &mut Counters) {
             snapshot_blocks(&h.root_dir, &tp.id, &st.live, &snap);
             let (stores2, tenant, live) = (stores2.clone(), tp.id.clone(), st.live.clone());
             let label = format!("seed {seed} warm-cache store-gateway");
-            let mut sgc = SgCounters { series_queries: 0, label_queries: 0, series: 0 };
+            let mut sgc = SgCounters {
+                series_queries: 0,
+                label_queries: 0,
+                series: 0,
+            };
             let sgc = tokio::task::spawn_blocking(move || {
                 let mut rng = Rng::new(mix(seed, 99, 5));
-                check_store_gateway(&stores2, &tenant, &snap, &live, &mut rng, &label, 4, &mut sgc);
+                check_store_gateway(
+                    &stores2, &tenant, &snap, &live, &mut rng, &label, 4, &mut sgc,
+                );
                 sgc
             })
             .await
@@ -1421,17 +1975,35 @@ async fn run_scenario(seed: u64, counters: &mut Counters) {
             counters.sg_series_compared += sgc.series;
         }
         let after = (caches.index.snapshot().0, caches.chunks.snapshot().0);
-        assert!(after.0 > before.0 && after.1 > before.1, "seed {seed}: the second store-gateway never read from the shared warm caches");
+        assert!(
+            after.0 > before.0 && after.1 > before.1,
+            "seed {seed}: the second store-gateway never read from the shared warm caches"
+        );
         let stores2 = stores2.clone();
-        tokio::task::spawn_blocking(move || stores2.close_all().unwrap_or_else(|e| panic!("closing the warm store-gateway: {e}"))).await.unwrap();
+        tokio::task::spawn_blocking(move || {
+            stores2
+                .close_all()
+                .unwrap_or_else(|e| panic!("closing the warm store-gateway: {e}"))
+        })
+        .await
+        .unwrap();
     }
     {
         // A stopping service closes every tenant store and with it every index-header reader and file handle.
         let stores = stores.clone();
-        tokio::task::spawn_blocking(move || stores.close_all().unwrap_or_else(|e| panic!("closing the store-gateway: {e}"))).await.unwrap();
+        tokio::task::spawn_blocking(move || {
+            stores
+                .close_all()
+                .unwrap_or_else(|e| panic!("closing the store-gateway: {e}"))
+        })
+        .await
+        .unwrap();
     }
     if std::env::var("W5_FD_TRACE").is_ok() {
-        eprintln!("seed {seed}: open fds before closing the store-gateway {fds_before_close}, after {}", open_fds());
+        eprintln!(
+            "seed {seed}: open fds before closing the store-gateway {fds_before_close}, after {}",
+            open_fds()
+        );
     }
     counters.scenarios += 1;
 }
@@ -1442,7 +2014,10 @@ async fn run_scenario(seed: u64, counters: &mut Counters) {
 fn raise_nofile_limit() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        let mut lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
         // SAFETY: plain libc calls on a stack-allocated struct.
         unsafe {
             if libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) == 0 && lim.rlim_cur < lim.rlim_max {
@@ -1454,18 +2029,27 @@ fn raise_nofile_limit() {
 }
 
 fn open_fds() -> usize {
-    std::fs::read_dir("/proc/self/fd").map(|d| d.count()).unwrap_or(0)
+    std::fs::read_dir("/proc/self/fd")
+        .map(|d| d.count())
+        .unwrap_or(0)
 }
 
 fn scenario_count(default: usize) -> usize {
-    std::env::var("W5_FUZZ_SCENARIOS").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    std::env::var("W5_FUZZ_SCENARIOS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 /// Runs scenarios [first + lane * per_lane, first + (lane + 1) * per_lane). The lanes are separate
 /// tests so that cargo runs them in parallel.
 fn run_main_lane(lane: u64) {
     raise_nofile_limit();
-    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
     let mut counters = Counters {
         scenarios: 0,
         blocks_uploaded: 0,
@@ -1477,7 +2061,10 @@ fn run_main_lane(lane: u64) {
         sg_series_compared: 0,
         sparse_headers: 0,
     };
-    let first: u64 = std::env::var("W5_FUZZ_FIRST_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let first: u64 = std::env::var("W5_FUZZ_FIRST_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     let per_lane = scenario_count(5) as u64;
     for seed in first + lane * per_lane..first + (lane + 1) * per_lane {
         rt.block_on(run_scenario(seed, &mut counters));
@@ -1553,7 +2140,11 @@ impl MockMemcached {
         let shutdown = Arc::new(tokio::sync::Notify::new());
         let thread_shutdown = shutdown.clone();
         std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
             rt.block_on(async move {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 tx.send(listener.local_addr().unwrap().to_string()).unwrap();
@@ -1584,8 +2175,15 @@ impl MockMemcached {
                                         match found {
                                             Some((flags, value)) => {
                                                 stats.hits.fetch_add(1, Ordering::Relaxed);
-                                                let cas = if parts[0] == "gets" { " 1" } else { "" };
-                                                out.extend_from_slice(format!("VALUE {key} {flags} {}{cas}\r\n", value.len()).as_bytes());
+                                                let cas =
+                                                    if parts[0] == "gets" { " 1" } else { "" };
+                                                out.extend_from_slice(
+                                                    format!(
+                                                        "VALUE {key} {flags} {}{cas}\r\n",
+                                                        value.len()
+                                                    )
+                                                    .as_bytes(),
+                                                );
                                                 out.extend_from_slice(&value);
                                                 out.extend_from_slice(b"\r\n");
                                             }
@@ -1618,11 +2216,23 @@ impl MockMemcached {
                                     if stored {
                                         stats.sets.fetch_add(1, Ordering::Relaxed);
                                     }
-                                    let _ = wr.write_all(if stored { b"STORED\r\n" } else { b"NOT_STORED\r\n" }).await;
+                                    let _ = wr
+                                        .write_all(if stored {
+                                            b"STORED\r\n"
+                                        } else {
+                                            b"NOT_STORED\r\n"
+                                        })
+                                        .await;
                                 }
                                 "delete" => {
                                     let removed = store.lock().remove(parts[1]).is_some();
-                                    let _ = wr.write_all(if removed { b"DELETED\r\n" } else { b"NOT_FOUND\r\n" }).await;
+                                    let _ = wr
+                                        .write_all(if removed {
+                                            b"DELETED\r\n"
+                                        } else {
+                                            b"NOT_FOUND\r\n"
+                                        })
+                                        .await;
                                 }
                                 "touch" => {
                                     let _ = wr.write_all(b"TOUCHED\r\n").await;
@@ -1636,7 +2246,11 @@ impl MockMemcached {
                                 }
                                 "quit" => return,
                                 other => {
-                                    let _ = wr.write_all(format!("ERROR unsupported {other}\r\n").as_bytes()).await;
+                                    let _ = wr
+                                        .write_all(
+                                            format!("ERROR unsupported {other}\r\n").as_bytes(),
+                                        )
+                                        .await;
                                 }
                             }
                         }
@@ -1644,7 +2258,12 @@ impl MockMemcached {
                 }
             });
         });
-        Self { addr: rx.recv().unwrap(), stats, store, shutdown }
+        Self {
+            addr: rx.recv().unwrap(),
+            stats,
+            store,
+            shutdown,
+        }
     }
 
     /// Models TTL expiry of everything cached so far.
@@ -1654,7 +2273,11 @@ impl MockMemcached {
 
     fn snapshot(&self) -> (u64, u64, u64) {
         use std::sync::atomic::Ordering;
-        (self.stats.hits.load(Ordering::Relaxed), self.stats.misses.load(Ordering::Relaxed), self.stats.sets.load(Ordering::Relaxed))
+        (
+            self.stats.hits.load(Ordering::Relaxed),
+            self.stats.misses.load(Ordering::Relaxed),
+            self.stats.sets.load(Ordering::Relaxed),
+        )
     }
 }
 
@@ -1673,7 +2296,11 @@ enum Variant {
 
 fn bucket_store_config(variant: Variant, caches: &Caches) -> mimir_config::BucketStoreConfig {
     // small limiter batches
-    let mut cfg = mimir_config::BucketStoreConfig { tenant_sync_concurrency: 2, streaming_series_batch_size: 7, ..Default::default() };
+    let mut cfg = mimir_config::BucketStoreConfig {
+        tenant_sync_concurrency: 2,
+        streaming_series_batch_size: 7,
+        ..Default::default()
+    };
     if matches!(variant, Variant::Memcached | Variant::EagerIndexHeader) {
         let set = |m: &mut mimir_config::MemcachedClientConfig, addr: &str| {
             m.addresses = addr.to_string();
@@ -1710,7 +2337,11 @@ struct SgSeriesResult {
 }
 
 fn lm(typ: i32, name: &str, value: &str) -> storepb::LabelMatcher {
-    storepb::LabelMatcher { r#type: typ, name: name.into(), value: value.into() }
+    storepb::LabelMatcher {
+        r#type: typ,
+        name: name.into(),
+        value: value.into(),
+    }
 }
 
 fn to_sg_matchers(ms: &[QMatcher]) -> Vec<storepb::LabelMatcher> {
@@ -1735,7 +2366,12 @@ fn assemble_series(resps: Vec<storepb::SeriesResponse>, skip_chunks: bool) -> Sg
                 for s in b.series {
                     let key: SKey = s.labels.into_iter().map(|l| (l.name, l.value)).collect();
                     if let Some((prev, _)) = series.last() {
-                        assert!(prev < &key, "series not strictly sorted: {} then {}", skey_str(prev), skey_str(&key));
+                        assert!(
+                            prev < &key,
+                            "series not strictly sorted: {} then {}",
+                            skey_str(prev),
+                            skey_str(&key)
+                        );
                     }
                     series.push((key, Vec::new()));
                 }
@@ -1753,7 +2389,10 @@ fn assemble_series(resps: Vec<storepb::SeriesResponse>, skip_chunks: bool) -> Sg
                 let all_but_last = total - sizes.last().copied().unwrap_or(0);
                 chunk_batches.push((total, all_but_last, sizes.len()));
                 for sc in b.series {
-                    assert_eq!(sc.series_index, next_index, "streaming chunk series_index out of order");
+                    assert_eq!(
+                        sc.series_index, next_index,
+                        "streaming chunk series_index out of order"
+                    );
                     next_index += 1;
                     series[sc.series_index as usize].1 = sc.chunks;
                 }
@@ -1763,13 +2402,32 @@ fn assemble_series(resps: Vec<storepb::SeriesResponse>, skip_chunks: bool) -> Sg
     }
     assert!(ended, "no end-of-series-stream message");
     if skip_chunks {
-        assert!(chunk_batches.is_empty(), "skip_chunks response carried chunks");
+        assert!(
+            chunk_batches.is_empty(),
+            "skip_chunks response carried chunks"
+        );
     } else {
-        assert!(series.iter().all(|(_, c)| !c.is_empty()), "a streamed series had no chunks");
-        assert_eq!(next_index as usize, series.len(), "not every series got a chunks entry");
+        assert!(
+            series.iter().all(|(_, c)| !c.is_empty()),
+            "a streamed series had no chunks"
+        );
+        assert_eq!(
+            next_index as usize,
+            series.len(),
+            "not every series got a chunks entry"
+        );
     }
-    let queried_blocks = hints.expect("no response hints").queried_blocks.into_iter().map(|b| b.id).collect();
-    SgSeriesResult { series, queried_blocks, chunk_batches }
+    let queried_blocks = hints
+        .expect("no response hints")
+        .queried_blocks
+        .into_iter()
+        .map(|b| b.id)
+        .collect();
+    SgSeriesResult {
+        series,
+        queried_blocks,
+        chunk_batches,
+    }
 }
 
 fn decode_sg_chunk(c: &storepb::AggrChunk) -> Vec<DecodedSample> {
@@ -1795,15 +2453,31 @@ fn sg_to_truth(res: &SgSeriesResult, mint: i64, maxt: i64) -> Truth {
         for c in chunks {
             let decoded = decode_sg_chunk(c);
             assert!(!decoded.is_empty(), "empty chunk for {}", skey_str(key));
-            assert_eq!(decoded.first().unwrap().t, c.min_time, "{}: chunk min_time header", skey_str(key));
-            assert_eq!(decoded.last().unwrap().t, c.max_time, "{}: chunk max_time header", skey_str(key));
+            assert_eq!(
+                decoded.first().unwrap().t,
+                c.min_time,
+                "{}: chunk min_time header",
+                skey_str(key)
+            );
+            assert_eq!(
+                decoded.last().unwrap().t,
+                c.max_time,
+                "{}: chunk max_time header",
+                skey_str(key)
+            );
             for d in decoded {
                 if d.t < mint || d.t > maxt {
                     continue;
                 }
                 let v = canon(&d.value);
                 if let Some(prev) = samples.insert(d.t, v.clone()) {
-                    assert_eq!(prev, v, "{}: replica chunks disagree at t={}", skey_str(key), d.t);
+                    assert_eq!(
+                        prev,
+                        v,
+                        "{}: replica chunks disagree at t={}",
+                        skey_str(key),
+                        d.t
+                    );
                 }
             }
         }
@@ -1815,7 +2489,17 @@ fn sg_to_truth(res: &SgSeriesResult, mint: i64, maxt: i64) -> Truth {
 }
 
 fn go_matchers_str(ms: &[QMatcher]) -> String {
-    ms.iter().map(|m| format!("{}{}{:?}", m.name, ["=", "!=", "=~", "!~"][m.typ as usize], m.value)).collect::<Vec<_>>().join(",")
+    ms.iter()
+        .map(|m| {
+            format!(
+                "{}{}{:?}",
+                m.name,
+                ["=", "!=", "=~", "!~"][m.typ as usize],
+                m.value
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn go_truth_from(r: &QResult) -> Truth {
@@ -1829,7 +2513,11 @@ fn go_truth_from(r: &QResult) -> Truth {
 }
 
 fn qm(typ: i32, name: &str, value: &str) -> QMatcher {
-    QMatcher { typ, name: name.into(), value: value.into() }
+    QMatcher {
+        typ,
+        name: name.into(),
+        value: value.into(),
+    }
 }
 
 fn gen_matchers(rng: &mut Rng, keys: &[&SKey]) -> Vec<QMatcher> {
@@ -1839,9 +2527,20 @@ fn gen_matchers(rng: &mut Rng, keys: &[&SKey]) -> Vec<QMatcher> {
     let job = get("job").unwrap_or_default();
     match rng.below(18) {
         0 => vec![qm(0, "__name__", &name)],
-        1 => vec![qm(2, "__name__", &format!("{}.*", name.chars().take(3).collect::<String>()))],
+        1 => vec![qm(
+            2,
+            "__name__",
+            &format!("{}.*", name.chars().take(3).collect::<String>()),
+        )],
         2 => vec![qm(2, "__name__", ".+"), qm(1, "job", &job)],
-        3 => vec![qm(2, "__name__", ".+"), qm(3, "job", &format!("{}.*", job.chars().take(2).collect::<String>()))],
+        3 => vec![
+            qm(2, "__name__", ".+"),
+            qm(
+                3,
+                "job",
+                &format!("{}.*", job.chars().take(2).collect::<String>()),
+            ),
+        ],
         4 => vec![qm(0, "job", &job), qm(2, "instance", "host-[1-4].*")],
         5 => vec![qm(0, "__name__", &name), qm(0, "zone", "")],
         6 => vec![qm(2, "__name__", ".+"), qm(2, "env", "prod|dev")],
@@ -1852,13 +2551,23 @@ fn gen_matchers(rng: &mut Rng, keys: &[&SKey]) -> Vec<QMatcher> {
         11 => vec![qm(2, "__name__", ".*")],
         12 => vec![qm(2, "__name__", "(?i)HTTP.*|UP")],
         13 => vec![qm(2, "job", "\\pL+"), qm(2, "__name__", ".+")],
-        14 => vec![qm(2, "instance", "host-.\\.example:91.0"), qm(3, "zone", "zone-1|zone-3")],
-        15 => vec![qm(2, "name", "")].into_iter().chain([qm(2, "__name__", "[a-z_]+total|node_.*")]).collect(),
+        14 => vec![
+            qm(2, "instance", "host-.\\.example:91.0"),
+            qm(3, "zone", "zone-1|zone-3"),
+        ],
+        15 => vec![qm(2, "name", "")]
+            .into_iter()
+            .chain([qm(2, "__name__", "[a-z_]+total|node_.*")])
+            .collect(),
         16 => match k.iter().find(|(n, v)| !n.is_ascii() || !v.is_ascii()) {
             Some((n, v)) => vec![qm(0, n, v)],
             None => vec![qm(2, "job", "(日本語|über|émoji-.*)")],
         },
-        _ => vec![qm(2, "__name__", ".+"), qm(1, "long", ""), qm(3, "weird", ".*quoted.*")],
+        _ => vec![
+            qm(2, "__name__", ".+"),
+            qm(1, "long", ""),
+            qm(3, "weird", ".*quoted.*"),
+        ],
     }
 }
 
@@ -1878,7 +2587,13 @@ fn sg_range(mint: i64, maxt: i64) -> (i64, i64) {
     (mint, maxt)
 }
 
-fn series_request(mint: i64, maxt: i64, ms: &[QMatcher], skip_chunks: bool, batch: u64) -> storepb::SeriesRequest {
+fn series_request(
+    mint: i64,
+    maxt: i64,
+    ms: &[QMatcher],
+    skip_chunks: bool,
+    batch: u64,
+) -> storepb::SeriesRequest {
     let (min_time, max_time) = sg_range(mint, maxt);
     storepb::SeriesRequest {
         min_time,
@@ -1909,7 +2624,17 @@ fn stable_shards(keys: &[&SKey], shards: u64) -> Vec<u64> {
     let resp: Resp = invoke_oracle(
         "w5-shard-of",
         &Req {
-            labels: keys.iter().map(|k| k.iter().map(|(n, v)| LabelJson { name: n.clone(), value: v.clone() }).collect()).collect(),
+            labels: keys
+                .iter()
+                .map(|k| {
+                    k.iter()
+                        .map(|(n, v)| LabelJson {
+                            name: n.clone(),
+                            value: v.clone(),
+                        })
+                        .collect()
+                })
+                .collect(),
             shards,
         },
     )
@@ -1938,34 +2663,82 @@ fn check_store_gateway(
     let mut queries: Vec<Query> = Vec::new();
     for _ in 0..14 {
         let (mint, maxt) = gen_range(rng);
-        queries.push(Query { kind: "select", min_time: mint, max_time: maxt, matchers: gen_matchers(rng, &keys), label: String::new() });
+        queries.push(Query {
+            kind: "select",
+            min_time: mint,
+            max_time: maxt,
+            matchers: gen_matchers(rng, &keys),
+            label: String::new(),
+        });
     }
     for _ in 0..4 {
         let (mint, maxt) = gen_range(rng);
-        queries.push(Query { kind: "label_names", min_time: mint, max_time: maxt, matchers: if rng.chance(1, 2) { gen_matchers(rng, &keys) } else { vec![] }, label: String::new() });
+        queries.push(Query {
+            kind: "label_names",
+            min_time: mint,
+            max_time: maxt,
+            matchers: if rng.chance(1, 2) {
+                gen_matchers(rng, &keys)
+            } else {
+                vec![]
+            },
+            label: String::new(),
+        });
     }
     for _ in 0..6 {
         let (mint, maxt) = gen_range(rng);
-        let lab = rng.pick(&["__name__", "job", "instance", "env", "zone", "pod", "名前", "nonexistent"]).to_string();
-        queries.push(Query { kind: "label_values", min_time: mint, max_time: maxt, matchers: if rng.chance(1, 2) { gen_matchers(rng, &keys) } else { vec![] }, label: lab });
+        let lab = rng
+            .pick(&[
+                "__name__",
+                "job",
+                "instance",
+                "env",
+                "zone",
+                "pod",
+                "名前",
+                "nonexistent",
+            ])
+            .to_string();
+        queries.push(Query {
+            kind: "label_values",
+            min_time: mint,
+            max_time: maxt,
+            matchers: if rng.chance(1, 2) {
+                gen_matchers(rng, &keys)
+            } else {
+                vec![]
+            },
+            label: lab,
+        });
     }
     let go = go_query(snap, &queries);
     assert_eq!(go.results.len(), queries.len());
     let live_ids: BTreeSet<String> = live.iter().map(|u| u.to_string()).collect();
-    assert_eq!(go.block_ulids.iter().cloned().collect::<BTreeSet<_>>(), live_ids, "{label}: go sees a different block set");
+    assert_eq!(
+        go.block_ulids.iter().cloned().collect::<BTreeSet<_>>(),
+        live_ids,
+        "{label}: go sees a different block set"
+    );
 
     let run_pass = |pass: &str| {
         let stores = stores.clone();
         let queries = queries.clone();
         let tenant = tenant.to_string();
         let n = queries.len();
-        let work = move |qi: usize| -> Vec<(usize, String, Result<(Truth, Vec<String>, Vec<usize>), String>)> {
+        let work = move |qi: usize| -> Vec<(
+            usize,
+            String,
+            Result<(Truth, Vec<String>, Vec<usize>), String>,
+        )> {
             let q = &queries[qi];
             let mut out = Vec::new();
             match q.kind {
                 "select" => {
                     let batch = [0u64, 1, 3, 50][qi % 4];
-                    let resp = stores.series(&tenant, &series_request(q.min_time, q.max_time, &q.matchers, false, batch));
+                    let resp = stores.series(
+                        &tenant,
+                        &series_request(q.min_time, q.max_time, &q.matchers, false, batch),
+                    );
                     out.push((qi, "series".to_string(), resp.map(|r| {
                         let res = assemble_series(r, false);
                         let sizes = res.chunk_batches.iter().map(|b| b.0).collect::<Vec<_>>();
@@ -1976,12 +2749,37 @@ fn check_store_gateway(
                     })));
                 }
                 "label_names" => {
-                    let resp = stores.label_names(&tenant, &storepb::LabelNamesRequest { start: q.min_time, end: q.max_time, matchers: to_sg_matchers(&q.matchers), ..Default::default() });
-                    out.push((qi, "names".to_string(), resp.map(|r| (Truth::new(), r.names, vec![]))));
+                    let resp = stores.label_names(
+                        &tenant,
+                        &storepb::LabelNamesRequest {
+                            start: q.min_time,
+                            end: q.max_time,
+                            matchers: to_sg_matchers(&q.matchers),
+                            ..Default::default()
+                        },
+                    );
+                    out.push((
+                        qi,
+                        "names".to_string(),
+                        resp.map(|r| (Truth::new(), r.names, vec![])),
+                    ));
                 }
                 _ => {
-                    let resp = stores.label_values(&tenant, &storepb::LabelValuesRequest { label: q.label.clone(), start: q.min_time, end: q.max_time, matchers: to_sg_matchers(&q.matchers), ..Default::default() });
-                    out.push((qi, "values".to_string(), resp.map(|r| (Truth::new(), r.values, vec![]))));
+                    let resp = stores.label_values(
+                        &tenant,
+                        &storepb::LabelValuesRequest {
+                            label: q.label.clone(),
+                            start: q.min_time,
+                            end: q.max_time,
+                            matchers: to_sg_matchers(&q.matchers),
+                            ..Default::default()
+                        },
+                    );
+                    out.push((
+                        qi,
+                        "values".to_string(),
+                        resp.map(|r| (Truth::new(), r.values, vec![])),
+                    ));
                 }
             }
             out
@@ -1990,14 +2788,19 @@ fn check_store_gateway(
             let handles: Vec<_> = (0..threads)
                 .map(|t| {
                     let work = &work;
-                    let rt_handle = std::env::var("W5_SG_ENTER").ok().map(|_| tokio::runtime::Handle::current());
+                    let rt_handle = std::env::var("W5_SG_ENTER")
+                        .ok()
+                        .map(|_| tokio::runtime::Handle::current());
                     scope.spawn(move || {
                         let _guard = rt_handle.as_ref().map(|h| h.enter());
                         (t..n).step_by(threads).flat_map(work).collect::<Vec<_>>()
                     })
                 })
                 .collect();
-            handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect()
         });
         let _ = pass;
         results
@@ -2008,19 +2811,27 @@ fn check_store_gateway(
         assert_eq!(results.len(), queries.len());
         for (qi, kind, res) in results {
             let q = &queries[qi];
-            let ctx = format!("{label} [{pass}] {tenant} {} {{{}}} [{}, {}]", q.kind, go_matchers_str(&q.matchers), q.min_time, q.max_time);
+            let ctx = format!(
+                "{label} [{pass}] {tenant} {} {{{}}} [{}, {}]",
+                q.kind,
+                go_matchers_str(&q.matchers),
+                q.min_time,
+                q.max_time
+            );
             let g = &go.results[qi];
             match kind.as_str() {
                 "series" => {
                     sgc.series_queries += 1;
-                    let (sg_truth, _, _) = res.unwrap_or_else(|e| panic!("{ctx}: store-gateway error: {e}"));
+                    let (sg_truth, _, _) =
+                        res.unwrap_or_else(|e| panic!("{ctx}: store-gateway error: {e}"));
                     let want = go_truth_from(g);
                     sgc.series += want.len();
                     assert_same(&ctx, &want, &sg_truth);
                 }
                 _ => {
                     sgc.label_queries += 1;
-                    let (_, got, _) = res.unwrap_or_else(|e| panic!("{ctx}: store-gateway error: {e}"));
+                    let (_, got, _) =
+                        res.unwrap_or_else(|e| panic!("{ctx}: store-gateway error: {e}"));
                     assert!(g.err.is_empty(), "{ctx}: go error {}", g.err);
                     let mut want = g.values.clone().unwrap_or_default();
                     want.sort();
@@ -2042,24 +2853,67 @@ fn check_store_gateway(
         }
         let limit = 1 + rng.below(want.len() - 1);
         let got = if q.kind == "label_names" {
-            stores.label_names(tenant, &storepb::LabelNamesRequest { start: q.min_time, end: q.max_time, matchers: to_sg_matchers(&q.matchers), limit: limit as i64, ..Default::default() }).map(|r| r.names)
+            stores
+                .label_names(
+                    tenant,
+                    &storepb::LabelNamesRequest {
+                        start: q.min_time,
+                        end: q.max_time,
+                        matchers: to_sg_matchers(&q.matchers),
+                        limit: limit as i64,
+                        ..Default::default()
+                    },
+                )
+                .map(|r| r.names)
         } else {
-            stores.label_values(tenant, &storepb::LabelValuesRequest { label: q.label.clone(), start: q.min_time, end: q.max_time, matchers: to_sg_matchers(&q.matchers), limit: limit as i64, ..Default::default() }).map(|r| r.values)
+            stores
+                .label_values(
+                    tenant,
+                    &storepb::LabelValuesRequest {
+                        label: q.label.clone(),
+                        start: q.min_time,
+                        end: q.max_time,
+                        matchers: to_sg_matchers(&q.matchers),
+                        limit: limit as i64,
+                        ..Default::default()
+                    },
+                )
+                .map(|r| r.values)
         };
         let got = got.unwrap_or_else(|e| panic!("{label} {tenant} {} limit {limit}: {e}", q.kind));
-        assert_eq!(got, want[..limit].to_vec(), "{label} {tenant} {} {{{}}} limit {limit}", q.kind, go_matchers_str(&q.matchers));
+        assert_eq!(
+            got,
+            want[..limit].to_vec(),
+            "{label} {tenant} {} {{{}}} limit {limit}",
+            q.kind,
+            go_matchers_str(&q.matchers)
+        );
     }
 
     // ---- skip_chunks, limit, shards and block matchers on one unsharded reference query
     let (mint, maxt) = (T0, T0 + H24);
     let ms = vec![qm(2, "__name__", ".+")];
     let full = {
-        let r = stores.series(tenant, &series_request(mint, maxt, &ms, false, 0)).expect("series");
+        let r = stores
+            .series(tenant, &series_request(mint, maxt, &ms, false, 0))
+            .expect("series");
         assemble_series(r, false)
     };
     let full_keys: Vec<SKey> = full.series.iter().map(|(k, _)| k.clone()).collect();
-    let skip = assemble_series(stores.series(tenant, &series_request(mint, maxt, &ms, true, 0)).expect("skip chunks"), true);
-    assert_eq!(skip.series.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), full_keys, "{label}: skip_chunks series differ");
+    let skip = assemble_series(
+        stores
+            .series(tenant, &series_request(mint, maxt, &ms, true, 0))
+            .expect("skip chunks"),
+        true,
+    );
+    assert_eq!(
+        skip.series
+            .iter()
+            .map(|(k, _)| k.clone())
+            .collect::<Vec<_>>(),
+        full_keys,
+        "{label}: skip_chunks series differ"
+    );
     assert_eq!(skip.queried_blocks, full.queried_blocks);
 
     if full_keys.len() > 2 {
@@ -2067,7 +2921,15 @@ fn check_store_gateway(
         let mut req = series_request(mint, maxt, &ms, true, 0);
         req.limit = lim as i64;
         let limited = assemble_series(stores.series(tenant, &req).expect("limit"), true);
-        assert_eq!(limited.series.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), full_keys[..lim].to_vec(), "{label}: series limit {lim} must return the first {lim} series");
+        assert_eq!(
+            limited
+                .series
+                .iter()
+                .map(|(k, _)| k.clone())
+                .collect::<Vec<_>>(),
+            full_keys[..lim].to_vec(),
+            "{label}: series limit {lim} must return the first {lim} series"
+        );
     }
 
     // __query_shard__: partitions the unsharded result, assignment equals Go StableHash
@@ -2078,18 +2940,43 @@ fn check_store_gateway(
     for idx in 0..count {
         let mut sms = ms.clone();
         sms.push(qm(0, "__query_shard__", &format!("{}_of_{count}", idx + 1)));
-        let got = assemble_series(stores.series(tenant, &series_request(mint, maxt, &sms, true, 0)).expect("shard"), true);
-        let want: Vec<SKey> = full_keys.iter().zip(&expected_shard).filter(|(_, s)| **s == idx).map(|(k, _)| k.clone()).collect();
-        assert_eq!(got.series.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), want, "{label}: query shard {}_of_{count}", idx + 1);
+        let got = assemble_series(
+            stores
+                .series(tenant, &series_request(mint, maxt, &sms, true, 0))
+                .expect("shard"),
+            true,
+        );
+        let want: Vec<SKey> = full_keys
+            .iter()
+            .zip(&expected_shard)
+            .filter(|(_, s)| **s == idx)
+            .map(|(k, _)| k.clone())
+            .collect();
+        assert_eq!(
+            got.series
+                .iter()
+                .map(|(k, _)| k.clone())
+                .collect::<Vec<_>>(),
+            want,
+            "{label}: query shard {}_of_{count}",
+            idx + 1
+        );
         seen += want.len();
     }
-    assert_eq!(seen, full_keys.len(), "{label}: shards must partition the series");
+    assert_eq!(
+        seen,
+        full_keys.len(),
+        "{label}: shards must partition the series"
+    );
 
     // __block_id: only the selected blocks are queried and only their data is returned
     if live.len() > 1 {
         let ids: Vec<Ulid> = live.iter().copied().filter(|_| rng.chance(1, 2)).collect();
         if !ids.is_empty() {
-            let sub = snap.parent().unwrap().join(format!("{}-sub", snap.file_name().unwrap().to_string_lossy()));
+            let sub = snap.parent().unwrap().join(format!(
+                "{}-sub",
+                snap.file_name().unwrap().to_string_lossy()
+            ));
             let id_set: BTreeSet<Ulid> = ids.iter().copied().collect();
             let src_root = snap;
             let _ = std::fs::remove_dir_all(&sub);
@@ -2097,13 +2984,27 @@ fn check_store_gateway(
             for id in &ids {
                 copy_dir(&src_root.join(id.to_string()), &sub.join(id.to_string()));
             }
-            let pattern = ids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join("|");
+            let pattern = ids
+                .iter()
+                .map(|u| u.to_string())
+                .collect::<Vec<_>>()
+                .join("|");
             let mut req = series_request(i64::MIN, i64::MAX, &ms, false, 0);
-            req.request_hints = Some(storepb::SeriesRequestHints { block_matchers: vec![lm(2, "__block_id", &pattern)] });
+            req.request_hints = Some(storepb::SeriesRequestHints {
+                block_matchers: vec![lm(2, "__block_id", &pattern)],
+            });
             let got = assemble_series(stores.series(tenant, &req).expect("block matcher"), false);
             let want = go_dump(&sub);
-            assert_same(&format!("{label} {tenant} block matcher {pattern}"), &want, &sg_to_truth(&got, i64::MIN, i64::MAX));
-            let queried: BTreeSet<Ulid> = got.queried_blocks.iter().map(|b| Ulid::from_string(b).unwrap()).collect();
+            assert_same(
+                &format!("{label} {tenant} block matcher {pattern}"),
+                &want,
+                &sg_to_truth(&got, i64::MIN, i64::MAX),
+            );
+            let queried: BTreeSet<Ulid> = got
+                .queried_blocks
+                .iter()
+                .map(|b| Ulid::from_string(b).unwrap())
+                .collect();
             assert_eq!(queried, id_set, "{label}: queried blocks hint");
         }
     }
@@ -2112,7 +3013,6 @@ fn check_store_gateway(
     let all = sg_to_truth(&full, i64::MIN, i64::MAX);
     assert_same(&format!("{label} {tenant} full read"), &truth_all, &all);
 }
-
 
 // ---------------------------------------------------------------------------------------------
 // Local compaction with tombstones, vertical overlap and series splitting vs Go
@@ -2136,9 +3036,21 @@ fn write_local_block(
     let mut series = Vec::new();
     let mut model: Truth = Truth::new();
     for (si, samples) in &data {
-        let decoded: Vec<DecodedSample> = samples.iter().map(|(t, v)| DecodedSample { st: 0, t: *t, value: v.clone() }).collect();
+        let decoded: Vec<DecodedSample> = samples
+            .iter()
+            .map(|(t, v)| DecodedSample {
+                st: 0,
+                t: *t,
+                value: v.clone(),
+            })
+            .collect();
         series.push(CompactionSeries {
-            labels: Labels::from_pairs(tp.series[*si].labels.iter().map(|(n, v)| (n.as_str(), v.as_str()))),
+            labels: Labels::from_pairs(
+                tp.series[*si]
+                    .labels
+                    .iter()
+                    .map(|(n, v)| (n.as_str(), v.as_str())),
+            ),
             chunks: encode_samples_into_chunks(&decoded, 120).expect("encode chunks"),
             tombstones: Vec::new(),
         });
@@ -2147,8 +3059,19 @@ fn write_local_block(
             entry.insert(*t, canon(v));
         }
     }
-    let meta = write_block_from_series(dir, spec.mint, spec.maxt, series, TsdbCompaction { level: 1, ..Default::default() }, spec.ooo, 0)
-        .expect("write block")?;
+    let meta = write_block_from_series(
+        dir,
+        spec.mint,
+        spec.maxt,
+        series,
+        TsdbCompaction {
+            level: 1,
+            ..Default::default()
+        },
+        spec.ooo,
+        0,
+    )
+    .expect("write block")?;
     let bdir = dir.join(meta.ulid.to_string());
     if rng.chance(3, 4) {
         // Tombstones are keyed by series ref: resolve the refs through the block index.
@@ -2162,7 +3085,10 @@ fn write_local_block(
             let a = spec.mint + rng.range(0, (spec.maxt - spec.mint) - 1);
             let b = (a + rng.range(0, (spec.maxt - spec.mint) / 2)).min(spec.maxt - 1);
             stones.add_interval(r, Interval::new(a, b));
-            let key: SKey = labels.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
+            let key: SKey = labels
+                .iter()
+                .map(|(n, v)| (n.to_string(), v.to_string()))
+                .collect();
             if let Some(samples) = model.get_mut(&key) {
                 samples.retain(|t, _| *t < a || *t > b);
             }
@@ -2185,7 +3111,13 @@ async fn run_local_scenario(seed: u64, counters: &mut LocalCounters) {
     let nseries = 6 + rng.below(20);
     let highcard = rng.chance(1, 3);
     let series = gen_series(&mut rng, nseries, true, highcard, true);
-    let tp = TenantPlan { id: "tenant-a".into(), series, phases: vec![], shards: 0, groups: 0 };
+    let tp = TenantPlan {
+        id: "tenant-a".into(),
+        series,
+        phases: vec![],
+        shards: 0,
+        groups: 0,
+    };
     let tmp = tempfile::tempdir().unwrap();
     let inputs = tmp.path().join("inputs");
     std::fs::create_dir_all(inputs.join("wal")).unwrap();
@@ -2197,7 +3129,13 @@ async fn run_local_scenario(seed: u64, counters: &mut LocalCounters) {
         let mint = T0 + rng.range(0, 3) * M30;
         let maxt = mint + *rng.pick(&[M30, 2 * M30, H2]);
         let sids: Vec<usize> = (0..tp.series.len()).filter(|_| rng.chance(3, 4)).collect();
-        let mut spec = plain_block(mint, maxt, if sids.is_empty() { vec![0] } else { sids }, rng.range(500, 1000) as u64, rng.next_u64());
+        let mut spec = plain_block(
+            mint,
+            maxt,
+            if sids.is_empty() { vec![0] } else { sids },
+            rng.range(500, 1000) as u64,
+            rng.next_u64(),
+        );
         spec.ooo = rng.chance(1, 5);
         if let Some((dir, model)) = write_local_block(seed, &tp, &spec, &inputs, &mut rng) {
             for (k, samples) in model {
@@ -2213,29 +3151,64 @@ async fn run_local_scenario(seed: u64, counters: &mut LocalCounters) {
         }
     }
     expected.retain(|_, s| !s.is_empty());
-    assert_same(&format!("local seed {seed} inputs with tombstones (go read)"), &expected, &go_dump(&inputs));
+    assert_same(
+        &format!("local seed {seed} inputs with tombstones (go read)"),
+        &expected,
+        &go_dump(&inputs),
+    );
 
-    let encoding = if rng.chance(1, 3) { Encoding::Xor2 } else { Encoding::Xor };
+    let encoding = if rng.chance(1, 3) {
+        Encoding::Xor2
+    } else {
+        Encoding::Xor
+    };
     let compactor = TsdbCompactor::new(vec![H24], encoding, None);
 
     // vertical merge into one block
     let out = tmp.path().join("merged");
     std::fs::create_dir_all(out.join("wal")).unwrap();
-    let ids = compactor.compact(&out, &dirs, &[]).await.unwrap_or_else(|e| panic!("local seed {seed}: compact: {e}"));
-    assert_eq!(ids.len(), usize::from(!expected.is_empty()), "local seed {seed}: compaction output count (expected series: {})", expected.len());
+    let ids = compactor
+        .compact(&out, &dirs, &[])
+        .await
+        .unwrap_or_else(|e| panic!("local seed {seed}: compact: {e}"));
+    assert_eq!(
+        ids.len(),
+        usize::from(!expected.is_empty()),
+        "local seed {seed}: compaction output count (expected series: {})",
+        expected.len()
+    );
     for id in &ids {
         let v = go_verify_block(&out.join(id.to_string()));
-        assert!(v.issues.is_empty(), "local seed {seed}: merged block go issues: {:#?}", v.issues);
-        assert!(v.health_err.is_empty(), "local seed {seed}: merged block go health: {}", v.health_err);
+        assert!(
+            v.issues.is_empty(),
+            "local seed {seed}: merged block go issues: {:#?}",
+            v.issues
+        );
+        assert!(
+            v.health_err.is_empty(),
+            "local seed {seed}: merged block go health: {}",
+            v.health_err
+        );
     }
-    assert_same(&format!("local seed {seed} merged ({encoding:?}) (go read)"), &expected, &go_dump(&out));
+    assert_same(
+        &format!("local seed {seed} merged ({encoding:?}) (go read)"),
+        &expected,
+        &go_dump(&out),
+    );
 
     // split into shards
     let shards = 1 + rng.below(4) as u64;
     let out = tmp.path().join("split");
     std::fs::create_dir_all(out.join("wal")).unwrap();
-    let ids = compactor.compact_with_splitting(&out, &dirs, &[], shards).await.unwrap_or_else(|e| panic!("local seed {seed}: split: {e}"));
-    assert_eq!(ids.len(), shards as usize, "local seed {seed}: one output slot per shard");
+    let ids = compactor
+        .compact_with_splitting(&out, &dirs, &[], shards)
+        .await
+        .unwrap_or_else(|e| panic!("local seed {seed}: split: {e}"));
+    assert_eq!(
+        ids.len(),
+        shards as usize,
+        "local seed {seed}: one output slot per shard"
+    );
     let mut union = Truth::new();
     for (idx, id) in ids.iter().enumerate() {
         if *id == Ulid::nil() {
@@ -2244,30 +3217,62 @@ async fn run_local_scenario(seed: u64, counters: &mut LocalCounters) {
         counters.shard_outputs += 1;
         let bdir = out.join(id.to_string());
         let v = go_verify_block(&bdir);
-        assert!(v.issues.is_empty(), "local seed {seed}: shard {idx} go issues: {:#?}", v.issues);
-        assert!(v.health_err.is_empty(), "local seed {seed}: shard {idx} go health: {}", v.health_err);
+        assert!(
+            v.issues.is_empty(),
+            "local seed {seed}: shard {idx} go issues: {:#?}",
+            v.issues
+        );
+        assert!(
+            v.health_err.is_empty(),
+            "local seed {seed}: shard {idx} go health: {}",
+            v.health_err
+        );
         let snap = tmp.path().join(format!("shard-{idx}"));
         snapshot_blocks(&out, "", &BTreeSet::new(), &snap);
         copy_dir(&bdir, &snap.join(id.to_string()));
         let dump = go_dump(&snap);
         let keys: Vec<&SKey> = dump.keys().collect();
         for (k, sh) in keys.iter().zip(stable_shards(&keys, shards)) {
-            assert_eq!(sh, idx as u64, "local seed {seed}: series {} landed in shard {idx} but go StableHash says {sh}", skey_str(k));
+            assert_eq!(
+                sh,
+                idx as u64,
+                "local seed {seed}: series {} landed in shard {idx} but go StableHash says {sh}",
+                skey_str(k)
+            );
         }
         for (k, samples) in dump {
-            assert!(union.insert(k.clone(), samples).is_none(), "local seed {seed}: series {} present in two shards", skey_str(&k));
+            assert!(
+                union.insert(k.clone(), samples).is_none(),
+                "local seed {seed}: series {} present in two shards",
+                skey_str(&k)
+            );
         }
     }
-    assert_same(&format!("local seed {seed} split into {shards} shards (union, go read)"), &expected, &union);
+    assert_same(
+        &format!("local seed {seed} split into {shards} shards (union, go read)"),
+        &expected,
+        &union,
+    );
     counters.scenarios += 1;
 }
 
 #[test]
 fn w5_fuzz_local_compaction_tombstones_overlap_and_split_vs_go() {
     raise_nofile_limit();
-    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-    let mut counters = LocalCounters { scenarios: 0, blocks: 0, shard_outputs: 0 };
-    let first: u64 = std::env::var("W5_FUZZ_FIRST_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut counters = LocalCounters {
+        scenarios: 0,
+        blocks: 0,
+        shard_outputs: 0,
+    };
+    let first: u64 = std::env::var("W5_FUZZ_FIRST_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     for seed in first..first + scenario_count(40) as u64 {
         rt.block_on(run_local_scenario(seed, &mut counters));
     }
@@ -2276,7 +3281,6 @@ fn w5_fuzz_local_compaction_tombstones_overlap_and_split_vs_go() {
         counters.scenarios, counters.blocks, counters.shard_outputs
     );
 }
-
 
 // ---------------------------------------------------------------------------------------------
 // Store-gateway: 1 MiB chunk-batch framing and per-query limits vs Go
@@ -2291,7 +3295,10 @@ fn big_series(n: usize, rng: &mut Rng) -> Vec<SeriesDef> {
                 labels: sorted_labels(vec![
                     ("__name__".into(), "big_metric".into()),
                     ("i".into(), format!("{i:05}")),
-                    ("pod".into(), format!("pod-{:016x}-{:016x}", rng.next_u64(), rng.next_u64())),
+                    (
+                        "pod".into(),
+                        format!("pod-{:016x}-{:016x}", rng.next_u64(), rng.next_u64()),
+                    ),
                 ]),
                 kind: Kind::Float,
                 interval: 120_000,
@@ -2305,10 +3312,20 @@ fn big_series(n: usize, rng: &mut Rng) -> Vec<SeriesDef> {
 #[test]
 fn w5_fuzz_store_gateway_chunk_batch_framing_and_limits_vs_go() {
     raise_nofile_limit();
-    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
     let mut rng = Rng::new(0xB16);
     let n = 3600usize;
-    let tp = TenantPlan { id: "tenant-big".into(), series: big_series(n, &mut rng), phases: vec![], shards: 0, groups: 0 };
+    let tp = TenantPlan {
+        id: "tenant-big".into(),
+        series: big_series(n, &mut rng),
+        phases: vec![],
+        shards: 0,
+        groups: 0,
+    };
     let tmp = tempfile::tempdir().unwrap();
     let root_dir = tmp.path().join("bucket");
     std::fs::create_dir_all(&root_dir).unwrap();
@@ -2322,14 +3339,24 @@ fn w5_fuzz_store_gateway_chunk_batch_framing_and_limits_vs_go() {
         // two overlapping replicas: every series ends up with two chunks (different ranges of samples)
         for (keep, salt) in [(1000u64, 1u64), (900, 2)] {
             let spec = plain_block(T0, T0 + H2, all.clone(), keep, salt);
-            upload_spec_block(7, &tp, &spec, &user_bucket, &stage, &mut truth).await.expect("upload");
+            upload_spec_block(7, &tp, &spec, &user_bucket, &stage, &mut truth)
+                .await
+                .expect("upload");
         }
-        let (idx, partials) = mimir_storage::tsdb_blocks::bucketindex::Updater::new(&user_bucket, "", 1, 1).update_index(None).await.unwrap();
+        let (idx, partials) =
+            mimir_storage::tsdb_blocks::bucketindex::Updater::new(&user_bucket, "", 1, 1)
+                .update_index(None)
+                .await
+                .unwrap();
         assert!(partials.is_empty());
-        mimir_storage::tsdb_blocks::bucketindex::write_index(&user_bucket, "", &idx).await.unwrap();
+        mimir_storage::tsdb_blocks::bucketindex::write_index(&user_bucket, "", &idx)
+            .await
+            .unwrap();
     });
 
-    let make_stores: Arc<dyn Fn(Option<mimir_config::LimitsConfig>, &str) -> Arc<BucketStores> + Send + Sync> = {
+    let make_stores: Arc<
+        dyn Fn(Option<mimir_config::LimitsConfig>, &str) -> Arc<BucketStores> + Send + Sync,
+    > = {
         let root = root.clone();
         let base = tmp.path().to_path_buf();
         Arc::new(move |limits, name| {
@@ -2348,7 +3375,11 @@ fn w5_fuzz_store_gateway_chunk_batch_framing_and_limits_vs_go() {
 
     let stores = {
         let make_stores = make_stores.clone();
-        rt.block_on(async { tokio::task::spawn_blocking(move || make_stores(None, "sg-big")).await.unwrap() })
+        rt.block_on(async {
+            tokio::task::spawn_blocking(move || make_stores(None, "sg-big"))
+                .await
+                .unwrap()
+        })
     };
     let ms = vec![qm(0, "__name__", "big_metric")];
     let (full, total_chunks) = {
@@ -2356,7 +3387,15 @@ fn w5_fuzz_store_gateway_chunk_batch_framing_and_limits_vs_go() {
         let ms = ms.clone();
         rt.block_on(async {
             tokio::task::spawn_blocking(move || {
-                let r = assemble_series(stores.series("tenant-big", &series_request(i64::MIN, i64::MAX, &ms, false, 1_000_000)).unwrap(), false);
+                let r = assemble_series(
+                    stores
+                        .series(
+                            "tenant-big",
+                            &series_request(i64::MIN, i64::MAX, &ms, false, 1_000_000),
+                        )
+                        .unwrap(),
+                    false,
+                );
                 let chunks: usize = r.series.iter().map(|(_, c)| c.len()).sum();
                 (r, chunks)
             })
@@ -2365,23 +3404,45 @@ fn w5_fuzz_store_gateway_chunk_batch_framing_and_limits_vs_go() {
         })
     };
     assert_eq!(full.series.len(), n);
-    assert!(total_chunks >= 2 * n - n / 2, "replica blocks must contribute separate chunks ({total_chunks})");
+    assert!(
+        total_chunks >= 2 * n - n / 2,
+        "replica blocks must contribute separate chunks ({total_chunks})"
+    );
 
     // 1 MiB batching: a batch is flushed as soon as it grows past 1 MiB, never before.
     let mib = 1024 * 1024;
-    assert!(full.chunk_batches.len() > 1, "{} bytes of chunks must be split into several batches", full.chunk_batches.iter().map(|b| b.0).sum::<usize>());
+    assert!(
+        full.chunk_batches.len() > 1,
+        "{} bytes of chunks must be split into several batches",
+        full.chunk_batches.iter().map(|b| b.0).sum::<usize>()
+    );
     for (i, (total, but_last, entries)) in full.chunk_batches.iter().enumerate() {
-        assert!(*but_last <= mib, "batch {i}: {entries} entries, {but_last} bytes before the last entry exceeds 1 MiB");
+        assert!(
+            *but_last <= mib,
+            "batch {i}: {entries} entries, {but_last} bytes before the last entry exceeds 1 MiB"
+        );
         if i + 1 < full.chunk_batches.len() {
-            assert!(*total > mib, "batch {i} was flushed at {total} bytes, below the 1 MiB target");
+            assert!(
+                *total > mib,
+                "batch {i} was flushed at {total} bytes, below the 1 MiB target"
+            );
         }
     }
     assert_eq!(full.chunk_batches.iter().map(|b| b.2).sum::<usize>(), n);
 
     // The full response equals Go's TSDB read of the same blocks.
     let snap = tmp.path().join("snap-big");
-    snapshot_blocks(&root_dir, "tenant-big", &tenant_block_ids(&root_dir, "tenant-big"), &snap);
-    assert_same("big tenant full read vs go", &go_dump(&snap), &sg_to_truth(&full, i64::MIN, i64::MAX));
+    snapshot_blocks(
+        &root_dir,
+        "tenant-big",
+        &tenant_block_ids(&root_dir, "tenant-big"),
+        &snap,
+    );
+    assert_same(
+        "big tenant full read vs go",
+        &go_dump(&snap),
+        &sg_to_truth(&full, i64::MIN, i64::MAX),
+    );
 
     // Per-query limits: Reserve fails exactly when the running total exceeds the limit.
     let ms2 = ms.clone();
@@ -2392,22 +3453,51 @@ fn w5_fuzz_store_gateway_chunk_batch_framing_and_limits_vs_go() {
             ..Default::default()
         };
         let stores = make_stores(Some(l), name);
-        stores.series("tenant-big", &series_request(i64::MIN, i64::MAX, &ms2, false, 500))
+        stores.series(
+            "tenant-big",
+            &series_request(i64::MIN, i64::MAX, &ms2, false, 500),
+        )
     };
-    let r = rt.block_on(async { tokio::task::spawn_blocking(move || {
-        let ok = try_limits(n, total_chunks, "sg-lim-ok");
-        let series_over = try_limits(n - 1, 0, "sg-lim-series");
-        let chunks_over = try_limits(0, total_chunks - 1, "sg-lim-chunks");
-        (ok.map(|r| r.len()), series_over.map(|r| r.len()), chunks_over.map(|r| r.len()))
-    }).await.unwrap() });
-    assert!(r.0.is_ok(), "limits equal to the usage must pass: {:?}", r.0);
+    let r = rt.block_on(async {
+        tokio::task::spawn_blocking(move || {
+            let ok = try_limits(n, total_chunks, "sg-lim-ok");
+            let series_over = try_limits(n - 1, 0, "sg-lim-series");
+            let chunks_over = try_limits(0, total_chunks - 1, "sg-lim-chunks");
+            (
+                ok.map(|r| r.len()),
+                series_over.map(|r| r.len()),
+                chunks_over.map(|r| r.len()),
+            )
+        })
+        .await
+        .unwrap()
+    });
+    assert!(
+        r.0.is_ok(),
+        "limits equal to the usage must pass: {:?}",
+        r.0
+    );
     let e = r.1.expect_err("series limit n-1 must fail");
-    assert!(e.contains(&format!("the query exceeded the maximum number of series (limit: {} series)", n - 1)), "{e}");
+    assert!(
+        e.contains(&format!(
+            "the query exceeded the maximum number of series (limit: {} series)",
+            n - 1
+        )),
+        "{e}"
+    );
     let e = r.2.expect_err("chunks limit total-1 must fail");
-    assert!(e.contains(&format!("the query exceeded the maximum number of chunks (limit: {} chunks)", total_chunks - 1)), "{e}");
-    eprintln!("w5 store-gateway framing/limits: {n} series, {total_chunks} chunks, {} batches", full.chunk_batches.len());
+    assert!(
+        e.contains(&format!(
+            "the query exceeded the maximum number of chunks (limit: {} chunks)",
+            total_chunks - 1
+        )),
+        "{e}"
+    );
+    eprintln!(
+        "w5 store-gateway framing/limits: {n} series, {total_chunks} chunks, {} batches",
+        full.chunk_batches.len()
+    );
 }
-
 
 // ---------------------------------------------------------------------------------------------
 // Unhealthy blocks: the compactor must classify them exactly like Go (BucketCompactor.Compact)
@@ -2424,8 +3514,16 @@ async fn run_unhealthy_scenario(seed: u64, kind: BadKind, blocks_checked: &mut u
     let mut rng = Rng::new(mix(0xBAD, seed, kind as u64));
     let nseries = 8 + rng.below(8);
     let series = gen_series(&mut rng, nseries, false, false, false);
-    let tp = TenantPlan { id: "tenant-a".into(), series, phases: vec![], shards: 4, groups: 8 };
-    let plan = Plan { tenants: vec![tp.clone()] };
+    let tp = TenantPlan {
+        id: "tenant-a".into(),
+        series,
+        phases: vec![],
+        shards: 4,
+        groups: 8,
+    };
+    let plan = Plan {
+        tenants: vec![tp.clone()],
+    };
     let tmp = tempfile::tempdir().unwrap();
     let h = Harness::new(tmp.path(), &plan);
     let user_bucket = h.compactor.user_bucket(&tp.id);
@@ -2434,8 +3532,16 @@ async fn run_unhealthy_scenario(seed: u64, kind: BadKind, blocks_checked: &mut u
     let mut truth = Truth::new();
     let all: Vec<usize> = (0..tp.series.len()).collect();
     for i in 0..4 {
-        let spec = plain_block(T0 + i * M30, T0 + (i + 1) * M30, all.clone(), 1000, seed + i as u64);
-        upload_spec_block(seed, &tp, &spec, &user_bucket, &stage, &mut truth).await.expect("healthy block");
+        let spec = plain_block(
+            T0 + i * M30,
+            T0 + (i + 1) * M30,
+            all.clone(),
+            1000,
+            seed + i as u64,
+        );
+        upload_spec_block(seed, &tp, &spec, &user_bucket, &stage, &mut truth)
+            .await
+            .expect("healthy block");
     }
 
     // The bad block lives alone in its own 6h window.
@@ -2445,9 +3551,21 @@ async fn run_unhealthy_scenario(seed: u64, kind: BadKind, blocks_checked: &mut u
     let data = block_samples(seed, &tp, &spec);
     let mut series_in: Vec<CompactionSeries> = Vec::new();
     for (si, samples) in &data {
-        let decoded: Vec<DecodedSample> = samples.iter().map(|(t, v)| DecodedSample { st: 0, t: *t, value: v.clone() }).collect();
+        let decoded: Vec<DecodedSample> = samples
+            .iter()
+            .map(|(t, v)| DecodedSample {
+                st: 0,
+                t: *t,
+                value: v.clone(),
+            })
+            .collect();
         series_in.push(CompactionSeries {
-            labels: Labels::from_pairs(tp.series[*si].labels.iter().map(|(n, v)| (n.as_str(), v.as_str()))),
+            labels: Labels::from_pairs(
+                tp.series[*si]
+                    .labels
+                    .iter()
+                    .map(|(n, v)| (n.as_str(), v.as_str())),
+            ),
             chunks: encode_samples_into_chunks(&decoded, 120).unwrap(),
             tombstones: Vec::new(),
         });
@@ -2456,7 +3574,11 @@ async fn run_unhealthy_scenario(seed: u64, kind: BadKind, blocks_checked: &mut u
     let write_maxt = if kind == BadKind::Issue347 {
         let decoded: Vec<DecodedSample> = [bad_maxt, bad_maxt + 30_000]
             .iter()
-            .map(|t| DecodedSample { st: 0, t: *t, value: SampleValue::Float(*t as f64) })
+            .map(|t| DecodedSample {
+                st: 0,
+                t: *t,
+                value: SampleValue::Float(*t as f64),
+            })
             .collect();
         series_in.push(CompactionSeries {
             labels: Labels::from_pairs(special_labels),
@@ -2467,9 +3589,20 @@ async fn run_unhealthy_scenario(seed: u64, kind: BadKind, blocks_checked: &mut u
     } else {
         bad_maxt
     };
-    let meta = write_block_from_series(&stage, bad_mint, write_maxt, series_in, TsdbCompaction { level: 1, ..Default::default() }, false, 0)
-        .unwrap()
-        .unwrap();
+    let meta = write_block_from_series(
+        &stage,
+        bad_mint,
+        write_maxt,
+        series_in,
+        TsdbCompaction {
+            level: 1,
+            ..Default::default()
+        },
+        false,
+        0,
+    )
+    .unwrap()
+    .unwrap();
     let bad_id = meta.ulid;
     let bdir = stage.join(bad_id.to_string());
     let mut shipped = ShipperBlockMeta::read_from_dir(&bdir).unwrap();
@@ -2483,38 +3616,69 @@ async fn run_unhealthy_scenario(seed: u64, kind: BadKind, blocks_checked: &mut u
         }
         BadKind::PartialOutside => shipped.max_time = bad_mint + M30 / 2,
     }
-    mimir_storage::shipper::upload_block(&user_bucket, &bdir, Some(shipped)).await.unwrap();
+    mimir_storage::shipper::upload_block(&user_bucket, &bdir, Some(shipped))
+        .await
+        .unwrap();
     add_to_truth(&mut truth, &tp, &data);
     let mut expected = truth.clone();
 
     // Go must classify the block the way the test intends.
     let dl = tmp.path().join("bad-block");
     std::fs::create_dir_all(&dl).unwrap();
-    copy_dir(&h.root_dir.join(&tp.id).join(bad_id.to_string()), &dl.join(bad_id.to_string()));
+    copy_dir(
+        &h.root_dir.join(&tp.id).join(bad_id.to_string()),
+        &dl.join(bad_id.to_string()),
+    );
     let v = go_verify_block_raw(&dl.join(bad_id.to_string()));
     match kind {
-        BadKind::Issue347 => assert!(!v.issue347_err.is_empty() && v.critical_err.is_empty(), "{kind:?}: go classification {v:?}"),
-        _ => assert!(!v.critical_err.is_empty(), "{kind:?}: go classification {v:?}"),
+        BadKind::Issue347 => assert!(
+            !v.issue347_err.is_empty() && v.critical_err.is_empty(),
+            "{kind:?}: go classification {v:?}"
+        ),
+        _ => assert!(
+            !v.critical_err.is_empty(),
+            "{kind:?}: go classification {v:?}"
+        ),
     }
 
     h.compactor
         .compact_user(&tp.id)
         .await
         .unwrap_or_else(|e| panic!("seed {seed} {kind:?}: go handles this block without failing the compaction run, got: {e}"));
-    h.cleaner(Duration::from_secs(12 * 3600)).run_cleanup().await.unwrap();
+    h.cleaner(Duration::from_secs(12 * 3600))
+        .run_cleanup()
+        .await
+        .unwrap();
     check_bucket_index(&h, &tp.id, &format!("seed {seed} {kind:?}")).await;
     let st = tenant_state(&h, &tp.id);
     match kind {
         BadKind::Issue347 => {
-            assert!(st.marked.contains(&bad_id), "seed {seed}: the broken block must be marked for deletion after its repair");
+            assert!(
+                st.marked.contains(&bad_id),
+                "seed {seed}: the broken block must be marked for deletion after its repair"
+            );
             let live_repair = st.live.iter().any(|id| id != &bad_id);
             assert!(live_repair);
         }
         _ => {
-            assert!(st.live.contains(&bad_id) && st.no_compact.contains(&bad_id), "seed {seed} {kind:?}: unhealthy block must stay and be marked no-compact");
-            let mark: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(h.root_dir.join(&tp.id).join(bad_id.to_string()).join("no-compact-mark.json")).unwrap()).unwrap();
-            assert_eq!(mark["reason"], "critical", "seed {seed} {kind:?}: no-compact reason");
+            assert!(
+                st.live.contains(&bad_id) && st.no_compact.contains(&bad_id),
+                "seed {seed} {kind:?}: unhealthy block must stay and be marked no-compact"
+            );
+            let mark: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(
+                    h.root_dir
+                        .join(&tp.id)
+                        .join(bad_id.to_string())
+                        .join("no-compact-mark.json"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                mark["reason"], "critical",
+                "seed {seed} {kind:?}: no-compact reason"
+            );
         }
     }
     h.cleaner(Duration::ZERO).run_cleanup().await.unwrap();
@@ -2524,13 +3688,22 @@ async fn run_unhealthy_scenario(seed: u64, kind: BadKind, blocks_checked: &mut u
     snapshot_blocks(&h.root_dir, &tp.id, &st.live, &snap);
     expected.retain(|k, _| !k.iter().any(|(n, v)| n == "__name__" && v == "issue347"));
     let dump = go_dump(&snap);
-    assert_same(&format!("seed {seed} {kind:?} final live blocks"), &expected, &dump);
+    assert_same(
+        &format!("seed {seed} {kind:?} final live blocks"),
+        &expected,
+        &dump,
+    );
     for id in &st.live {
         if kind != BadKind::Issue347 && *id == bad_id {
             continue;
         }
         let v = go_verify_block(&h.root_dir.join(&tp.id).join(id.to_string()));
-        assert!(v.issues.is_empty() && v.health_err.is_empty(), "seed {seed} {kind:?}: live block {id}: {:?} {}", v.issues, v.health_err);
+        assert!(
+            v.issues.is_empty() && v.health_err.is_empty(),
+            "seed {seed} {kind:?}: live block {id}: {:?} {}",
+            v.issues,
+            v.health_err
+        );
         *blocks_checked += 1;
     }
 }
@@ -2538,12 +3711,23 @@ async fn run_unhealthy_scenario(seed: u64, kind: BadKind, blocks_checked: &mut u
 #[test]
 fn w5_fuzz_compactor_unhealthy_blocks_classified_like_go() {
     raise_nofile_limit();
-    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
     let mut checked = 0;
     let mut runs = 0;
-    let first: u64 = std::env::var("W5_FUZZ_FIRST_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let first: u64 = std::env::var("W5_FUZZ_FIRST_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     for seed in first..first + scenario_count(4) as u64 {
-        for kind in [BadKind::Issue347, BadKind::CompleteOutside, BadKind::PartialOutside] {
+        for kind in [
+            BadKind::Issue347,
+            BadKind::CompleteOutside,
+            BadKind::PartialOutside,
+        ] {
             rt.block_on(run_unhealthy_scenario(seed, kind, &mut checked));
             runs += 1;
         }

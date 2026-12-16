@@ -620,7 +620,14 @@ fn read_range_cancelable(
     length: u64,
     is_canceled: Option<&CancelFn>,
 ) -> Result<io::Result<Vec<u8>>, String> {
-    read_range_cancelable_with(&CHUNK_READ_PERMITS, reader, name, offset, length, is_canceled)
+    read_range_cancelable_with(
+        &CHUNK_READ_PERMITS,
+        reader,
+        name,
+        offset,
+        length,
+        is_canceled,
+    )
 }
 
 fn read_range_cancelable_with(
@@ -649,7 +656,14 @@ fn read_range_data_cancelable(
     length: u64,
     is_canceled: Option<&CancelFn>,
 ) -> Result<io::Result<BucketRangeData>, String> {
-    read_range_data_cancelable_with(&CHUNK_READ_PERMITS, reader, name, offset, length, is_canceled)
+    read_range_data_cancelable_with(
+        &CHUNK_READ_PERMITS,
+        reader,
+        name,
+        offset,
+        length,
+        is_canceled,
+    )
 }
 
 fn read_range_data_cancelable_with(
@@ -892,7 +906,12 @@ mod tests {
             Ok(self.data[start..end].to_vec())
         }
 
-        fn read_range_data(&self, _: &str, offset: u64, length: u64) -> io::Result<BucketRangeData> {
+        fn read_range_data(
+            &self,
+            _: &str,
+            offset: u64,
+            length: u64,
+        ) -> io::Result<BucketRangeData> {
             let ss = self.subrange_size;
             let len = self.data.len() as u64;
             let end = offset.saturating_add(length).min(len);
@@ -940,7 +959,11 @@ mod tests {
 
     #[test]
     fn subranges_chunks_within_one_subrange() {
-        let payloads = vec![b"aaaaaaaa".to_vec(), b"bbbbbbbbbb".to_vec(), b"cccccc".to_vec()];
+        let payloads = vec![
+            b"aaaaaaaa".to_vec(),
+            b"bbbbbbbbbb".to_vec(),
+            b"cccccc".to_vec(),
+        ];
         assert_payloads(&subrange_load(&payloads, 1024), &payloads);
     }
 
@@ -956,7 +979,11 @@ mod tests {
     #[test]
     fn subranges_body_and_crc_crossing_subrange_boundaries() {
         let payloads: Vec<Vec<u8>> = (0..12u8)
-            .map(|i| (0..(3 + i as usize * 5)).map(|j| i.wrapping_add(j as u8)).collect())
+            .map(|i| {
+                (0..(3 + i as usize * 5))
+                    .map(|j| i.wrapping_add(j as u8))
+                    .collect()
+            })
             .collect();
         assert_payloads(&subrange_load(&payloads, 16), &payloads);
     }
@@ -1007,7 +1034,13 @@ mod tests {
                 .unwrap();
             assert_eq!(got, b"234");
         }
-        wait_for(|| *PERMITS.inflight.lock().unwrap_or_else(PoisonError::into_inner) == 0);
+        wait_for(|| {
+            *PERMITS
+                .inflight
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                == 0
+        });
     }
 
     #[test]
@@ -1036,10 +1069,15 @@ mod tests {
 
         let started = Instant::now();
         let second_canceled = || started.elapsed() > Duration::from_millis(50);
-        let err = read_range_cancelable_with(&TEST_PERMITS, &reader, "y", 0, 1, Some(&second_canceled))
-            .unwrap_err();
+        let err =
+            read_range_cancelable_with(&TEST_PERMITS, &reader, "y", 0, 1, Some(&second_canceled))
+                .unwrap_err();
         assert_eq!(crate::bucket_stores::ERR_CONTEXT_CANCELED, err);
-        assert_eq!(1, inflight(), "a caller canceled while waiting must not take a permit");
+        assert_eq!(
+            1,
+            inflight(),
+            "a caller canceled while waiting must not take a permit"
+        );
 
         release.store(true, Ordering::SeqCst);
         wait_for(|| inflight() == 0);

@@ -478,9 +478,7 @@ impl MaxSeriesMiddleware {
                     .with_label_values(&[&tenant_id, &group])
                     .inc_by(discarded_samples as f64);
             }
-            let code = self
-                .limits
-                .active_series_limit_response_code(&limits_key) as u16;
+            let code = self.limits.active_series_limit_response_code(&limits_key) as u16;
             error = Some(if self.compartment_router.is_some() {
                 ActiveSeriesLimitedError::new_in_read_compartments(
                     total as i64,
@@ -1431,12 +1429,20 @@ pub fn apply_relabel_configs(
                 }
             }
             "dropequal" => {
-                if builder.get(target_label.as_bytes()).map_or(&[][..], Vec::as_slice) == val {
+                if builder
+                    .get(target_label.as_bytes())
+                    .map_or(&[][..], Vec::as_slice)
+                    == val
+                {
                     return None;
                 }
             }
             "keepequal" => {
-                if builder.get(target_label.as_bytes()).map_or(&[][..], Vec::as_slice) != val {
+                if builder
+                    .get(target_label.as_bytes())
+                    .map_or(&[][..], Vec::as_slice)
+                    != val
+                {
                     return None;
                 }
             }
@@ -1469,10 +1475,18 @@ pub fn apply_relabel_configs(
                 relabel_set(&mut builder, &target, res);
             }
             "lowercase" => {
-                relabel_set(&mut builder, target_label.as_bytes(), go_case_map(&val, false));
+                relabel_set(
+                    &mut builder,
+                    target_label.as_bytes(),
+                    go_case_map(&val, false),
+                );
             }
             "uppercase" => {
-                relabel_set(&mut builder, target_label.as_bytes(), go_case_map(&val, true));
+                relabel_set(
+                    &mut builder,
+                    target_label.as_bytes(),
+                    go_case_map(&val, true),
+                );
             }
             "hashmod" => {
                 if cfg.modulus == 0 {

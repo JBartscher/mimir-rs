@@ -23,7 +23,12 @@ use crate::types::annotations::new_mixed_floats_histograms_warning;
 use crate::types::data::{FPoint, RangeVectorStepData};
 use crate::types::{Error, InstantVectorOperator};
 
-list_codec!(AvgOverTimeCodec, AvgOverTimeIntermediate, AvgOverTimeIntermediateList, "avg_over_time");
+list_codec!(
+    AvgOverTimeCodec,
+    AvgOverTimeIntermediate,
+    AvgOverTimeIntermediateList,
+    "avg_over_time"
+);
 
 pub(super) fn split_avg_over_time(
     args: SplitOperatorArgs,
@@ -154,7 +159,11 @@ fn avg_over_time_combine(
                     if let Some(comp) = compensation_h.as_mut() {
                         comp.mul(count_h / total_cnt);
                     }
-                    match mimir_tsdb::chunkenc::FloatHistogram::kahan_add(avg, &piece_avg_part, compensation_h.take()) {
+                    match mimir_tsdb::chunkenc::FloatHistogram::kahan_add(
+                        avg,
+                        &piece_avg_part,
+                        compensation_h.take(),
+                    ) {
                         Ok((comp, _, reconciled)) => {
                             compensation_h = Some(comp);
                             nhcb_bounds_reconciled_seen |= reconciled;
@@ -169,7 +178,11 @@ fn avg_over_time_combine(
                     if let Some(piece_comp) = &p.comp_h {
                         let mut piece_comp_part = from_histogram_proto(piece_comp);
                         piece_comp_part.mul(q);
-                        match mimir_tsdb::chunkenc::FloatHistogram::kahan_add(avg, &piece_comp_part, compensation_h.take()) {
+                        match mimir_tsdb::chunkenc::FloatHistogram::kahan_add(
+                            avg,
+                            &piece_comp_part,
+                            compensation_h.take(),
+                        ) {
                             Ok((comp, _, reconciled)) => {
                                 compensation_h = Some(comp);
                                 nhcb_bounds_reconciled_seen |= reconciled;
@@ -195,7 +208,8 @@ fn avg_over_time_combine(
                     compensation_f /= count_f;
                 }
                 if !use_incremental_calculation {
-                    let (new_sum, new_c) = crate::floats::kahan_sum_inc(p.sum_f, sum_f, compensation_f);
+                    let (new_sum, new_c) =
+                        crate::floats::kahan_sum_inc(p.sum_f, sum_f, compensation_f);
                     let (new_sum, new_c) = crate::floats::kahan_sum_inc(p.comp_f, new_sum, new_c);
                     if new_sum.is_infinite() {
                         use_incremental_calculation = true;

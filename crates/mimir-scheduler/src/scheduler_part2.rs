@@ -35,7 +35,9 @@ use crate::scheduler_helpers::{
     frontend_error_forward_outcome, log_queue_reservation_error, queue_error_response, warn_log,
 };
 use crate::scheduler_queue::DequeueError;
-use crate::scheduler_request::{request_log_fields, string_attr, QueueSpan, RequestContext, RequestMeta, SchedulerRequest};
+use crate::scheduler_request::{
+    request_log_fields, string_attr, QueueSpan, RequestContext, RequestMeta, SchedulerRequest,
+};
 
 impl crate::scheduler::Scheduler {
     #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
@@ -76,7 +78,9 @@ impl crate::scheduler::Scheduler {
         if frontend.connections > 0 {
             return false;
         }
-        let frontend = connected.remove(frontend_address).expect("entry checked above");
+        let frontend = connected
+            .remove(frontend_address)
+            .expect("entry checked above");
         frontend.ctx.cancel_frontend_disconnected();
         true
     }
@@ -129,13 +133,22 @@ impl crate::scheduler::Scheduler {
         let mut enqueue_span = runtime.map(|rt| {
             let parent = parent_span_context_for_message(&msg, &rt.propagators);
             QueueSpan::start(rt, "enqueue", &parent, || {
-                if msg.root_query_id.is_empty() { Vec::new() } else { vec![string_attr(rootqueryid::FIELD_NAME, &msg.root_query_id)] }
+                if msg.root_query_id.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![string_attr(rootqueryid::FIELD_NAME, &msg.root_query_id)]
+                }
             })
         });
-        let enqueue_context = enqueue_span.as_ref().map(|s| s.context.clone()).unwrap_or_default();
+        let enqueue_context = enqueue_span
+            .as_ref()
+            .map(|s| s.context.clone())
+            .unwrap_or_default();
         let result = self.enqueue_with_context(frontend_addr, msg, parent_ctx, enqueue_context);
         if let (Some(rt), Some(mut span)) = (runtime, enqueue_span.take()) {
-            if let Err(rejected) = &result { span.record_error(&rejected.error.to_string(), false); }
+            if let Err(rejected) = &result {
+                span.record_error(&rejected.error.to_string(), false);
+            }
             span.end(rt);
         }
         result
@@ -227,8 +240,15 @@ impl crate::scheduler::Scheduler {
 
     pub(crate) async fn fail_abandoned_handoff(&self, meta: Arc<RequestMeta>) {
         let span = meta.queue_span.lock().take();
-        if let (Some(span), Some(rt)) = (span, self.trace_runtime()) { span.end(rt); }
-        self.forward_error_to_frontend(&meta.ctx, &meta.to_pending_scheduler_request(), "querier disconnected during request handoff").await;
+        if let (Some(span), Some(rt)) = (span, self.trace_runtime()) {
+            span.end(rt);
+        }
+        self.forward_error_to_frontend(
+            &meta.ctx,
+            &meta.to_pending_scheduler_request(),
+            "querier disconnected during request handoff",
+        )
+        .await;
         meta.finish_reserved_sub_request();
         self.remove_pending(&meta.frontend_addr, meta.query_id);
         meta.ctx.cancel("request complete");
@@ -245,11 +265,7 @@ impl crate::scheduler::Scheduler {
         } else {
             mimir_common::tenant::parse_tenant_ids(&msg.user_id).is_ok()
         };
-        let user_label = if valid_user {
-            msg.user_id.as_str()
-        } else {
-            ""
-        };
+        let user_label = if valid_user { msg.user_id.as_str() } else { "" };
         if !self.inner.cfg.queue_reservation_enabled {
             self.count_rejected_reservation(user_label, RESERVATION_REJECTED_DISABLED);
             return SchedulerToFrontend {
@@ -327,10 +343,7 @@ impl crate::scheduler::Scheduler {
                 self.count_rejected_reservation(user_label, RESERVATION_REJECTED_DUPLICATE);
             }
             Err(QueueError::ReservationExceedsCap) => {
-                self.count_rejected_reservation(
-                    user_label,
-                    RESERVATION_REJECTED_SLOTS_ABOVE_LIMIT,
-                );
+                self.count_rejected_reservation(user_label, RESERVATION_REJECTED_SLOTS_ABOVE_LIMIT);
             }
             Err(error) => {
                 warn_log(
@@ -609,7 +622,9 @@ impl crate::scheduler::Scheduler {
         if req.http_request.is_some() {
             let label = &grpc_cfg.cluster_validation_label;
             if !label.is_empty() {
-                let Ok(value) = label.parse() else { return "other".to_string() };
+                let Ok(value) = label.parse() else {
+                    return "other".to_string();
+                };
                 metadata.insert("x-cluster", value);
             }
             let request = mimir_proto::frontendv2pb::QueryResultRequest {
@@ -629,8 +644,19 @@ impl crate::scheduler::Scheduler {
                 }
                 let method = "/frontendv2pb.FrontendForQuerier/QueryResult";
                 let message = format!("request rejected by the server: {}", status.message());
-                self.inner.metrics.invalid_cluster_validation.with_label_values(&[method]).inc();
-                self.inner.log.log(LogLevel::Warn, &[("msg", &message), ("method", method), ("cluster_validation_label", label)]);
+                self.inner
+                    .metrics
+                    .invalid_cluster_validation
+                    .with_label_values(&[method])
+                    .inc();
+                self.inner.log.log(
+                    LogLevel::Warn,
+                    &[
+                        ("msg", &message),
+                        ("method", method),
+                        ("cluster_validation_label", label),
+                    ],
+                );
                 Status::internal(message)
             });
             match result {
@@ -707,7 +733,10 @@ impl crate::scheduler::Scheduler {
     }
 
     #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
-    pub async fn frontend_loop_channel(&self, io: &mut ChannelFrontendLoopIo) -> Result<(), Status> {
+    pub async fn frontend_loop_channel(
+        &self,
+        io: &mut ChannelFrontendLoopIo,
+    ) -> Result<(), Status> {
         self.frontend_loop_fast(io).await
     }
 
@@ -859,7 +888,8 @@ impl crate::scheduler::Scheduler {
         io: &mut T,
         consumer_ctx: mimir_common::queue::consumer_connections::ConsumerContext,
     ) -> Result<(), Status> {
-        self.querier_loop_fast(&mut DynQuerierIo(io), consumer_ctx).await
+        self.querier_loop_fast(&mut DynQuerierIo(io), consumer_ctx)
+            .await
     }
 
     #[allow(clippy::result_large_err)] // tonic::Status is the gRPC boundary error type.
@@ -957,11 +987,7 @@ impl crate::scheduler::Scheduler {
                 self.inner
                     .metrics
                     .cancelled_requests
-                    .with_label_values(&[
-                        &meta.user_id,
-                        "queued",
-                        &cancel_reason(&meta.ctx),
-                    ])
+                    .with_label_values(&[&meta.user_id, "queued", &cancel_reason(&meta.ctx)])
                     .inc();
                 self.remove_pending(&meta.frontend_addr, meta.query_id);
                 self.inner
@@ -974,7 +1000,14 @@ impl crate::scheduler::Scheduler {
                 continue;
             }
             let result = self
-                .forward_request_to_querier(io, querier_id, &meta, payload, queue_time, &queue_context)
+                .forward_request_to_querier(
+                    io,
+                    querier_id,
+                    &meta,
+                    payload,
+                    queue_time,
+                    &queue_context,
+                )
                 .await;
             meta.finish_reserved_sub_request();
             result?;
@@ -1007,7 +1040,11 @@ impl crate::scheduler::Scheduler {
             meta,
         };
         let runtime = self.trace_runtime();
-        let forward = runtime.map(|rt| QueueSpan::start(rt, "forwardRequestToQuerier", queue_context, || vec![string_attr("querier_id", querier_id)]));
+        let forward = runtime.map(|rt| {
+            QueueSpan::start(rt, "forwardRequestToQuerier", queue_context, || {
+                vec![string_attr("querier_id", querier_id)]
+            })
+        });
         let message = SchedulerToQuerier {
             query_id: meta.query_id,
             frontend_address: meta.frontend_addr.to_string(),
@@ -1030,7 +1067,9 @@ impl crate::scheduler::Scheduler {
             io.send(message).await
         };
         if let (Some(rt), Some(mut span)) = (runtime, forward) {
-            if let Err(error) = &sent { span.record_error(error.message(), true); }
+            if let Err(error) = &sent {
+                span.record_error(error.message(), true);
+            }
             span.end(rt);
         }
         if let Err(error) = sent {
@@ -1043,8 +1082,12 @@ impl crate::scheduler::Scheduler {
                 .querier_request_failures
                 .with_label_values(&[&meta.user_id])
                 .inc();
-            self.forward_error_to_frontend(&meta.ctx, &meta.to_pending_scheduler_request(), &message)
-                .await;
+            self.forward_error_to_frontend(
+                &meta.ctx,
+                &meta.to_pending_scheduler_request(),
+                &message,
+            )
+            .await;
             return Err(Status::unknown(message));
         }
         let receive = tokio::select! {
@@ -1079,8 +1122,12 @@ impl crate::scheduler::Scheduler {
                     .querier_request_failures
                     .with_label_values(&[&meta.user_id])
                     .inc();
-                self.forward_error_to_frontend(&meta.ctx, &meta.to_pending_scheduler_request(), &message)
-                    .await;
+                self.forward_error_to_frontend(
+                    &meta.ctx,
+                    &meta.to_pending_scheduler_request(),
+                    &message,
+                )
+                .await;
                 Err(Status::unknown(message))
             }
             Err(error) => {
@@ -1093,8 +1140,12 @@ impl crate::scheduler::Scheduler {
                     .querier_request_failures
                     .with_label_values(&[&meta.user_id])
                     .inc();
-                self.forward_error_to_frontend(&meta.ctx, &meta.to_pending_scheduler_request(), &message)
-                    .await;
+                self.forward_error_to_frontend(
+                    &meta.ctx,
+                    &meta.to_pending_scheduler_request(),
+                    &message,
+                )
+                .await;
                 Err(Status::unknown(message))
             }
         }
@@ -1112,17 +1163,22 @@ impl crate::scheduler::Scheduler {
 }
 
 fn is_invalid_cluster_label(status: &Status) -> bool {
-    use mimir_proto::grpcutilpb::{decode_status_details, unpack_any, ErrorCause, ErrorDetails, GRPCUTIL_ERROR_DETAILS_TYPE_URL};
-    let Ok(status) = decode_status_details(status) else { return false };
-    let [detail] = status.details.as_slice() else { return false };
+    use mimir_proto::grpcutilpb::{
+        decode_status_details, unpack_any, ErrorCause, ErrorDetails,
+        GRPCUTIL_ERROR_DETAILS_TYPE_URL,
+    };
+    let Ok(status) = decode_status_details(status) else {
+        return false;
+    };
+    let [detail] = status.details.as_slice() else {
+        return false;
+    };
     unpack_any::<ErrorDetails>(detail, GRPCUTIL_ERROR_DETAILS_TYPE_URL)
         .and_then(Result::ok)
         .is_some_and(|details| details.cause == ErrorCause::WrongClusterValidationLabel as i32)
 }
 
-struct CancelOnDrop(
-    mimir_common::queue::consumer_connections::ConsumerContext,
-);
+struct CancelOnDrop(mimir_common::queue::consumer_connections::ConsumerContext);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
@@ -1144,7 +1200,8 @@ impl Drop for RequestCompletionGuard<'_> {
             .inner
             .query_component_utilization
             .mark_request_completed_fast(&meta.frontend_addr, meta.query_id);
-        self.scheduler.remove_pending(&meta.frontend_addr, meta.query_id);
+        self.scheduler
+            .remove_pending(&meta.frontend_addr, meta.query_id);
         meta.ctx.cancel_request_complete();
     }
 }
@@ -1227,9 +1284,7 @@ pub(crate) fn parent_span_context_for_message(
         Some(schedulerpb::frontend_to_scheduler::Payload::ProtobufRequest(request)) => {
             let metadata = schedulerpb::metadata_slice_to_map(&request.metadata);
             let headers = metadata.iter().filter_map(|(key, values)| {
-                values
-                    .first()
-                    .map(|value| (key.as_str(), value.as_str()))
+                values.first().map(|value| (key.as_str(), value.as_str()))
             });
             tracing::extract_from_exact_headers(headers, propagators)
         }
@@ -1440,7 +1495,12 @@ mod frontend_addr_tests {
 
     #[test]
     fn frontend_callback_address_requires_an_explicit_port() {
-        for addr in ["127.0.0.1:9095", "frontend.svc:9095", "[::1]:9095", "[fc99::9a]:9095"] {
+        for addr in [
+            "127.0.0.1:9095",
+            "frontend.svc:9095",
+            "[::1]:9095",
+            "[fc99::9a]:9095",
+        ] {
             assert!(frontend_addr_has_explicit_port(addr), "{addr}");
         }
         for addr in ["127.0.0.1", "frontend.svc", "[::1]"] {
@@ -1542,7 +1602,7 @@ mod frontend_addr_tests {
                     Header {
                         key: "traceparent".to_string(),
                         values: vec![
-                            "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01".to_string(),
+                            "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01".to_string()
                         ],
                     },
                     Header {
@@ -1552,7 +1612,7 @@ mod frontend_addr_tests {
                     Header {
                         key: "uber-trace-id".to_string(),
                         values: vec![
-                            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:2222222222222222:0:1".to_string(),
+                            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:2222222222222222:0:1".to_string()
                         ],
                     },
                 ],
