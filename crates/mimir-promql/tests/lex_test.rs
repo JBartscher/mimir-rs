@@ -1,4 +1,3 @@
-#![allow(unsafe_code)]
 //! Ported from github.com/prometheus/prometheus/promql/parser/lex_test.go
 
 mod common;

@@ -1,4 +1,3 @@
-#![allow(unsafe_code)]
 //! End-to-end binary verification of Rust-runtime operational metrics (`mimir_rs_*`).
 
 use std::io::{Read, Write};
