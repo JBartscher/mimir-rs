@@ -845,7 +845,7 @@ fn index_header_config_from(
     {
         let cfg = &bucket_store.index_header;
         mimir_storage::indexheader::Config {
-            max_idle_file_handles: cfg.max_idle_file_handles.max(1) as u32,
+            max_idle_file_handles: usize::try_from(cfg.max_idle_file_handles).unwrap_or(usize::MAX),
             lazy_loading_enabled: cfg.lazy_loading_enabled,
             lazy_loading_idle_timeout: cfg
                 .lazy_loading_idle_timeout
@@ -1459,3 +1459,35 @@ pub fn value_from_metadata(values: &[String], key: &str) -> Vec<String> {
 fn _assert_index(_: &Index) {}
 #[allow(dead_code)]
 fn _assert_counter(_: &Counter) {}
+
+#[cfg(test)]
+mod tests {
+    use super::index_header_config_from;
+
+    #[test]
+    fn index_header_max_idle_file_handles_honors_zero_and_defaults_to_one() {
+        let mut cfg = mimir_config::BucketStoreConfig::default();
+        assert_eq!(index_header_config_from(&cfg).max_idle_file_handles, 1);
+
+        cfg.index_header.max_idle_file_handles = 0;
+        assert_eq!(index_header_config_from(&cfg).max_idle_file_handles, 0);
+
+        // Go passes the native uint through unchanged; no u32 clamp.
+        cfg.index_header.max_idle_file_handles = u64::MAX;
+        assert_eq!(
+            index_header_config_from(&cfg).max_idle_file_handles,
+            usize::MAX
+        );
+        cfg.index_header.max_idle_file_handles = u32::MAX as u64 + 1;
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            index_header_config_from(&cfg).max_idle_file_handles,
+            u32::MAX as usize + 1
+        );
+        #[cfg(target_pointer_width = "32")]
+        assert_eq!(
+            index_header_config_from(&cfg).max_idle_file_handles,
+            usize::MAX
+        );
+    }
+}

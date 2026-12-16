@@ -359,8 +359,16 @@ impl Engine for AlertmanagerEngine {
                 "Failed to create silence: end time can't be in the past".into(),
             ));
         }
-        let proto = to_proto_silence(&silence).map_err(ApiError::BadRequest)?;
-        self.silences.set_at(proto, now).map_err(|e| match e {
+        // Go validateSilence validates each matcher completely (name first,
+        // then regex/value) before moving to the next matcher, so a bad
+        // regex at index 0 is reported before a bad name at index 1. The
+        // mode-aware name check therefore lives in the store's per-matcher
+        // validator (silence.rs) to keep that order exact.
+        let utf8_strict = self.is_utf8_strict_mode();
+        let mut proto = to_proto_silence(&silence).map_err(ApiError::BadRequest)?;
+        self.silences
+            .set_mut_at_with_mode(&mut proto, now, utf8_strict)
+            .map_err(|e| match e {
             crate::silence::Error::NotFound => ApiError::NotFound(e.to_string()),
             _ => ApiError::BadRequest(e.to_string()),
         })
@@ -1051,5 +1059,135 @@ receivers:
         assert_eq!(esc.len(), 1);
         assert_eq!(esc[0].name, "a\"b");
         assert_eq!(esc[0].value, "c\nd");
+    }
+    #[tokio::test]
+    async fn silence_validation_is_per_matcher_and_uses_go_percent_q() {
+        let silence = |matchers: Vec<Matcher>| PostableSilence {
+            id: String::new(),
+            silence: Silence {
+                matchers,
+                starts_at: Utc::now() - chrono::Duration::minutes(5),
+                ends_at: Utc::now() + chrono::Duration::hours(1),
+                created_by: "me".into(),
+                comment: "c".into(),
+                annotations: BTreeMap::new(),
+            },
+        };
+        let p = Arc::new(MemAlerts::new());
+        let (mut engine, _d) = engine_with(p);
+        engine.utf8_strict_mode = Some(false);
+
+        // A bad regex at index 0 must be reported before a classic-mode
+        // bad name at index 1: Go validates each matcher completely.
+        let err = engine
+            .set_silence(silence(vec![
+                Matcher {
+                    name: "ok".into(),
+                    value: "[".into(),
+                    is_regex: true,
+                    is_equal: true,
+                },
+                Matcher {
+                    name: "service.name".into(),
+                    value: "prod".into(),
+                    is_regex: false,
+                    is_equal: true,
+                },
+            ]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("invalid label matcher 0 in set 0: invalid regular expression"),
+            "{err}"
+        );
+        assert!(err.contains(r#""[""#), "{err}");
+
+        // Go %q renders NUL as \x00, not Rust Debug's \0.
+        let err = engine
+            .set_silence(silence(vec![Matcher {
+                name: "bad\0name".into(),
+                value: "v".into(),
+                is_regex: false,
+                is_equal: true,
+            }]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "bad request: invalid silence: invalid label matcher 0 in set 0: invalid label name \"bad\\x00name\""
+        );
+
+        // Raw-name validation: a single quote character is valid non-empty
+        // UTF-8 in strict mode (Go's trim-less compat.IsValidLabelName).
+        engine.utf8_strict_mode = Some(true);
+        let silencer = Arc::new(Silencer::new(Arc::clone(&engine.silences)));
+        engine.silencer = Some(Arc::clone(&silencer));
+        let silence_id = engine
+            .set_silence(silence(vec![Matcher {
+                name: "\"".into(),
+                value: "v".into(),
+                is_regex: false,
+                is_equal: true,
+            }]))
+            .await
+            .expect("strict mode accepts a bare quote label name");
+
+        // Matching must use the raw protobuf matcher name, just like Go
+        // silence/silence.go:98 -> labels.Matcher (labels/matcher.go:186).
+        let matching = BTreeMap::from([
+            ("alertname".into(), "quoted-label".into()),
+            ("\"".into(), "v".into()),
+        ]);
+        assert!(silencer.mutes(&matching).contains(&silence_id));
+        let empty_name = BTreeMap::from([
+            ("alertname".into(), "empty-label".into()),
+            (String::new(), "v".into()),
+        ]);
+        assert!(!silencer.mutes(&empty_name).contains(&silence_id));
+        let different_name = BTreeMap::from([
+            ("alertname".into(), "different-label".into()),
+            ("other".into(), "v".into()),
+        ]);
+        assert!(!silencer.mutes(&different_name).contains(&silence_id));
+    }
+
+    #[tokio::test]
+    async fn post_silence_rejects_classic_label_name_in_classic_mode_only() {
+        let silence = |name: &str| PostableSilence {
+            id: String::new(),
+            silence: Silence {
+                matchers: vec![Matcher {
+                    name: name.into(),
+                    value: "prod".into(),
+                    is_regex: false,
+                    is_equal: true,
+                }],
+                starts_at: Utc::now() - chrono::Duration::minutes(5),
+                ends_at: Utc::now() + chrono::Duration::hours(1),
+                created_by: "me".into(),
+                comment: "c".into(),
+                annotations: BTreeMap::new(),
+            },
+        };
+        let p = Arc::new(MemAlerts::new());
+        let (mut classic, _d1) = engine_with(p.clone());
+        classic.utf8_strict_mode = Some(false);
+        let err = classic
+            .set_silence(silence("service.name"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"bad request: invalid silence: invalid label matcher 0 in set 0: invalid label name "service.name""#
+        );
+
+        let (mut strict, _d2) = engine_with(p);
+        strict.utf8_strict_mode = Some(true);
+        strict
+            .set_silence(silence("service.name"))
+            .await
+            .expect("UTF-8 strict mode accepts dotted label names");
     }
 }
