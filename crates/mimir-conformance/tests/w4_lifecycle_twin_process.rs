@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Startup / readiness / shutdown orchestration: differential twin-process tests.
 //!
 //! The unmodified Go `mimir` (`target/go-mimir`) and the Rust `mimir` are booted as

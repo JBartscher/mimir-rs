@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/thanos-io/objstore/providers/filesystem/filesystem.go (Upload): a
 //! second upload of an object whose swap file exists fails like Go's provider.
 

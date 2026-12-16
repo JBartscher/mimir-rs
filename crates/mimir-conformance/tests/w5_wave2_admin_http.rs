@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 2 twin-process differential test of the ingester admin HTTP surface: the unmodified Go
 //! `mimir` (`target/go-mimir`) and the Rust `mimir` run side by side as `-target=ingester` with
 //! identical configuration, and their answers are diffed for:

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use mimirtool::rules::compare::{
     compare_groups, rules_equal, NamespaceChange, NamespaceChangeOperation, NamespaceState,
     UpdatedRuleGroup, ERR_DIFF_EVALUATION_DELAY, ERR_DIFF_QUERY_OFFSET, ERR_DIFF_RULE_LEN,

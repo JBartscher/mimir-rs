@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 23 regression tests for HTTP 405 MethodMismatch middleware ordering
 //! (inflight metrics, 511 cluster validation, and OTel span name / http.route).
 

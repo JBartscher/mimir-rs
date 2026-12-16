@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from:
 //! - github.com/grafana/dskit/kv/memberlist/broadcast_test.go
 //! - github.com/grafana/dskit/kv/memberlist/kv_init_service_test.go

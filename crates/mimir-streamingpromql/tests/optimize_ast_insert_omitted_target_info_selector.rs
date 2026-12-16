@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/ast/insert_omitted_target_info_selector_test.go
 
 use mimir_streamingpromql::expression::parse_expression;

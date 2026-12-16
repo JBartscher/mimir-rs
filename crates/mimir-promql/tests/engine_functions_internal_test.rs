@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/promql/functions_internal_test.go
 
 use mimir_promql::engine::functions::{

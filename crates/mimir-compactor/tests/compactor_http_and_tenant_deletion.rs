@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(non_snake_case)]
 
 //! Ports of planned_jobs_http_test.go and tenant_deletion_api_test.go.

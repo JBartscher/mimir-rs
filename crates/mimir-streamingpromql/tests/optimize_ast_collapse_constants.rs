@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/ast/collapse_constants_test.go
 
 use mimir_promql::Expr;

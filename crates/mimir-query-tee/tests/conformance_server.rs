@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/tools/querytee/proxy.go (router, passthrough, httpgrpc) and
 //! dskit/server/server.go (path prefix, gRPC limits, server metrics)
 

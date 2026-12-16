@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(clippy::field_reassign_with_default)]
 
 //! The uploaded `meta.json` is the compacted block's meta, copied verbatim (Go
@@ -42,6 +43,7 @@ fn config(dir: &Path) -> BlockBuilderConfig {
     cfg
 }
 
+#[allow(clippy::unwrap_used)]
 fn json(meta: &BlockMeta, dir: &Path) -> serde_json::Value {
     serde_json::to_value(block_meta_for_upload(meta, dir, true)).unwrap()
 }

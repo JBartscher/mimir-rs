@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/plan/splitandcache
 //! (node.go, cache_operator.go, split_operator.go): runs query plans encoded by Mimir's Go planner
 //! with splitting and caching enabled (testdata/ours/go_encoded_plans, see

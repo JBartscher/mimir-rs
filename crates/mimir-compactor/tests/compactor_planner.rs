@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(non_snake_case)]
 
 //! Upstream split-and-merge planner and compaction config tests.

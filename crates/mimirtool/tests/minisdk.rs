@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver};

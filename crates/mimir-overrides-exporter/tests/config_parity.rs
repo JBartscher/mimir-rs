@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Config serde/defaults parity checks against the Go oracle.
 //!
 //! Ported from github.com/grafana/mimir/pkg/util/validation/exporter/exporter.go

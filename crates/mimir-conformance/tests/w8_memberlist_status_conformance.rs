@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Tier-1 differential conformance for the memberlist status page (`GET /memberlist`).
 //!
 //! Compares, byte for byte, against `target/go-oracle`:

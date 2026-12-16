@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Tests ported from codec_protobuf_test.go.
 
 use mimir_frontend::querymiddleware::codec_protobuf::PROTOBUF_CONTENT_TYPE;

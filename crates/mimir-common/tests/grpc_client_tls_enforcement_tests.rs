@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! `GrpcClientSettings` must run the TLS handshake with the resolved `rustls::ClientConfig`
 //! (CA-only roots, minimum version, skip-verify) rather than a default tonic TLS config.
 //!

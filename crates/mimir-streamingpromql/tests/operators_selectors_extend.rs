@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/selectors/extend_range_vector_test.go::TestRevertibleExtendedPointsUtilityUndoModifications
 // Upstream: pkg/streamingpromql/operators/selectors/extend_range_vector_test.go::TestRevertibleExtendedPointsUtilityReset
 

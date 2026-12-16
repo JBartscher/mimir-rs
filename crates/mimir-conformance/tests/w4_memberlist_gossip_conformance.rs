@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Tier-3 differential memberlist tests: Go `mimir` and Rust `mimir` (-target=ingester) gossiping
 //! in one memberlist cluster.
 //!

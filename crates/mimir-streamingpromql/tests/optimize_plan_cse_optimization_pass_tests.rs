@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #[cfg(test)]
 #[allow(dead_code)]
 mod upstream_optimization_pass_tests {

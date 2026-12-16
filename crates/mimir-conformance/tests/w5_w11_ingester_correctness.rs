@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 11 differential conformance tests for `mimir-ingester` correctness fixes
 //! (`ING-01..04`, `ING-05..07`, `ING-10`, `ING-14`).
 //!

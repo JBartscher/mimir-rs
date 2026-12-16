@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 17 regression tests for Track 1 (W17-LSH-01..03):
 //! - W17-LSH-01: Cancel-safe `DynamicSemaphore::acquire` / `ReactiveLimiter` (no permit leaks on drop).
 //! - W17-LSH-02: Handler-owned `PushTapPermit` across `spawn_blocking` when gRPC future is dropped.

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

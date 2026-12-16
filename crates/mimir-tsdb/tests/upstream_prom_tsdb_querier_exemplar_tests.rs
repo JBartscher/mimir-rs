@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported upstream Prometheus/Mimir TSDB querier, exemplar, postings-cache, lookup-planner, and query-cost tests.
 //!
 //! Sources:

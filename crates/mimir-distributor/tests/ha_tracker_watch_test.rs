@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Supervision and consistency of the HA tracker's KV watch.
 //!
 //! Ported from github.com/grafana/mimir/pkg/distributor/ha_tracker.go (`loop`,

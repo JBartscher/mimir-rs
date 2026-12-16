@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/util/validation/limits_test.go (ingester-side limits).
 
 use mimir_config::{CostAttributionLabel, CostAttributionTrackerConfig, LimitsConfig};

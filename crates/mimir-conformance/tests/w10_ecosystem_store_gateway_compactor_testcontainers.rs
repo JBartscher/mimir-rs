@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Gate 2 Ecosystem Test Suite 1: Downstream Go Mimir Consumers & Bidirectional PVC Rollback.
 //!
 //! - Test A (`w10_01_rust_s3_blocks_go_compactor_store_gateway_querier_head_boundary`):

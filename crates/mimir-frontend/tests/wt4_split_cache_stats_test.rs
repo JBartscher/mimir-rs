@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Legacy split-and-cache: per-request stats surfaced by Server-Timing and `@ start()`/`@ end()`
 //! resolution against the step-aligned bounds (split_and_cache.go).
 

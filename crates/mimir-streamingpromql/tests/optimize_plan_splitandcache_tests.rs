@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/plan/splitandcache/*_test.go.
 
 #![allow(dead_code, unused_imports, unused_mut)]

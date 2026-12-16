@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -131,7 +132,8 @@ fn multi_cycle_compaction_retention_and_churn_working_set_plateaus() {
     const STEPS_PER_CYCLE: i64 = 30;
     const STEP_MS: i64 = (TWO_HOURS_MS - 120_000) / STEPS_PER_CYCLE;
 
-    let mut snapshots = Vec::new();
+    #[cfg(target_os = "linux")]
+    let mut snapshots  = Vec::new();
     let mut symbol_counts = Vec::new();
     let mut block_counts = Vec::new();
 

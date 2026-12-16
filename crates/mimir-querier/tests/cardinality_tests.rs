@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(warnings)]
 
 //! Tests for pkg/cardinality/request.go.

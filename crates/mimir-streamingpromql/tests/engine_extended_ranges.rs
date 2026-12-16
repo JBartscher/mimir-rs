@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported extended range selector and step-invariant coverage from engine_test.go.
 
 use std::sync::Arc;

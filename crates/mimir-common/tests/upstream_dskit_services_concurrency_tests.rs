@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! 1:1 upstream-ported tests for `dskit/services` (29) and `dskit/concurrency` (20).
 
 use std::collections::{BTreeSet, HashMap};

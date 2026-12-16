@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ports of upstream planning/core aggregate and binary equivalence tests.
 
 #![allow(clippy::type_complexity)]

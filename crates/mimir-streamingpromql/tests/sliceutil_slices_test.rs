@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use mimir_streamingpromql::sliceutil::backwards_index_func;
 
 fn check(input: &[i32], expected: isize) {

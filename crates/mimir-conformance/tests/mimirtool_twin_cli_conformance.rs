@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Go-vs-Rust twin-process CLI conformance for mimirtool.
 //!
 //! Builds the upstream Go mimirtool (if needed) and the Rust port, runs both with identical

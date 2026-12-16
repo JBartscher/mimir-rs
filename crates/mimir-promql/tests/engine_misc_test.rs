@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Miscellaneous engine tests ported from upstream engine_test.go.
 
 mod engine_unit_support;

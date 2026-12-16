@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(warnings)]
 #![allow(clippy::never_loop)]
 

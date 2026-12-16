@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported tests for dskit/cache/versioned_test.go.
 
 use std::collections::HashMap;

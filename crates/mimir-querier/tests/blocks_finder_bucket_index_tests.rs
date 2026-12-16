@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(warnings)]
 
 //! Tests for pkg/querier/blocks_finder_bucket_index.go.

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 28 Track 4: Cross-Engine ST Chunk/WAL/Block & Live PropagationDelayTracker Conformance Suite.
 //!
 //! Covers C-1..C-7 from the Wave 28 Scope C differential conformance audit:

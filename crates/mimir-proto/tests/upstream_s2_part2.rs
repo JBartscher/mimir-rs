@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! 1:1 upstream-ported tests for `github.com/klauspost/compress/s2` (Part 2: 31 tests from `s2_test.go`).
 
 use std::cell::RefCell;

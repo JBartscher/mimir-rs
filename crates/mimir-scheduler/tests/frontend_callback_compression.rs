@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/scheduler/scheduler.go (forwardErrorToFrontend):
 //! the scheduler->frontend client uses query_scheduler.grpc_client_config.grpc_compression
 //! (CustomCompressors: s2) like grpc-go's grpc.UseCompressor.

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/distributor/request_test.go
 
 use std::sync::atomic::{AtomicUsize, Ordering};

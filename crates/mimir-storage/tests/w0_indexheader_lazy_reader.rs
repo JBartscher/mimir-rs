@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Upstream tests for lazy index-header reader.
 //!
 //! Ported from github.com/grafana/mimir/pkg/storage/indexheader/lazy_binary_reader_test.go.

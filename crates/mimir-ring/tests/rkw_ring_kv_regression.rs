@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression tests for Wave 15 Track 4 (RKW-04, RKW-05, RKW-06, RKW-07).
 
 use std::any::Any;

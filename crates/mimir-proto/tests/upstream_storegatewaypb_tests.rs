@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported upstream tests for `pkg/storegateway/storepb` and `pkg/storegateway/storegatewaypb`.
 
 use mimir_proto::storepb;

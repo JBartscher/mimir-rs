@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 include!("comparisons_runner_support/mod.rs");
 
 // Upstream: pkg/streamingpromql/comparisons/comparisons_test.go::TestUpstreamTestCases

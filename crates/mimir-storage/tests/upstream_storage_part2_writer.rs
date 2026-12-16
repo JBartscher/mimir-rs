@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #[path = "upstream_storage_part2_helpers.rs"]
 mod helpers;
 

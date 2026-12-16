@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Tests for pkg/querier/distributor_queryable_search.go.
 
 use std::sync::{Arc, Mutex};

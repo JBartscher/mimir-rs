@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ingester wiring of the read-path utilization limiter (CL-17), the rejection prioritizer
 //! (CL-18) and the `ingester-compute` worker pool used by `LabelValuesCardinality` (CL-19).
 //!

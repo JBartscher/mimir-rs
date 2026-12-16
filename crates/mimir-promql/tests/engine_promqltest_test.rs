@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Upstream vendored PromQL acceptance tests.
 //!
 //! Ported from github.com/prometheus/prometheus/promql/promqltest/test.go

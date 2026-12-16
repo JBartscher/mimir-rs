@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use base64::Engine;
 
 mod support {

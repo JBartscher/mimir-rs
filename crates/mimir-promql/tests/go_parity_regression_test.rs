@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression tests for Go-oracle divergences found by Wave 4 Tier-1
 //! differential hunting.
 

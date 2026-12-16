@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use std::collections::BTreeSet;
 
 use mimirtool::minisdk::board::{TemplateVariable, Templating};

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 26 Tier-1 Go-Oracle Expansion & Differential Conformance Suite.
 //!
 //! Differential tests against upstream Go Mimir packages via target/go-oracle:

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+#![allow(unsafe_code)]
 //! Wave 34 hardening regression tests for `mimir-cmd`.
 
 use std::os::fd::AsRawFd;

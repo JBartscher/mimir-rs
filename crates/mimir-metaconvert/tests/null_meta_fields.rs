@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/storage/tsdb/block/block.go (DownloadMeta uses json.Unmarshal,
 //! where an explicit null leaves the zero value) and cmd/metaconvert/main.go (convertTenantBlocks).
 

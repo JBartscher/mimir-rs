@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(clippy::field_reassign_with_default)]
 #![allow(dead_code, unused_imports)]
 

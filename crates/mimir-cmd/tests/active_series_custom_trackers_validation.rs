@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Go: pkg/ingester/activeseries/model/custom_trackers_config.go — invalid custom tracker matchers
 //! fail config loading (`UnmarshalYAML`) and flag parsing (`Set`) instead of being ignored.
 

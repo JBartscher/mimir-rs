@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! @ modifier and subquery tests from upstream engine_test.go.
 
 mod engine_unit_support;

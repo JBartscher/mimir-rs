@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported upstream tests for `pkg/querier/stats/stats_test.go`.
 
 use mimir_proto::statspb::{

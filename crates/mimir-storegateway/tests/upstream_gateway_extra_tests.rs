@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ports of gateway_test.go tests missing from the main gateway test file.
 
 use std::sync::Arc;

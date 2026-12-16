@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/tsdb/chunkenc/
 //! (bstream_test.go, chunk_test.go, varbit_test.go, xor_test.go, xor2_test.go, st_helper_test.go).
 

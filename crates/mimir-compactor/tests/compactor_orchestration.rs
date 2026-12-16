@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(non_snake_case)]
 
 //! Ports of pkg/compactor/compactor_test.go orchestration tests.

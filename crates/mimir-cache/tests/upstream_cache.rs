@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported tests for dskit/cache/cache_test.go.
 
 use mimir_cache::{BackendConfig, CacheError, BACKEND_MEMCACHED};

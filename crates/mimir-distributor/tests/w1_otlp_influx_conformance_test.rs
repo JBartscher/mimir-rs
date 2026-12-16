@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression tests for the wave-1 OTLP and Influx conformance findings
 //! (I2-I6). Request bodies are the live-twin captures against Go Mimir 3.2.5
 //! (pkg/distributor/otel.go, influx.go, influxpush/parser.go).

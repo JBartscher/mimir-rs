@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 2 twin-process differential conformance for Kafka `ingest_storage`, compartments and
 //! runtime config: the unmodified Go `mimir` (`target/go-mimir`) and the Rust `mimir` run as
 //! `-target=ingester` with identical configuration against a `kfake` broker

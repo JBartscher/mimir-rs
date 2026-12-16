@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from:
 //! - github.com/grafana/mimir/pkg/ingester/lookupplan/planner_factory_test.go
 //! - github.com/grafana/mimir/pkg/ingester/lookupplan/planner_test.go

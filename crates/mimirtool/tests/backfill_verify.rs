@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use mimirtool::backfill::verify::{
     deterministic_ulid, report::Report, BlockRef, BlockVerifier, DuplicateDayVerifier, Failure,
     MetaCheckVerifier, OverlappingBlockVerifier, SingleUTCDayVerifier, WellFormedVerifier,

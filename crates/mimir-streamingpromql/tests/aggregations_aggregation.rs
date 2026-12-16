@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(clippy::type_complexity)]
 
 // Upstream: pkg/streamingpromql/operators/aggregations/aggregation_test.go::TestAggregator_ReturnsGroupsFinishedFirstEarliest

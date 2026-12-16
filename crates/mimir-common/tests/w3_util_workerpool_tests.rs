@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Upstream tests for pkg/util/workerpool/pool_test.go.
 
 use std::sync::atomic::{AtomicI64, Ordering};

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ports of Mimir pkg/storage/tsdb/block/fetcher_test.go.
 
 use std::path::Path;

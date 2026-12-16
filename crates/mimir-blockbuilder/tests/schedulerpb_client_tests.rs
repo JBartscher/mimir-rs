@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 //! Ported from github.com/grafana/mimir/pkg/blockbuilder/schedulerpb/client_test.go
 
 use std::collections::HashMap;

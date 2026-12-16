@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Dropping a compaction job (a lease revoked while the job ignores its cancel context) must not
 //! leave half of a block upload or half of a local+global marker pair in the bucket.
 

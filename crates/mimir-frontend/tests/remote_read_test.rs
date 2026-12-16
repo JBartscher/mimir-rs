@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/frontend/querymiddleware/remote_read_test.go.
 
 use std::collections::BTreeMap;

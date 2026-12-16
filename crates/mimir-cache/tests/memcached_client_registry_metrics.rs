@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Metric names, labels, help and types registered by dskit `NewMemcachedClientWithConfig`
 //! (cache/memcached_client.go, dns/provider.go).
 

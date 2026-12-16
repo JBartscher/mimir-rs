@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Scheduler span lifecycle, ported from pkg/scheduler/scheduler.go and scheduler_test.go.
 
 mod support;

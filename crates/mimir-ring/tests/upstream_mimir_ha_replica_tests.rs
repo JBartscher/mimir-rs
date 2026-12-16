@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Tests ported from github.com/grafana/mimir/pkg/distributor/ha_tracker_test.go
 //! (ReplicaDesc merge) plus codec/wire coverage for the `replicaDesc` codec.
 

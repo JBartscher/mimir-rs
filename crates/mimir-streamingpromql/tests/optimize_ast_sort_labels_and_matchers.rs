@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/ast/sort_labels_and_matchers_test.go
 
 use mimir_promql::labels::{LabelMatcher, MatchType, METRIC_NAME};

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 19 regression tests for lazy filesystem bucket dirs, S3 TLS SNI + idle pool disable,
 //! and KafkaTransport::dial insecure_skip_verify non-DNS server_name tolerance.
 //!

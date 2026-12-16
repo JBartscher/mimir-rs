@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/plan/remoteexec/{instant_vector_operator,range_vector_operator,scalar_operator,operators}_test.go,
 //! plus node encoding checks for node.go / node.proto.
 

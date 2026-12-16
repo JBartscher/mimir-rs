@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression tests for the mimirtool rules conformance hunt (P0-2, P1-1, P1-3, P1-4, P1-5,
 //! P2-4, P2-7). Upstream: pkg/mimirtool/rules/parser.go, rules.go, model/rulefmt/rulefmt.go.
 

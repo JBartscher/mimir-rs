@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 13 Protobuf/RW2 & TSDB Timestamp/Index Differential Conformance Suite.
 //!
 //! Verifies:

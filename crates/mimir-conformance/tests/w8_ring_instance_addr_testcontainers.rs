@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! P0 hotfix — ring instance address auto-detection inside a pod-like container.
 //!
 //! The mimir-distributed Helm chart never sets `ingester.ring.instance_addr`, so the address

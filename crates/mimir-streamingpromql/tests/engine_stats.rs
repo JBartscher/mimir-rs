@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported query statistics coverage from engine_test.go.
 
 use std::sync::Arc;

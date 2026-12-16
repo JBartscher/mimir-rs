@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 40 live Go-vs-Rust twin-process conformance suite:
 //! 1. Live runtime-config hot-reload (`-runtime-config.file` + `-runtime-config.reload-period`),
 //!    bit-for-bit `cortex_runtime_config_hash` SHA256 parity across YAML 1.1 plain scalars

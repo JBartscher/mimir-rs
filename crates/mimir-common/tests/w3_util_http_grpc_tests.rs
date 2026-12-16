@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Upstream tests for pkg/util/http.go, grpc.go, requestbuffers.go, process.
 
 use std::sync::{mpsc, Arc, Mutex};

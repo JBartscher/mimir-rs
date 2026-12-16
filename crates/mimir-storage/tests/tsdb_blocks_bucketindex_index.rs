@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ports of Mimir pkg/storage/tsdb/bucketindex/index_test.go.
 
 use std::collections::BTreeMap;

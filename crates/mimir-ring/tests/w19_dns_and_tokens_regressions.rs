@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 19 regression tests for DNS A+AAAA error masking, IP literal short-circuit,
 //! and classic ring tokens_file_path Go-JSON compatibility.
 //!

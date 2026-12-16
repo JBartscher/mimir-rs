@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 22 regression tests for W22-DEEP-02 (TSDB compaction-vs-query isolation):
 //! 1) `last_garbage_collected_mmap_ref` prevents duplicate OOO chunks while `truncate_ooo` waits.
 //! 2) Early `last_memory_truncation_time` / `mem_truncation_in_process` prevents duplicate

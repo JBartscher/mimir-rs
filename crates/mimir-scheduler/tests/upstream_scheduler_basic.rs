@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(non_snake_case, dead_code, unused_imports)]
 
 //! Upstream scheduler tests (basic enqueue, cancellation, shutdown, metrics).

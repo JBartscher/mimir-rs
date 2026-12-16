@@ -35,6 +35,14 @@ version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 
+# TODO: Re-enable and adress, Currently (16.12.2026) 180 findings
+[workspace.lints.rust]
+# unsafe_code = "warn"
+
+# TODO: Re-enable and adress, Currently (16.12.2026) 180 findings
+[workspace.lints.clippy]
+# unwrap_used = "warn"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ports of github.com/grafana/mimir/pkg/distributor/ha_tracker_test.go.
 
 use std::collections::HashMap;

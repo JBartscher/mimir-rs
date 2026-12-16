@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/aggregations/histogram_counter_reset_tracker_test.go::TestCounterResets
 // Upstream: pkg/streamingpromql/operators/aggregations/histogram_counter_reset_tracker_test.go::TestCounterResetsSeries
 

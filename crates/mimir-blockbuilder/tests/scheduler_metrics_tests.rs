@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/blockbuilder/scheduler/metrics_test.go
 
 use mimir_blockbuilder::scheduler::new_cluster_metrics;

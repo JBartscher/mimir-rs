@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/promql/promql_test.go
 
 use std::sync::Arc;

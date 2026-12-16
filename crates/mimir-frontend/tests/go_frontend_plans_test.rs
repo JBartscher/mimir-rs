@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/mimir/modules.go (createQueryFrontendQueryPlanner):
 //! the plans the query-frontend sends to queriers with remote execution, sharding and subquery
 //! spin-off inside MQE, planned by Go (testdata/ours/go_frontend_plans/generate.go) for a corpus

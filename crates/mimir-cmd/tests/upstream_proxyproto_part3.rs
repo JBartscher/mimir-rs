@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported upstream tests from github.com/pires/go-proxyproto:
 //! - protocol_test.go (first half: 31 tests)
 

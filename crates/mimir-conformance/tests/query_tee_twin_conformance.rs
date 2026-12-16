@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Go-vs-Rust twin-process differential conformance test for query-tee.
 //!
 //! Builds the upstream Go query-tee (if needed), starts it and the Rust port

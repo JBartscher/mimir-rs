@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 17 regression tests for S3 auth, SigV4 wire parity, and fallible header handling
 //! (BUG-W17-S3-01 .. BUG-W17-S3-05).
 

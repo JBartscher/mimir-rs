@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported upstream tests for indexheader encoding factories.
 //!
 //! Source: github.com/grafana/mimir/pkg/storage/indexheader/encoding/factory_test.go

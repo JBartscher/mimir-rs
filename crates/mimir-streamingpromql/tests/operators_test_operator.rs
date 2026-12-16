@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/test_operator_test.go::TestTestOperator_MatchesHandlesAbsentLabels
 
 use mimir_streamingpromql::operators::test_operator::TestOperator;

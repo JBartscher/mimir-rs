@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/promql/matrix_budget_test.go
 
 use std::panic::{catch_unwind, AssertUnwindSafe};

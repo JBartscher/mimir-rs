@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/dskit/ring/lifecycler_test.go (subset) and
 //! github.com/grafana/dskit/ring/util.go `GetInstanceAddr` (instance address auto-detection).
 

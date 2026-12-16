@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(non_snake_case, non_camel_case_types)]
 
 //! Ports of Mimir pkg/storage/tsdb/indexcache/remote_test.go.

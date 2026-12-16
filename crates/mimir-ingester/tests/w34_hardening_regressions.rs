@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 34 deep-audit hardening regression tests for `mimir-ingester`.
 
 mod common;

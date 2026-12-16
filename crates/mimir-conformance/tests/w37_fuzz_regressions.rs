@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 37 Differential Fuzzing Regressions (Tier-1 Go-Oracle + Stateful TSDB + Wire Mutation).
 //!
 //! Permanent fast, deterministic regressions for the 4 bugs discovered during the Wave 37

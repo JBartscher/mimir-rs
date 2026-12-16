@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported upstream Prometheus/Mimir TSDB compaction, block, blockwriter, and repair tests.
 //!
 //! Sources:

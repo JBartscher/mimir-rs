@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from:
 //! - github.com/grafana/dskit/ring/shard/shard_test.go
 //! - github.com/grafana/dskit/dns/miekgdns/resolver_test.go

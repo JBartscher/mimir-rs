@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/frontend/querymiddleware/{roundtrip,split_and_cache,generic_query_cache,error_caching}.go.
 
 use async_trait::async_trait;

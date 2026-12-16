@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! 1:1 upstream-ported tests for `dskit/{backoff,multierror,timeutil,user,tenant,netutil,instrument}`.
 
 use std::collections::HashMap;

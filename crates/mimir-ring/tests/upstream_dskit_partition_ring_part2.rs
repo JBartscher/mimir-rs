@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/dskit/ring:
 //! - partition_ring_shuffle_shard_test.go (2)
 //! - partition_ring_test.go (25)

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(warnings)]
 
 //! Tests for pkg/querier/blocks_store_queryable_compartments_test.go (Select/Search).

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 41 Post-Optimization Differential Conformance Suite (PR #62 & PR #63 Regression Audit).
 //!
 //! Adversarially verifies bit-for-bit Go Mimir 3.2.5 (`target/go-mimir` + `target/go-oracle`)

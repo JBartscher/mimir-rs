@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 16 regression tests:
 //! - OEM-04: Per-tenant metadata store created on every push (including metadata-less pushes).
 //! - W16-APC-02: Non-legacy UTF-8 label & metric names quoted/escaped in Prometheus Text & OpenMetrics.

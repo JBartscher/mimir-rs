@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 16 regressions for BucketClient (filesystem, azure, metrics, get_range).
 //!
 //! Covers:

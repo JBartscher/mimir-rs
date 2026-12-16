@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/distributor/errors_test.go.
 
 use bytes::Bytes;

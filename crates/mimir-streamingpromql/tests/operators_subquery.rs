@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/subquery_test.go::TestSubquery_CloseWithoutPrepare
 
 use std::sync::Arc;

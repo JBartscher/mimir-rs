@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Upstream-ported sparse index-header tests.
 //!
 //! Ported from github.com/grafana/mimir/pkg/storage/indexheader/index/sparse_postings_test.go.

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ports pkg/frontend/v2/frontend_test.go to the public Rust frontend API.
 
 use std::collections::VecDeque;

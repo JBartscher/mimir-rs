@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use mimir_streamingpromql::floats::quantile;
 
 fn check(q: f64, values: &[f64], expected: f64) {

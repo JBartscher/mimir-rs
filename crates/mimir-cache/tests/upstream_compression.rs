@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported tests for dskit/cache/compression_test.go.
 
 use std::sync::Arc;

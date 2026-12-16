@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Query splitting behavior tests ported from upstream range_vector_splitting_test.go.
 
 #![allow(dead_code)]

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! KAFKA-1 — Kafka `ingest_storage` against a rack-aware (KIP-392 follower fetching) cluster.
 //!
 //! A 3-broker Redpanda cluster is started with testcontainers-rs, one broker per rack

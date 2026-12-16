@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported upstream Prometheus/Mimir TSDB Head eviction, WAL replay, and read tests.
 //!
 //! Sources:

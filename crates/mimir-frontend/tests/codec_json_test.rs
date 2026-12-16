@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Tests ported from codec_json_test.go and response_parsing_edge_cases_test.go.
 
 use std::collections::HashMap;

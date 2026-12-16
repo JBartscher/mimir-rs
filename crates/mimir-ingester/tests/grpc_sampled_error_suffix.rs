@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Go: vendor/github.com/grafana/dskit/middleware/grpc_logging.go (GRPCServerLog appends
 //! " (sampled 1/N)" to sampled errors returned by gRPC handlers) + pkg/util/log/sampler.go.
 

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Upstream tests for pkg/util/bench/query_loader.go.
 
 use std::time::Duration;

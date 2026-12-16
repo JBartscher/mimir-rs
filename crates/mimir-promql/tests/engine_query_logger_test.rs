@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/promql/query_logger_test.go
 
 use mimir_promql::engine::query_logger::{

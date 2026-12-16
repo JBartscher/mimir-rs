@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Block file upload through the real axum router: bodies larger than axum's
 //! default 2 MiB extractor limit must be accepted when meta.json authorizes
 //! their size, and bodies beyond the authorized size must be rejected.

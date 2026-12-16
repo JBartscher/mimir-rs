@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Hardcore Tier-2 live workload and cross-engine twin-process conformance.
 //!
 //! Boots the unmodified Go Mimir (target/go-mimir) and the Rust port in mixed

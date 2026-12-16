@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! The raw `SeriesResponse` frame stream must be byte-identical to `prost`-encoding the struct stream.
 
 mod common;

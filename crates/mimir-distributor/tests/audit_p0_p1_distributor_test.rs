@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression tests for the distributor audit findings P0-1, P0-2, P1-2, P1-4 and P1-6.
 
 use std::collections::{BTreeMap, HashMap};

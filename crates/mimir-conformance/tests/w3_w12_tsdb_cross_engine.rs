@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 12 TSDB Cross-Engine, Codec, & Checkpoint Differential Conformance Suite.
 //!
 //! Covers all 17 findings from `w12-hunt1-tsdb-nan-checkpoint.md` (`P0-1..6`, `P1-1..6`,

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/ast/subqueryspinoff/subquery_spinoff_test.go.
 
 use std::sync::{Arc, Mutex};

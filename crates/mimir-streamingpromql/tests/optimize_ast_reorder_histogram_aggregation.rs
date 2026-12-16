@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/ast/reorder_histogram_aggregation_test.go
 
 use mimir_streamingpromql::expression::parse_expression;

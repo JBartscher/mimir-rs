@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use mimir_conformance::oracle::{

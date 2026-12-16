@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/plan/{narrow_selectors_test.go,
 //! skip_histogram_decoding_test.go, eliminate_deduplicate_and_merge_test.go,
 //! remove_statically_empty_expressions_test.go}.

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/binops/or_binary_operation_test.go::TestOrBinaryOperationSorting
 // Upstream: pkg/streamingpromql/operators/binops/or_binary_operation_test.go::TestOrBinaryOperation_CallsFinishedReadingOnInnerOperatorsAsSoonAsPossible
 // Upstream: pkg/streamingpromql/operators/binops/or_binary_operation_test.go::TestOrBinaryOperation_ReleasesIntermediateStateIfClosedEarly

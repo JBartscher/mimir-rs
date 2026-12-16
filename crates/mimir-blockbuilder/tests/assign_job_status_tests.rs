@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 //! AssignJob wire statuses (Go `pkg/blockbuilder/scheduler/scheduler.go` AssignJob): the queue
 //! error is passed through (an empty queue is `codes.Unknown`), and an unfinished observation is
 //! `FailedPrecondition`.

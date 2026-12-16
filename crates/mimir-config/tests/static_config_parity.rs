@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression cases from cmd/mimir/main.go and pkg/{mimir,util/validation}.
 
 use mimir_config::{parse_cli_and_load_config, CliAction, MimirConfig};

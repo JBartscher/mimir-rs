@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported upstream tests for indexheader encoding readers.
 //!
 //! Source: github.com/grafana/mimir/pkg/storage/indexheader/encoding/file_reader_test.go

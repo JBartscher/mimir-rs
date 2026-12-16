@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! OBSERV-1374 — Kafka `ingest_storage` TLS / SASL and Kafka-outage differential conformance.
 //!
 //! A real Redpanda broker is started with testcontainers-rs and both the unmodified Go

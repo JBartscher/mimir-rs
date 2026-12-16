@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use std::path::PathBuf;
 
 use mimirtool::commands::{migrate, runtimeconfig, template_render, validate};

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! 1:1 upstream-ported tests for `dskit/grpcencoding/snappy`, `dskit/grpcutil`, and `dskit/grpcclient`.
 
 use std::error::Error as StdError;

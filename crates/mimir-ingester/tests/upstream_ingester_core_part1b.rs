@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/ingester/ingester_test.go (TestIngester_Push, lines 1932..3749 & 4600..4747).
 
 mod common;

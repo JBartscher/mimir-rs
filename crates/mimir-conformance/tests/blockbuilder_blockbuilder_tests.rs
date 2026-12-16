@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(clippy::field_reassign_with_default)]
 
 //! Ported from github.com/grafana/mimir/pkg/blockbuilder/blockbuilder_test.go

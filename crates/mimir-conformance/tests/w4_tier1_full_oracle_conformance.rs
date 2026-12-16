@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 4 Tier-1 hardcore differential conformance against the Go oracle.
 //!
 //! Every assertion is differential: Rust either reproduces the exact Go

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 2 Track T0-E Tier-2 conformance: boot the unmodified Go mimir and the Rust port
 //! side by side for the five Wave 2 targets wired into mimir-cmd (store-gateway, compactor,
 //! compactor-scheduler, query-scheduler, query-frontend).

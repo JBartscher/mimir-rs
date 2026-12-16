@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 // Upstream: pkg/distributor/distributor_test.go::TestRelabelMiddleware
 // Upstream: pkg/distributor/distributor_test.go::TestSortAndFilterMiddleware
 

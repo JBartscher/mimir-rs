@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression tests for relative duration histograms, trace options and HTTP conn-limit wiring.
 
 use mimir_query_tee::server::validate_server_config;

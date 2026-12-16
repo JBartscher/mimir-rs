@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Helpers shared by the ported engine test files.
 
 #![allow(dead_code, unused_imports)]

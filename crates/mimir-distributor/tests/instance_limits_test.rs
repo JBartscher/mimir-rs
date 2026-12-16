@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/distributor/instance_limits_test.go
 
 use mimir_config::DistributorInstanceLimits;

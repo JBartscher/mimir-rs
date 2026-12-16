@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 11 Storage & Ring correctness conformance tests (Docker / testcontainers).
 //!
 //! Scenarios:

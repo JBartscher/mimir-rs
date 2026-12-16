@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use mimir_distributor::otel::{
     self, apply_translation_headers, http_retryable_to_otlp_retryable,
     inspect_otlp_resource_metrics, marshal_export_response, marshal_status,

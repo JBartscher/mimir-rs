@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use mimirtool::commands::rules::check_rules;
 use mimirtool::rules::compare::{
     execute_namespace_changes, NamespaceChange, NamespaceState, RuleChangeClient, UpdatedRuleGroup,

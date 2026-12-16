@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Upstream: pkg/frontend/querymiddleware/{roundtrip,limits}_test.go and pkg/frontend/v2/remoteexec_test.go.
 
 use std::sync::atomic::{AtomicUsize, Ordering};

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression tests for Wave 20 metrics parity & security/overflow fixes in `mimir-storage`:
 //! - M20-01: `StoragePusherMetrics` native-only histograms (no bogus `DefBuckets`, native buckets)
 //! - M20-02: Native-only & hybrid native histograms across `mimir-storage`

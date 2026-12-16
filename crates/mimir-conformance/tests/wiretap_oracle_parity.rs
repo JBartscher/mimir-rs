@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Tier-1 Go-Oracle differential conformance tests for:
 //! 1. bucketcache JSONIterCodec & SnappyIterCodec (empty nil-slice -> null, escaped names, bidirectional decode)
 //! 2. dskit/httpgrpc.FromHTTPRequest + httpgrpcutil.HttpgrpcHeadersCarrier across default, jaeger-only,

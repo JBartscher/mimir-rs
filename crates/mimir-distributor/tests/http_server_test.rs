@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! HTTP router integration tests for remote-write wire decoding.
 
 use std::sync::Arc;

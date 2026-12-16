@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/dskit/middleware/*_test.go (Part 2: 23 tests).
 
 use std::io;

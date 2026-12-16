@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #[path = "../src/indexheader/snapshotter.rs"]
 mod snapshotter;
 

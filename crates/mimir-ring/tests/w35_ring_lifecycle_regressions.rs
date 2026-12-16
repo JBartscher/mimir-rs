@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use std::any::Any;
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};

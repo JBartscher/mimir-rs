@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Differential conformance tests for gRPC health checking (`grpc.health.v1.Health/{Check,List,Watch}`)
 //! using the real upstream Go `dskit/ring/client/pool.go` + `pkg/ingester/client` + `grpc_health_v1`
 //! against both `target/go-mimir` and `target/release/mimir`.

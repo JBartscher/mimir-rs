@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/promql/parser/features_test.go and
 //! github.com/grafana/mimir/pkg/util/promqlext/promqlext.go
 

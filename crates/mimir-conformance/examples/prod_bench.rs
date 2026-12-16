@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 //! Realistic Mimir 3.2.0 Production Kafka `ingest_storage` Benchmark (Go vs Rust).
 //!
 //! Models the full production profile:

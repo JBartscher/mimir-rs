@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Upstream syncer metrics tests.
 //!
 //! Ported from pkg/compactor/syncer_metrics_test.go.

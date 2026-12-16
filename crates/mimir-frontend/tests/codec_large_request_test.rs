@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/frontend/querymiddleware/codec.go
 //! (EncodeMetricsQueryRequest, EncodeLabelsSeriesQueryRequest): Go keeps the parameters in an
 //! unbounded URL, `http::Uri` stops at 65534 bytes, so oversized requests travel as form POSTs.

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Go-vs-Rust twin-CLI conformance for metaconvert.
 //!
 //! Builds upstream cmd/metaconvert from .ref/mimir, runs both CLIs on identical filesystem

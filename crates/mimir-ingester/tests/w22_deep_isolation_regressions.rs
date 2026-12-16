@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 22 regression tests for W22-DEEP-01 & W22-DEEP-02 on the Ingester QueryStream path:
 //! - W22-DEEP-01: Atomic Block + Head + OOO source snapshotting in `select_chunk_series_for_query`
 //!   when `index_lookup_planning_enabled = true` and `comparison_portion = 1.0`.

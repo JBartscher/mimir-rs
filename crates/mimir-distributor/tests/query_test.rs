@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/distributor/query_test.go,
 //! query_compartments_test.go and query_ingest_storage_test.go.
 

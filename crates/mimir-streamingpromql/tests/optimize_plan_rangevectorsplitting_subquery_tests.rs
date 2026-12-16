@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/plan/rangevectorsplitting/subquery_splitting_test.go.
 
 use mimir_streamingpromql::optimize::plan::kinds::{

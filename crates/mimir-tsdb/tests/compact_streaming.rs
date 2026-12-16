@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression tests for streaming (one series at a time) block merge and split compaction.
 
 use std::collections::BTreeMap;

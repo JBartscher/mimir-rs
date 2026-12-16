@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 //! Ported from github.com/grafana/mimir/pkg/blockbuilder/scheduler/observation_ordering_test.go
 
 use std::collections::HashMap;

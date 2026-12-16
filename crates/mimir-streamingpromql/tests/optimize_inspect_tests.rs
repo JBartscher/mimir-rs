@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/inspect_test.go.
 
 use mimir_streamingpromql::optimize::inspect::{self, InspectSelectorsResult};

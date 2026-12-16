@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Upstream tests for pkg/storage/lazyquery.
 
 use std::collections::BTreeMap;

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Differential conformance tests comparing `mimir-config` against upstream `target/go-mimir`.
 //!
 //! Ported from:

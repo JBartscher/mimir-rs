@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/selectors/range_vector_selector_test.go::TestStepRange
 // Upstream: pkg/streamingpromql/operators/selectors/range_vector_selector_test.go::TestRangeVectorSelectorSyntheticPoints
 

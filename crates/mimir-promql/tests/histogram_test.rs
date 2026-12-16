@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/promql/parser/parse_test.go
 
 use mimir_promql::parse::{CounterResetHint, FloatHistogram, Span};

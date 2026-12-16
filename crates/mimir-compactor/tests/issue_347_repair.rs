@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Go `repairIssue347` / `block.Repair` with `IgnoreIssue347OutsideChunk`
 //! (pkg/compactor/bucket_compactor.go, pkg/storage/tsdb/block/index.go).
 

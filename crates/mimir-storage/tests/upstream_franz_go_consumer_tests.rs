@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported upstream github.com/twmb/franz-go/pkg/kgo consumer, KIP-848, fetchManager,
 //! group balancer, and fetch tests (39 tests).
 

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported upstream dskit/ring core tests (part 3: replication_set and replication_set_tracker).
 //!
 //! Ported from:

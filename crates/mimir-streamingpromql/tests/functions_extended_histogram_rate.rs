@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/functions/extended_histogram_rate_test.go::TestInterpolateHistograms
 // Upstream: pkg/streamingpromql/operators/functions/extended_histogram_rate_test.go::TestNativeHistogramErrorToAnnotation
 // Upstream: pkg/streamingpromql/operators/functions/extended_histogram_rate_test.go::TestAddHistogramWithAnnotations

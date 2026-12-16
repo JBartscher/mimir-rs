@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 9 automated twin-process conformance gate for 100% non-Go-runtime metrics catalog parity.
 //!
 //! Boots `target/go-mimir` and `target/release/mimir` side-by-side with a full Helm-style

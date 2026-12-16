@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Tests ported from codec_test.go.
 
 use std::time::Duration;

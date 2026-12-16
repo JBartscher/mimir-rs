@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Upstream tests for index-header version filenames and on-disk discovery.
 //!
 //! Ported from github.com/grafana/mimir/pkg/storage/indexheader/versions_test.go.

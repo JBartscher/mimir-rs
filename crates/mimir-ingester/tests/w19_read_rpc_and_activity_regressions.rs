@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 19 Ingester Read RPC, ActivityTracker & UsageStats regression tests:
 //! - W19-RPC-01: Reversed time range (end < start) on QueryStream & MetricsForLabelMatchers
 //! - W19-RPC-02: QueryStream past head.max_time() & on empty Head records queried_blocks / queried_series

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Multi KV client runtime configuration (primary switch / mirroring) and mirror writes.
 //!
 //! Ported from:

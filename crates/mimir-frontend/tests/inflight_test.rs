@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ports github.com/grafana/mimir/pkg/frontend/inflight/inflight_test.go.
 
 use std::sync::{Arc, Mutex};

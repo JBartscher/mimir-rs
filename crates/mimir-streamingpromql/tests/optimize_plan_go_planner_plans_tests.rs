@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/plan/commonsubexpressionelimination/optimization_pass_test.go
 //! and optimize/plan/multiaggregation/optimization_pass_test.go: every expression of those tests,
 //! planned by Go's NewQueryPlanner under the option and query plan version combinations the passes

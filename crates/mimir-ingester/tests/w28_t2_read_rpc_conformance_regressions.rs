@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 28 Track 2 Read RPC, LookupPlanner, MirroredChunkQuerier & Activity Tracker regressions:
 //! - A-01: Inverted time range (start_timestamp_ms > end_timestamp_ms) Head overlap across all 5 RPCs
 //! - A-02: LookupPlanner wired into MetricsForLabelMatchers (standard & raw fast-path)

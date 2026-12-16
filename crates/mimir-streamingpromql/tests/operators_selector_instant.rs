@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/selectors/instant_vector_selector_test.go::TestInstantVectorSelector_NativeHistogramPointerHandling
 // Upstream: pkg/streamingpromql/operators/selectors/instant_vector_selector_test.go::TestInstantVectorSelector_SliceSizing
 

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(unused_imports)]
 
 //! Ported from github.com/grafana/mimir/pkg/distributor/validate_test.go.

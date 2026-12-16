@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 25 Track 1 regression tests for A2-F1 through A2-F6:
 //! - A2-F1: Per-segment WlogReader replay for WAL & WBL + exclude newly cut empty writer segment
 //! - A2-F2: Fail Head::open / Tsdb::open on missing WAL segment between checkpoint.N and first_seg

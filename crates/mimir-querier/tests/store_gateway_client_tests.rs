@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(warnings)]
 
 //! Ported tests for pkg/querier/store_gateway_client.go.

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression tests for Wave 15 Track 4 gRPC wire/compression/deadline fixes (RKW-01..RKW-03).
 
 use std::io::{Read as _, Write as _};

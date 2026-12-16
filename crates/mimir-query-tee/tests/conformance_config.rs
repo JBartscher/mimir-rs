@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/cmd/query-tee/main.go (SkipSamplesBefore wiring)
 
 use chrono::Utc;

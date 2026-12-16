@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported upstream tests for `pkg/scheduler/schedulerpb`.
 
 use std::collections::HashMap;

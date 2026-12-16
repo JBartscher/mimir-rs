@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression tests for Wave 17 Track 2 observability, CLI, config & server fixes (W17-OBS-01..08).
 
 use std::fs;

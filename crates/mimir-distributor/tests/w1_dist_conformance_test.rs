@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression tests for the wave-1 distributor conformance hunt findings.
 //!
 //! Expected bytes come from Go Mimir 3.2.5 (pkg/distributor/push.go,

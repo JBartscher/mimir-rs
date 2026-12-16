@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported upstream tests for `pkg/ruler/rulespb`.
 
 use mimir_proto::compat::{LabelAdapter, PromLabel, PromLabels};

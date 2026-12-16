@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 38 Twin-Process Conformance Grind (`target/go-mimir` vs `target/release/mimir`).
 //!
 //! Verifies drop-in parity on high-value production boundaries:

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ports of upstream planning/core equivalence tests.
 
 #![allow(dead_code, clippy::too_many_arguments, clippy::type_complexity)]

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ports of upstream planning/core description tests.
 //!
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/planning/core.

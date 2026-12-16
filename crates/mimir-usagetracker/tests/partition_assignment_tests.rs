@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ports of the upstream usage-tracker partition assignment test.
 //!
 //! Ported from github.com/grafana/mimir/pkg/usagetracker/tracker_test.go

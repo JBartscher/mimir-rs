@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Session signals of `KvClient::watch_prefix_ready` that the HA tracker's supervised watch relies
 //! on: removals are delivered, and a store switch ends the session. Plain `watch_prefix` keeps
 //! dskit's behaviour of neither.

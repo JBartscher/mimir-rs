@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 //! Production-grade twin Go-vs-Rust 24-hour soak test harness.
 //!
 //! Boots unmodified Go `mimir` (`target/go-mimir`) and Rust `mimir` (`target/release/mimir`)

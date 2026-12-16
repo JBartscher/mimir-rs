@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 22 Regression Tests:
 //! - W22-RES-02: QueryStream with index_lookup_planning + mirror enabled and OOO Head chunks
 //!   matches Go HeadAndOOOChunkQuerier (cluster merge + Native Histogram CounterResetHeader,

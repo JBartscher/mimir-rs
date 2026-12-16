@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(clippy::arc_with_non_send_sync, clippy::field_reassign_with_default)]
 //! Regression tests for SearchLabelNames/SearchLabelValues request matchers and series
 //! limiter, and for typed bucket index error classification in the metadata fetcher.

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/aggregations/count_values_test.go::TestCountValues_GroupLabelling
 
 #[allow(dead_code, unused_imports)]

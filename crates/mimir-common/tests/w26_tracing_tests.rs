@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 26 Track 3 unit/integration tests for mimir-common::tracing (S2-01, S2-02, S2-05).
 
 use std::sync::Mutex;

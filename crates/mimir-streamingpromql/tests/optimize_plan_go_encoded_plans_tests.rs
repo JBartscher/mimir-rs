@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/plan/commonsubexpressionelimination/node.go
 //! and optimize/plan/multiaggregation/node.go: decodes plans encoded by Mimir's Go planner
 //! (testdata/ours/go_encoded_plans, see generate.go) and evaluates their Duplicate,

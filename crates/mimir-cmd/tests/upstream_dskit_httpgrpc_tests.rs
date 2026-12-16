@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from:
 //! - github.com/grafana/dskit/httpgrpc/httpgrpc_test.go (5 tests)
 //! - github.com/grafana/dskit/httpgrpc/server/server_test.go (10 tests)

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/frontend/querymiddleware/shard_active_series_response_decoder_test.go.
 
 use mimir_frontend::querymiddleware::shard_active_series_response_decoder::ShardActiveSeriesResponseDecoder;

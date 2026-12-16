@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported upstream tests from github.com/pires/go-proxyproto:
 //! - addr_proto_test.go (7)
 //! - version_cmd_test.go (3)

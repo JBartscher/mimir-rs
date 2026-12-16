@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Integration tests for the streaming index-header reader.
 //!
 //! Ported from github.com/grafana/mimir/pkg/storage/indexheader/stream_binary_reader_test.go.

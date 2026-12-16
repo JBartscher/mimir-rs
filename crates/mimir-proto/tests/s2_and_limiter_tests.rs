@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! 1:1 upstream-ported tests for `mimir-proto`:
 //! - `pkg/util/grpcencoding/s2/s2_test.go` (1)
 //! - `pkg/util/limiter/query_limiter_test.go` (7)

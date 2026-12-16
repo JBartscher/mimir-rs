@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/ingester/ingester_test.go (lines 3750..5375).
 
 use std::collections::BTreeMap;

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression tests for pkg/frontend/{labelaccess,querymiddleware} tripperware assembly.
 
 use mimir_frontend::labelaccess::{self, HTTP_HEADER_KEY};

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression tests for bugs found by the w5 compactor / store-gateway differential fuzzer
 //! (crates/mimir-conformance/tests/w5_fuzz_compactor_storegateway.rs).
 

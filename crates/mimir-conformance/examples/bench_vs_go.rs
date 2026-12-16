@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 //! Head-to-head Go Mimir vs Rust mimir-rs CPU, RSS, throughput, and latency benchmark.
 //!
 //! Run via: `just bench-vs-go`

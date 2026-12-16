@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(clippy::type_complexity)]
 #![allow(clippy::useless_vec)]
 #![allow(clippy::vec_init_then_push)]

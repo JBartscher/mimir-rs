@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported upstream github.com/twmb/franz-go/pkg/kgo producer, sink, batch encoding,
 //! promise ring backpressure, and transaction tests.
 

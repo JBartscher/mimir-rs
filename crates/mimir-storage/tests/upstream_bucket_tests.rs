@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! 1:1 upstream test ports for Mimir `pkg/storage/bucket/` (8 files, 18 tests).
 
 use std::collections::{BTreeMap, HashMap};

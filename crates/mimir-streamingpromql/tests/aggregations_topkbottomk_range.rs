@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/aggregations/topkbottomk/range_query_test.go::TestTopKBottomKRangeQuery_GroupingAndSorting
 
 #[allow(dead_code, unused_imports)]

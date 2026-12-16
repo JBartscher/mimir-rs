@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(clippy::field_reassign_with_default)]
 #![allow(clippy::type_complexity)]
 //! Ports of gateway_ring_test.go, gateway_compartments_test.go and sharding_strategy_test.go.

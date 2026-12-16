@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression tests: sort-in-range-query warning must not be emitted twice, and the typed
 //! NotSupported error API must not classify storage errors as unsupported queries.
 

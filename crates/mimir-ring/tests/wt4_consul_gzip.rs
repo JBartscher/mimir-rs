@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from Go's net/http/transport.go and dskit's kv/consul/client.go (transparent `Accept-Encoding: gzip` handling, multistream
 //! `gzip.NewReader`) as used by github.com/grafana/dskit/kv/consul/client.go: the client sends
 //! `Accept-Encoding: gzip` and inflates every response, within bounded wire and decoded sizes.

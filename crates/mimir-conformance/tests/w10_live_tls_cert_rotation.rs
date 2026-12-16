@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Gate 1C + Gate 4B: Live atomic TLS certificate rotation across HTTP mTLS, gRPC mTLS,
 //! Memberlist gossip TLS, and shared client TLS resolvers without restarting processes.
 //!

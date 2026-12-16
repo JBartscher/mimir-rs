@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use std::path::PathBuf;
 
 fn testdata(path: &str) -> String {

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Faithful 1:1 port of upstream Go tests in pkg/util/validation/*_test.go
 //! (excluding exporter/ and TestMain, which only initializes global YAML defaults).
 //!

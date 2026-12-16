@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use mimir_common::errors::{Code, ContextError, ErrorCause, ErrorDetails, ErrorWithStatus};
 use mimir_distributor::otel::{
     self, influx_handler, InfluxHandlerConfig, InfluxReadLimitExceeded, NameValidationScheme,

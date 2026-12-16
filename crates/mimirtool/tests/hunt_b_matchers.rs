@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use mimirtool::commands::alerts::matcher_compat::{check_config, parse_matchers, warn_strict_mode};
 
 fn cfg(matchers: &str) -> String {

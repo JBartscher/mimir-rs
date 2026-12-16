@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Upstream test ports for pkg/storage/tsdb/bucketcache/caching_bucket_test.go (Get/Attributes/invalidation).
 
 use std::sync::Arc;

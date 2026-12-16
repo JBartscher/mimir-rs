@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(dead_code, clippy::too_many_arguments, clippy::type_complexity)]
 
 // Upstream: pkg/streamingpromql/operators/binops/one_to_one_vector_vector_binary_operation_test.go::TestOneToOneVectorVectorBinaryOperation_SeriesMerging

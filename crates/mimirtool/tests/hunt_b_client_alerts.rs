@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;

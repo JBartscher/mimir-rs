@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(dead_code, unused_imports)]
 
 include!("common/v2_queue_reservation_helpers.rs");

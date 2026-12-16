@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/deduplicate_and_merge_test.go::TestDeduplicateAndMerge
 
 use std::sync::Arc;

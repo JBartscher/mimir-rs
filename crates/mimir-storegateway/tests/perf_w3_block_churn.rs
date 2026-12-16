@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Block churn: hundreds of block load/unload cycles must not retain blocks, index-header
 //! readers, file handles or series-hash-cache entries.
 

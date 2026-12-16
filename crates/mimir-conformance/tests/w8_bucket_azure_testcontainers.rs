@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Azure Blob Storage blocks-storage differential conformance (bucket findings B5/B6/B7/B8).
 //!
 //! A real Azurite emulator is started with testcontainers-rs and both the unmodified Go `mimir`

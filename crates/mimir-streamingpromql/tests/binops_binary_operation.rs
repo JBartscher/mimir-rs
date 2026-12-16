@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/binops/binary_operation_test.go::TestBuildMatchers
 // Upstream: pkg/streamingpromql/operators/binops/binary_operation_test.go::TestTrimOperatorsRespectMutability
 

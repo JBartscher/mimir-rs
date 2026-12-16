@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 

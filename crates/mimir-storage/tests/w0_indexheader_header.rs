@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Upstream tests for shared index-header reader behavior and configuration.
 //!
 //! Ported from github.com/grafana/mimir/pkg/storage/indexheader/header_test.go.

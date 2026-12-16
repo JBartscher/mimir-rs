@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/frontend/querymiddleware/split_and_cache_test.go.
 use mimir_cache::InstrumentedMockCache;
 use mimir_frontend::querymiddleware::{

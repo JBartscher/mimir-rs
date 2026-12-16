@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Upstream Go tests ported 1:1 from `.ref/mimir/pkg/api/`.
 
 use std::collections::BTreeMap;

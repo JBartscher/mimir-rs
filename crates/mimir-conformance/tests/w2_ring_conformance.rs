@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 2 Task W2-B Conformance Tests for `crates/mimir-ring`.
 //!
 //! Differential conformance against `target/go-oracle` and live `target/go-mimir`:

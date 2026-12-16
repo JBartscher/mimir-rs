@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave-2 compactor conformance and hardening regression tests (F3/F5, F26, F27, F28).
 
 use std::collections::{BTreeMap, HashMap};

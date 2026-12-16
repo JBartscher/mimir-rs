@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 20 Arena Safety, DoS Bounds, Compaction & Metrics Regression Tests:
 //! - W20-SDW-01: Bound RW2 expanded label arena + eliminate u32 offset truncation + shrink WorkerArena
 //! - W20-SDW-05: Eliminate assert!(len < (1 << 24)) panic on oversized exemplar & Kafka v0/v1 / owned Push labels

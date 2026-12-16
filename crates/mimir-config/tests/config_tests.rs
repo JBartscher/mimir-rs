@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Unit and upstream-ported tests for `mimir-config`.
 //!
 //! Ported from:

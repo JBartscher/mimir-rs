@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/selectors/selector_test.go::TestSeriesList_BasicListOperations
 // Upstream: pkg/streamingpromql/operators/selectors/selector_test.go::TestSeriesList_OperationsNearBatchBoundaries
 // Upstream: pkg/streamingpromql/operators/selectors/selector_test.go::TestSelector_QueryRanges

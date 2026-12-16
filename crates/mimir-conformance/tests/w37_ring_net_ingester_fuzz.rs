@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 37 Adversarial Bug-Hunting & Differential Fuzzing Suite
 //!
 //! 1. PartitionRing lookup differential fuzz vs go-oracle partition-ring-lookup (180 states)

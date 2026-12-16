@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ports of pkg/compactor/split_merge_compactor_test.go.
 
 use std::collections::BTreeMap;

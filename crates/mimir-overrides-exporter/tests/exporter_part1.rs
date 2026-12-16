@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Upstream tests for pkg/util/validation/exporter (part 1).
 //!
 //! Ported from github.com/grafana/mimir/pkg/util/validation/exporter/exporter_test.go

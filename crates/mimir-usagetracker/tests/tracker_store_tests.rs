@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ports of the upstream tracker store tests.
 //!
 //! Ported from:

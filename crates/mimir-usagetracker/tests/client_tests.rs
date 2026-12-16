@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ports of the upstream usage-tracker client tests.
 //!
 //! Ported from:

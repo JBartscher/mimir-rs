@@ -1,7 +1,10 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/thanos-io/objstore/providers/filesystem/filesystem.go.
 
 use bytes::Bytes;
-use mimir_storage::bucket::{BucketClient, ObjectUploadOptions, ObjectVersion, UploadCondition};
+use mimir_storage::bucket::{BucketClient, ObjectUploadOptions};
+#[cfg(target_os = "linux")]
+use mimir_storage::bucket::{ObjectVersion,UploadCondition};
 
 #[tokio::test]
 async fn unsupported_content_type_does_not_create_bucket() {

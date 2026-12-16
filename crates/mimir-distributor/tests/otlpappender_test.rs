@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use mimir_distributor::otlpappender::{
     labels_from_pairs, AppendOptions, Metadata, MimirAppender,
     DEFAULT_INTERVAL_FOR_START_TIMESTAMPS,

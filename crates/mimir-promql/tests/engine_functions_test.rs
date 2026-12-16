@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 #![allow(dead_code)]
 //! Ported from github.com/prometheus/prometheus/promql/functions_test.go
 

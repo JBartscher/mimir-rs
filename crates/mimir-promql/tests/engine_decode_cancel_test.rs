@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! A cancelled query stops decoding a dense series instead of reading it to the end.
 
 mod engine_unit_support;

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Gate 3 — 10-Decoder Differential & Corrupt-Byte Property/Fuzz Conformance Suite.
 //!
 //! Covers all 10 binary/wire/disk decoders with deterministic seeded property & mutation fuzzing:

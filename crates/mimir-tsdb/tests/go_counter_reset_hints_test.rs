@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/model/histogram/float_histogram.go
 //! (adjustCounterReset, via Add, Sub and KahanAdd): the counter reset hint and collision flag of
 //! every pair of hints, and the hint of KahanAdd's compensation histogram, must be Prometheus'

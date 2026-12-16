@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression for pkg/storage/tsdb/indexcache/cache.go: newMemcachedIndexCache.
 
 use std::io::{BufRead, BufReader, Read, Write};

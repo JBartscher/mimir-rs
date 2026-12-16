@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/frontend/querymiddleware/querysharding_test_utils_test.go.
 
 use mimir_frontend::querymiddleware::querysharding::{

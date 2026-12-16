@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/promql/quantile_test.go
 
 #![allow(clippy::excessive_precision)]

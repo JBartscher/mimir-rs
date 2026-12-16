@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/dskit/kv/memberlist/memberlist_client_test.go (remaining 28 tests).
 
 use std::any::Any;

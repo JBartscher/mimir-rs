@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Gate 2 Ecosystem Test Suite 2: Upstream Go Distributor (OTLP + Classic RF=3 Quorum).
 //!
 //! - Test A (`w5_01_go_distributor_otlp_metrics_differential`):

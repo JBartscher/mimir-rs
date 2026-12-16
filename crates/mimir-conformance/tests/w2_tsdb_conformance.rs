@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 use mimir_conformance::oracle::{
     ensure_go_oracle_built, invoke_oracle, ChunkSampleJson, ExemplarJson, HistogramJson,
     LabelJson, SpanJson, TsdbSeriesFixtureJson, VerifyTsdbDirRequest, VerifyTsdbDirResponse,

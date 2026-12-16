@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! S3 blocks-storage differential conformance against a real MinIO-compatible server
 //! (bucket findings F10/F12, B1-B5, B10-B15).
 //!

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regression tests for Wave 18 classic Lifecycler & Memberlist fixes
 //! (W18-SR-02, W18-SR-08, W18-KM-11, W18-KM-12, W18-KM-13).
 

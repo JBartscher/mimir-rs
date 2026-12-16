@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from pkg/frontend/querymiddleware/split_and_cache_test.go.
 use mimir_frontend::querymiddleware::{
     roundtrip::{new_empty_prometheus_response, Config, Context, MetricsQueryRequest},

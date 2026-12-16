@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 // Upstream: pkg/distributor/distributor_test.go::Test_outerMaybeDelayMiddleware
 
 use std::collections::HashMap;

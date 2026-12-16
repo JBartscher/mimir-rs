@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Regressions for per-operation network timeouts and connection pool hygiene
 //! (gomemcache `memcache.go` `extendDeadline` / `condRelease`).
 

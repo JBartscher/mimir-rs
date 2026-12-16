@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ingest-storage lifecycle differential tests against a real Redpanda broker (Docker).
 //!
 //! The unmodified Go `mimir` (`target/go-mimir`) and the Rust `mimir` are booted as

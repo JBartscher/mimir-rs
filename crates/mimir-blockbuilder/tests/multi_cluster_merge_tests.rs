@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 //! Ported from github.com/grafana/mimir/pkg/blockbuilder/multi_cluster_merge_test.go
 
 use std::sync::Arc;

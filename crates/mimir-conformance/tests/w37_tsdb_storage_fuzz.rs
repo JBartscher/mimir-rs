@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 37 Deep TSDB & Storage Differential / Mutation Fuzz Suite:
 //! 1. Reverse cross-engine Go -> Rust TSDB open & query fuzz (floats, OOO, histograms, NHCB, exemplars, blocks)
 //! 2. Parallel (`wal_replay_concurrency = 4`) vs Sequential (`1`) WAL replay differential across None/Snappy/Zstd

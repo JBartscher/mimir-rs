@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! 1:1 upstream-ported tests from `cmd/mimir/main_test.go` + full binary end-to-end test.
 
 use std::fs;

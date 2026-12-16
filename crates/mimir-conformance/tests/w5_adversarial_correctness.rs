@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Wave 5 Adversarial Correctness & Differential Verification Suite:
 //!
 //! a) Real Go `grpc-go` + `dskit/httpgrpc` client against live Rust `mimir` across 2xx / 4xx / 5xx

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ports of Mimir pkg/storage/tsdb/block/blockvalidation/{meta,disk}_test.go.
 
 use std::collections::BTreeMap;

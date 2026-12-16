@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Live-flush guard regressions for stalled `QueryStream` consumers: neither a paused Head read nor
 //! a pinned persisted block may wedge flush / retention, and the stream must end with a terminal
 //! `Unavailable` instead of a silent EOF.

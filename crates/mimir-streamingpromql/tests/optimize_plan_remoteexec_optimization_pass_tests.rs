@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/plan/remoteexec/optimization_pass_test.go.
 //!
 //! The query-frontend tests in mimir-frontend cover the pass together with the sharding pass; this

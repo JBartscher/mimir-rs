@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/promql/parser/printer_test.go
 
 use mimir_promql::{new_parser, Options, Parser};

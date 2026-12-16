@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Usage-tracker `KafkaPartitionBroker` offset, timestamp, produce and fetch paths against a real
 //! (kfake) Kafka broker.
 //!
