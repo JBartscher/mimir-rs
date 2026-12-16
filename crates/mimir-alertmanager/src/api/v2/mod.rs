@@ -2224,7 +2224,7 @@ mod tests {
     async fn post_silence_rejects_missing_or_null_timestamps() {
         use tower::ServiceExt;
 
-        let app = router(Arc::new(E));
+        let app = router(Arc::new(E::default()));
         let valid = serde_json::json!({
             "matchers": [{"name": "env", "value": "prod", "isRegex": false}],
             "startsAt": "2099-01-01T00:00:00Z",
