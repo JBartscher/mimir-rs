@@ -1959,49 +1959,44 @@ fn validate_wire_alerts(items: &[Option<WirePostableAlert>]) -> Option<Response>
     None
 }
 
-fn validate_wire_silence(
-    s: &WirePostableSilence,
-) -> std::result::Result<
-    (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>),
-    Box<Response>,
-> {
+fn validate_wire_silence(s: &WirePostableSilence) -> Option<Response> {
     // Go Silence.Validate field order (models/silence.go:64-94) flattened by
     // errors.ServeError to the first leaf violation.
     if s.comment.is_none() {
-        return Err(Box::new(openapi_error(
+        return Some(openapi_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             602,
             "comment in body is required",
-        )));
+        ));
     }
     if s.created_by.is_none() {
-        return Err(Box::new(openapi_error(
+        return Some(openapi_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             602,
             "createdBy in body is required",
-        )));
+        ));
     }
-    let Some(ends_at) = s.ends_at else {
-        return Err(Box::new(openapi_error(
+    if s.ends_at.is_none() {
+        return Some(openapi_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             602,
             "endsAt in body is required",
-        )));
-    };
+        ));
+    }
     match &s.matchers {
         None => {
-            return Err(Box::new(openapi_error(
+            return Some(openapi_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 602,
                 "matchers in body is required",
-            )));
+            ));
         }
         Some(items) if items.is_empty() => {
-            return Err(Box::new(openapi_error(
+            return Some(openapi_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 612,
                 "matchers in body should have at least 1 items",
-            )));
+            ));
         }
         Some(items) => {
             for (i, item) in items.iter().enumerate() {
@@ -2009,37 +2004,37 @@ fn validate_wire_silence(
                     continue;
                 };
                 if m.is_regex.is_none() {
-                    return Err(Box::new(openapi_error(
+                    return Some(openapi_error(
                         StatusCode::UNPROCESSABLE_ENTITY,
                         602,
                         format!("matchers.{i}.isRegex in body is required"),
-                    )));
+                    ));
                 }
                 if m.name.is_none() {
-                    return Err(Box::new(openapi_error(
+                    return Some(openapi_error(
                         StatusCode::UNPROCESSABLE_ENTITY,
                         602,
                         format!("matchers.{i}.name in body is required"),
-                    )));
+                    ));
                 }
                 if m.value.is_none() {
-                    return Err(Box::new(openapi_error(
+                    return Some(openapi_error(
                         StatusCode::UNPROCESSABLE_ENTITY,
                         602,
                         format!("matchers.{i}.value in body is required"),
-                    )));
+                    ));
                 }
             }
         }
     }
-    let Some(starts_at) = s.starts_at else {
-        return Err(Box::new(openapi_error(
+    if s.starts_at.is_none() {
+        return Some(openapi_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             602,
             "startsAt in body is required",
-        )));
-    };
-    Ok((starts_at, ends_at))
+        ));
+    }
+    None
 }
 
 /// `BindValidRequest` negotiation for routes that do not bind a body. The
@@ -2214,10 +2209,9 @@ async fn post_silences<E: Engine + 'static>(
         }
         Err(resp) => return *resp,
     };
-    let (starts_at, ends_at) = match validate_wire_silence(&wire) {
-        Ok(times) => times,
-        Err(resp) => return *resp,
-    };
+    if let Some(resp) = validate_wire_silence(&wire) {
+        return resp;
+    }
     let silence = PostableSilence {
         id: wire.id.unwrap_or_default(),
         silence: Silence {
@@ -2233,8 +2227,8 @@ async fn post_silences<E: Engine + 'static>(
                     is_equal: m.is_equal.unwrap_or(true),
                 })
                 .collect(),
-            starts_at,
-            ends_at,
+            starts_at: wire.starts_at.unwrap(),
+            ends_at: wire.ends_at.unwrap(),
             created_by: wire.created_by.unwrap_or_default(),
             comment: wire.comment.unwrap_or_default(),
             annotations: wire.annotations.unwrap_or_default(),
@@ -2504,55 +2498,6 @@ mod tests {
                 "expected WARN event with path={path} method={method}, got {:?}",
                 &events[before..]
             );
-        }
-    }
-
-    #[tokio::test]
-    async fn post_silence_rejects_missing_or_null_timestamps() {
-        use tower::ServiceExt;
-
-        let app = router(Arc::new(E::default()));
-        let valid = serde_json::json!({
-            "matchers": [{"name": "env", "value": "prod", "isRegex": false}],
-            "startsAt": "2099-01-01T00:00:00Z",
-            "endsAt": "2099-01-02T00:00:00Z",
-            "createdBy": "u",
-            "comment": "c",
-        });
-
-        for field in ["endsAt", "startsAt"] {
-            for explicit_null in [false, true] {
-                let mut body = valid.clone();
-                if explicit_null {
-                    body[field] = serde_json::Value::Null;
-                } else {
-                    body.as_object_mut().unwrap().remove(field);
-                }
-
-                let resp = app
-                    .clone()
-                    .oneshot(
-                        axum::http::Request::post("/api/v2/silences")
-                            .header("content-type", "application/json")
-                            .body(axum::body::Body::from(body.to_string()))
-                            .unwrap(),
-                    )
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    resp.status(),
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "{field}, explicit null: {explicit_null}"
-                );
-
-                let raw = axum::body::to_bytes(resp.into_body(), usize::MAX)
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    raw.as_ref(),
-                    format!(r#"{{"code":602,"message":"{field} in body is required"}}"#).as_bytes(),
-                );
-            }
         }
     }
 

@@ -1,4 +1,3 @@
-#![allow(unsafe_code)]
 //! Wave 5 stateful differential fuzz suite for the compactor and the store-gateway.
 //!
 //! Every scenario is a deterministic, seeded multi-tenant, multi-phase block workload

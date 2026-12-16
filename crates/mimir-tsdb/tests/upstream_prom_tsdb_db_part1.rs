@@ -1,4 +1,3 @@
-#![allow(unsafe_code)]
 //! Ported upstream Prometheus TSDB db_test.go (part 1 of 2, 40 tests).
 
 mod db_test_helpers;

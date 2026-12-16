@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use std::hint::black_box;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
