@@ -264,6 +264,7 @@ impl Default for NotifierOptions {
 
 #[derive(Clone)]
 pub struct NotifierMetrics {
+    pub latency_summary: mimir_common::summary::SummaryVec,
     pub latency_histogram: prometheus::HistogramVec,
     pub errors: prometheus::CounterVec,
     pub sent: prometheus::CounterVec,
@@ -285,6 +286,15 @@ impl NotifierMetrics {
             prometheus::CounterVec::new(prometheus::Opts::new(name, help), &["user", "alertmanager"]).unwrap_or_else(|_| std::process::abort())
         };
         let m = Self {
+            latency_summary: {
+                let mut opts = mimir_common::summary::SummaryOpts::new(
+                    "cortex_prometheus_notifications_latency_seconds",
+                    "Latency quantiles for sending alert notifications.",
+                );
+                opts.objectives = vec![(0.5, 0.05), (0.9, 0.01), (0.99, 0.001)];
+                mimir_common::summary::SummaryVec::new(opts, &["user", "alertmanager"])
+                    .unwrap_or_else(|_| std::process::abort())
+            },
             latency_histogram: prometheus::HistogramVec::new(
                 prometheus::HistogramOpts::new(
                     "cortex_prometheus_notifications_latency_histogram_seconds",
@@ -344,6 +354,7 @@ impl NotifierMetrics {
             .unwrap_or_else(|_| std::process::abort()),
         };
         if let Some(r) = registry {
+            let _ = r.register(Box::new(m.latency_summary.clone()));
             let _ = r.register(Box::new(m.latency_histogram.clone()));
             let _ = r.register(Box::new(m.errors.clone()));
             let _ = r.register(Box::new(m.sent.clone()));
@@ -622,6 +633,9 @@ impl Drop for ActiveLoopGuard {
 
 #[derive(Clone)]
 struct SendLoopMetrics {
+    latency_summary: mimir_common::summary::SummaryVec,
+    user: String,
+    url: String,
     latency_histogram: prometheus::Histogram,
     errors: prometheus::Counter,
     sent: prometheus::Counter,
@@ -632,6 +646,9 @@ struct SendLoopMetrics {
 impl SendLoopMetrics {
     fn resolve(metrics: &NotifierMetrics, user: &str, url: &str) -> Self {
         Self {
+            latency_summary: metrics.latency_summary.clone(),
+            user: user.to_string(),
+            url: url.to_string(),
             latency_histogram: metrics.latency_histogram.with_label_values(&[user, url]),
             errors: metrics.errors.with_label_values(&[user, url]),
             sent: metrics.sent.with_label_values(&[user, url]),
@@ -870,9 +887,13 @@ impl SendLoopWorker {
         };
         match result {
             Ok(()) => {
+                let latency = begin.elapsed().as_secs_f64();
+                // sendloop.go sendOne: the summary child exists only once a send has succeeded.
                 self.url_metrics
-                    .latency_histogram
-                    .observe(begin.elapsed().as_secs_f64());
+                    .latency_summary
+                    .with_label_values(&[&self.url_metrics.user, &self.url_metrics.url])
+                    .observe(latency);
+                self.url_metrics.latency_histogram.observe(latency);
                 self.url_metrics.sent.inc_by(alerts.len() as f64);
                 true
             }
@@ -1681,6 +1702,7 @@ impl AlertmanagerNotifier {
         urls: impl IntoIterator<Item = &'a str>,
     ) {
         for url in urls {
+            let _ = metrics.latency_summary.remove_label_values(&[user, url]);
             let _ = metrics.latency_histogram.remove_label_values(&[user, url]);
             let _ = metrics.queue_length.remove_label_values(&[user, url]);
             let _ = metrics.sent.remove_label_values(&[user, url]);

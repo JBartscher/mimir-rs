@@ -264,6 +264,88 @@ async fn removed_group_stale_markers_use_stop_time() {
     assert_eq!(sample.timestamp_ms, stopped_ms - 5_000);
 }
 
+// Go counts every PusherAppender.Commit, including the stale-marker cleanup of a removed group.
+#[tokio::test]
+async fn failed_stale_marker_push_is_counted_in_write_requests_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = prometheus::Registry::new();
+    let pusher = RecordingPusher::default();
+    let manager = manager_for(
+        config_for(dir.path()),
+        Some(&registry),
+        Some(Arc::new(pusher.clone()) as Arc<dyn RulePusher>),
+    );
+    let mut desc = group("g1", "u", vec![rule("r", "", "up")]);
+    desc.interval = GoDuration(10_000_000_000);
+    manager.sync_full_rule_groups(&single_user("u", vec![desc]));
+
+    let mut evaluated = manager.user_managers.read()["u"].groups[0].snapshot();
+    evaluated
+        .eval(
+            &FixedQueryable,
+            Some(&pusher),
+            100_000,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            "http://ruler.example",
+        )
+        .await;
+    manager.user_managers.write().get_mut("u").unwrap().groups[0] = evaluated;
+    manager.sync_full_rule_groups(&single_user(
+        "u",
+        vec![group("other", "u", vec![rule("o", "", "up")])],
+    ));
+    let pending = manager.user_managers.read()["u"].pending_stale.clone();
+    assert_eq!(pending.len(), 1);
+
+    fn series(
+        registry: &prometheus::Registry,
+        name: &str,
+    ) -> HashMap<Vec<(String, String)>, f64> {
+        families(registry)
+            .get(name)
+            .map(|family| {
+                family
+                    .get_metric()
+                    .iter()
+                    .map(|m| {
+                        let mut labels: Vec<(String, String)> = m
+                            .get_label()
+                            .iter()
+                            .map(|l| (l.get_name().to_string(), l.get_value().to_string()))
+                            .collect();
+                        labels.sort();
+                        (labels, m.get_counter().get_value())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    let total_before = series(&registry, "cortex_ruler_write_requests_total");
+    let failed_before = series(&registry, "cortex_ruler_write_requests_failed_total");
+
+    *pusher.error.lock() = Some("push failed".to_string());
+    flush_due_stale_series(&manager, pending[0].due_ms).await;
+
+    let user_u = vec![("user".to_string(), "u".to_string())];
+    let user_u_server_error = vec![
+        ("reason".to_string(), "server_error".to_string()),
+        ("user".to_string(), "u".to_string()),
+    ];
+    let mut expected_total = total_before.clone();
+    *expected_total.entry(user_u).or_insert(0.0) += 1.0;
+    assert_eq!(
+        series(&registry, "cortex_ruler_write_requests_total"),
+        expected_total
+    );
+    let mut expected_failed = failed_before.clone();
+    *expected_failed.entry(user_u_server_error).or_insert(0.0) += 1.0;
+    assert_eq!(
+        series(&registry, "cortex_ruler_write_requests_failed_total"),
+        expected_failed
+    );
+}
+
 #[test]
 fn manager_metrics_export_all_aggregated_families_per_user() {
     let registry = prometheus::Registry::new();

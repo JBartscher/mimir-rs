@@ -49,21 +49,42 @@ struct BuilderLifecycleCallback {
     tenant_series: Arc<AtomicI64>,
     instance_series_count: Arc<AtomicI64>,
     max_global_series_limit: i64,
+    /// Series slots claimed in `pre_creation` whose creation has not finished yet. Parallel
+    /// ingestion writers claim slots under this lock, so two creations can never both take the
+    /// last tenant slot.
+    claimed: Mutex<i64>,
 }
 
 impl SeriesLifecycleCallback for BuilderLifecycleCallback {
     fn pre_creation(&self, _pairs: &[(&str, &str)]) -> Result<(), HeadError> {
-        if self.max_global_series_limit > 0
-            && self.tenant_series.load(Ordering::Relaxed) >= self.max_global_series_limit
-        {
-            return Err(HeadError::MaxInMemorySeriesReached);
+        if self.max_global_series_limit > 0 {
+            let mut claimed = self.claimed.lock();
+            if self.tenant_series.load(Ordering::Relaxed) + *claimed
+                >= self.max_global_series_limit
+            {
+                return Err(HeadError::MaxInMemorySeriesReached);
+            }
+            *claimed += 1;
         }
         Ok(())
     }
 
     fn post_creation(&self, _ref_id: u64, _labels: &Labels) {
-        self.tenant_series.fetch_add(1, Ordering::Relaxed);
+        if self.max_global_series_limit > 0 {
+            let mut claimed = self.claimed.lock();
+            *claimed = (*claimed - 1).max(0);
+            self.tenant_series.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.tenant_series.fetch_add(1, Ordering::Relaxed);
+        }
         self.instance_series_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn creation_aborted(&self) {
+        if self.max_global_series_limit > 0 {
+            let mut claimed = self.claimed.lock();
+            *claimed = (*claimed - 1).max(0);
+        }
     }
 
     fn post_deletion(&self, deleted: &[(u64, Labels)]) {
@@ -105,13 +126,15 @@ pub fn new_tsdb_builder(
     }
 }
 
-fn labels_from_proto(labels: &[cortexpb::LabelPair]) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = labels
+fn labels_from_proto(
+    labels: &[cortexpb::LabelPair],
+) -> Vec<(std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>)> {
+    let mut out: Vec<(std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>)> = labels
         .iter()
         .map(|l| {
             (
-                String::from_utf8_lossy(&l.name).into_owned(),
-                String::from_utf8_lossy(&l.value).into_owned(),
+                String::from_utf8_lossy(&l.name),
+                String::from_utf8_lossy(&l.value),
             )
         })
         .collect();
@@ -409,6 +432,7 @@ impl TsdbBuilder {
             tenant_series: Arc::new(AtomicI64::new(0)),
             instance_series_count: self.series_count.clone(),
             max_global_series_limit,
+            claimed: Mutex::new(0),
         });
         let mut opts = opts;
         opts.head.series_lifecycle_callback = Some(lifecycle);
@@ -448,7 +472,7 @@ impl TsdbBuilder {
             let labels = labels_from_proto(&ts.labels);
             let pairs: Vec<(&str, &str)> = labels
                 .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .map(|(k, v)| (k.as_ref(), v.as_ref()))
                 .collect();
             let mut series_ref: Option<u64> = None;
             let mut ingest_created_timestamp = ts.created_timestamp > 0;
@@ -1084,6 +1108,16 @@ pub fn block_meta_for_upload(
             mimir_storage::OUT_OF_ORDER_EXTERNAL_LABEL_VALUE.to_string(),
         );
     }
+    let parents: Vec<mimir_storage::BlockDesc> = meta
+        .compaction
+        .parents
+        .iter()
+        .map(|p| mimir_storage::BlockDesc {
+            ulid: p.ulid,
+            min_time: p.min_time,
+            max_time: p.max_time,
+        })
+        .collect();
     ShipperBlockMeta {
         ulid: meta.ulid,
         min_time: meta.min_time,
@@ -1100,14 +1134,14 @@ pub fn block_meta_for_upload(
             level: meta.compaction.level,
             sources: meta.compaction.sources.clone(),
             deletable: meta.compaction.deletable,
-            parents: Vec::new(),
+            parents,
             failed: meta.compaction.failed,
             hints: meta.compaction.hints.clone(),
         },
         version: meta.version,
         out_of_order: meta.out_of_order,
         thanos: ShipperThanosMeta {
-            version: 1,
+            version: 0,
             labels,
             downsample: Default::default(),
             source: SourceType::BlockBuilder,
