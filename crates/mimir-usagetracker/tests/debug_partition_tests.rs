@@ -343,3 +343,32 @@ async fn test_partition_handler() {
     );
     h2.stop_and_await_terminated().await;
 }
+
+// Go emits a real closing script tag; a literal \/script escape breaks the page markup.
+#[test]
+fn test_usage_tracker_pages_close_script_tags() {
+    let partitions = render_partitions_page(&PartitionsPageContents {
+        now: SystemTime::now(),
+        static_root: "../static/".to_string(),
+        instance_id: "usage-tracker-zone-a-0".to_string(),
+        partitions: vec![0],
+    });
+    let partition = render_partition_page(&PartitionPageContents {
+        now: SystemTime::now(),
+        static_root: "../../static/".to_string(),
+        instance_id: "usage-tracker-zone-a-0".to_string(),
+        partition: 0,
+        tenant: String::new(),
+        shards: Vec::new(),
+    });
+    for (page, scripts) in [(partitions, 1), (partition, 2)] {
+        assert!(!page.contains("<\\/script>"), "{page}");
+        let opened = page.matches("<script").count();
+        assert_eq!(scripts, opened, "bootstrap (and inline) script expected: {page}");
+        assert_eq!(
+            opened,
+            page.matches("</script>").count(),
+            "every script tag must be closed: {page}"
+        );
+    }
+}

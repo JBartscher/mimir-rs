@@ -284,8 +284,37 @@ pub struct SplitAndCacheMiddleware {
     pub min_cache_extent_ms: i64,
 }
 
+/// Result of a cache lookup plus the usage numbers Go records in the query details.
+#[derive(Debug, Default)]
+pub struct FetchedCacheExtents {
+    pub extents: Vec<Vec<CacheExtent>>,
+    pub used_bytes: i64,
+    pub found_keys: usize,
+}
+
 impl SplitAndCacheMiddleware {
     pub async fn fetch_cache_extents(
+        &self,
+        tenant_ids: &[String],
+        keys: &[String],
+        now_ms: i64,
+        ttl: Duration,
+        ttl_in_ooo_window: Duration,
+        ooo_window: Duration,
+    ) -> Vec<Vec<CacheExtent>> {
+        self.fetch_cache_extents_with_usage(
+            tenant_ids,
+            keys,
+            now_ms,
+            ttl,
+            ttl_in_ooo_window,
+            ooo_window,
+        )
+        .await
+        .extents
+    }
+
+    pub async fn fetch_cache_extents_with_usage(
         &self,
         _tenant_ids: &[String],
         keys: &[String],
@@ -293,22 +322,41 @@ impl SplitAndCacheMiddleware {
         ttl: Duration,
         ttl_in_ooo_window: Duration,
         ooo_window: Duration,
-    ) -> Vec<Vec<CacheExtent>> {
+    ) -> FetchedCacheExtents {
         let mut result = vec![Vec::new(); keys.len()];
+        let mut used_bytes = 0i64;
+        let mut found_keys = 0usize;
         let Some(cache) = &self.cache else {
-            return result;
+            return FetchedCacheExtents {
+                extents: result,
+                used_bytes,
+                found_keys,
+            };
         };
         if keys.is_empty() {
-            return result;
+            return FetchedCacheExtents {
+                extents: result,
+                used_bytes,
+                found_keys,
+            };
         }
         let hashed_keys: Vec<String> = keys.iter().map(|key| hash_cache_key(key)).collect();
         let hits = cache
             .get_multi(&CacheContext::background(), &hashed_keys, &[])
             .await;
-        for (index, key) in keys.iter().enumerate() {
-            let Some(bytes) = hits.get(&hashed_keys[index]) else {
+        // Like Go's hashedKeysIdx: when several requests share a key the last index owns the
+        // cached entry, and every returned entry is accounted once.
+        let hashed_keys_idx: std::collections::HashMap<&str, usize> = hashed_keys
+            .iter()
+            .enumerate()
+            .map(|(index, key)| (key.as_str(), index))
+            .collect();
+        found_keys = hits.len();
+        for (found_key, bytes) in hits.iter() {
+            let Some(&index) = hashed_keys_idx.get(found_key.as_str()) else {
                 continue;
             };
+            let key = &keys[index];
             let Ok(cached) = CachedResponse::decode(bytes.as_slice()) else {
                 continue;
             };
@@ -325,13 +373,21 @@ impl SplitAndCacheMiddleware {
                 {
                     continue;
                 }
+                used_bytes += extent
+                    .response
+                    .as_ref()
+                    .map_or(0, |response| response.encoded_len() as i64);
                 extents.push(extent);
             }
             if !extents.is_empty() {
                 result[index] = extents;
             }
         }
-        result
+        FetchedCacheExtents {
+            extents: result,
+            used_bytes,
+            found_keys,
+        }
     }
 
     #[allow(clippy::too_many_arguments)] // Mirrors the Go storeCacheExtents signature.

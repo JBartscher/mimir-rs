@@ -292,6 +292,9 @@ pub fn is_key_deleted(any: &(dyn Any + Send + Sync)) -> bool {
 
 pub type WatchKeyFn = Box<dyn FnMut(Box<dyn Any + Send + Sync>) -> bool + Send>;
 pub type WatchPrefixFn = Box<dyn FnMut(&str, Box<dyn Any + Send + Sync>) -> bool + Send>;
+/// Invoked once a prefix watch is subscribed: every change made from then on is delivered to the
+/// watch callback.
+pub type WatchReadyFn = Box<dyn FnOnce() + Send>;
 
 /// Async key-value store client matching `github.com/grafana/dskit/kv.Client`.
 pub trait KvClient: Send + Sync {
@@ -325,6 +328,28 @@ pub trait KvClient: Send + Sync {
         cancel: ServiceContext,
         f: WatchPrefixFn,
     ) -> BoxFuture<'a, ()>;
+
+    /// [`KvClient::watch_prefix`] for callers that snapshot the store: `ready` is called once
+    /// the subscription is established, so a snapshot taken afterwards cannot miss a later change.
+    ///
+    /// Every change from then on reaches `f`, including removals, which are delivered as
+    /// [`KeyDeleted`]. A subscription that can no longer guarantee that (a notification queue
+    /// overflowed, the backing store was switched, the history was compacted) returns without
+    /// being canceled; the caller must resubscribe and take a fresh snapshot.
+    ///
+    /// The default is only for stores that never lose or hide a change.
+    fn watch_prefix_ready<'a>(
+        &'a self,
+        prefix: &'a str,
+        cancel: ServiceContext,
+        ready: WatchReadyFn,
+        f: WatchPrefixFn,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            ready();
+            self.watch_prefix(prefix, cancel, f).await
+        })
+    }
 }
 
 /// Typed convenience helpers on [`KvClient`].

@@ -249,6 +249,16 @@ fn new_handler(
     instance_id: &str,
     configure: impl FnOnce(&mut Config),
 ) -> Arc<PartitionHandler> {
+    new_handler_with_registry(broker, bucket, instance_id, None, configure)
+}
+
+fn new_handler_with_registry(
+    broker: Arc<MockBroker>,
+    bucket: Arc<BucketClient>,
+    instance_id: &str,
+    registry: Option<Arc<prometheus::Registry>>,
+    configure: impl FnOnce(&mut Config),
+) -> Arc<PartitionHandler> {
     let mut cfg = Config {
         idle_timeout: Duration::from_secs(20 * 60),
         ..Config::default()
@@ -273,7 +283,7 @@ fn new_handler(
         )
         .unwrap(),
         instance_id.to_string(),
-        None,
+        registry,
     )
 }
 
@@ -654,9 +664,11 @@ async fn test_startup_error_mentioning_timeout_text_still_fails() {
     assert!(err.contains("failed to get snapshot file"), "{err}");
 }
 
-// F21: the snapshot checkpoint must not skip peer events that were not yet applied.
+// F21/F17: the snapshot record carries the last published event offset exactly like Go, so the
+// snapshot waits until the consumer applied every event up to it instead of checkpointing past an
+// unapplied peer event.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_snapshot_checkpoint_does_not_skip_unconsumed_peer_events() {
+async fn test_snapshot_waits_for_unconsumed_peer_events_before_checkpointing_published_offset() {
     let broker = MockBroker::new(Duration::ZERO);
     let bucket = Arc::new(BucketClient::new_in_memory("snapshots"));
     broker.fetch_closed.store(true, Ordering::SeqCst);
@@ -673,17 +685,33 @@ async fn test_snapshot_checkpoint_does_not_skip_unconsumed_peer_events() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(2, broker.events_len(), "own event must be published at offset 1");
-    a.publish_snapshot().await.unwrap();
+
+    let snapshotting = {
+        let a = Arc::clone(&a);
+        tokio::spawn(async move { a.publish_snapshot().await })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !snapshotting.is_finished(),
+        "the snapshot must wait for the peer event at offset 0 to be applied"
+    );
+    assert!(broker.snapshots.lock().unwrap().is_empty());
+
+    broker.fetch_closed.store(false, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), snapshotting)
+        .await
+        .expect("snapshot did not resume once the consumer caught up")
+        .unwrap()
+        .unwrap();
     stop(&a).await;
 
     let record =
         SnapshotRecord::decode(broker.snapshots.lock().unwrap()[0].value.as_slice()).unwrap();
     assert_eq!(
-        0, record.last_event_offset_published_before_snapshot,
-        "peer event at offset 0 was never applied, so no replay checkpoint may skip it"
+        1, record.last_event_offset_published_before_snapshot,
+        "the record carries the published offset, and only after every event up to it was applied"
     );
 
-    broker.fetch_closed.store(false, Ordering::SeqCst);
     let b = new_handler(broker.clone(), bucket, "usage-tracker-zone-c-0", |_| {});
     start_expect_ok(&b).await;
     assert_eq!(
@@ -696,9 +724,45 @@ async fn test_snapshot_checkpoint_does_not_skip_unconsumed_peer_events() {
     stop(&b).await;
 }
 
-// F21: once peer events were consumed, the checkpoint covers them.
+// F20: a positive local producer offset is persisted exactly, also when a later peer event was
+// applied after it, and a restoring instance resumes from it without losing either side.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_snapshot_checkpoint_covers_consumed_events() {
+async fn test_snapshot_checkpoint_is_exact_positive_published_offset_after_later_peer_event() {
+    let broker = MockBroker::new(Duration::ZERO);
+    let bucket = Arc::new(BucketClient::new_in_memory("snapshots"));
+    let a = new_handler(broker.clone(), bucket.clone(), "usage-tracker-zone-a-0", |_| {});
+    start_expect_ok(&a).await;
+    broker.push_event(peer("series_created"), series_created_event("peer-tenant", &[1, 2]));
+    a.store()
+        .track_series("own-tenant", &mut [10, 11], SystemTime::now())
+        .unwrap();
+    for _ in 0..250 {
+        if broker.events_len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(2, broker.events_len(), "own event must be published at offset 1");
+    broker.push_event(peer("series_created"), series_created_event("peer-tenant", &[3]));
+    let want = BTreeMap::from([("own-tenant".to_string(), 2), ("peer-tenant".to_string(), 3)]);
+    assert_eq!(want, wait_for(&a, &want).await);
+
+    a.publish_snapshot().await.unwrap();
+    stop(&a).await;
+    let record =
+        SnapshotRecord::decode(broker.snapshots.lock().unwrap()[0].value.as_slice()).unwrap();
+    assert_eq!(1, record.last_event_offset_published_before_snapshot);
+
+    let b = new_handler(broker.clone(), bucket, "usage-tracker-zone-c-0", |_| {});
+    start_expect_ok(&b).await;
+    assert_eq!(want, b.store().series_counts_for_tests());
+    stop(&b).await;
+}
+
+// Go stores lastPublishedEventOffset (the last series-created event this instance published), not the
+// consume cursor: with nothing published the snapshot record carries 0 even after peer events were consumed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_snapshot_checkpoint_is_last_published_event_offset() {
     let broker = MockBroker::new(Duration::ZERO);
     let bucket = Arc::new(BucketClient::new_in_memory("snapshots"));
     for i in 0..3u64 {
@@ -713,7 +777,7 @@ async fn test_snapshot_checkpoint_covers_consumed_events() {
     a.publish_snapshot().await.unwrap();
     let record =
         SnapshotRecord::decode(broker.snapshots.lock().unwrap()[0].value.as_slice()).unwrap();
-    assert_eq!(3, record.last_event_offset_published_before_snapshot);
+    assert_eq!(0, record.last_event_offset_published_before_snapshot);
     stop(&a).await;
 }
 
@@ -826,4 +890,118 @@ async fn test_shutdown_does_not_drain_queued_events() {
     stop_within(&h, Duration::from_secs(1)).await;
     let calls = broker.produce_calls.load(Ordering::SeqCst);
     assert!(calls < 10, "{calls} produce calls after shutdown began");
+}
+
+// A shard snapshot event that fails to load must keep the applied watermark below its offset, so a
+// snapshot published meanwhile cannot checkpoint past state this instance never applied; the
+// retry advances the watermark once the file becomes readable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_failed_shard_load_does_not_advance_applied_offset() {
+    let source_bucket = Arc::new(BucketClient::new_in_memory("source"));
+    let snap = make_snapshot(&source_bucket, "tenant-1", &[1, 2, 3]).await;
+    let broker = MockBroker::new(Duration::ZERO);
+    let bucket = Arc::new(BucketClient::new_in_memory("late"));
+    let h = new_handler(broker.clone(), bucket.clone(), "usage-tracker-zone-a-0", |_| {});
+    start_expect_ok(&h).await;
+
+    broker.push_event(peer("series_created"), series_created_event("peer-tenant", &[1]));
+    broker.push_event(peer("snapshot"), snapshot_event(&snap.filename));
+    broker.push_event(peer("series_created"), series_created_event("peer-tenant", &[2]));
+    let want = BTreeMap::from([("peer-tenant".to_string(), 2)]);
+    assert_eq!(want, wait_for(&h, &want).await);
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        0,
+        h.applied_event_offset_for_tests(),
+        "the failed shard load at offset 1 must stay unapplied although the cursor is at 3"
+    );
+
+    bucket.upload(&snap.filename, snap.file.clone()).await.unwrap();
+    let want = BTreeMap::from([("peer-tenant".to_string(), 2), ("tenant-1".to_string(), 3)]);
+    assert_eq!(want, wait_for(&h, &want).await);
+    for _ in 0..250 {
+        if h.applied_event_offset_for_tests() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(2, h.applied_event_offset_for_tests());
+    stop(&h).await;
+}
+
+fn family_sample_count(reg: &prometheus::Registry, family: &str) -> usize {
+    reg.gather()
+        .iter()
+        .filter(|mf| mf.get_name() == family)
+        .map(|mf| mf.get_metric().len())
+        .sum()
+}
+
+// A start that fails after the handler's own collector was registered (here: the tracker store
+// collector conflicts with an incumbent) must roll that collector back, leave the incumbent
+// registered, and let a replacement start once the conflict is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_failed_start_rolls_back_registered_collectors() {
+    use mimir_usagetracker::tracker_store_collector::PartitionTrackerStoreCollector;
+
+    let registry = Arc::new(prometheus::Registry::new());
+    let bucket = Arc::new(BucketClient::new_in_memory("snapshots"));
+    let incumbent = new_handler(
+        MockBroker::new(Duration::ZERO),
+        bucket.clone(),
+        "usage-tracker-zone-c-0",
+        |_| {},
+    );
+    incumbent
+        .store()
+        .track_series("tenant-1", &mut [1, 2], SystemTime::now())
+        .unwrap();
+    registry
+        .register(Box::new(PartitionTrackerStoreCollector::for_partition(
+            incumbent.store().clone(),
+            0,
+        )))
+        .unwrap();
+    assert_eq!(1, family_sample_count(&registry, "cortex_usage_tracker_active_series"));
+
+    let h = new_handler_with_registry(
+        MockBroker::new(Duration::ZERO),
+        bucket.clone(),
+        "usage-tracker-zone-a-0",
+        Some(registry.clone()),
+        |_| {},
+    );
+    let err = start_expect_err(&h).await;
+    assert!(err.contains("unable to register tracker store"), "{err}");
+    assert_eq!(
+        0,
+        family_sample_count(&registry, "cortex_usage_tracker_snapshot_load_failed_at_startup"),
+        "the failed handler's collector must be unregistered"
+    );
+    assert_eq!(
+        1,
+        family_sample_count(&registry, "cortex_usage_tracker_active_series"),
+        "the incumbent store collector must survive"
+    );
+
+    assert!(registry
+        .unregister(Box::new(PartitionTrackerStoreCollector::for_partition(
+            incumbent.store().clone(),
+            0,
+        )))
+        .is_ok());
+    let replacement = new_handler_with_registry(
+        MockBroker::new(Duration::ZERO),
+        bucket,
+        "usage-tracker-zone-b-0",
+        Some(registry.clone()),
+        |_| {},
+    );
+    start_expect_ok(&replacement).await;
+    assert_eq!(
+        1,
+        family_sample_count(&registry, "cortex_usage_tracker_snapshot_load_failed_at_startup")
+    );
+    stop(&replacement).await;
 }

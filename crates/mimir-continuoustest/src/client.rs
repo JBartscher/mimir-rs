@@ -9,7 +9,9 @@ use async_trait::async_trait;
 use mimir_common::logging::{LogLevel, Logger};
 use mimir_proto::cortexpb::{LabelPair, MetricMetadata, TimeSeries};
 use prometheus::Registry;
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CACHE_CONTROL, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderValue, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, USER_AGENT,
+};
 use reqwest::{Client as HttpClient, Url};
 
 use crate::config::{ClientConfig, DEFAULT_TENANT};
@@ -48,7 +50,13 @@ pub(crate) fn apply_request_options(options: &[RequestOption]) -> RequestOptions
 }
 
 /// Builds the HTTP headers added to every request, matching clientRoundTripper.RoundTrip.
-pub fn build_request_headers(cfg: &ClientConfig, options: &RequestOptions) -> HeaderMap {
+/// `read_consistency` mirrors the strong read consistency level Go only puts on the request
+/// context for query and query_range.
+pub fn build_request_headers(
+    cfg: &ClientConfig,
+    options: &RequestOptions,
+    read_consistency: bool,
+) -> HeaderMap {
     let mut headers = HeaderMap::new();
 
     if options.results_cache_disabled {
@@ -94,10 +102,12 @@ pub fn build_request_headers(cfg: &ClientConfig, options: &RequestOptions) -> He
             headers.insert(USER_AGENT, v);
         }
     }
-    headers.insert(
-        READ_CONSISTENCY_HEADER,
-        HeaderValue::from_static(READ_CONSISTENCY_STRONG),
-    );
+    if read_consistency {
+        headers.insert(
+            READ_CONSISTENCY_HEADER,
+            HeaderValue::from_static(READ_CONSISTENCY_STRONG),
+        );
+    }
     if cfg.request_debug {
         headers.insert(
             CHUNK_INFO_LOGGING_HEADER,
@@ -212,20 +222,98 @@ impl Client {
         })
     }
 
+    /// Mirrors the Prometheus API client URL builder: the read base path is kept and the
+    /// endpoint appended with Go's `path.Join` (which cleans the result).
+    fn endpoint_url(&self, endpoint: &str) -> Url {
+        let mut url = self.read_base.clone();
+        let mut path = go_path_join(url.path(), endpoint);
+        if !path.starts_with('/') {
+            path.insert(0, '/');
+        }
+        url.set_path(&path);
+        url
+    }
+
+    /// Mirrors `u.Query()` followed by `Set` for each override: base query parameters are kept,
+    /// the overridden keys are replaced, and keys come out sorted like `url.Values.Encode`.
+    fn merged_query(&self, set: &[(&str, String)]) -> String {
+        let mut pairs: Vec<(String, String)> = self
+            .read_base
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        for (k, v) in set {
+            pairs.retain(|(pk, _)| pk != k);
+            pairs.push(((*k).to_string(), v.clone()));
+        }
+        pairs.sort_by(|a, b| a.0.cmp(&b.0));
+        go_query_encode(&pairs)
+    }
+
+    /// Mirrors apiClientImpl.DoGetFallback: POST the form-encoded args and fall back to GET
+    /// when the server answers 403, 405 or 501. Like Go's single context deadline, the read
+    /// timeout covers the POST, the optional GET and reading both bodies.
+    async fn do_get_fallback(
+        &self,
+        url: Url,
+        args: Vec<(&'static str, String)>,
+        options: &RequestOptions,
+    ) -> Result<serde_json::Value, String> {
+        let encoded = self.merged_query(&args);
+        let headers = build_request_headers(&self.cfg, options, true);
+        let attempt = async {
+            let resp = self
+                .http
+                .post(url.clone())
+                .headers(headers.clone())
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(encoded.clone())
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            let status = resp.status();
+            if matches!(status.as_u16(), 403 | 405 | 501) {
+                // Go's Do reads the whole response before DoGetFallback retries, all under the
+                // same deadline; a body that fails for another reason does not stop the retry.
+                let _ = resp.bytes().await;
+                let mut get_url = url.clone();
+                get_url.set_query(Some(&encoded));
+                let resp = self
+                    .http
+                    .get(get_url)
+                    .headers(headers.clone())
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return Self::decode_json(resp).await;
+            }
+            Self::decode_json(resp).await
+        };
+        match tokio::time::timeout(self.cfg.read_timeout, attempt).await {
+            Ok(res) => res,
+            Err(_) => Err("context deadline exceeded".to_string()),
+        }
+    }
+
     async fn get_json(
         &self,
         url: Url,
         options: &RequestOptions,
     ) -> Result<serde_json::Value, String> {
-        let headers = build_request_headers(&self.cfg, options);
-        let resp = self
-            .http
-            .get(url)
-            .headers(headers)
+        let headers = build_request_headers(&self.cfg, options, false);
+        self.finish_json(self.http.get(url).headers(headers)).await
+    }
+
+    async fn finish_json(&self, req: reqwest::RequestBuilder) -> Result<serde_json::Value, String> {
+        let resp = req
             .timeout(self.cfg.read_timeout)
             .send()
             .await
             .map_err(|e| e.to_string())?;
+        Self::decode_json(resp).await
+    }
+
+    async fn decode_json(resp: reqwest::Response) -> Result<serde_json::Value, String> {
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
@@ -247,16 +335,15 @@ impl Client {
         options: &[RequestOption],
     ) -> Result<Matrix, String> {
         let options = apply_request_options(options);
-        let mut url = self
-            .read_base
-            .join("/api/v1/query_range")
-            .map_err(|e| e.to_string())?;
-        url.query_pairs_mut()
-            .append_pair("query", query)
-            .append_pair("start", &format_time_seconds(start_ms))
-            .append_pair("end", &format_time_seconds(end_ms))
-            .append_pair("step", &format_step(step_ms));
-        let value = self.get_json(url, &options).await?;
+        let args = vec![
+            ("query", query.to_string()),
+            ("start", format_time_seconds(start_ms)),
+            ("end", format_time_seconds(end_ms)),
+            ("step", format_step(step_ms)),
+        ];
+        let value = self
+            .do_get_fallback(self.endpoint_url("api/v1/query_range"), args, &options)
+            .await?;
         match crate::wire::parse_query_response(&value, true)? {
             QueryValue::Matrix(m) => Ok(m),
             QueryValue::Vector(_) => {
@@ -272,18 +359,13 @@ impl Client {
         options: &[RequestOption],
     ) -> Result<Vector, String> {
         let options = apply_request_options(options);
-        let mut url = self
-            .read_base
-            .join("/api/v1/query")
-            .map_err(|e| e.to_string())?;
-        {
-            let mut pairs = url.query_pairs_mut();
-            pairs.append_pair("query", query);
-            if ts_ms != 0 {
-                pairs.append_pair("time", &format_time_seconds(ts_ms));
-            }
+        let mut args = vec![("query", query.to_string())];
+        if ts_ms != 0 {
+            args.push(("time", format_time_seconds(ts_ms)));
         }
-        let value = self.get_json(url, &options).await?;
+        let value = self
+            .do_get_fallback(self.endpoint_url("api/v1/query"), args, &options)
+            .await?;
         match crate::wire::parse_query_response(&value, false)? {
             QueryValue::Vector(v) => Ok(v),
             QueryValue::Matrix(_) => {
@@ -293,13 +375,9 @@ impl Client {
     }
 
     pub async fn metadata(&self, metric_name: &str) -> Result<Metadata, String> {
-        let mut url = self
-            .read_base
-            .join("/api/v1/metadata")
-            .map_err(|e| e.to_string())?;
-        url.query_pairs_mut()
-            .append_pair("metric", metric_name)
-            .append_pair("limit", "1");
+        let mut url = self.endpoint_url("api/v1/metadata");
+        let query = self.merged_query(&[("metric", metric_name.to_string()), ("limit", "1".to_string())]);
+        url.set_query(Some(&query));
         let value = self.get_json(url, &RequestOptions::default()).await?;
         let data = value
             .get("data")
@@ -368,6 +446,62 @@ pub struct Metadata {
     pub r#type: String,
     pub help: String,
     pub unit: String,
+}
+
+/// Go's `path.Join(base, elem)`: join with `/` and `path.Clean` the result.
+fn go_path_join(base: &str, elem: &str) -> String {
+    let joined = match (base.is_empty(), elem.is_empty()) {
+        (true, true) => return String::new(),
+        (true, false) => elem.to_string(),
+        (false, true) => base.to_string(),
+        (false, false) => format!("{base}/{elem}"),
+    };
+    let rooted = joined.starts_with('/');
+    let mut out: Vec<&str> = Vec::new();
+    for seg in joined.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if out.last().is_some_and(|s| *s != "..") {
+                    out.pop();
+                } else if !rooted {
+                    out.push("..");
+                }
+            }
+            s => out.push(s),
+        }
+    }
+    let body = out.join("/");
+    match (rooted, body.is_empty()) {
+        (true, _) => format!("/{body}"),
+        (false, true) => ".".to_string(),
+        (false, false) => body,
+    }
+}
+
+/// Go's `url.Values.Encode` for already ordered pairs (`url.QueryEscape` on keys and values).
+fn go_query_encode(pairs: &[(String, String)]) -> String {
+    fn escape(s: &str, out: &mut String) {
+        for &b in s.as_bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    out.push(b as char)
+                }
+                b' ' => out.push('+'),
+                _ => out.push_str(&format!("%{b:02X}")),
+            }
+        }
+    }
+    let mut out = String::new();
+    for (i, (k, v)) in pairs.iter().enumerate() {
+        if i > 0 {
+            out.push('&');
+        }
+        escape(k, &mut out);
+        out.push('=');
+        escape(v, &mut out);
+    }
+    out
 }
 
 fn format_time_seconds(ms: i64) -> String {

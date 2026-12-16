@@ -1151,3 +1151,32 @@ async fn hatracker_use_sample_time_for_failover_disabled() -> TestResult {
         .await?;
     Ok(())
 }
+
+// Go's WatchPrefix loop never re-lists the KV prefix; the old 250ms poll listed it continuously.
+// The supervised watch lists exactly once more, right after subscribing, to close the gap
+// between the startup listing and the subscription; a healthy watch never lists again.
+#[tokio::test]
+async fn ha_tracker_watch_does_not_poll_the_kv_prefix() -> TestResult {
+    let raw: Arc<dyn KvClient> = Arc::new(InMemoryKv::new(replica_desc_codec()));
+    let counting = Arc::new(CountingClient::new(prefixed_client(raw, "prefix")));
+    let t = TestTracker::new(Arc::clone(&counting) as Arc<dyn KvClient>, limits(100, 2), None);
+    t.sync().await?;
+    assert_eq!(1, counting.list_calls());
+
+    let ctx = ServiceContext::background();
+    let watch = t.tracker.start_watching(ctx.clone());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while counting.list_calls() < 2 {
+        assert!(std::time::Instant::now() < deadline, "no sync after subscribing");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(
+        2,
+        counting.list_calls(),
+        "a healthy watch must not list the whole prefix"
+    );
+    ctx.cancel();
+    watch.await?;
+    Ok(())
+}

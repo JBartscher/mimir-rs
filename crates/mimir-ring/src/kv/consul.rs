@@ -30,7 +30,7 @@ use mimir_common::tls::{go_read_err, parse_server_name, system_roots, CachedRelo
 use mimir_config::ingester::ConsulConfig;
 use prometheus::{HistogramOpts, HistogramVec, Registry};
 use rand::Rng;
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE};
 use serde::Deserialize;
 use tokio::sync::Mutex;
 use tokio_rustls::rustls;
@@ -481,6 +481,7 @@ pub struct ConsulKv {
     codec: Arc<dyn Codec>,
     request_duration: HistogramVec,
     long_poll_duration: Duration,
+    body_limits: ConsulBodyLimits,
 }
 
 pub(super) fn new_request_histogram() -> Result<HistogramVec, KvError> {
@@ -493,6 +494,89 @@ pub(super) fn new_request_histogram() -> Result<HistogramVec, KvError> {
         &["operation", "status_code"],
     )
     .map_err(|e| KvError::Other(format!("creating consul_request_duration_seconds: {e}")))
+}
+
+/// Upper bounds for one Consul response: the bytes read off the wire, and the bytes left after
+/// inflating a `Content-Encoding: gzip` body. Go imposes none, but an unbounded read lets a
+/// hostile or misbehaving endpoint exhaust the process memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConsulBodyLimits {
+    pub wire_bytes: usize,
+    pub decoded_bytes: usize,
+}
+
+impl Default for ConsulBodyLimits {
+    fn default() -> Self {
+        Self {
+            wire_bytes: 64 << 20,
+            decoded_bytes: 256 << 20,
+        }
+    }
+}
+
+/// Inflates every gzip member of `wire` (Go's `gzip.NewReader` is multistream), stopping as soon
+/// as more than `limit` decoded bytes were produced.
+fn inflate_bounded(wire: &[u8], limit: usize) -> Result<Vec<u8>, KvError> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    let mut decoder = flate2::read::MultiGzDecoder::new(wire).take(limit as u64 + 1);
+    decoder
+        .read_to_end(&mut out)
+        .map_err(|e| KvError::Http(format!("gzip: {e}")))?;
+    if out.len() > limit {
+        return Err(KvError::Http(format!(
+            "gzip: decoded response exceeds {limit} bytes"
+        )));
+    }
+    Ok(out)
+}
+
+/// Reads the response body incrementally under `limits`, transparently inflating it when Consul
+/// answered with `Content-Encoding: gzip` (Go's net/http transport does this for the
+/// `Accept-Encoding: gzip` it adds on its own).
+async fn read_body(
+    mut resp: reqwest::Response,
+    limits: ConsulBodyLimits,
+) -> Result<Vec<u8>, KvError> {
+    let gzip = resp
+        .headers()
+        .get(CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("gzip"));
+    if resp
+        .content_length()
+        .is_some_and(|len| len > limits.wire_bytes as u64)
+    {
+        return Err(KvError::Http(format!(
+            "response body exceeds {} bytes",
+            limits.wire_bytes
+        )));
+    }
+    let mut wire = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| KvError::Http(e.to_string()))?
+    {
+        if wire.len() + chunk.len() > limits.wire_bytes {
+            return Err(KvError::Http(format!(
+                "response body exceeds {} bytes",
+                limits.wire_bytes
+            )));
+        }
+        wire.extend_from_slice(&chunk);
+    }
+    if !gzip {
+        return Ok(wire);
+    }
+    inflate_bounded(&wire, limits.decoded_bytes)
+}
+
+async fn response_text(resp: reqwest::Response, limits: ConsulBodyLimits) -> String {
+    read_body(resp, limits)
+        .await
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default()
 }
 
 impl ConsulKv {
@@ -609,6 +693,7 @@ impl ConsulKv {
         };
 
         let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
         if !token.is_empty() {
             let val = HeaderValue::from_str(&token)
                 .map_err(|e| KvError::InvalidConfig(format!("invalid consul acl token: {e}")))?;
@@ -651,7 +736,14 @@ impl ConsulKv {
             codec,
             request_duration,
             long_poll_duration: LONG_POLL_DURATION,
+            body_limits: ConsulBodyLimits::default(),
         })
+    }
+
+    #[doc(hidden)]
+    pub fn with_body_limits(mut self, limits: ConsulBodyLimits) -> Self {
+        self.body_limits = limits;
+        self
     }
 
     fn create_rate_limiter(&self) -> Option<SimpleRateLimiter> {
@@ -790,16 +882,14 @@ impl ConsulKv {
             return Ok((None, last_index));
         }
         if status.as_u16() != 200 {
-            let body = resp.text().await.unwrap_or_default();
+            let body = response_text(resp, self.body_limits).await;
             return Err(KvError::Http(format!(
                 "Unexpected response code: {} ({body})",
                 status.as_u16()
             )));
         }
 
-        let pairs: Vec<ConsulKvPair> = resp
-            .json()
-            .await
+        let pairs: Vec<ConsulKvPair> = serde_json::from_slice(&read_body(resp, self.body_limits).await?)
             .map_err(|e| KvError::Http(format!("decode consul get response: {e}")))?;
         Ok((pairs.into_iter().next(), last_index))
     }
@@ -856,16 +946,14 @@ impl ConsulKv {
             return Ok((Vec::new(), last_index));
         }
         if status.as_u16() != 200 {
-            let body = resp.text().await.unwrap_or_default();
+            let body = response_text(resp, self.body_limits).await;
             return Err(KvError::Http(format!(
                 "Unexpected response code: {} ({body})",
                 status.as_u16()
             )));
         }
 
-        let pairs: Vec<ConsulKvPair> = resp
-            .json()
-            .await
+        let pairs: Vec<ConsulKvPair> = serde_json::from_slice(&read_body(resp, self.body_limits).await?)
             .map_err(|e| KvError::Http(format!("decode consul list response: {e}")))?;
         Ok((pairs, last_index))
     }
@@ -910,17 +998,16 @@ impl ConsulKv {
 
         let status = resp.status();
         if status.as_u16() != 200 {
-            let body = resp.text().await.unwrap_or_default();
+            let body = response_text(resp, self.body_limits).await;
             return Err(KvError::Http(format!(
                 "Unexpected response code: {} ({body})",
                 status.as_u16()
             )));
         }
-        let body = resp
-            .text()
+        let body = read_body(resp, self.body_limits)
             .await
             .map_err(|e| KvError::Http(format!("Failed to read response: {e}")))?;
-        Ok(body.contains("true"))
+        Ok(String::from_utf8_lossy(&body).contains("true"))
     }
 
     async fn delete_raw(&self, key: &str) -> Result<(), KvError> {
@@ -941,14 +1028,13 @@ impl ConsulKv {
             .map_err(|e| KvError::Http(e.to_string()))?;
         let status = resp.status();
         if status.as_u16() != 200 {
-            let body = resp.text().await.unwrap_or_default();
+            let body = response_text(resp, self.body_limits).await;
             return Err(KvError::Http(format!(
                 "Unexpected response code: {} ({body})",
                 status.as_u16()
             )));
         }
-        let _ = resp
-            .text()
+        let _ = read_body(resp, self.body_limits)
             .await
             .map_err(|e| KvError::Http(format!("Failed to read response: {e}")))?;
         Ok(())
@@ -1172,9 +1258,36 @@ impl KvClient for ConsulKv {
         &'a self,
         prefix: &'a str,
         cancel: ServiceContext,
-        mut f: Box<dyn FnMut(&str, Box<dyn Any + Send + Sync>) -> bool + Send>,
+        f: Box<dyn FnMut(&str, Box<dyn Any + Send + Sync>) -> bool + Send>,
+    ) -> BoxFuture<'a, ()> {
+        self.watch_prefix_deletes(prefix, cancel, false, f)
+    }
+
+    fn watch_prefix_ready<'a>(
+        &'a self,
+        prefix: &'a str,
+        cancel: ServiceContext,
+        ready: crate::kv::WatchReadyFn,
+        f: Box<dyn FnMut(&str, Box<dyn Any + Send + Sync>) -> bool + Send>,
+    ) -> BoxFuture<'a, ()> {
+        ready();
+        self.watch_prefix_deletes(prefix, cancel, true, f)
+    }
+}
+
+impl ConsulKv {
+    /// Consul's blocking list always returns every live key, so removals are detected by diffing
+    /// against the previous response; plain `watch_prefix` keeps dskit's behaviour of never
+    /// reporting them.
+    fn watch_prefix_deletes<'a>(
+        &'a self,
+        prefix: &'a str,
+        cancel: ServiceContext,
+        deliver_deletes: bool,
+        mut f: crate::kv::WatchPrefixFn,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            let mut known: std::collections::HashSet<String> = std::collections::HashSet::new();
             let mut backoff = Backoff::new(BackoffConfig {
                 min_backoff: Duration::from_secs(1),
                 max_backoff: Duration::from_secs(60),
@@ -1212,6 +1325,17 @@ impl KvClient for ConsulKv {
                 let (new_index, skip) = check_last_index(index, meta_last_index);
                 if skip {
                     continue;
+                }
+
+                if deliver_deletes {
+                    let live: std::collections::HashSet<String> =
+                        pairs.iter().map(|p| p.key.clone()).collect();
+                    for gone in known.difference(&live) {
+                        if !f(gone, Box::new(crate::kv::KeyDeleted)) {
+                            return;
+                        }
+                    }
+                    known = live;
                 }
 
                 for kvp in pairs {

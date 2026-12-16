@@ -2,6 +2,7 @@ mod support;
 
 use std::collections::HashMap;
 use std::io::Read;
+use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use mimir_proto::cortexpb::{self, MetricMetadata, WriteRequest};
@@ -305,6 +306,16 @@ async fn test_client_query_range() {
         .unwrap();
     assert!(matrix.is_empty());
     let reqs = server.wait_for_requests(1);
+    assert_eq!("POST", reqs[0].method);
+    assert_eq!("/api/v1/query_range", reqs[0].path);
+    assert_eq!(
+        "application/x-www-form-urlencoded",
+        reqs[0].header("content-type")
+    );
+    assert_eq!(
+        "end=1000&query=up&start=0&step=10",
+        String::from_utf8_lossy(&reqs[0].body)
+    );
     assert_eq!("strong", reqs[0].header("x-read-consistency"));
     assert_eq!("", reqs[0].header("cache-control"));
 
@@ -455,4 +466,263 @@ async fn test_client_query_headers() {
 
     // Keep the mock type exercised.
     let _ = MockClient::new();
+}
+
+fn multi_tenant_cfg(url: &str, protocol: WriteProtocol) -> ClientConfig {
+    let mut cfg = cfg(url, protocol, 10);
+    cfg.tenant_id = "ct-tenant".into();
+    cfg.basic_auth_user = "u1".into();
+    cfg.basic_auth_password = "p1".into();
+    cfg.user_agent = "wt4-agent/1.0".into();
+    cfg.cluster_validation_label = "lbl".into();
+    cfg.request_debug = true;
+    cfg
+}
+
+fn assert_tenant_headers(req: &support::http::CapturedRequest) {
+    assert_eq!("ct-tenant", req.header("x-scope-orgid"));
+    assert_eq!("Basic dTE6cDE=", req.header("authorization"));
+    assert_eq!("wt4-agent/1.0", req.header("user-agent"));
+    assert_eq!("lbl", req.header("x-cluster"));
+    assert_eq!("series_id", req.header("x-mimir-chunk-info-logger"));
+    assert!(
+        !req.headers.contains_key("x-read-consistency"),
+        "{:?}",
+        req.headers
+    );
+}
+
+// Upstream: pkg/continuoustest/client.go clientRoundTripper wraps the write and read clients.
+#[tokio::test]
+async fn test_writers_send_tenant_auth_headers() {
+    for protocol in [
+        WriteProtocol::Prometheus,
+        WriteProtocol::Prometheus2,
+        WriteProtocol::OtlpHttp,
+    ] {
+        let server = TestServer::start(200, Vec::new());
+        let c = Client::new(multi_tenant_cfg(&server.url, protocol), nop_logger(), None).unwrap();
+        let series = generate_sine_wave_series("test", 1_700_000_000_000, 1, Vec::new());
+        let metadata = test_metadata("test", cortexpb::metric_metadata::MetricType::Gauge as i32);
+        let (status, err) = c.write_series(&series, &metadata).await;
+        assert_eq!(200, status, "{protocol:?}");
+        assert!(err.is_ok(), "{err:?}");
+        let reqs = server.wait_for_requests(1);
+        assert_eq!(1, reqs.len());
+        assert_eq!("POST", reqs[0].method);
+        assert_tenant_headers(&reqs[0]);
+    }
+}
+
+// Upstream: the Prometheus API client keeps the read base path, POSTs query and query_range and
+// GETs metadata; X-Read-Consistency is only set on query and query_range.
+#[tokio::test]
+async fn test_read_client_keeps_base_path_and_methods() {
+    let server = TestServer::start(
+        200,
+        br#"{"status":"success","data":{"resultType":"vector","result":[]}}"#.to_vec(),
+    );
+    let mut cfg = multi_tenant_cfg(&server.url, WriteProtocol::Prometheus);
+    cfg.read_base_endpoint
+        .set(&format!("{}/prometheus", server.url))
+        .unwrap();
+    let c = Client::new(cfg, nop_logger(), None).unwrap();
+
+    c.query("up", 1_700_000_000_000, &[]).await.unwrap();
+    let reqs = server.wait_for_requests(1);
+    assert_eq!("POST", reqs[0].method);
+    assert_eq!("/prometheus/api/v1/query", reqs[0].path);
+    assert_eq!(
+        "query=up&time=1700000000",
+        String::from_utf8_lossy(&reqs[0].body)
+    );
+    assert_eq!("ct-tenant", reqs[0].header("x-scope-orgid"));
+    assert_eq!("Basic dTE6cDE=", reqs[0].header("authorization"));
+    assert_eq!("wt4-agent/1.0", reqs[0].header("user-agent"));
+    assert_eq!("lbl", reqs[0].header("x-cluster"));
+    assert_eq!("strong", reqs[0].header("x-read-consistency"));
+
+    server.clear();
+    let err = c
+        .query_range("up", 0, 1_000_000, 20_000, &[])
+        .await
+        .unwrap_err();
+    assert_eq!("was expecting to get a Matrix, but got vector", err);
+    let reqs = server.wait_for_requests(1);
+    assert_eq!("POST", reqs[0].method);
+    assert_eq!("/prometheus/api/v1/query_range", reqs[0].path);
+
+    server.clear();
+    server.set_body(
+        br#"{"status":"success","data":{"up":[{"type":"gauge","help":"h","unit":""}]}}"#.to_vec(),
+    );
+    let md = c.metadata("up").await.unwrap();
+    assert_eq!("gauge", md.r#type);
+    let reqs = server.wait_for_requests(1);
+    assert_eq!("GET", reqs[0].method);
+    assert_eq!("/prometheus/api/v1/metadata?limit=1&metric=up", reqs[0].path);
+    assert_tenant_headers(&reqs[0]);
+}
+
+const VECTOR_OK: &[u8] =
+    br#"{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up"},"value":[1700000000,"1"]}]}}"#;
+
+fn prefixed_cfg(server: &TestServer, read_base_suffix: &str) -> ClientConfig {
+    let mut cfg = multi_tenant_cfg(&server.url, WriteProtocol::Prometheus);
+    cfg.read_base_endpoint
+        .set(&format!("{}{read_base_suffix}", server.url))
+        .unwrap();
+    cfg
+}
+
+// Upstream: client_golang api.go DoGetFallback retries 403, 405 and 501 as GET with the merged
+// parameters in RawQuery; the base query is merged with Set semantics and the path is path.Join'ed.
+#[tokio::test]
+async fn test_query_get_fallback_merges_base_query_and_cleans_path() {
+    for status in [403u16, 405, 501] {
+        let server = TestServer::start(200, VECTOR_OK.to_vec());
+        server.set_script(vec![
+            (status, b"nope".to_vec(), Duration::ZERO),
+            (200, VECTOR_OK.to_vec(), Duration::ZERO),
+        ]);
+        let c = Client::new(
+            prefixed_cfg(&server, "/gateway//prometheus/?query=old&route=a&route=b"),
+            nop_logger(),
+            None,
+        )
+        .unwrap();
+
+        let v = c.query("up{a=\"b c\"}", 1_700_000_000_000, &[]).await.unwrap();
+        assert_eq!(1, v.len(), "status {status}");
+
+        let reqs = server.wait_for_requests(2);
+        assert_eq!(2, reqs.len(), "status {status}");
+        assert_eq!("POST", reqs[0].method);
+        assert_eq!(
+            "/gateway/prometheus/api/v1/query?query=old&route=a&route=b",
+            reqs[0].path
+        );
+        assert_eq!(
+            "query=up%7Ba%3D%22b+c%22%7D&route=a&route=b&time=1700000000",
+            String::from_utf8_lossy(&reqs[0].body)
+        );
+        assert_eq!(
+            "application/x-www-form-urlencoded",
+            reqs[0].header("content-type")
+        );
+        assert_eq!("GET", reqs[1].method);
+        assert_eq!(
+            "/gateway/prometheus/api/v1/query?query=up%7Ba%3D%22b+c%22%7D&route=a&route=b&time=1700000000",
+            reqs[1].path
+        );
+        for r in &reqs {
+            assert_eq!("ct-tenant", r.header("x-scope-orgid"), "status {status}");
+            assert_eq!("Basic dTE6cDE=", r.header("authorization"));
+            assert_eq!("strong", r.header("x-read-consistency"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_query_range_get_fallback_and_non_fallback_error() {
+    let server = TestServer::start(200, Vec::new());
+    server.set_script(vec![
+        (405, Vec::new(), Duration::ZERO),
+        (
+            200,
+            br#"{"status":"success","data":{"resultType":"matrix","result":[]}}"#.to_vec(),
+            Duration::ZERO,
+        ),
+    ]);
+    let c = Client::new(
+        prefixed_cfg(&server, "/prom?start=1&step=99&query=old"),
+        nop_logger(),
+        None,
+    )
+    .unwrap();
+    let m = c.query_range("up", 0, 1_000_000, 20_000, &[]).await.unwrap();
+    assert!(m.is_empty());
+    let reqs = server.wait_for_requests(2);
+    assert_eq!(2, reqs.len());
+    assert_eq!("GET", reqs[1].method);
+    assert_eq!(
+        "/prom/api/v1/query_range?end=1000&query=up&start=0&step=20",
+        reqs[1].path
+    );
+
+    // 400 does not fall back.
+    let server = TestServer::start(400, b"bad".to_vec());
+    let c = Client::new(prefixed_cfg(&server, ""), nop_logger(), None).unwrap();
+    let err = c.query("up", 0, &[]).await.unwrap_err();
+    assert!(err.contains("400"), "{err}");
+    let reqs = server.wait_for_requests(1);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(1, server.requests().len());
+    assert_eq!("POST", reqs[0].method);
+}
+
+#[tokio::test]
+async fn test_metadata_replaces_base_query_parameters() {
+    let server = TestServer::start(
+        200,
+        br#"{"status":"success","data":{"up":[{"type":"gauge","help":"h","unit":""}]}}"#.to_vec(),
+    );
+    let c = Client::new(
+        prefixed_cfg(&server, "/prom?metric=old&limit=9&x=1"),
+        nop_logger(),
+        None,
+    )
+    .unwrap();
+    c.metadata("up").await.unwrap();
+    let reqs = server.wait_for_requests(1);
+    assert_eq!("/prom/api/v1/metadata?limit=1&metric=up&x=1", reqs[0].path);
+}
+
+// Upstream: pkg/continuoustest/client.go gives each Query one context deadline that covers both
+// the POST and the GET fallback.
+#[tokio::test]
+async fn test_query_fallback_shares_one_read_timeout() {
+    let server = TestServer::start(200, Vec::new());
+    server.set_script(vec![
+        (405, Vec::new(), Duration::from_millis(300)),
+        (200, VECTOR_OK.to_vec(), Duration::from_millis(300)),
+    ]);
+    let mut cfg = prefixed_cfg(&server, "");
+    cfg.read_timeout = Duration::from_millis(500);
+    let c = Client::new(cfg, nop_logger(), None).unwrap();
+    let err = c.query("up", 0, &[]).await.unwrap_err();
+    assert!(err.contains("deadline exceeded"), "{err}");
+    assert_eq!(2, server.wait_for_requests(2).len());
+
+    let server = TestServer::start(200, Vec::new());
+    server.set_script(vec![
+        (405, Vec::new(), Duration::from_millis(100)),
+        (200, VECTOR_OK.to_vec(), Duration::from_millis(100)),
+    ]);
+    let mut cfg = prefixed_cfg(&server, "");
+    cfg.read_timeout = Duration::from_millis(2000);
+    let c = Client::new(cfg, nop_logger(), None).unwrap();
+    c.query("up", 0, &[]).await.unwrap();
+}
+
+// Go's Do reads the rejected POST's body under the query deadline before it retries with GET, so a
+// body that stalls past the deadline fails the query without a GET being sent.
+#[tokio::test]
+async fn test_query_fallback_waits_for_rejected_post_body_under_the_deadline() {
+    let server = TestServer::start(200, Vec::new());
+    server.set_script(vec![
+        (405, b"nope".to_vec(), Duration::ZERO),
+        (200, VECTOR_OK.to_vec(), Duration::ZERO),
+    ]);
+    server.set_body_delays(vec![Duration::from_millis(1500)]);
+    let mut cfg = prefixed_cfg(&server, "");
+    cfg.read_timeout = Duration::from_millis(400);
+    let c = Client::new(cfg, nop_logger(), None).unwrap();
+    let err = c.query("up", 0, &[]).await.unwrap_err();
+    assert!(err.contains("deadline exceeded"), "{err}");
+    let reqs = server.wait_for_requests(1);
+    assert_eq!(1, reqs.len(), "no GET fallback before the POST body arrived");
+    tokio::time::sleep(Duration::from_millis(1700)).await;
+    assert_eq!(1, server.requests().len());
+    assert_eq!("POST", server.requests()[0].method);
 }
