@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Destructive ENOSPC & torn-write durability tests for WlogWriter, HeadChunksWriter,
 //! BlockMeta, and Tombstones atomic writers (RISK-4B, RISK-4C).
 

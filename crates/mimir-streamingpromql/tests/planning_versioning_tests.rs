@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/planning_test.go.
 
 use std::time::Duration;

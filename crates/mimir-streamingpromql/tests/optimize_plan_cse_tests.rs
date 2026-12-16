@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from instant_vector_operator_test.go and scalar_operator_test.go.
 
 #![allow(dead_code)]

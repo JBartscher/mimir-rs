@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 use mimir_streamingpromql::compat::{
     CompatContext, EngineFallbackExtractor, HttpHeaderCarrier, MimirEngineFallbackExtractor,
 };

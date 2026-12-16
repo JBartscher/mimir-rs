@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 1 Task W1-B Conformance Tests for `crates/mimir-common`.
 //!
 //! - Differential conformance against `target/go-oracle hash-series` across 110+ diverse label sets.

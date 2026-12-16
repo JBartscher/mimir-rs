@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported tests for dskit/cache/lru_test.go.
 
 use std::sync::Arc;

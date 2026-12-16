@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 4 Tier-1 PromQL / StreamingPromQL differential conformance.
 //!
 //! Runs a 50+ edge-case matrix against both Go engines (Prometheus and Mimir

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream Prometheus TSDB db_append_v2_test.go (part 2 of 2, 36 tests).
 
 mod db_test_helpers;

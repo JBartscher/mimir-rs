@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports of bucket_index_metadata_test.go.
 
 use std::sync::Arc;

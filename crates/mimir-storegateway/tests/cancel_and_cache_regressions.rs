@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(clippy::type_complexity)]
 //! Regression tests for cancelable expanded-postings promises, cancelable chunk loading and
 //! caching of empty expanded postings.

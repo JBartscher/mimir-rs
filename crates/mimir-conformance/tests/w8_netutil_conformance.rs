@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Tier-1 differential conformance for instance address auto-detection on the live host.
 //!
 //! Compares `mimir_common::netutil` / `mimir_common::sockaddr` / `mimir_ring::ring::util`

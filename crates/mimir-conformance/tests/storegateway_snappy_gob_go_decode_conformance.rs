@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Go-vs-Rust gob wire compatibility for the store-gateway snappy-gob cache codec.
 //!
 //! Ported from github.com/grafana/mimir/pkg/storegateway/snappy_gob_codec.go: entries encoded

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Tier-1 Go-vs-Rust differential conformance for the TSDB startup repair paths.
 //!
 //! Each scenario builds an identical on-disk TSDB (written by the Rust engine, then

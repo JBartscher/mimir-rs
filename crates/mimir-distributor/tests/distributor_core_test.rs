@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/distributor/distributor_test.go
 //! and distributor_ingest_storage_test.go.
 

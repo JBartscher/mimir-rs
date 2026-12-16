@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/frontend/querymiddleware/remote_execution_reservation_scope_test.go.
 
 use std::sync::Arc;

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports of upstream analysis tests.
 //!
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/planning/analysis/analysis_test.go

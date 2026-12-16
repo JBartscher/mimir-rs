@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(non_snake_case)]
 
 //! Ports of pkg/compactor/tenant_deletion_api_test.go.

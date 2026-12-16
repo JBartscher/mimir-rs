@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Integration regressions for PR #72 distributor / alertmanager / gRPC / memberlist wiring.
 
 use std::sync::Arc;

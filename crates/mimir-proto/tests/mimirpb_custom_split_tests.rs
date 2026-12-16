@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 use std::sync::Mutex;
 use std::time::Duration;
 

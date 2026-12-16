@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Native histogram engine tests from upstream engine_test.go.
 
 mod engine_unit_support;

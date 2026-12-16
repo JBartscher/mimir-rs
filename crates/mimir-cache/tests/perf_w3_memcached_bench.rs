@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave-3 Memcached `get_multi` microbenchmark: the high-level client against loopback fake
 //! servers, one server and three servers (the sharded index-cache layout). Run with
 //! `cargo test --release -p mimir-cache --test perf_w3_memcached_bench -- --nocapture`.

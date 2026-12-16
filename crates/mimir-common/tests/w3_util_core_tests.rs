@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Upstream-ported tests for core pkg/util helpers.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};

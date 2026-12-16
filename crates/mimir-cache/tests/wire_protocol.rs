@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Mock TCP Memcached server integration tests verifying full wire protocol
 //! round-trips (get/gets/set/add/cas/delete/incr/decr/touch/flush_all), batched
 //! gets, compression and jump-hash server selection.

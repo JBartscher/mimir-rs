@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 5 stateful differential fuzz: classic PromQL vs StreamingPromQL (MQE)
 //! vs the Go oracle (Prometheus engine + Mimir MQE), plus query-frontend
 //! sharding / interval-splitting / results-cache differential fuzzing.

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 // Streaming aggregations poll the installed cancellation check between inner series.
 
 #[allow(dead_code, unused_imports)]

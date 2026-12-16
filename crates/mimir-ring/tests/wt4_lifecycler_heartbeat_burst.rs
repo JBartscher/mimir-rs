@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/dskit/ring/lifecycler.go (`loop`'s heartbeat `time.Ticker`).
 //! Go's heartbeat ticker drops missed ticks; a slow KV must not turn into a burst of back-to-back
 //! heartbeats once it recovers.

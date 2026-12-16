@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Engine metrics registered by github.com/prometheus/prometheus/promql/engine.go NewEngine.
 
 use std::collections::BTreeMap;

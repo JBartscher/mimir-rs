@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regression tests for Wave 20 `mimir-cmd` / `mimir-config` / `mimir-common` fixes:
 //! - M20-02 (cmd): `RuntimeConfigMetrics` hybrid native histogram
 //! - M20-06: `deprecated_flags_inuse_total` + warn log on `-usage-tracker.use-global-series-limits`

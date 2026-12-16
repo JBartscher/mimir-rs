@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(clippy::arc_with_non_send_sync, clippy::field_reassign_with_default)]
 //! Regression tests for store-gateway conformance fixes (limits, gates, Series framing,
 //! stats, caches and metrics labels) against pkg/storegateway in Mimir 3.2.5.

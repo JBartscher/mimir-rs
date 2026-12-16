@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/dskit/kv/{client.go,consul/mock.go,consul/client.go}.
 //! A separate test binary ensures this is the first in-memory client in the process.
 

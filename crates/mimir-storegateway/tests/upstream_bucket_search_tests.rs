@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports of pkg/storegateway/bucket_search_test.go.
 
 use mimir_proto::storepb::search_filter::FuzzAlg as WireFuzzAlg;

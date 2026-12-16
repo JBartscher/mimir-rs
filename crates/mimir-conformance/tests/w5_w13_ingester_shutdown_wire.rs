@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 13 twin-process Go-vs-Rust differential tests for Ingester shutdown,
 //! gRPC Push wire contract, unknown MetricMetadata type, native histogram zero_count
 //! oneof parity, and Kafka offset-catalogue.json persistence on shutdown.

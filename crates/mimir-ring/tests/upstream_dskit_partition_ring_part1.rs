@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/dskit/ring:
 //! - multi_partition_instance_ring_test.go (1)
 //! - partition_instance_lifecycler_test.go (5)

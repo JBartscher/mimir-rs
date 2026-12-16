@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/engine_test.go.
 
 #[allow(dead_code, unused_imports)]

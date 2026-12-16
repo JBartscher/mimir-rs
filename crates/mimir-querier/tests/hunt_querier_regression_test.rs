@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regression tests for P0/P1/P2/A3 audit findings in mimir-querier.
 
 use std::collections::{BTreeMap, HashMap};

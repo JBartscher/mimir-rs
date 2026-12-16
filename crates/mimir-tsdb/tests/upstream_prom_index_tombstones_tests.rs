@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream Prometheus `tsdb/index` (48) and `tsdb/tombstones` (6) tests.
 //!
 //! Source: github.com/grafana/mimir-prometheus (tsdb/index/*_test.go, tsdb/tombstones/*_test.go).

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 15 TSDB & Query Engine regression tests (SQ-01, SQ-05/TSDB-05, SQ-06, TSDB-06, WLL-01).
 
 use std::sync::Arc;

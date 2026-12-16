@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(non_snake_case)]
 
 //! Upstream: pkg/compactor/blocks_cleaner_test.go (20 tests)

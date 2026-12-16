@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/promql/parser/parse_test.go
 
 mod common;

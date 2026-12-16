@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 mod support;
 
 use std::collections::HashMap;

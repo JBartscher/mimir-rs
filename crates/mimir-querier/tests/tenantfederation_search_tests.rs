@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Search tests of pkg/querier/tenantfederation/merge_queryable_test.go.
 
 use std::collections::BTreeMap;

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream tests for `pkg/frontend/querymiddleware/model_extra.go`.
 
 use mimir_proto::queryrangepb::{

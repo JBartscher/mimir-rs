@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 use mimirtool::commands::template_render::{TemplateRender, TemplateRenderCmd};
 
 fn render(glob: String, text: &str) -> Result<String, String> {

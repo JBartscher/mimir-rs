@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/promql/engine_internal_test.go
 
 use std::panic::{catch_unwind, AssertUnwindSafe};

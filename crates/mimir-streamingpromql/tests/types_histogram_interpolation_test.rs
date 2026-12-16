@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 use mimir_streamingpromql::types::annotations::HistogramOperation;
 use mimir_streamingpromql::types::histogram::interpolate_histograms;
 use mimir_tsdb::chunkenc::{CounterResetHint, FloatHistogram, HistogramErrorKind, HistogramSpan};

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 use mimir_config::MetricRelabelConfig;
 use mimir_distributor::distributor_middleware::apply_relabel_configs;
 use mimir_proto::cortexpb::LabelPair;

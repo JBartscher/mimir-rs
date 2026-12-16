@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/binops/grouped_vector_vector_binary_operation_test.go::TestGroupedVectorVectorBinaryOperation_OutputSeriesSorting
 // Upstream: pkg/streamingpromql/operators/binops/grouped_vector_vector_binary_operation_test.go::TestGroupedVectorVectorBinaryOperation_CallsFinishedReadingOnInnerOperatorsAsSoonAsPossible
 // Upstream: pkg/streamingpromql/operators/binops/grouped_vector_vector_binary_operation_test.go::TestGroupedVectorVectorBinaryOperation_ReleasesIntermediateStateIfClosedEarly

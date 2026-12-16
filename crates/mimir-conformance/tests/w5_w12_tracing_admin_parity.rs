@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 12 differential conformance tests for Observability, Trace Propagation,
 //! Admin HTTP UI/JSON, /debug/pprof + /debug/fgprof, -log.format=json, and usage-stats.
 //!

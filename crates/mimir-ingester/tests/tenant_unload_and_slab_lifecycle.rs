@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 mod common;
 
 use std::sync::atomic::{AtomicBool, Ordering};

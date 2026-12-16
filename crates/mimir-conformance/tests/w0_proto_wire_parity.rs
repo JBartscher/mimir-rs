@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! W0-T1 differential wire-parity tests for newly added proto packages.
 //!
 //! For every message: build a deterministic Rust value, ask the Go oracle to

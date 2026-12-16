@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Upstream persistence tests for the compactor scheduler.
 
 mod common;

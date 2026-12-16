@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/blockbuilder/scheduler/jobs_test.go
 
 use std::sync::Arc;

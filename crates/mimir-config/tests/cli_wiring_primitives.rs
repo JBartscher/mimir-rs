@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regression tests for shared CLI/config wiring primitives.
 
 use mimir_config::{parse_cli_and_load_config, MimirConfig};

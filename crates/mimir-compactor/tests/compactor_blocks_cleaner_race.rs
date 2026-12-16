@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(non_snake_case)]
 
 use std::collections::{BTreeMap, HashMap};

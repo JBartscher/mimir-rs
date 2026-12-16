@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Differential conformance for production soak metric parity between Go Mimir
 //! (`target/go-mimir`) and Rust Mimir (`target/release/mimir`):
 //!

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(clippy::arc_with_non_send_sync, clippy::type_complexity)]
 //! Ports of bucket_stores_test.go and bucket_e2e_test.go remaining coverage.
 

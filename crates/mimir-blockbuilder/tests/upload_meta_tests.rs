@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(clippy::field_reassign_with_default)]
 
 //! The uploaded `meta.json` is the compacted block's meta, copied verbatim (Go

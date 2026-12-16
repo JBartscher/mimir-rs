@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Twin-process differential test for the per-tenant TSDB registry (Wave 20, M20-04).
 //!
 //! Go Mimir serves the raw Prometheus registry of a tenant's `tsdb.DB` (everything `tsdb.Open`

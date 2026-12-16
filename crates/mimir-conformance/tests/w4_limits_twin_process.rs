@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Twin-process (Go `target/go-mimir` vs Rust `target/release/mimir`) differential test for the
 //! ingester-side per-tenant limits that were previously parsed but not honoured:
 //! cost attribution (`/usage-metrics`), additional active series custom trackers,

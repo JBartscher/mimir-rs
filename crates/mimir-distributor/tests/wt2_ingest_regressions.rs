@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regression tests for OTLP translation/errors, InfluxDB source & received bytes,
 //! negative-zero admission & Kafka record encoding, distributor/ingester-client metrics,
 //! chunked remote-write compression ratio, and QueryError formatting.

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from:
 //! - github.com/grafana/dskit/server/*_test.go (24 tests)
 //! - github.com/prometheus/exporter-toolkit/web/*_test.go (15 tests)

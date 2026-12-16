@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/frontend/querymiddleware/block_internal_functions_test.go.
 
 use std::time::Duration;

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported distributor middleware tests.
 //!
 //! Upstream:

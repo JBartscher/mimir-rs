@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from:
 //! - github.com/grafana/mimir/pkg/ingester/ingester_partition_ring_test.go
 //! - github.com/grafana/mimir/pkg/ingester/ingester_ring_test.go

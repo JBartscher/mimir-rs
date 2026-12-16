@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 use std::time::SystemTime;
 
 use mimir_proto::ringpb::{OwnerState, PartitionRingDesc, PartitionState, PartitionTokenScheme};

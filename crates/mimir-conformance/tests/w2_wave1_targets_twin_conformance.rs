@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 2 Track T0-D Tier-2 conformance: boot the unmodified Go mimir and the Rust port
 //! side by side for every Wave 0/1 target newly wired into mimir-cmd.
 //!

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 34 hardening regression tests for `mimir-ring`.
 
 use std::any::Any;

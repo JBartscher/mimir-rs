@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 3 Task W3-A Conformance Tests:
 //! Full live Tonic gRPC + Axum HTTP + Go TSDB oracle + Kafka kfake tests for `mimir-ingester`.
 

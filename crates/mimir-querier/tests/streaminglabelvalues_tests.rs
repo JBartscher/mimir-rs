@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(warnings)]
 
 //! Tests for pkg/streaminglabelvalues/params.go and filters.go.

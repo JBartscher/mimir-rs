@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 16 regression tests for OEM-01..03 and W16-ICW-01..05.
 
 use std::fs;

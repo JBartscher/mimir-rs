@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 21 regression tests for mimir-tsdb:
 //! - W21-DF-02 (tsdb helper): Block::get_or_init_lookup_planner OnceLock slot
 //! - W21-DF-04: DB-backed appender commit / commit_batch compact_pending wakeup

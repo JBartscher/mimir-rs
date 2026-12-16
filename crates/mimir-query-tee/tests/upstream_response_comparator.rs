@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/tools/querytee/response_comparator_test.go
 
 use std::time::Duration;

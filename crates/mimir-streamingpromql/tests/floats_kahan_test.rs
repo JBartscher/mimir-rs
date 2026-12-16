@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 use mimir_streamingpromql::floats::kahan_sum_inc;
 
 fn test_case(first: f64, second: f64, expected: f64) {

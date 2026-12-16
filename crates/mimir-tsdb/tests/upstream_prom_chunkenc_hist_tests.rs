@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/tsdb/chunkenc/
 //! (histogram_meta_test.go, histogram_st_test.go, histogram_test.go, st_helper_test.go).
 

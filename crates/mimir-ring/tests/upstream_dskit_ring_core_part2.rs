@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream dskit/ring core tests (part 2: spread_minimizing_token_generator, token_range, util).
 //!
 //! Ported from:

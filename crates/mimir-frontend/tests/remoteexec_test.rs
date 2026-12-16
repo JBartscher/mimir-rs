@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/frontend/v2/remoteexec_test.go (evaluator, response,
 //! eager loading and buffer tests).
 

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Tests for pkg/querier/multi_searcher.go.
 
 use std::collections::BTreeMap;

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/distributor/influxpush/parser_test.go.
 
 use std::io::{self, Read};

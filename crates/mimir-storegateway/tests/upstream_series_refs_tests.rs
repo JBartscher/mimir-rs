@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports of pkg/storegateway/series_refs_test.go.
 
 use std::sync::Arc;

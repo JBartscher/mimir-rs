@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/cmd/query-tee/main_test.go
 
 use mimir_query_tee::config::ProxyConfig;

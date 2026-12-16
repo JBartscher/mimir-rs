@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Upstream Go conformance tests for prometheus/model/labels and prometheus/model/histogram.
 //! Ported from github.com/prometheus/prometheus/model/labels/*_test.go
 //! and github.com/prometheus/prometheus/model/histogram/*_test.go.

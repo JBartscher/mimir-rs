@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream Prometheus/Mimir TSDB Head tests — Part 1 (40 tests).
 //!
 //! Source: head_test.go (tests 1..=40)

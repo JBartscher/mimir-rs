@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Upstream compactor metadata filter tests.
 //!
 //! Ported from:

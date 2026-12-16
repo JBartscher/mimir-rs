@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/ingester/active_series_test.go
 
 use std::sync::Arc;

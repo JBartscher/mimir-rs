@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(non_snake_case)]
 
 //! Upstream: pkg/compactor/block_upload_test.go (9 tests)

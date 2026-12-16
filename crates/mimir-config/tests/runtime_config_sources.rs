@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Runtime config manager: HTTP(S) sources, per-source decoding/merging and the `map` loader.
 //!
 //! Ported from github.com/grafana/dskit/runtimeconfig/manager.go, provider.go, config_source.go

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 19 TSDB regression tests:
 //! - W19-DTM-01: Atomic subtracting-matcher ordering in MemPostings
 //! - W19-DTM-02: Non-UTF-8 label bytes in WAL & checkpoint replay (record::decode_labels)

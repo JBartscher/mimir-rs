@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/frontend/querymiddleware/query_blocker_test.go.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports of scheduler/scheduler_test.go (update schedule, flush, enqueue, limits).
 
 mod common;

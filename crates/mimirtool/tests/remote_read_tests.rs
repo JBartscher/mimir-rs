@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 mod tls_support;
 
 use std::io::{Read, Write};

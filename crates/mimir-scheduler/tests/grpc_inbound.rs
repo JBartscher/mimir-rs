@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Scheduler gRPC wire behavior from pkg/scheduler/scheduler.go and pkg/util/grpcencoding/s2.
 mod support;
 

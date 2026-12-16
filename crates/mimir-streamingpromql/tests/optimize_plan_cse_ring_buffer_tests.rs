@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/plan/commonsubexpressionelimination/series_data_ring_buffer_test.go.
 
 use mimir_streamingpromql::optimize::plan::commonsubexpressionelimination::series_data_ring_buffer::SeriesDataRingBuffer;

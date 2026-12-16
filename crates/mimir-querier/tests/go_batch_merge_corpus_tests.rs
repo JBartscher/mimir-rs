@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Replays scenarios recorded from the real upstream `pkg/querier/batch` public iterator
 //! (`NewChunkMergeIterator`) against `mimir_querier::batch`: chunk bytes, Next/Seek sequences and
 //! every observed sample (float bits, histogram counts, sums and counter-reset hints) come from Go.

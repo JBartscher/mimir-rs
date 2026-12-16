@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(dead_code, clippy::too_many_arguments, clippy::type_complexity)]
 
 #[allow(dead_code, unused_imports)]

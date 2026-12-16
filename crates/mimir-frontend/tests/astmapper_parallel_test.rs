@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports github.com/grafana/mimir/pkg/frontend/querymiddleware/astmapper/parallel_test.go.
 
 use mimir_frontend::querymiddleware::astmapper::parallel::{

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream dskit/ring core tests (part 4: ring_test.go — 36 tests).
 //!
 //! Ported from github.com/grafana/dskit/ring/ring_test.go

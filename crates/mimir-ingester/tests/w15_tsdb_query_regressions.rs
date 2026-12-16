@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 15 Ingester Query & Lifecycle regression tests (SQ-03, SQ-04, WLL-01).
 
 mod common;

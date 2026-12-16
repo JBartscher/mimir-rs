@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported tests for dskit/cache/memcached_client_test.go (part 2).
 
 use std::sync::Arc;

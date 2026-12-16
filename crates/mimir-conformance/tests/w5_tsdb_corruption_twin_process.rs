@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Twin-process Go-vs-Rust `-target=ingester` startup with corrupted tenant TSDBs
 //! (audit finding TSDB-1 / TSDB-2 repro).
 //!

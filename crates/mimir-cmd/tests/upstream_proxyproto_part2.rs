@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream tests from github.com/pires/go-proxyproto:
 //! - header_test.go (18)
 //! - policy_test.go (15)

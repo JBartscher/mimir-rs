@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(dead_code, unused_imports)]
 include!("optimize_plan_cse_tests_support/mod.rs");
 

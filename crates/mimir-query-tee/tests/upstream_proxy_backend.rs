@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/tools/querytee/proxy_backend_test.go
 
 mod common;

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/series_merging_test.go::TestMergeSeries
 
 use std::sync::Arc;

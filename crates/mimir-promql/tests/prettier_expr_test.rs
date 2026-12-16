@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/promql/parser/prettier_test.go
 
 use mimir_promql::{new_parser, prettify, set_max_characters_per_line, Parser};

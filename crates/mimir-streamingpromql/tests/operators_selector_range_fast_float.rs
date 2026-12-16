@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 // Differential tests: RangeVectorSelector::eval_fast_float_series vs the general
 // for_each_step_sample path (results bit-for-bit, evaluation stats and physical reads exact).
 

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/promql/value_test.go
 
 use mimir_promql::engine::value::{matrix_contains_same_label_set, vector_contains_same_label_set};

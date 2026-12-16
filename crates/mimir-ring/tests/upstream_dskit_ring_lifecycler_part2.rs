@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/dskit/ring/lifecycler_test.go (25 missing tests;
 //! TestLifecycler_HeartbeatAfterBackendReset and TestLifecycler_ShouldHandleInstanceAbruptlyRestarted
 //! are already in upstream_dskit_ring_tests.rs).

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports of node, operator, rate and range-vector-splitting tests.
 
 #![allow(dead_code, unused_imports, unused_mut)]

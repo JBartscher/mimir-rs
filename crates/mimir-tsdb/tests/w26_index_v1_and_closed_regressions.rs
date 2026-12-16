@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 26 Track 1 regression tests:
 //! - S1-1: Closed TSDB queries return `QuerierError::Closed` instead of empty `Ok`.
 //! - S4-02: Prometheus TSDB Index FormatV1 (`version == 1`) support across `IndexReader`,

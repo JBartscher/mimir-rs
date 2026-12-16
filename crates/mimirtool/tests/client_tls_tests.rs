@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regression tests: a private CA and mTLS must survive plain, SigV4-signed and streamed
 //! backfill requests (F28/F29). Ported behaviour: pkg/mimirtool/client/client.go (`New`).
 

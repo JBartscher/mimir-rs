@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream tests for `pkg/querier/querierpb`.
 
 use std::collections::BTreeMap;

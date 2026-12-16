@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(warnings)]
 
 //! Ported from github.com/grafana/mimir/pkg/querier/tenantfederation/merge_exemplar_queryable_test.go

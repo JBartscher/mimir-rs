@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Tests ported from github.com/grafana/dskit/kv/client_test.go (metrics /
 //! role / type labels of `kv_request_duration_seconds`) plus Rust-side
 //! coverage of github.com/grafana/dskit/kv/metrics.go and the Mimir

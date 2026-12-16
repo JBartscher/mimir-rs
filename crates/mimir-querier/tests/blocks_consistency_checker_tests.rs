@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(warnings)]
 
 //! Tests for pkg/querier/blocks_consistency_checker.go.

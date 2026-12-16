@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Hints, @ modifier, info and subquery tests from upstream engine_test.go (part 2).
 
 mod engine_unit_support;

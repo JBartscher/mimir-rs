@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from google.golang.org/grpc/rpc_util.go (compress, recvAndDecompress, checkRecvPayload),
 //! google.golang.org/grpc/stream.go (send limits, unregistered compressors),
 //! github.com/grafana/dskit/grpcencoding/snappy/snappy.go and

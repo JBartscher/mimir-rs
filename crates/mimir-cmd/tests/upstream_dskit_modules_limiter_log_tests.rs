@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(unsafe_code)]
 //! Ported from github.com/grafana/dskit/{modules,limiter,log}/*_test.go (39 tests total).
 

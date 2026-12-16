@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from:
 //! - github.com/grafana/dskit/kv/client_test.go
 //! - github.com/grafana/dskit/kv/kv_test.go

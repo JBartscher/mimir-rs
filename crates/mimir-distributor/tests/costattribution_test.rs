@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(dead_code)]
 
 //! Ported from github.com/grafana/mimir/pkg/costattribution/{manager_test.go,sample_tracker_test.go,

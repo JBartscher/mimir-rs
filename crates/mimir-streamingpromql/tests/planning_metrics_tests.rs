@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Port of upstream planning metrics tests.
 //!
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/planning/metrics/planning_metrics_tracker_test.go

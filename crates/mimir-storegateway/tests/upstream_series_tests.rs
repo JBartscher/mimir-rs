@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(clippy::vec_init_then_push)]
 #![allow(clippy::needless_range_loop)]
 //! Ports of pkg/storegateway/series_chunks_test.go and series_refs_streaming_test.go.

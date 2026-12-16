@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 4 Differential Conformance Tests:
 //! 1. Twin-process classic Push + all 14 RPCs + error/ErrorDetails parity + HTTP endpoints + cross-engine block verification
 //! 2. Live mixed Go + Rust cluster over memberlist ring gossip (`replication_factor: 2`)

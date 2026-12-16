@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/binops/and_unless_binary_operation_test.go::TestAndUnlessBinaryOperation_PassesHintMatchersToRHS
 // Upstream: pkg/streamingpromql/operators/binops/and_unless_binary_operation_test.go::TestAndUnlessBinaryOperation_PassesExcludeHintMatchersToRHS
 // Upstream: pkg/streamingpromql/operators/binops/and_unless_binary_operation_test.go::TestAndUnlessBinaryOperation_CallsFinishedReadingOnInnerOperatorsAsSoonAsPossible

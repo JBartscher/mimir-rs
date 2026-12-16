@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream tests for `pkg/blockbuilder/schedulerpb`.
 
 use std::collections::HashMap;

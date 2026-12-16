@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 use mimir_distributor::otel::{
     influx_handler, timeseries_to_influx_request, InfluxHandlerConfig, OtlpPushRequest,
     PB_CONTENT_TYPE,

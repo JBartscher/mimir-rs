@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 4 Track all-targets Tier-2 conformance: boot the unmodified Go mimir and the Rust port
 //! side by side for the three targets that complete the monolithic -target=all stack:
 //!

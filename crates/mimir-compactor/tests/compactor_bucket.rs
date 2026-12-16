@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports of pkg/compactor/bucket_compactor_test.go and bucket_compactor_e2e_test.go.
 
 use std::collections::{BTreeMap, HashMap};

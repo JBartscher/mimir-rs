@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(unsafe_code)]
 //! Wave 26 Track 3 regression tests for S2-01, S2-02, and S2-05:
 //! - Disabled-mode no-op trace extraction on HTTP & gRPC (no trace_id / trace_id_unsampled)

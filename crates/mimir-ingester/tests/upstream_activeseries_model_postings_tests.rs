@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/ingester/activeseries/{active_labels_test.go,
 //! active_native_histogram_postings_test.go, active_postings_test.go,
 //! model/custom_trackers_config_test.go, model/matchers_test.go}

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 // Upstream: pkg/distributor/distributor_test.go::TestHaDedupeMiddleware
 // Upstream: pkg/distributor/distributor_test.go::TestHaDedupeMiddleware_DedupedSamplesMetric
 

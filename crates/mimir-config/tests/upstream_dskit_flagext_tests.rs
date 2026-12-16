@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/dskit/flagext/*_test.go (47 tests).
 
 use std::collections::{BTreeMap, HashMap};

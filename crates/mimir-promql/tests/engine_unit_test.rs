@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported engine unit tests from
 //! github.com/prometheus/prometheus/promql/engine_test.go.
 

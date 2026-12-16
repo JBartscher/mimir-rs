@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 2 Storage Conformance Tests:
 //! - Live Kafka wire-protocol conformance against Go `franz-go/pkg/kfake` + Go `pkg/storage/ingest`
 //! - Rust `KafkaClient` / `PartitionOffsetClient` / `SingleClusterPartitionReader` / `IngestWriter`

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream tests for `pkg/alertmanager/alertspb/compat.go`.
 
 use std::collections::HashMap;

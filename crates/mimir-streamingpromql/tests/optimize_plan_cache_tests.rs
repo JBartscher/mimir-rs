@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/plan/rangevectorsplitting/cache/cache_test.go,
 //! rangevectorsplitting/node_test.go, splitandcache/merge_series_metadata_test.go,
 //! splitandcache/optimization_pass_test.go and splitandcache/cache_operator_test.go.

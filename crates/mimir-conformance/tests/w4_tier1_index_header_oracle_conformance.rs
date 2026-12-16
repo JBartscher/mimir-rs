@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 4 Tier-1 binary and sparse index-header differential conformance.
 //! 
 //! Bidirectional: Go reads Rust-written headers and Rust reads Go-written

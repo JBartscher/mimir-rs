@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 9 differential conformance of the externally observable server surface: the unmodified
 //! Go `mimir` binary (`target/go-mimir`) and the candidate binary (`target/release/mimir`, or
 //! `MIMIR_CONFORMANCE_RUST_BIN`) run side by side as live `-target=ingester` processes with

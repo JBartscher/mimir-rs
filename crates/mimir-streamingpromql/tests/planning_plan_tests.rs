@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports of upstream planning plan tests.
 //!
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/planning/plan_test.go

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Flag registration and ring-disabled handler parity.
 //!
 //! Ported from github.com/grafana/mimir/pkg/util/validation/exporter/exporter.go

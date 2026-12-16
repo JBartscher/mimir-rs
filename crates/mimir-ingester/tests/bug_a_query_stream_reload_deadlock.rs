@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Deterministic regression test for Hetzner Pass 3 Bug A:
 //! 5-party deadlock across QueryStream (tx.blocking_send), TsdbInner::reload_blocks,
 //! /metrics (registry.gather()), Ingester::weak_self, and new series pre_creation.

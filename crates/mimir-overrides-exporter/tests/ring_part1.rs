@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Upstream tests for pkg/util/validation/exporter ring support.
 //!
 //! Ported from github.com/grafana/mimir/pkg/util/validation/exporter/ring_test.go

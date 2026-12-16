@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/cmd/query-tee/main.go (util_log.InitLogger(log.LogfmtFormat, ...))
 
 use std::process::Command;

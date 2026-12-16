@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! 1:1 upstream-ported tests for `mimir-common` (`activitytracker`, `globalerror`, `shutdownmarker`).
 
 use std::error::Error as StdError;

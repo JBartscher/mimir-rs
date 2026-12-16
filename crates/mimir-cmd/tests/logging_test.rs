@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-#![allow(unsafe_code)]
 //! Black-box tests of the `mimir` binary's log output: every line (including `tracing` events
 //! from the ring, lifecycler and memberlist crates) must be go-kit logfmt/json as written by Go
 //! Mimir's `util_log.InitLogger` (`pkg/util/log/log.go`), honouring `-log.level`/`-log.format`,

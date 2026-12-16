@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/functions/range_vectors_test.go::Test_runDoubleExponentialSmoothing
 // Upstream: pkg/streamingpromql/operators/functions/range_vectors_test.go::Test_pickAnchorStartIndices
 

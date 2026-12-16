@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/plan/remoteexec/optimization_pass_test.go.
 //!
 //! The pass is exercised with the query-frontend's MQE sharding pass, so the tests live with it.

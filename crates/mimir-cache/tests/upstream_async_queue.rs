@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported tests for dskit/cache/async_queue_test.go.
 
 use std::sync::atomic::{AtomicI32, Ordering};

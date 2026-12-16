@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 21 Regression Tests:
 //! - W21-DF-01: Non-client-streaming gRPC request cardinality (0 / 2+ frames) & per-frame bounds across identity/gzip/zstd/snappy/s2
 //! - W21-DF-02: Per-block CostBasedPlanner cached once per ULID block, BlockReadGuard & HeadReadGuard pinned across MirroredChunkQuerier, Head OOO mirrored outside

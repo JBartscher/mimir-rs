@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/tools/querytee/proxy_backend.go (Host, redirect, path, auth and error semantics)
 
 use std::sync::{Arc, Mutex};

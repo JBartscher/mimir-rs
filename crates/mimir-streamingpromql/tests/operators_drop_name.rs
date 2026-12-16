@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/drop_name_test.go::TestDropName
 
 use std::sync::Arc;

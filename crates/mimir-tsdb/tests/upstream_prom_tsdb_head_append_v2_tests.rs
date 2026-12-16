@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream Prometheus/Mimir TSDB Head append/v2/jitter/mmap tests (70 tests).
 //!
 //! Sources:

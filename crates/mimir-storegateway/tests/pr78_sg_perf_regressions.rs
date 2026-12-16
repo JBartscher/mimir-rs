@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(clippy::type_complexity)]
 //! Regression tests for Store-Gateway SeriesHashCache and parallel per-block I/O.
 

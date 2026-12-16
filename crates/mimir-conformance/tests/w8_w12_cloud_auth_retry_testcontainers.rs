@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 8 / Wave 12 Cloud IAM, OAuth, SASL 1h Token Refresh, Multipart Abort & Retry Tests
 //!
 //! Proves end-to-end fixes for Wave 12 findings F1..F10:

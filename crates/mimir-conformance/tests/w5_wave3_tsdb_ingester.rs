@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 3 TSDB & Ingester twin-process differential conformance suite (`target/go-mimir` vs
 //! `target/release/mimir`), verifying zero divergence across all 11 Wave 3 findings plus
 //! bidirectional `SIGKILL` WAL/WBL/`chunks_head` handoff:

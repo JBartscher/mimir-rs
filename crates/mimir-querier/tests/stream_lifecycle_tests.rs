@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(warnings)]
 
 //! Lifecycle tests for store-gateway streams: dropping readers and queriers must release the

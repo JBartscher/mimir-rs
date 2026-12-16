@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 use mimir_promql::parse::Options;
 use mimir_promql::Parser;
 

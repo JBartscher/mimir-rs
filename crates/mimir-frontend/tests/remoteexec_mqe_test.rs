@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/frontend/v2/remoteexec_test.go: the tests that drive
 //! the Mimir query engine through the engine terminal handler against a fake query-scheduler
 //! (TestMaxQueryParallelismWithRemoteExecution, TestMQEFannedOutQuerySharesOneRootQueryID,

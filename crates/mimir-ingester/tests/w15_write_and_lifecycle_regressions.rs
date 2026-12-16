@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 15 Track 2 regression tests (WLL-02, WLL-04..WLL-10, P2-3, P3-1).
 
 mod common;

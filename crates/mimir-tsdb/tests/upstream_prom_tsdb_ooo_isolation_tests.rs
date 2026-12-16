@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream Prometheus/Mimir TSDB OOO, isolation, and symbols_batch tests.
 //!
 //! Sources:

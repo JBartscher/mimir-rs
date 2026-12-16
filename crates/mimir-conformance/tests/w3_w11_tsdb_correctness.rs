@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 11 TSDB Correctness Differential Conformance & Regression Suite.
 //!
 //! Covers all findings from the Wave 11 TSDB audit (`P0-1..4`, `P1-1..7`, `P2-1..6`)

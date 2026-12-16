@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports of the upstream debug HTTP and partition handler tests.
 //!
 //! Ported from:

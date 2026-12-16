@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 use mimir_streamingpromql::requestoptions::{
     context_with_options, decode_cache_disabled_option, encode_options, options_from_context,
     HeaderMap, OptionDecoder, Options, RequestContext, CACHE_CONTROL_HEADER, NO_STORE_VALUE,

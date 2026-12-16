@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports github.com/grafana/mimir/pkg/frontend/querymiddleware/astmapper/astmapper_test.go.
 
 use std::collections::BTreeSet;

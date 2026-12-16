@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wire tests based on pkg/scheduler/scheduler_test.go::TestSchedulerBasicEnqueue_HTTPPayload.
 
 mod support;

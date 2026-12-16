@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/plan/rangevectorsplitting
 //! (node.go, operator.go, functions.go, cache/cache.go): runs the query plans Mimir's Go planner
 //! encodes with range vector splitting enabled and checks results, annotations, metrics and the

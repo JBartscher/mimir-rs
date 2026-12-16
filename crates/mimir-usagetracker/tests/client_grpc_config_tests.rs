@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! The usage-tracker gRPC client honours the configured TLS and message size limits.
 //!
 //! Ported from github.com/grafana/mimir/pkg/usagetracker/usagetrackerclient/grpc_client_pool.go

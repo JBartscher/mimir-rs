@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 9 stateful randomized TSDB differential property test suite (`target/go-mimir` vs
 //! `target/release/mimir`), driving live Go and Rust `-target=ingester` processes in lockstep
 //! across multi-step seeded random state machines:

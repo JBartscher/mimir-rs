@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/functions/histogram_function_test.go::TestHistogramFunction_ReturnsGroupsFinishedFirstEarliest
 // Upstream: pkg/streamingpromql/operators/functions/histogram_function_test.go::TestHistogramFunction_MemoryTracking
 // Upstream: pkg/streamingpromql/operators/functions/histogram_function_test.go::TestHistogramQuantilesFunction_MemoryTracking

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 17 regression tests for ConsulKv/MultiKv observability & auth parity
 //! (BUG-W17-KV-01..02) and Head compaction / idle TSDB close / flush lifecycle
 //! parity (BUG-W17-CMP-01..03).

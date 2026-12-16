@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Tier-1 Go-oracle differential tests for the Alertmanager receiver building blocks
 //! that port Go standard-library behaviour (`net/mail`, `time.ParseDuration`,
 //! `fmt`/`text/template`, `html/template`) and the receiver configuration loader.

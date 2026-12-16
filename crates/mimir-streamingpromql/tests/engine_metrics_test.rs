@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Metrics registered by Go streamingpromql.NewQueryPlanner / NewEngine / compat.NewEngineWithFallback
 //! and streamingpromql.NewCardinalityEstimationMetrics.
 

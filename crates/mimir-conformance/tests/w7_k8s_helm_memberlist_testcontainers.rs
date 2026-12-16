@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! W7 — Kubernetes-faithful differential conformance: `-target=ingester` deployed the way the
 //! `mimir-distributed` Helm chart deploys it (zone-aware StatefulSets, memberlist via a headless
 //! `dns+` gossip service, ingest storage on Kafka, S3 blocks storage).

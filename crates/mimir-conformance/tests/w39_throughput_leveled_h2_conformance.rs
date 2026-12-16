@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 39 live Go-vs-Rust twin-process & wire conformance tests:
 //! 1. `-server.throughput.latency-cutoff` & `-server.throughput.unit` twin-process parity
 //! 2. Multi-range `-blocks-storage.tsdb.block-ranges-period=2h,6h` (local leveled compaction)

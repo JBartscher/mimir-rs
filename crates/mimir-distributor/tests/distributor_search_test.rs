@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from pkg/distributor/distributor_search_test.go.
 
 #[path = "../src/distributor_search_test_support.rs"]

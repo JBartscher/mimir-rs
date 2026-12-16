@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Faithful port of upstream mimir-prometheus tests for:
 //! - tsdb/fileutil (5 tests)
 //! - tsdb/record (17 tests)

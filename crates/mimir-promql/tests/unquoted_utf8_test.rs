@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/promql/parser/unquoted_utf8_test.go
 
 use mimir_promql::features::{FeatureRegistry, PROMQL};

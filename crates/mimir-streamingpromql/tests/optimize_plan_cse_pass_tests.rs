@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/plan/commonsubexpressionelimination/optimization_pass_test.go.
 
 use mimir_streamingpromql::optimize::plan::commonsubexpressionelimination::optimization_pass::OptimizationPass;

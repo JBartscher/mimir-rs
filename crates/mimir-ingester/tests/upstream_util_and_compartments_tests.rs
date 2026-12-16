@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! 1:1 upstream-ported tests for `pkg/compartments/*` (14) and `pkg/usagestats/{reporter,seed}_test.go` (9).
 
 use std::collections::HashSet;

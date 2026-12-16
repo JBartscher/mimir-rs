@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/dskit/runtimeconfig/*_test.go (part 1: 26/50 tests).
 
 use std::collections::BTreeMap;

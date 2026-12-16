@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(non_snake_case)]
 
 //! Ports of pkg/compactor/scheduler/scheduler_test.go.

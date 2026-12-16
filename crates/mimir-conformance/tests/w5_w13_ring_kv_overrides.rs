@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 13 conformance tests for ring, memberlist, MultiKV, and runtime-config overrides:
 //! 1. Live Go-vs-Rust memberlist Join + PushPull with `-memberlist.cluster-label=prod-a`
 //!    in BOTH directions (Go dialing Rust AND Rust dialing Go), plus label isolation and >255 rejection.

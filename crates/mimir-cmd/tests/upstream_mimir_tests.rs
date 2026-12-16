@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Upstream Go tests ported 1:1 from `.ref/mimir/pkg/mimir/`.
 
 use std::collections::HashMap;

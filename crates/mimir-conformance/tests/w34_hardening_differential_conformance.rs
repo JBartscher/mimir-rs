@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 34 Tier-1 Go-Oracle Differential Hardening Conformance Suite.
 //!
 //! Differential tests against real upstream Go packages via `target/go-oracle`:

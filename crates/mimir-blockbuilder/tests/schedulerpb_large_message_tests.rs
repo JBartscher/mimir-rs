@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 //! The block-builder scheduler client must honour the configured message size limits instead of
 //! tonic's 4 MiB default.
 

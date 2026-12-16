@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Scheduler worker handoff regressions (pkg/scheduler/scheduler.go).
 #![allow(dead_code, unused_imports)]
 mod support;

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 2 gRPC push / query differential suite: boots the unmodified Go `mimir`
 //! (`target/go-mimir`) and the Rust `mimir` side by side with identical configuration and
 //! compares externally observable behavior for the Wave 2 findings:

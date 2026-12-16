@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 use mimir_streamingpromql::types::{parse_explain_values, ExplainValue};
 
 // Upstream: pkg/streamingpromql/types/opts_test.go::TestParseExplainValues

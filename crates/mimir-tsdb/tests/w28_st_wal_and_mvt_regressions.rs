@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 28 Track 1 regression tests for C-1 and C-2:
 //! - C-1: WAL & WBL replay preserves V2 start timestamps (st) verbatim even when enable_st_storage == false
 //! - C-2: Mid-WAL MinValidTime (type 14) records are ignored during WAL replay (single-threaded & parallel)

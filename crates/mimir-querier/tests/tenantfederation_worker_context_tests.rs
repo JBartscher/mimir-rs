@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regression tests: federation worker threads inherit the query's task-local context, the
 //! caller's Tokio runtime and propagate error classifications back to the calling thread.
 

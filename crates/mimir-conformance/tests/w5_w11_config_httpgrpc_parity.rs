@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 11 Config, CLI, Server & httpgrpc Twin-Process Differential Parity Tests.
 //!
 //! Runs `target/go-mimir` and `target/release/mimir` (or `MIMIR_CONFORMANCE_RUST_BIN`) side by

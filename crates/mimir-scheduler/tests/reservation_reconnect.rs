@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Admission ordering from pkg/scheduler/scheduler.go::frontendDisconnected.
 #![allow(dead_code, unused_imports)]
 mod support;

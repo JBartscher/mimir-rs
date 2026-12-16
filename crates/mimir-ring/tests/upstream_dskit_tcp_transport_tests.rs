@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Tests of the memberlist TCP transport.
 //!
 //! Ported from github.com/grafana/dskit/kv/memberlist/tcp_transport_test.go, plus TLS tests

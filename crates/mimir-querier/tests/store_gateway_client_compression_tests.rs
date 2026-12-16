@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/querier/store_gateway_client.go: the store-gateway
 //! client dials with `querier.store_gateway_client` (`grpcclient.Config.DialOption`), so
 //! `grpc_compression` and the message size limits apply to every call.

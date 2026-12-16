@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(clippy::type_complexity)]
 //! Streaming k-way merge, chunk-length clamping and limiter behaviour of the store-gateway
 //! `Series` path.

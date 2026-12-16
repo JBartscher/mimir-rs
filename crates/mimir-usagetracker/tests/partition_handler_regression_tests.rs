@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regression tests for the usage-tracker partition handler startup and run loops.
 //!
 //! Ported from github.com/grafana/mimir/pkg/usagetracker/partition_handler.go behavior

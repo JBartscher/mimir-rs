@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! CFG-17 / F16 — etcd KV store over TLS (server TLS + client mTLS), Go vs Rust.
 //!
 //! An etcd v3.5 server (`quay.io/coreos/etcd`, testcontainers) serves its client port over TLS

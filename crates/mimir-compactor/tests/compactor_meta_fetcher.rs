@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Upstream batch caching meta fetcher tests.
 //!
 //! Ported from pkg/compactor/batch_caching_meta_fetcher_test.go.

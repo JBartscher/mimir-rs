@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! W5 core-stack mixed Go <-> Rust conformance: real target/go-mimir (v3.2.5) and
 //! target/release/mimir processes combined in one cluster.
 //!

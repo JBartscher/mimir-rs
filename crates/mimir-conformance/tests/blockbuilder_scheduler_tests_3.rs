@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(clippy::needless_range_loop, clippy::unnecessary_cast)]
 
 //! Ports of scheduler/scheduler_test.go (flush, load, populate, update schedule).

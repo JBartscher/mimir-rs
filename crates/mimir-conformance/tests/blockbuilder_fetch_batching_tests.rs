@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(clippy::field_reassign_with_default)]
 
 //! Regression tests for the block-builder's Kafka poll batching.

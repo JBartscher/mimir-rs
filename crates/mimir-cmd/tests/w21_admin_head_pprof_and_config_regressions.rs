@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(unsafe_code)]
 //! Wave 21 regression tests for `mimir-cmd`, `mimir-config`, and `mimir-ring`:
 //! - W21-DF-01 (cmd): non-client-streaming gRPC cardinality (0 frames & 2+ frames) across all

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regression tests for the distributor / multi-target wiring of `mimir-cmd`
 //! (pkg/mimir/modules.go, pkg/mimir/mimir.go, pkg/api/api.go route ownership).
 

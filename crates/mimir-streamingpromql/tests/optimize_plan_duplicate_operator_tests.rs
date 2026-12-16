@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from range_vector_operator_test.go.
 
 #![allow(dead_code)]

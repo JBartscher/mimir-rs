@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Differential twin-process and in-process conformance tests for Wave 4
 //! Ingester / Cmd / Ring fixes:
 //! - W4-03: `spawn_shipping_loop` 1% ticker jitter prevents phase-locking with

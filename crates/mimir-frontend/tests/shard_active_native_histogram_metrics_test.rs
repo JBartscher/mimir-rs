@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/frontend/querymiddleware/shard_active_native_histogram_metrics_test.go.
 
 use std::collections::BTreeMap;

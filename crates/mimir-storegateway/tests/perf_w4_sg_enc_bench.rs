@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave-4 store-gateway microbenchmark: the `Series` stream built as `SeriesResponse` structs and
 //! encoded with `prost` (the previous gRPC path) versus pre-encoded raw frames. Run with
 //! `cargo test --release -p mimir-storegateway --test perf_w4_sg_enc_bench -- --nocapture`.

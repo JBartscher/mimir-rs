@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(dead_code, unused_imports)]
 
 include!("common/v2_frontend_helpers.rs");

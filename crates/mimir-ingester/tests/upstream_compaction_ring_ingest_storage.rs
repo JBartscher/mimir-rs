@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from:
 //! - github.com/grafana/mimir/pkg/ingester/ingester_http_test.go
 //! - github.com/grafana/mimir/pkg/ingester/ingester_compartments_test.go

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream dskit/ring core tests (part 1: batch, merge, model, queue, strategy, http, ticker, tokens).
 //!
 //! Ported from:

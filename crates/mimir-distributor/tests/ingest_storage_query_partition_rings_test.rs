@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/mimir/modules.go (`initDistributor` hands
 //! `IngesterPartitionInstanceRings` to `distributor.New`) and pkg/distributor/query.go
 //! (`getIngesterReplicationSetsForQuery` with ingest storage enabled): the read path of a

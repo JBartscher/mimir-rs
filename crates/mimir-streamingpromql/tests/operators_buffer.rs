@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/operator_buffer_test.go::TestInstantVectorOperatorBuffer_BufferingSubsetOfInputSeries
 // Upstream: pkg/streamingpromql/operators/operator_buffer_test.go::TestInstantVectorOperatorBuffer_BufferingAllInputSeries
 // Upstream: pkg/streamingpromql/operators/operator_buffer_test.go::TestInstantVectorOperatorBuffer_FinishedReadingReleasesBufferedData

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! 1:1 upstream-ported tests for `github.com/klauspost/compress/s2` (Part 1: 31 tests).
 
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};

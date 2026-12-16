@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 //! Multi-wave ephemeral tenant lifecycle & allocator heap-retention benchmark.
 //!
 //! Run via:

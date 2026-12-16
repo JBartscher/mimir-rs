@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/frontend/querymiddleware/{roundtrip,stats,step_align,labels_query_optimizer}_test.go.
 
 use mimir_frontend::querymiddleware::{

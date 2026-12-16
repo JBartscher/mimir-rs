@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 3 twin-process differential conformance for Consul KV, multitenant empty org ID,
 //! partition-ring JSON local timezone formatting, and pre-instantiated gRPC message byte metrics:
 //!

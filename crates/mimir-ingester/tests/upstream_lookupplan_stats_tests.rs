@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from:
 //! - github.com/grafana/mimir/pkg/ingester/lookupplan/query_stats_test.go
 //! - github.com/grafana/mimir/pkg/ingester/lookupplan/stats_test.go

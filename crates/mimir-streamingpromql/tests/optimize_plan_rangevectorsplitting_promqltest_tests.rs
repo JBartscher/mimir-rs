@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/plan/rangevectorsplitting/promqltest_test.go.
 //!
 //! Every script of the upstream, ours and package corpora is run through the promqltest runner on

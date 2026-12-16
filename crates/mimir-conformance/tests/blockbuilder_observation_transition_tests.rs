@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Observation-mode transition behaviour of the block-builder scheduler against a kfake broker.
 
 mod common;

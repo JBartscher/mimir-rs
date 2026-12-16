@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 16 regressions for PartitionRing, PartitionInstanceLifecycler,
 //! PartitionRingEditor, and ConsulKv.
 //!

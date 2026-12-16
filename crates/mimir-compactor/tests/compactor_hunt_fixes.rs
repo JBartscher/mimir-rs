@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regression tests for compactor conformance fixes (hunt-sg-compactor, hunt-live-twin-attacker).
 
 use std::collections::{BTreeMap, HashMap};

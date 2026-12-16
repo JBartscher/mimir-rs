@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Black-box binary & CLI/YAML regression tests for Wave 18
 //! (W18-KM-09, W18-KM-10, W18-KM-13, W18-SR-04, W18-SR-05).
 

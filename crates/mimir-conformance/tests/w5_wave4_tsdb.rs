@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 4 TSDB twin-process differential conformance suite (`target/go-mimir` vs
 //! `target/release/mimir`), verifying 100% upstream Go parity for all 4 Wave 4 TSDB fixes:
 //!

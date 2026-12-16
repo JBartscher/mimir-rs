@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regression tests for Wave 19 Track 3 & cmd-side Track 2 fixes:
 //! - W19-RKN-03: `?name[]=` filtering & multi-value `Accept-Encoding` negotiation
 //! - W19-RKN-04: `gorilla/mux` `cleanPath` 301 redirects, `#fragment`, span & shutdown ordering

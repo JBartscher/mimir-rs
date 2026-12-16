@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Query-scheduler ring responses from pkg/scheduler/scheduler.go::RingHandler.
 
 mod support;

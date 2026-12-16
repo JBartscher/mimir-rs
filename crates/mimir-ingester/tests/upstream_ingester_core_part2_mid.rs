@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/ingester/ingester_test.go (lines 5376..8985).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

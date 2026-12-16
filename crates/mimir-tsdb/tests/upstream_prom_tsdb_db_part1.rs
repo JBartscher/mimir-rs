@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(unsafe_code)]
 //! Ported upstream Prometheus TSDB db_test.go (part 1 of 2, 40 tests).
 

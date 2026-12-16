@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(warnings)]
 
 //! Ported tests for pkg/querier/querier_ring.go.

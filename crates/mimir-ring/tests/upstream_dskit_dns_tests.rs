@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Tests ported from github.com/grafana/dskit/dns (provider_test.go,
 //! resolver_test.go) plus Rust-side metrics / caching / trait coverage.
 

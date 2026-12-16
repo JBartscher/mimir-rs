@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regression tests for divergences found by the Go-oracle fuzz suite
 //! (crates/mimir-conformance/tests/w5_fuzz_promql_frontend.rs). The expectations below were taken
 //! from the upstream Go engines; the tests themselves are pure Rust.

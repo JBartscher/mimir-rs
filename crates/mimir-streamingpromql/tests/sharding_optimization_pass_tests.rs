@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/ast/sharding/optimization_pass_test.go
 
 use mimir_promql::{Expr, Function, ValueType};

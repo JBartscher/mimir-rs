@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/dskit/crypto/tls/tls_test.go (6 tests).
 
 use std::fs;

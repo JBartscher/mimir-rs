@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/ast/propagate_matchers_test.go
 
 use mimir_streamingpromql::expression::parse_expression;

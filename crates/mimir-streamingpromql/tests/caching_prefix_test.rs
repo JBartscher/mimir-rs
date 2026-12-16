@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 use mimir_streamingpromql::caching::{
     hash_cache_key, static_prefix_generator, tenant_prefix_generator,
     versioning_and_item_type_prefix_generator, CacheKeyGenerator, PrefixGenerator,

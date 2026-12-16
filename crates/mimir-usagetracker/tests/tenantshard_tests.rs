@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Tenant shard test ports. // Ported from github.com/grafana/mimir/pkg/usagetracker/clock/minutes_test.go, tenantshard/tenantshard_test.go, tenantshard/v2/map_test.go, tenantshard/v2/map_nonsimd_test.go
 use mimir_usagetracker::clock::{to_minutes, Minutes};
 use mimir_usagetracker::tenantshard::v2::{

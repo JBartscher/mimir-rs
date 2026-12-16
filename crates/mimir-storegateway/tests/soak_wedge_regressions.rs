@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(clippy::type_complexity)]
 //! Regression tests for the store-gateway wedge: closing blocks under running queries,
 //! uncoalesced index reads, a cold index cache, an empty series-bytes metric and queries that

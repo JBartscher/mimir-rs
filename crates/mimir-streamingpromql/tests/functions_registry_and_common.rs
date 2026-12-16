@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 // Upstream: pkg/streamingpromql/operators/functions/factories_test.go::TestRegisterFunction
 // Upstream: pkg/streamingpromql/operators/functions/common_test.go::TestDropSeriesName
 // Upstream: pkg/streamingpromql/operators/functions/common_test.go::TestFloatTransformationFunc

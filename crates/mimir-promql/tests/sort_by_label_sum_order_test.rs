@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regression for the CI divergence `sum by () (sort_by_label(e{...}, "inst", "job"))`.
 //!
 //! Go assembles the matrix of a range function call from a map, so the order in which `sum`

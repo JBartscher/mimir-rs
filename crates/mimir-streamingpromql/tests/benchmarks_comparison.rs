@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/benchmarks/comparison_test.go.
 
 use std::sync::Arc;

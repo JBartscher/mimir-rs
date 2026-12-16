@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/promql/histogram_stats_iterator_test.go
 
 use mimir_promql::engine::histogram_stats::HistogramStatsIterator;

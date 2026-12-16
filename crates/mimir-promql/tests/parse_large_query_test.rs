@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/prometheus/prometheus/promql/parser/{lex,parse}.go: lexing and parsing
 //! are linear in the query size, so megabyte queries sent by a query-frontend parse in
 //! milliseconds like in Go.

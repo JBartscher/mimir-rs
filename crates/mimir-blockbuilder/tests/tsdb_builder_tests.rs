@@ -1,5 +1,4 @@
 #![allow(clippy::field_reassign_with_default)]
-#![allow(clippy::unwrap_used)]
 
 //! Ported from github.com/grafana/mimir/pkg/blockbuilder/tsdb_test.go
 

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(warnings)]
 
 //! Store-gateway gRPC statuses keep their HTTP-in-gRPC code and fail the query fast.

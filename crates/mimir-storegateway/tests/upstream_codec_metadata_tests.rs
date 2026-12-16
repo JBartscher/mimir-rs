@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports of postings/snappy-gob codecs and metadata fetcher metrics tests.
 
 use std::collections::BTreeSet;

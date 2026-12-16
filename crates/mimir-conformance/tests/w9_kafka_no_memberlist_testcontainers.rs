@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 9 differential & multi-node cluster conformance for Pure Kafka `ingest_storage`
 //! WITHOUT `memberlist` (using `etcd`, `consul`, and `multi` KV stores + `num_tokens: 0` +
 //! `push_grpc_method_enabled: false`).

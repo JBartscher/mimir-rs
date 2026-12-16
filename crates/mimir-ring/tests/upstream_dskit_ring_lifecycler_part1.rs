@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from:
 //! - github.com/grafana/dskit/ring/basic_lifecycler_delegates_test.go (all 7 tests)
 //! - github.com/grafana/dskit/ring/basic_lifecycler_test.go (all 12 tests)

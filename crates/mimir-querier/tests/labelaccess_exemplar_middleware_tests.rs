@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(warnings)]
 
 //! Tests for pkg/querier/labelaccess/queryable_exemplar.go and middleware.go.

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave-3 store-gateway microbenchmark: end-to-end `BucketStore::series` over generated
 //! blocks (series entry decode, symbol resolution, shard hash cache). Run with
 //! `cargo test --release -p mimir-storegateway --test perf_w3_sg_bench -- --nocapture`.

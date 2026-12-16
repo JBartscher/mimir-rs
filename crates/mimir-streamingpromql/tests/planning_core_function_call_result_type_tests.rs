@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/planning/core/function_call.go:
 //! `FunctionCall.ResultType` reads the return type registered with the function's operator, so
 //! the sharding functions the query-frontend plans resolve like any other function.

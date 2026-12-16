@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 // SPDX-License-Identifier: MPL-2.0 OR AGPL-3.0-only
 // Portions Copyright (c) HashiCorp, Inc.
 //

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regression tests for w34 TSDB hardening audit fixes (CRITICAL #1-#6, MEDIUM #1-#7).
 
 use std::fs::OpenOptions;

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/frontend/querymiddleware/codec.go (DecodeMetricsQueryRequest),
 //! stats.go (ExtractMinMaxTime) and prometheus promql/engine.go (FindMinMaxTime)
 

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! W4 CLI / flag / env-var / exit-code differential conformance for all four binaries.
 //!
 //! Runs the upstream Go binaries (`target/go-{mimir,query-tee,metaconvert,mimirtool}`) and the

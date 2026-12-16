@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported from github.com/grafana/mimir/pkg/streamingpromql/optimize/ast/sharding/cardinality_estimation.go
 //! and pkg/mimir/modules.go (createQueryFrontendPromQLEngineOptions): the cardinality cache entries
 //! the query-frontend writes after a query and the estimates it reads back must be Go's, byte for

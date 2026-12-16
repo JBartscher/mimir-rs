@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 35: Clean shutdown, crash/graceful restart, Kubernetes rolling updates,
 //! and bidirectional Go <-> Rust PVC handoff conformance suite.
 //!

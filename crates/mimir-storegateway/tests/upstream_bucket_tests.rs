@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 #![allow(clippy::useless_vec)]
 #![allow(clippy::field_reassign_with_default)]
 //! Ports of pkg/storegateway/bucket_test.go and bucket_chunk_reader_test.go.

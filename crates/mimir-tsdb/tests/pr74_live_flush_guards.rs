@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regression tests for the live-flush guards on streamed selects: the Head read pause handle must
 //! follow a re-snapshot, and persisted blocks must be able to interrupt a stalled consumer.
 

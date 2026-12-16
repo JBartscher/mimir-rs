@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 use mimir_config::mimir::MimirConfig;
 use mimir_config::yaml_v3::check_config_document;
 

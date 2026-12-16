@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 use std::time::Duration;
 
 use mimirtool::analyze::grafana_queries::replace_variables;

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports of scheduler/offset_scanner_test.go.
 
 mod common;

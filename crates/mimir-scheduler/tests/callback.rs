@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Error callback regressions for pkg/scheduler/scheduler.go and dskit/middleware/grpc_cluster.go.
 #![allow(dead_code, unused_imports)]
 mod support;
